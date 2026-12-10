@@ -76,6 +76,9 @@ struct AccountTransfer{
 struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;5],selected:[bool;4],choice:String,
 }
+struct BusinessModal{
+    row:Value,number_locked:bool,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
+}
 struct DispatchModal{
     row:Value,mode_locked:bool,transfer:Option<DispatchTransfer>,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
 }
@@ -105,6 +108,7 @@ pub struct SettingsView{
     account_transfer:Option<AccountTransfer>,
     sender_modal:Option<SenderModal>,
     dispatch_modal:Option<DispatchModal>,
+    business_modal:Option<BusinessModal>,
     dispatch_usage_job:crate::latest_job::LatestJob<Value>,
     dispatch_usage_revision:Option<u64>,
     dispatch_usage:Value,
@@ -356,7 +360,7 @@ impl SettingsView{
             tab:SettingsTab::Basic,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),source:Value::Null,draft:Value::Null,
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
-            reload_confirmation:false,account_transfer:None,sender_modal:None,dispatch_modal:None,
+            reload_confirmation:false,account_transfer:None,sender_modal:None,dispatch_modal:None,business_modal:None,
             dispatch_usage_job:crate::latest_job::LatestJob::default(),dispatch_usage_revision:None,dispatch_usage:Value::Null,
             error:None,notice:None,address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default(),
@@ -376,7 +380,7 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()||self.sender_modal.is_some()||self.dispatch_modal.is_some()
+            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()||self.sender_modal.is_some()||self.dispatch_modal.is_some()||self.business_modal.is_some()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
@@ -661,7 +665,7 @@ impl SettingsView{
                         SettingsTab::Business=>{
                             self.show_legacy_import(scroll,editable);
                             self.show_legacy_account_review(scroll,editable);
-                            self.show_directory(scroll,editable,"businessProfiles","사업자 정보");
+                            self.show_business_registry(scroll,editable,Arc::clone(&gateway));
                         },
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
 
@@ -790,7 +794,7 @@ impl SettingsView{
         }
         ui.add_space(theme::SPACE_12);
     }
-    fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn ensure_directory_usage(&mut self,ui:&Ui,gateway:Arc<dyn BandoGateway>)->Option<u64>{
         let revision=self.source["revision"].as_u64();
         if let Some(revision)=revision{
             if self.dispatch_usage_revision!=Some(revision){
@@ -799,6 +803,10 @@ impl SettingsView{
                 self.dispatch_usage_job.submit(ui.ctx().clone(),move||gateway.dispatch_location_usage(revision));
             }
         }
+        revision
+    }
+    fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+        let revision=self.ensure_directory_usage(ui,gateway);
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
         let saved=canonical("dispatchLocations",settings(&self.source).get("dispatchLocations"));
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["locations"].is_object();
@@ -997,6 +1005,179 @@ impl SettingsView{
         }
         self.dispatch_modal=Some(modal);
     }
+
+    fn show_business_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+        let revision=self.ensure_directory_usage(ui,gateway);
+        let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+        let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["businesses"].is_object();
+        let mut open=None;let mut delete=None;let mut toggle=None;
+        card(ui,"사업자 관리",|form|{
+            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                if crate::button::action(actions,"＋ 사업자 추가",ButtonRole::Standard,editable).clicked(){
+                    open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,pending:None,error:None});
+                }
+            });
+            crate::table::registry_table_min_rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
+                crate::table::RegistryColumns::balanced_text([220.0,190.0,140.0,190.0],3),
+                10,rows.len(),|_|false,|ui,cells,i,_|{
+                    let row=&rows[i];let id=field(row,"id");
+                    let persisted=saved.iter().any(|r|r["id"]==row["id"]);
+                    let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
+                        serde_json::from_value(self.dispatch_usage["businesses"][&id].clone()).ok()
+                    }else{None};
+                    let default=self.draft["defaultBusinessId"].as_str()==Some(id.as_str());
+                    let channel=self.draft["salesChannels"].as_array().into_iter().flatten()
+                        .any(|r|r["businessId"].as_str()==Some(id.as_str()));
+                    let legacy=!field(row,"legacyAccountKey").is_empty();
+                    let used=default||channel||legacy||counts.is_none_or(|c|c.iter().any(|n|*n>0));
+                    let current=default||channel||legacy||counts.is_none_or(|c|c[..4].iter().any(|n|*n>0)||c[5]>0);
+                    let reason=if let Some(c)=counts{
+                        let mut reasons=Vec::new();
+                        if default||c[0]>0{reasons.push("기본 사업자로 사용 중".to_owned());}
+                        if channel||c[1]>0{reasons.push("판매 경로에서 사용 중".into());}
+                        if c[2]>0{reasons.push(format!("거래처 {}개에서 사용 중",c[2]));}
+                        if c[3]>0{reasons.push(format!("미확정 주문 {}건에서 사용 중",c[3]));}
+                        if c[4]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
+                        if legacy||c[5]>0{reasons.push("기존 추천 계좌에서 사용 중".into());}
+                        reasons.join("\n")
+                    }else{"사업자 연결 정보 확인 중 또는 조회 실패".to_owned()};
+                    let active=row["active"]!=false;
+                    let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
+                    let values=[name,field(row,"registrationNo"),field(row,"representative")];
+                    for (j,value) in values.iter().enumerate(){
+                        crate::table::paint_management_text_cell(ui,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
+                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},
+                            egui::Align2::LEFT_CENTER,(&id,j),false);
+                    }
+                    crate::table::registry_actions(ui,cells[3],|actions|{
+                        let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
+                        if response.clicked(){delete=Some(i);}else if used{let _=response.on_disabled_hover_text(&reason);}
+                        let response=crate::button::action(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&(!active||!current));
+                        if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
+                        if crate::button::action(actions,"수정",ButtonRole::Standard,editable).clicked(){
+                            open=Some(BusinessModal{row:row.clone(),number_locked:used&&!bando_data_access::business_registration_key(row).is_empty(),pending:None,error:None});
+                        }
+                    });
+                });
+        });
+        if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["businessProfiles"]=json!(next);}
+        else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["businessProfiles"]=json!(next);}
+        if let Some(modal)=open{self.business_modal=Some(modal);}
+    }
+    pub fn has_business_modal(&self)->bool{self.business_modal.is_some()}
+    pub fn show_business_modal(&mut self,ctx:&Context,area:egui::Rect){
+        let Some(mut modal)=self.business_modal.take()else{return;};
+        if let Some(rx)=modal.pending.as_ref(){
+            let result=match rx.try_recv(){
+                Ok(result)=>Some(result),
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("주소 조회 연결이 중단되었습니다.".into())),
+                Err(mpsc::TryRecvError::Empty)=>None,
+            };
+            if let Some(result)=result{
+                modal.pending=None;
+                match result{
+                    Ok(address)=>{
+                        if let Some(value)=address["normalizedAddress"].as_str().filter(|s|!s.trim().is_empty()){
+                            if field(&modal.row,"address")!=value{
+                                modal.row["address"]=json!(value);
+                                if let Some(fields)=modal.row.as_object_mut(){fields.remove("officialAddress");fields.remove("postcode");}
+                            }
+                            modal.error=None;
+                        }else{modal.error=Some("주소 검색 결과를 확인하지 못했습니다.".into());}
+                    }
+                    Err(error)=>modal.error=Some(error),
+                }
+            }
+        }
+        let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+        let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let title=if field(&modal.row,"id").is_empty(){"사업자 등록"}else{"사업자 수정"};
+        let busy=modal.pending.is_some();let mut cancel=false;let mut apply=false;
+        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+        let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+        crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
+        crate::popup::modal_window(ctx,title,"business-editor",area).fixed_size(egui::vec2(width,height+
+            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+            .show(ctx,|ui|{
+                ui.set_width(width);
+                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+                    workspace.body_region(|host|{
+                        let _=crate::ui_layout::fixed_result_viewport(host,"business-editor-body",height,|body|{
+                            body.add_enabled_ui(!busy,|form|{
+                                section(form,"사업자 정보",|ui|{
+                                    edit_input_width(ui,&mut modal.row,"name","상호명",f32::INFINITY);
+                                    let mut alias=field(&modal.row,"alias");
+                                    let response=crate::popup::modal_labeled_row(ui,"관리용 별칭",|line|{
+                                        let width=line.available_width();
+                                        crate::input::flexible_text_field(line,&mut alias,width,"내부 사용자의 업무용 식별 명칭")
+                                    });
+                                    if response.changed(){modal.row["alias"]=json!(alias);}
+                                    ui.add_enabled_ui(!modal.number_locked,|ui|{
+                                        edit_input_width(ui,&mut modal.row,"registrationNo","사업자등록번호",f32::INFINITY);
+                                    });
+                                    edit_input_width(ui,&mut modal.row,"representative","대표자",f32::INFINITY);
+                                    let old=field(&modal.row,"businessType");let mut kind=old.clone();
+                                    crate::popup::modal_labeled_row(ui,"사업자 유형",|line|{
+                                        let width=line.available_width();
+                                        crate::dropdown::management_dropdown(line,if old.is_empty(){"미지정"}else{old.as_str()},width,true,|menu|{
+                                            for value in ["","개인사업자","법인사업자"]{
+                                                crate::dropdown::management_dropdown_option(menu,&mut kind,value.to_owned(),if value.is_empty(){"미지정"}else{value});
+                                            }
+                                        });
+                                    });
+                                    if kind!=old{modal.row["businessType"]=json!(kind);}
+                                    for (key,label) in [("industry","업태"),("category","종목")]{
+                                        edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                    }
+                                });
+                                section(form,"주소 및 연락처",|ui|{
+                                    edit_input_width(ui,&mut modal.row,"address","사업장 주소",f32::INFINITY);
+                                    let address=field(&modal.row,"address");
+                                    if crate::button::action(ui,"주소 검색",ButtonRole::Standard,cfg!(windows)&&!address.trim().is_empty()).clicked(){
+                                        let (tx,rx)=mpsc::channel();let ctx=ctx.clone();modal.pending=Some(rx);modal.error=None;
+                                        thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&address,&address,"");let _=tx.send(result);ctx.request_repaint();});
+                                    }
+                                    for (key,label) in [("phone","전화번호"),("email","이메일")]{
+                                        edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                    }
+                                });
+                                section(form,"기본 업무 설정",|ui|{
+                                    directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true);
+                                });
+                            });
+                            let validation=bando_data_access::business_registration_error(&rows,&modal.row);
+                            let status=if busy{Some("처리 중…")}else{validation.or(modal.error.as_deref())};
+                            let width=body.available_width();
+                            let _=crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
+                                theme::message_ink(theme::MessageInkRole::Danger));
+                        });
+                    });
+                    workspace.footer(|left|{
+                        if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
+                    },|right|{
+                        let valid=!field(&modal.row,"name").trim().is_empty()&&bando_data_access::business_registration_error(&rows,&modal.row).is_none();
+                        apply=crate::button::action(right,"적용",ButtonRole::Primary,valid&&!busy&&modal.pending.is_none()).clicked();
+                    });
+                });
+                cancel|=close;
+            });
+        if cancel&&!busy&&modal.pending.is_none(){return;}
+        if apply&&!busy&&modal.pending.is_none(){
+            let mut row=modal.row.clone();
+            let mut id=field(&row,"id");
+            row["name"]=json!(field(&row,"name").trim());
+            if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
+            let mut next=rows;
+            if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
+            let mut draft=self.draft.clone();draft["businessProfiles"]=json!(next);
+            match bando_data_access::validate_business_directory(&draft){
+                Ok(())=>{self.draft=draft;self.error=None;return;}
+                Err(error)=>modal.error=Some(error),
+            }
+        }
+        self.business_modal=Some(modal);
+    }
     fn show_directory(&mut self,ui:&mut Ui,editable:bool,key:&str,title:&str){
         let existing=self.draft.get_mut(key).and_then(Value::as_array_mut).map(std::mem::take);
         let was_array=existing.is_some();
@@ -1016,21 +1197,13 @@ impl SettingsView{
             ui.push_id(&id,|ui|{
                 card(ui,title,|content|{
                     content.add_enabled_ui(editable,|form|{
-                        let fields:&[(&str,&str)]=match key{
-                            "businessProfiles"=>&[("name","상호명"),("alias","관리용 별칭"),("representative","대표자"),("registrationNo","사업자등록번호"),("businessType","사업자 유형"),("address","사업장 주소"),("industry","업태"),("category","종목"),("phone","전화번호"),("email","이메일")],
-                            "senderProfiles"=>&[("name","송하인 이름"),("alias","관리용 별칭"),("postcode","우편번호"),("address","주소"),("detailAddress","상세주소"),("phone","전화번호"),("mobile","휴대폰 번호")],
-                            _=>&[("name","판매 경로 이름"),("platform","플랫폼"),("mallId","쇼핑몰 아이디"),("shopNo","멀티쇼핑몰 번호")],
-                        };
+                        let fields:&[(&str,&str)]=&[("name","판매 경로 이름"),("platform","플랫폼"),("mallId","쇼핑몰 아이디"),("shopNo","멀티쇼핑몰 번호")];
                         for &(field,label) in fields{
                             edit_input_width(form,row,field,label,f32::INFINITY);
                         }
-                        if key=="salesChannels"{
-                            directory_picker(form,row,"businessId","연결 사업자",businesses,false);
-                        }
-                        if key!="senderProfiles"{
-                            directory_picker(form,row,"accountId","주 사용 계좌",accounts,true);
-                            directory_picker(form,row,"senderId","기본 송하인",senders,false);
-                        }
+                        directory_picker(form,row,"businessId","연결 사업자",businesses,false);
+                        directory_picker(form,row,"accountId","주 사용 계좌",accounts,true);
+                        directory_picker(form,row,"senderId","기본 송하인",senders,false);
                         let active=row["active"].as_bool().unwrap_or(true);
                         if crate::button::action(form,if active{"사용 중지"}else{"사용 재개"},ButtonRole::Standard,true).clicked(){
                             row["active"]=json!(!active);

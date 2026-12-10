@@ -162,6 +162,9 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
+    if let Some(profiles)=changes.get("businessProfiles"){
+        bando_data_access::validate_business_profile_transition(&json!({"settings":&settings}),profiles)?;
+    }
     if let Some(locations)=changes.get("dispatchLocations"){
         let catalog=PreviewStore::read_catalog(&tx)?;
         bando_data_access::validate_dispatch_location_transition(&json!({"settings":&settings,"products":catalog["products"],"shipping":catalog["shipping"]}),locations)?;
@@ -427,7 +430,9 @@ pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
         state["shipping"]=catalog["shipping"].clone();
         state
     };
-    bando_data_access::dispatch_location_usage(&state,revision)
+    let mut usage=bando_data_access::dispatch_location_usage(&state,revision)?;
+    usage["businesses"]=bando_data_access::business_profile_usage(&state);
+    Ok(usage)
 }
 pub fn transfer_dispatch(request:Value)->Result<Value,String>{
     if !using_business()||!writable_business(){return Err("업무 DB에서만 출고지를 이관할 수 있습니다.".into());}

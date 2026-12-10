@@ -177,6 +177,7 @@ pub fn apply_settings_changes(
         }
     }
     if let Some(profiles)=changes.get("businessProfiles"){
+        validate_business_profile_transition(&state,profiles)?;
         for key in ["BANDOSTAND","BANDOMALL"]{
             if let Some(old)=crate::legacy_account_business(&state["settings"],key){
                 if !profiles.as_array().is_some_and(|rows|rows.iter().any(|row|
@@ -588,4 +589,86 @@ pub fn transfer_dispatch_v2(conn:&mut Connection,request:&Value)->Result<Value,S
         let next=apply_dispatch_transfer(before,request)?;
         Ok((next!=*before).then_some(next))
     })
+}
+
+pub fn business_registration_key(row:&Value)->String{
+    row["registrationNo"].as_str().unwrap_or("").chars().filter(|c|!c.is_whitespace()&&*c!='-').collect()
+}
+pub fn business_registration_error(rows:&[Value],row:&Value)->Option<&'static str>{
+    let id=dispatch_text(row,"id");
+    let number=business_registration_key(row);
+    if rows.iter().any(|r|dispatch_text(r,"id")==id&&!id.is_empty()&&business_registration_key(r)==number){return None;}
+    if number.is_empty(){return None;}
+    if number.len()!=10||!number.bytes().all(|b|b.is_ascii_digit()){return Some("사업자등록번호 10자리를 확인하세요.");}
+    if rows.iter().any(|r|dispatch_text(r,"id")!=id&&business_registration_key(r)==number){
+        return Some("동일한 사업자등록번호가 등록되어 있습니다.");
+    }
+    None
+}
+fn business_record_reference(value:&Value,id:&str)->bool{
+    match value{
+        Value::Array(rows)=>rows.iter().any(|r|business_record_reference(r,id)),
+        Value::Object(fields)=>fields.iter().any(|(key,child)|
+            (matches!(key.as_str(),"businessId"|"defaultBusinessId")&&child.as_str()==Some(id))
+                ||(key=="businessAccountIds"&&child.as_object().is_some_and(|m|m.contains_key(id)))
+                ||business_record_reference(child,id)),
+        _=>false
+    }
+}
+// Current configuration, working orders and immutable history are deliberately
+// separate: closing a business must not erase its historical identity.
+fn business_usage_counts(state:&Value,row:&Value)->[usize;6]{
+    let id=dispatch_text(row,"id");
+    let settings=&state["settings"];
+    let channels=dispatch_list(&settings["salesChannels"]);
+    let clients=dispatch_list(&state["clients"]);
+    let orders=dispatch_list(&state["orders"]);
+    [
+        usize::from(settings["defaultBusinessId"].as_str()==Some(id)),
+        channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]!=false).count(),
+        clients.iter().filter(|c|c["deletedAt"].is_null()&&business_record_reference(c,id)).count(),
+        orders.iter().filter(|o|o["businessId"].as_str()==Some(id)&&o["confirmedAt"].as_str().is_none_or(str::is_empty)&&o["deletedAt"].is_null()).count(),
+        orders.iter().filter(|o|business_record_reference(o,id)).count()
+            +channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]==false).count()
+            +clients.iter().filter(|c|!c["deletedAt"].is_null()&&business_record_reference(c,id)).count()
+            +["queue","exports","workflow","factoryReplies","sourceLinks"].iter().filter(|key|business_record_reference(&state[**key],id)).count(),
+        usize::from(!dispatch_text(row,"legacyAccountKey").is_empty())
+    ]
+}
+pub fn validate_business_profile_transition(state:&Value,updated:&Value)->Result<(),String>{
+    let rows=updated.as_array().ok_or("사업자 목록 형식 오류")?;
+    let old=dispatch_list(&state["settings"]["businessProfiles"]);
+    for row in rows{
+        if let Some(error)=business_registration_error(old,row){return Err(error.into());}
+        let number=business_registration_key(row);
+        let id=dispatch_text(row,"id");
+        let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if !number.is_empty()&&prior.is_none_or(|r|business_registration_key(r)!=number)&&
+            rows.iter().any(|r|dispatch_text(r,"id")!=id&&business_registration_key(r)==number){
+            return Err("동일한 사업자등록번호가 등록되어 있습니다.".into());
+        }
+    }
+    for row in old{
+        let after=rows.iter().find(|r|r["id"]==row["id"]);
+        let removing=after.is_none();
+        let stopping=after.is_some_and(|r|r["active"]==false&&row["active"]!=false);
+        let number=business_registration_key(row);
+        let changing_number=!number.is_empty()&&after.is_some_and(|r|business_registration_key(r)!=number);
+        if !(removing||stopping||changing_number){continue;}
+        let usage=business_usage_counts(state,row);
+        if (removing||changing_number)&&usage.iter().any(|n|*n>0){
+            return Err("연결된 업무 또는 기존 기록이 있는 사업자는 삭제하거나 사업자등록번호를 변경할 수 없습니다.".into());
+        }
+        if stopping&&(usage[..4].iter().any(|n|*n>0)||usage[5]>0){
+            return Err("사용 중인 기본 사업자·판매 경로·거래처 또는 미확정 주문의 연결을 먼저 변경하세요.".into());
+        }
+    }
+    Ok(())
+}
+pub fn business_profile_usage(state:&Value)->Value{
+    let mut usage=Map::new();
+    for row in dispatch_list(&state["settings"]["businessProfiles"]){
+        usage.insert(dispatch_text(row,"id").to_owned(),serde_json::json!(business_usage_counts(state,row)));
+    }
+    Value::Object(usage)
 }

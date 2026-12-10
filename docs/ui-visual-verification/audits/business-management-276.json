@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "business-management-276",
+  "screen": "설정 사업자 관리",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/main.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "고정 목록·편집 팝업·주소 및 계좌 선택·삭제/중지 보호·등록번호 검증·스크롤과 하단 버튼 Windows 1920×1080 및 1500px 이하 화면 미확인.",
+  "releaseDecision": "NOT_APPROVED"
+}
