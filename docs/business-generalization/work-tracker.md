@@ -66,3 +66,20 @@
 - 자료/실행본 부족 시 기존 미확정 조건 그대로 보류. 기존 TEST DB/운영 자료의 읽기 전용 조회를 우선하며 신규 거래처/판매처/운임그룹/발주/입금 자료 생성, 운영 데이터 변경, 신규 빌드·검사·CI 금지. 사용자는 기존 조작 두 범위의 정상/이상/자료 없음만 보고하면 됨(이상 시 해당 화면/증상만). 자료 없음은 실패/성공 아님.
 - 기존 order-history-tracking-copy-157.json 및 daily-settlement-90.json의 businessScope271 windowsVisual NOT_VERIFIED 확인. 과거 visualStatus FAIL 및 별도 formal 승인 이력 보존, 기존 사용자 검수나 CI 성공을 신규 화면 승인으로 확대하지 않는다. 현재 실제 결함 확인 0; 개발/관련 자동 CI 증거 회수 종결 유지. 위 두 기존 실사용 범위 미확정으로 전체 GEN-05 공식 종결 보류.
 - 다음 작업: 이미 보유한 실행본과 기존 자료로 위 실사용 결과가 제출된 범위만 종결 판정한다. 추가 검증 업무/반복 검사/빌드/수동 CI 없음. 기존 사용자 승인 및 별도 배포 조건 유지. GEN-01/CAFE24 사용자 보류 유지.
+
+## 전체 GEN-01~05 최적화 감사 (271차, 2026-12-10)
+
+기준 소스 7d9a2b4853da4009b497b4fa14a97aea9dff51c3. 정적 비용 구조 감사이며 실측/CI 재실행 없음. GEN-01은 사용자 보류로 구현 최적화 판정 대상 없음. 기존 GEN-05 소스·관련 CI 종결과 실사용 미확정, 별도 주소/인식/카페24 책임 유지.
+
+| 영역 | 확인한 비용 구조 | 우선순위/범위 |
+|---|---|---|
+| GEN-01 | 브랜드 미결정; 구현 성능 판정 불가 | 보류 유지 |
+| GEN-02 | settings_view.rs 700~744: 매 paint 목록 및 연결 목록 clone, 변경 여부와 무관한 재구성. 654~698 출고지 canonical/clone 중복. settings_commands.rs 40~91 저장시 관계 검증 유지 | 낮음; UI 복제만, 검증 삭제 금지 |
+| GEN-03 | pricing.rs 47~81 단일 tier 키 참조, 확정 보호 유지. 160~215 기존 재가격 경로 상품/옵션 선형 반복 탐색 | 낮음/기존 공통 비용; 실측 없는 새 가격 엔진/상시 인덱스 금지 |
+| GEN-04 | shipping.rs 208~218, 228~292 출고지별 품목 재순회, combination_versions와 본문 상품/운임 규칙 재조회 및 JSON clone | 중간; 단일 호출의 출고지별 분류/참조 재사용 검토, 기존 키·정렬·동결 계약 보호 |
+| GEN-05 | history.rs 146~199: 범위 제외 전 only_deleted_groups의 그룹×배송 순회, 포함 주문에서 동일 함수 재호출; 280~283 입금일 범위 active_shipments 중복 | 높음; 값 비교/날짜/삭제 검사 순서와 기존 의미 보존, 불필요 반복만 제거 |
+| GEN-05 | settlement.rs 41~68, 70~90, 163~184: 주문마다 전체 입금/승인 및 승인 취소 이벤트 재순회, 운임의 배송 건 선형 탐색 | 높음(기존 엔진 병목, 이번 연결이 노출); 선택 배송 ID에 한정한 요청 단위 집계, 오류/중복 ID/금액 검사 및 max 차감 유지 |
+| GEN-05 | daily_settlement_manager.rs 159~166: 한 상태를 두 JSON payload로 각각 복제; order_history_manager.rs 174~181: 전체 snapshot 복제 및 tracking metadata 전량 구성; business_scope.rs 51~69 전체 주문 두 번 순회, history poll 977에서 UI thread 계산 | 중간~높음; 동일 revision·전체 범위/과거 ID 보존, 기존 native 읽기 계약 재사용. 신규 저장소/전역 캐시 금지 |
+| GEN-05 | workflow.rs 175~177 전체 draft clone(잠금 판정만 조정); main.rs 6953~6977, 7288~7289 paint마다 소형 directory metadata 두 번 복제/사업자 해석; settings_view.rs 105~146, 639~654 기존 이관 클릭 전 draft clone; automatic_full.rs 271~280 메시지용 settings 전체 clone | 낮음~중간; 필요한 참조/실제 동작 시점에 한정. 확정 상호/추천/이관 정책 유지 |
+
+기존 gateway.rs revision 기반 metadata 갱신 및 LatestJob 단일 실행/최신 대기 교체·구세대 결과 폐기, 범위 필터의 read-only ID 비교, receipt_rows의 HashSet 귀속, 기존 가격·송하인·입금 정책은 보존. 자료 수/실측 시간 및 메모리 개선률 미확정. 실제 소스 수정·신규 검증·빌드·CI 없음. 이번 감사는 각 영역 주요 구현 경로 정적 확인이며 전 프로그램 성능 보증이 아니다. 개선 실행은 별도 사용자 승인 범위에서 기존 비용과 GEN 추가 비용을 분리하여 최소 변경한다.
