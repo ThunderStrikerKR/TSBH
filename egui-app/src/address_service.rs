@@ -364,7 +364,7 @@ fn fetch_archive(client:&reqwest::blocking::Client,asset:&Asset,folder:&Path,ful
     for i in 0..archive.len(){
         let mut entry=archive.by_index(i).map_err(|_|"주소 자료 ZIP 항목 오류")?;
         if entry.is_dir(){continue;}
-        let name=entry.name().rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
+        let name=entry.name().map_err(|_|"주소 자료 ZIP 파일명 오류")?.rsplit(['/', '\\']).next().unwrap_or("").to_ascii_lowercase();
         let keep=if full{
             name.starts_with("rnaddrkor_")||name.starts_with("jibun_rnaddrkor_")
         }else{name.starts_with(&format!("alterd.jusukr.{}.",asset.day))};
