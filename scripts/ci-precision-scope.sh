@@ -35,7 +35,7 @@ if [[ "$GITHUB_EVENT_NAME" == push && "${GITHUB_REF_NAME:-}" == main ]]; then
   while IFS= read -r -d '' path; do
     case "$path" in
       scripts/recognition-stage.txt|egui-app/Cargo.toml|egui-app/Cargo.lock|egui-app/packaging/*|src-tauri/resources/state-seed.json|tests/rust-migration/recognition/*) boundary_full=true; break ;;
-      egui-app/src/*|src-tauri/src/business_core/*|crates/bando-data-access/src/*|docs/*|scripts/ci-precision-scope.sh|.github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml) ;;
+      egui-app/src/*|src-tauri/src/business_core/*|crates/bando-data-access/src/*|docs/*|scripts/ci-precision-scope.sh|.github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|.github/workflows/cell-navigation-contract.yml|.github/workflows/security-dependency-audit.yml|.github/workflows/security-gitleaks.yml|.github/workflows/ui-terminology.yml|.github/workflows/verify-tauri.yml) ;;
       *) boundary_full=true; break ;;
     esac
   done < "$changed"
@@ -60,7 +60,7 @@ while IFS= read -r -d '' path; do
   # Only explicitly reviewed CI files qualify; unknown paths stay full.
   if [[ "$mode" == recognition || "$mode" == learning ]]; then
     case "$path" in
-      .github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|scripts/ci-precision-scope.sh|docs/*) continue ;;
+      .github/workflows/egui-manual-classification-check.yml|.github/workflows/migration-output.yml|.github/workflows/workflow-performance.yml|.github/workflows/native-workbook-boundary.yml|.github/workflows/freight-sqlite-verify.yml|.github/workflows/egui-compile-gate.yml|.github/workflows/client-name-migration-safety.yml|.github/workflows/egui-unused-code.yml|.github/workflows/cell-navigation-contract.yml|.github/workflows/security-dependency-audit.yml|.github/workflows/security-gitleaks.yml|.github/workflows/ui-terminology.yml|.github/workflows/verify-tauri.yml|scripts/ci-precision-scope.sh|docs/*) continue ;;
     esac
   fi
   case "$mode:$path" in

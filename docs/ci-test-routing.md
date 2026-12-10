@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PATCH: 기존 quick 실증, 규모/연구/반복 timing 단계 경계 분리 반영 |
-| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS 2회, 비관련 skip 미실증 |
-| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | PARTIAL: 출력 31/통합 581 PASS, 독립 rules/인식 소유권 완료 증거 미확보 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 36 workflow 실행조건 감사, docs-only 용어 제외, 고정 검사 동시성 정리 |
-| CI-05 | 캐시·실행 구조 개선 | PATCH: 자동 최신 실행 병합·명시 checkpoint SHA 격리, queue 실측 대기 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 전체 실행체계 반영, 기존 자동 결과 및 실제 wall-clock 미확정 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: quick362·일반 학습18·full Linux364 PASS; 관련19 및 최신 단계 경계 미실증 |
+| CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
+| CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: opt1 일반학습18 PASS 2.04s, cold compile 19m22s; warm Windows·관련 5분 미확정 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 완료 로그 회수 및 1개 분류 결함 수정; 전체 3/5분 목표 미충족 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -179,3 +179,30 @@ CI-01~03 완료된 실행 상태만 추가 회수: c0a9344d: 48508099878 success
 - egui-state-layout의 base SHA 기반 differential gate 및 native-workbook의 diff-dependent full/quick은 무조건 최신 취소하면 이전 변경/정밀 의무를 잃을 수 있어 신규 coalesce 미적용. 기존 scoped auto concurrency의 pending 대체는 GitHub 기본 한계이며 정밀 stage evidence 누락 시 종결 금지. 모든 workflow를 하나의 global concurrency group으로 묶거나 runner 직렬화 금지.
 - 기존 boundary_full의 packaging manifest/lock 경계와 manual-classification push/PR trigger 불일치 보완. 전체 검증 20개/연구/성능 및 기존 PR, stage marker, 명시 full 보존. stage marker 없는 배포의 기존 승인 심사는 별도이며 security 자동 gate를 학습 full 자동 gate라고 주장하지 않음.
 - 별도 오케스트레이터, schedule/dispatch/새 workflow/job, 운영 소스, 검사 함수/필수 체크 이름, 브랜치 보호 설정 변경 없음. 신규 자동 push 결과만 향후 회수. 여러 차수의 commit은 같은 단계 내 가능한 묶음으로 반영(AGENTS 기존 규칙); 통과 증거 기록만 계속 커밋하면 보안 CI가 다시 등록되므로 동일 기록 중복 금지. 전체 최종 목표 3/5분은 미확정.
+
+### CI-06 최종 성능 심사 및 실제 분류 결함 수정 (2026-12-10)
+
+심사 기준 MAIN 92ca2dcb5d4d2635e21d8507734859b995099d49. 지정된 03ed0208 / 99bdf5c4 / 92ca2dcb 기존 자동 CI만 사용. 이전 747ce8d5, 48510350193(17m09s), 48514385506(38m20s, Runner 대기 약12m21s) 증거 재사용. 03ed0208 Linux 179.50s PASS 원본 반복 조회 없음. 99bdf5c4/92ca2dcb interaction은 Linux job 완료, Windows job 진행 중(학습 단계 success이나 완료 원본 job log 없음). 통과 승계 금지.
+
+| run / job | 원본 완료 결과 | 실제 비용 |
+|---|---|---|
+| 48522600612 / 149068948014 | Windows SUCCESS, scope false, 학습18 PASS/0 fail/0 ignored/1555 filtered, 2.04s | run 21m50s. cold cache, optimized+debuginfo compile 13m10s+2m11s+4m01s=19m22s, 이후 다수 0.13~0.54s |
+| 48525261904 / 149082210156 | Linux quick, scope/boundary false, 362 PASS/3 ignored/5 filtered, 독립 truth 유지 | job139.368s, compile84s, suite9.58s, cache hit. 약6m37s 선행 대기(원인 세부 미확정) |
+| 48526362261 / 149082020867 | Linux deep, scope/boundary true, 364 PASS/3 ignored/3 filtered, truth/diagnostics PASS | job167.523s, compile74s, suite41.69s, cache hit. 기존 deep suite481.23s 대비 관측 단축(동일 소스/runner 통제 없음) |
+| 48525261694 / 149078206890 | dispatcher scope/boundary false, owner false, 출력31/통합581/홍천1/20/recipient4/institution10/rules55 PASS | job194.198s, run3m19s, cache hit64MB, compile102 lines, 통합38.75s |
+| 48526362267 / 149082019871 | dispatcher scope/boundary true, owner false, 동일 일반 회귀 및 baseline/grid/audit PASS | job566.371s, run9m31s, cache hit64MB, compile102 lines, 연구25.74+316.17+39.95=381.86s |
+| 48525261766 / 149078206866 | XLSX 기존 일반 및 benchmark2 PASS | job327.017s, run5m32s, cache hit190MB, compile137 lines, benchmark31.44/15.05s; scope true |
+| 48526362313 / 149082021714 | compile/category/design PASS, packager39 및 기존 UI/보안 검사 PASS | job518.999s, run8m47s, cache hit412MB, compile159 lines |
+| 48526362322 / 149082020854 | freight shared/SQLite/gateway PASS | job582.747s, run9m49s, cache hit329MB, compile285 lines, 주요 compile502s |
+| 48526362320 / 149082021368 | client 3+5+6 PASS | job553.737s, run9m20s, cache hit329MB, compile285 lines, 주요 compile504s |
+| 48526362415 | unused 양 플랫폼 PASS | jobs115.86/42.595s, run2m02s, 양측 cache hit |
+| 48526362227 | projection7 PASS | job101.946s, run1m50s, cache hit |
+| 48526362348 | cell navigation PASS | job129.097s, run2m15s |
+| 48526362280 | reception11/backup14/SQLite1+700(6 ignored) PASS | jobs7.629/92.413/254.286s, run4m30s |
+| 48526362561 / 48526362488 | 보안5 jobs 및 history PASS, 삭제 synthetic credential 검출 | xlsx-resource579.058s, RustSec177.002/162.315/155.763s, Python14.815s, history31.275s |
+
+03ed0208 전체4/4 SUCCESS. 99bdf5c4 5/6 SUCCESS, 92ca2dcb 11/12 SUCCESS, 각각 interaction 전체 in_progress. 03ed0208/99bdf5c4 security 및 terminology 완료 상태/보안 job 결과 확인, 해당 원본 전체는 별도 회수하지 않음. 92ca2dcb 보안 원본 회수, terminology 상태 SUCCESS. 최신 대표 완료 job의 시작은 workflow 시작 후 약3~6s, 과거 12m21s 대비 대기 감소 관측. 동시성 변경에 의한 인과·전체 queue 감소율 미확정.
+
+실제 결함: 92ca2dcb CI-only 12 workflow 변경 중 cell-navigation-contract.yml, security-dependency-audit.yml, security-gitleaks.yml, ui-terminology.yml, verify-tauri.yml 5개가 recognition/learning/boundary의 정확 경로 목록에서 누락되어 full 실행. 기존 두 whitelist에 5개만 추가. 전체 .github 일괄 허용 금지. workbook 기존 정책, 관련19/일반18, full stage/manifest/fixture/unknown/PR/manual, owner, 보안 보호 유지. 불필요한 dispatcher grid/audit 356.12s(기본 weight 포함381.86s) 실측. 수정 이후 자동 결과 미확인.
+
+CI-03 CLOSED: 완료 dispatcher 두 실행의 31+581+55 및 독립 recognition fallback 전 범위 PASS, 이전 독립 recognition full PASS 증거 및 소스 연결 보존에 근거해 중복 제거 책임 종결. 관련 push의 dispatcher owner handoff 실행 실증은 기존 CI-04 잔여. CI-00 CLOSED 유지. 나머지 미종결 사유는 기존 표에 기록. 일반3분/관련5분 전체 목표 미충족: 최초 Windows opt1 run21m50s, 최신 완료 freight9m49s 및 security xlsx-resource9m39s(job), interaction 전체 미완료. Linux 개별 job quick2m19s/deep2m48s 달성과 전체 목표 구분. opt1 cold compile 및 freight/client 독립 compile 비용은 기록만, 신규 최적화 금지로 추가 재설계 없음. 검증 의무 완화, 신규 테스트/job/workflow, 추가 빌드, 수동 CI, 운영 코드 변경 없음. 최신 MAIN에 기록과 5개 CI 경로 누락만 한 묶음으로 반영.
