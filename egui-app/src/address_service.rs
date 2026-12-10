@@ -488,6 +488,7 @@ pub(crate) fn verify_review_candidate(row:&Value,request:&Value)->Result<Value,S
     Ok(result)
 }
 const NO_ADDRESS_MATCH:&str="공식 주소가 정확히 한 건 일치하지 않습니다.";
+const AMBIGUOUS_ADDRESS_MATCH:&str="공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.";
 fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
     let mut rows=address_matches(tx,&[query.to_owned()],false)?;
     // Exact matches take precedence. If normalization is required, consider
@@ -499,7 +500,7 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
         rows=address_matches(tx,&keys,true)?;
     }
     // Two results suffice to prove ambiguity; never choose the first one.
-    if rows.len()>1{return Err("공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.".into());}
+    if rows.len()>1{return Err(AMBIGUOUS_ADDRESS_MATCH.into());}
     let mut info=rows.pop().ok_or(NO_ADDRESS_MATCH)?;
     let matched=field(&info,"matchedAddress").to_owned();
     if !is_supported_candidate(query,&matched){
@@ -517,6 +518,93 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
     Ok(json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address}))
 }
 
+
+// Bounded lexical probes only: never classify the role of a source address.
+fn source_administrative_token(word:&str)->bool{
+    PROVINCE_ALIASES.iter().any(|(official,aliases)|*official==word||aliases.contains(&word))
+        ||(word.chars().count()>=2&&word.chars().all(|c|('가'..='힣').contains(&c))
+            &&word.ends_with(['시','군','구','읍','면','동','리']))
+}
+const SOURCE_ADDRESS_LIMIT:usize=256;
+fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
+    static TERMINAL:OnceLock<regex::Regex>=OnceLock::new();
+    let pattern=TERMINAL.get_or_init(||regex::Regex::new(
+        r"[가-힣A-Za-z0-9·.]+(?:대로|로|길|동|리|읍|면)[ \t]*(?:(?:지하|공중|수상|산)[ \t]*)?[0-9]+(?:-[0-9]+)?"
+    ).expect("source address terminal"));
+    let mut spans=Vec::new();
+    let mut offset=0;
+    for physical in raw.split_inclusive('\n'){
+        let line=physical.trim_end_matches(['\r','\n']);
+        for terminal in pattern.find_iter(line){
+            if !line[..terminal.start()].chars().next_back().is_some_and(char::is_whitespace)
+                ||line[terminal.end()..].chars().next().is_some_and(|c|c.is_alphanumeric()||c=='-'){continue;}
+            let prefix=line[..terminal.start()].rsplit(|c|matches!(c,':'|'：'|'|'|';'|'；'|'['|']'|'('|')'|',')).next().unwrap_or("");
+            let mut start=terminal.start();
+            let mut count=0;
+            for word in prefix.split_whitespace().rev(){
+                if !source_administrative_token(word){break;}
+                count+=1;
+                if count>6{break;}
+                start=word.as_ptr() as usize-line.as_ptr() as usize;
+            }
+            if count==0||count>6||line[start..terminal.end()].chars().count()>160{continue;}
+            if spans.len()==SOURCE_ADDRESS_LIMIT{return None;}
+            spans.push((offset+start,offset+terminal.end()));
+        }
+        offset+=physical.len();
+    }
+    Some(spans)
+}
+
+// ADDR-03B: immutable observation, not a selected candidate, recipient
+// assignment, or employee-confirmed learning fact. No replay/remote DB IO.
+pub(crate) fn official_source_evidence(raw:&str)->Option<Value>{
+    if cfg!(test)||!cfg!(windows){return None;}
+    let spans=source_address_spans(raw)?;
+    if spans.is_empty(){return None;}
+    let mut conn=open_read().ok()?;
+    conn.busy_timeout(Duration::ZERO).ok()?;
+    let tx=conn.transaction().ok()?;
+    let data_date=meta(&tx,"date").ok().flatten()?;
+    let mut cache=BTreeMap::<String,Option<Value>>::new();
+    let mut candidates=Vec::new();
+    // Spans are ordered and nonoverlapping: convert the physical byte
+    // boundaries to the existing UTF-16 wire coordinates in one pass.
+    let (mut last_byte,mut last_utf16)=(0,0);
+    for (start,end) in spans{
+        if start<last_byte{return None;}
+        let source=&raw[start..end];
+        let query=normalize(source);
+        if !cache.contains_key(&query){
+            let observation=match lookup_in_snapshot(&tx,&query,&query,query.len(),""){
+                Ok(result)=>{
+                    let info=&result["officialAddress"];
+                    Some(json!({
+                        "kind":if field(info,"matchedAddress")==query{"EXACT"}else{"NORMALIZED"},
+                        "roadAddressManagementNo":info["roadAddressManagementNo"],
+                        "roadCode":info["roadCode"],"matchedAddress":info["matchedAddress"],
+                        "postcode":result["postcode"]
+                    }))
+                }
+                Err(error) if error==AMBIGUOUS_ADDRESS_MATCH=>Some(json!({"kind":"AMBIGUOUS"})),
+                Err(error) if error==NO_ADDRESS_MATCH=>None,
+                Err(_)=>return None,
+            };
+            cache.insert(query.clone(),observation);
+        }
+        let from=last_utf16+raw[last_byte..start].encode_utf16().count();
+        let to=from+source.encode_utf16().count();
+        last_byte=end;
+        last_utf16=to;
+        if let Some(mut observation)=cache.get(&query).and_then(|v|v.clone()){
+            observation["start"]=json!(from);
+            observation["end"]=json!(to);
+            observation["sourceText"]=json!(source);
+            candidates.push(observation);
+        }
+    }
+    (!candidates.is_empty()).then(||json!({"dataDate":data_date,"candidates":candidates}))
+}
 
 // Near matches are advisory only. Require a written province and a retained
 // city/district (or Sejong locality), with a single final road/lot name.

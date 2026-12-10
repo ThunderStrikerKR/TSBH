@@ -1208,8 +1208,24 @@ impl BandoGateway for LocalGateway {
     fn execute(&self, operation: ReadOperation, payload: Value) -> Result<Value, String> {
         match operation {
             ReadOperation::AnalyzeOrder => {
-                recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
-                    PreviewStore::stored_type_profiles(pattern,client,false).unwrap_or_default())
+                // Only locally observed directory facts are supplied.
+                // ADDR-03C will consume this optional input through the
+                // existing common candidate graph.
+                let evidence=payload.get("raw").and_then(Value::as_str)
+                    .and_then(crate::address_service::official_source_evidence);
+                let mut payload=payload;
+                if let Some(input)=payload.as_object_mut(){
+                    input.remove("officialAddressEvidence");
+                    if let Some(value)=evidence.as_ref(){
+                        input.insert("officialAddressEvidence".into(),value.clone());
+                    }
+                }
+                let mut result=recognition::analyze_order_with_stored_profiles(payload,|pattern,client|
+                    PreviewStore::stored_type_profiles(pattern,client,false).unwrap_or_default())?;
+                if let (Some(output),Some(value))=(result.as_object_mut(),evidence){
+                    output.insert("officialAddressEvidence".into(),value);
+                }
+                Ok(result)
             }
             ReadOperation::ResolveRetailUnitPrice
             | ReadOperation::ResolveRemoteDeliveryArea
