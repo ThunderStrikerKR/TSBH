@@ -7461,7 +7461,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         );
                         intake.add_space(theme::SPACE_8);
                         let configured=inbox_path.is_some();
-                        let (copy,open,retry)=intake.add_visible_ui(configured,|buttons|{
+                        let (copy,open,retry)=intake.scope_builder(if configured{UiBuilder::new()}else{UiBuilder::new().invisible()},|buttons|{
                             // The native action's scoped allocation can grow a
                             // wrapped row before egui detects overflow. Budget
                             // against the actual pane clip as well as its layout.

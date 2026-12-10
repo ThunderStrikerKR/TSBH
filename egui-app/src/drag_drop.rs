@@ -155,7 +155,7 @@ pub(crate) fn paint_pointer_label(ui:&Ui,name:&str,count:&str){
     let rect=pointer_label_rect(bounds,pointer,size);
     let painter=painter.with_shared_clip(bounds);
     painter.rect(rect,theme::CONTROL_RADIUS,theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Normal).fill,
-        egui::Stroke::new(1.0,theme::border_ink(theme::BorderRole::Standard)),egui::StrokeKind::Inside);
+        egui::Stroke::new(1.0_f32,theme::border_ink(theme::BorderRole::Standard)),egui::StrokeKind::Inside);
     let name_y=rect.center().y-name_galley.size().y/2.0;
     let count_y=rect.center().y-count_galley.size().y/2.0;
     let count_x=rect.right()-pad-count_w;

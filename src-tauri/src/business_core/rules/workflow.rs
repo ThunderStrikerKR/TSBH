@@ -1078,7 +1078,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
         }
         "process_group" => {
             let group_id=required_str(payload,"groupId")?;
-            let (gi,ships)=group_indices(&state,group_id)?;
+            let (_,ships)=group_indices(&state,group_id)?;
             if ships.iter().all(|i|flag(&state["workflow"]["shipments"][*i],"transferred")) {
                 return Ok(json!({"state":state,"entries":[]}));
             }

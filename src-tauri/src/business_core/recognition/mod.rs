@@ -6424,9 +6424,9 @@ fn evaluate_document_relations(document:&DocumentCandidates<'_,'_>,geometry:&Sou
                     !other.input.relations.iter().any(|&(k,s,t)|k==task&&
                         FieldTypeCandidate::overlaps(s,source)&&t!=target)&&
                     !other.input.boundaries.iter().any(|&(s,k)|
-                        ((k!="name"&&FieldTypeCandidate::overlaps(s,target))||
+                        (k!="name"&&FieldTypeCandidate::overlaps(s,target))||
                          (k!=source_kind&&!address_contact_compatible(k,source_kind)&&
-                          FieldTypeCandidate::overlaps(s,source))))
+                          FieldTypeCandidate::overlaps(s,source)))
                 });
                 if consistent{relations.insert((task,source,target));}
             }

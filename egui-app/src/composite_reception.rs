@@ -557,7 +557,7 @@ pub fn reception_freight_row_controls(
         // action and the 도서/산간 checkbox is immediately to its left.
         line.with_layout(Layout::right_to_left(Align::Center),|right|{
             // Hidden actions still own the exact same slot as visible ones.
-            right.add_visible_ui(inquiry_visible,|slot|{
+            right.scope_builder(if inquiry_visible{egui::UiBuilder::new()}else{egui::UiBuilder::new().invisible()},|slot|{
                 crate::button::action(slot,"공장에 운임 문의",theme::ButtonRole::Standard,false);
             });
             if remote_visible{

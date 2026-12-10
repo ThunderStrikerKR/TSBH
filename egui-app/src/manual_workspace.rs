@@ -3901,7 +3901,10 @@ mod manual_workspace_modal_routing_tests {
         let navigator=render.split("let mut next_recipient=None;").nth(1).unwrap()
             .split("},|fields|{").next().unwrap();
         assert!(navigator.contains("reception_recipient_navigator_with_feedback("));
-        assert!(navigator.contains("(!self.direct_input).then_some(shipment_navigation_highlight)"));
+        let (feedback_setup,header)=navigator.split_once("|header|{").unwrap();
+        assert!(feedback_setup.contains("let navigation_feedback=(!self.direct_input).then_some(shipment_navigation_highlight);"));
+        assert!(header.contains("navigation_feedback"));
+        assert!(!header.contains("self.direct_input"));
         assert!(navigator.contains("rows.len(),can_switch"));
         assert!(!navigator.contains("add_enabled_ui("),
             "only arrow segments may be disabled; the multi-delivery name and count stay visible");

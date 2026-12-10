@@ -1717,7 +1717,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let reason=evaluated.reason.clone();
     let alias_registration_warning=evaluated.alias_registration_warning.clone();
     let relation_candidates=evaluated.relation_candidates.clone();
-    let ProductHypotheses{verified,names,family,aliases,color_codes,semantic,semantic_allowed,proof,branded,..}=hypotheses;
+    let ProductHypotheses{verified,aliases,color_codes,semantic,semantic_allowed,proof,branded,..}=hypotheses;
     let compatible_for=|p:&Value,color:Option<&str>|configuration_compatible(p,proof,verified,color);
     let mut candidate_json = HashMap::<String, Value>::new();
     for e in &available {

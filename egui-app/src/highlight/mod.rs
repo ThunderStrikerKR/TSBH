@@ -298,7 +298,7 @@ pub(crate) fn dropdown_options(ui:&mut Ui){
     visuals.widgets.hovered.bg_fill=fill;
     visuals.widgets.hovered.weak_bg_fill=fill;
     visuals.widgets.hovered.bg_stroke=hover.stroke.unwrap_or(Stroke::NONE);
-    visuals.widgets.hovered.fg_stroke=Stroke::new(1.5,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+    visuals.widgets.hovered.fg_stroke=Stroke::new(1.5_f32,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
     visuals.widgets.active.bg_fill=fill;
     visuals.widgets.active.weak_bg_fill=fill;
 }
