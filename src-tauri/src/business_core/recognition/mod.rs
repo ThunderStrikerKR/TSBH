@@ -1735,8 +1735,9 @@ fn merge_official_address_candidates(row:&mut LineCandidates<'_>,observed:&[Docu
         let span=(s.start-base,s.end-base);
         if !row.independent_of_explicit_name(span)
             ||row.sender_name.is_some_and(|name|FieldTypeCandidate::overlaps(name,span))
-            ||row.contact_spans.iter().any(|&c|FieldTypeCandidate::overlaps(c,span))
-            ||row.address_candidates.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span)){continue;}
+            ||row.contact_spans.iter().any(|&c|FieldTypeCandidate::overlaps(c,span)){continue;}
+        row.field_constraints.official_bases.push(span);
+        if row.address_candidates.iter().any(|c|FieldTypeCandidate::overlaps(c.span,span)){continue;}
         row.address_candidates.push(TextCandidate{span,value:row.line.text[span.0..span.1].to_owned()});
         row.field_constraints.official_addresses.push(span);
     }
@@ -1760,6 +1761,9 @@ struct RecordFieldConstraints{
     addresses:Vec<(usize,usize)>,
     invalid_addresses:Vec<(usize,usize)>,
     official_addresses:Vec<(usize,usize)>,
+    // Positive directory base extents also corroborate existing lexical
+    // candidates; keep them separate from independent candidate votes.
+    official_bases:Vec<(usize,usize)>,
 }
 impl RecordFieldConstraints{
     fn collect(row:&LineCandidates<'_>)->Self{
@@ -2089,6 +2093,21 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                             .is_some_and(|gap|matches!(gap.trim(),"/"|";"|"；"))
                     })
             };
+            // A directory observation supports an independently written
+            // address extent, never the owner. Require the existing address
+            // candidate to cover that base, and a supported separate suffix.
+            let official_address=|r:&LineCandidates<'_>|{
+                !r.ignored&&r.note.is_none()&&!r.dispatch&&
+                !matches!(r.explicit_zone,Some(SourceZone::Sender|SourceZone::Common))&&
+                r.field_constraints.official_bases.iter().any(|s|
+                    r.independent_addresses().any(|c|c.span.0<=s.0&&s.1<=c.span.1))
+            };
+            let official_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
+                sender_active==Some(false)&&official_address(left)&&
+                    (official_address(right)||
+                     (right.explicit_zone.is_none()&&right.raw_address.is_none()
+                        &&right.contacts.is_empty()&&!right.address_detail&&supported(right)))
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
@@ -2097,6 +2116,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         let (a,b)=(span(pair[0]),span(pair[1]));
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
                             (explicit_clauses||
+                                official_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
                                 supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]])))
                             .then_some((a,b))
                     }).collect::<BTreeSet<_>>();
@@ -2241,6 +2261,62 @@ fn physical_line_contexts<'r,'a:'r>(geometry:&SourceGeometry<'_>,rows:impl IntoI
 }
 // All physical lines and their hypotheses survive discovery. Explicit
 // field and inherited-zone candidates are evidence, not final ownership.
+// A directory base can support a boundary proposal, not a recipient or
+// SKU choice. Reuse the existing immutable record competition and cached
+// catalog hypotheses. Do not split inside a base or trim an unknown detail.
+fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity],
+    search:&mut ProductSearch<'a,'_>)->Option<usize>{
+    let text=line.text;
+    let from=search.official_addresses.partition_point(|s|s.start<line.start);
+    let to=from+search.official_addresses[from..].partition_point(|s|s.start<line.start+text.len());
+    let bases=&search.official_addresses[from..to];
+    if bases.iter().any(|s|s.end>line.start+text.len()){return None;}
+    if let [left,right]=bases{
+        // Only an immediately adjacent second independently verified
+        // base is a safe new proposal. A name/detail in the gap belongs
+        // to the existing competing record/ownership hypotheses.
+        let a=left.end-line.start;
+        let b=right.start-line.start;
+        return (a<b&&text[a..b].chars().all(char::is_whitespace)).then_some(b);
+    }
+    let [base]=bases else{return None;};
+    let end=base.end-line.start;
+    let mut after=quantities.iter().filter(|q|q.start>=end);
+    let q=after.next()?;
+    if after.next().is_some()||!text[q.end..].trim().is_empty(){return None;}
+    search.prepare(text);
+    let mut starts=BTreeSet::new();
+    model::visit_occurrences(&search.probes.get(text)?.hypotheses,|kind,_,_,(a,b)|{
+        if matches!(kind,"registered"|"alias")&&end<=a&&b<=q.start
+            &&text[..a].chars().next_back().is_some_and(char::is_whitespace)
+            &&!text[b..].chars().next().is_some_and(|c|matches!(c,'동'|'층'|'호')){
+            starts.insert(a);
+        }
+    });
+    // An ambiguous identity start is not a proven detail/product boundary.
+    if starts.len()!=1{return None;}
+    let cut=*starts.first()?;
+    let suffix=&text[cut..];
+    search.prepare(suffix);
+    search.probes.get(suffix).is_some_and(|p|
+        model::isolated_model_prefix(suffix,q.start-cut,&p.hypotheses)).then_some(cut)
+}
+
+// An unindented unit-only next line is a continuation hypothesis only
+// immediately after a verified base on the preceding physical line.
+fn official_unit_continuation(geometry:&SourceGeometry<'_>,line:&RecordSlice<'_>,
+    observed:&[DocumentSpan])->bool{
+    if observed.is_empty(){return false;}
+    static UNIT:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let unit=UNIT.get_or_init(||Regex::new(r"^(?:[0-9]+(?:-[0-9]+)?[ \t]*(?:동|층|호)[ \t]*)+$")
+        .expect("official address unit continuation"));
+    if !unit.is_match(line.text.trim()){return false;}
+    let Some(prev)=line.number.checked_sub(1).and_then(|i|geometry.lines.get(i))else{return false;};
+    let end=prev.start+prev.text.trim_end().len();
+    observed.get(observed.partition_point(|s|s.end<end))
+        .is_some_and(|s|s.end==end&&s.start>=prev.start)
+}
+
 fn collect_document<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:&Regex,
     search:&mut ProductSearch<'a,'s>)->DocumentCandidates<'a,'s>{
     collect_document_view(geometry,phone,label,search,false)
@@ -2373,6 +2449,25 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                 }
             }
         }
+        // Keep the whole row and all existing layouts. A bounded official
+        // base/independent suffix boundary enters the same partition graph.
+        if !sender_only&&matches!(zone,SourceZone::Unspecified|SourceZone::Recipient)
+            &&markers.len()<=1&&!text.contains(['|',';','；','/'])
+            &&!is_money_or_header(text)&&!note_label.is_match(text)&&!dated_dispatch_instruction(text){
+            if let Some(cut)=official_record_cut(&line,&quantities,search){
+                if let (Some((a,b)),Some((c,d)))=(trim_span(text,0,cut),trim_span(text,cut,text.len())){
+                    let left=record_slice(&line,a,b);
+                    let right=record_slice(&line,c,d);
+                    let lq=search.quantities(left.text);
+                    let rq=search.quantities(right.text);
+                    let ids=vec![insert_record(&mut records,&mut seen,(left,lq,zone)),
+                        insert_record(&mut records,&mut seen,(right,rq,SourceZone::Unspecified))];
+                    if !group.iter().any(|p|p.rows==ids){
+                        group.push(RecordPartition{rows:ids,configuration_layout:false,configuration_claims:vec![]});
+                    }
+                }
+            }
+        }
         partitions.push(group);
         if quantities.len()>1&&!text.contains('|'){
             let mut begin=0;
@@ -2431,8 +2526,9 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             TextCandidate{span:(v.start(),v.end()),value:value.to_owned()}
         });
         let dispatch=dated_dispatch_instruction(text);
-        let address_detail=line.text.starts_with("  ")&&raw_address.is_none()
-            &&contact_spans.is_empty()&&!weak_recipient_hint(text)&&detail.is_match(text);
+        let address_detail=raw_address.is_none()&&contact_spans.is_empty()
+            &&((line.text.starts_with("  ")&&!weak_recipient_hint(text)&&detail.is_match(text))
+                ||official_unit_continuation(geometry,&line,&search.official_addresses));
         let ignored=is_money_or_header(text);
         let labelled_postcode=postcode::labelled_line(text).is_some();
         let postal_span=address_postcode_span(line.text,address);

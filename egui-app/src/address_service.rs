@@ -489,6 +489,7 @@ pub(crate) fn verify_review_candidate(row:&Value,request:&Value)->Result<Value,S
 }
 const NO_ADDRESS_MATCH:&str="공식 주소가 정확히 한 건 일치하지 않습니다.";
 const AMBIGUOUS_ADDRESS_MATCH:&str="공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.";
+const UNSUPPORTED_ADDRESS_MATCH:&str="입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.";
 fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
     let mut rows=address_matches(tx,&[query.to_owned()],false)?;
     // Exact matches take precedence. If normalization is required, consider
@@ -504,7 +505,7 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
     let mut info=rows.pop().ok_or(NO_ADDRESS_MATCH)?;
     let matched=field(&info,"matchedAddress").to_owned();
     if !is_supported_candidate(query,&matched){
-        return Err("입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.".into());
+        return Err(UNSUPPORTED_ADDRESS_MATCH.into());
     }
     let code=field(&info,"postcode").to_owned();
     if !postal(&code){return Err("공식 우편번호가 확인되지 않았습니다.".into());}
@@ -531,12 +532,19 @@ fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
     let pattern=TERMINAL.get_or_init(||regex::Regex::new(
         r"[가-힣A-Za-z0-9·.]+(?:대로|로|길|동|리|읍|면)[ \t]*(?:(?:지하|공중|수상|산)[ \t]*)?[0-9]+(?:-[0-9]+)?"
     ).expect("source address terminal"));
+    // One intact written token may contain the administrative hierarchy
+    // and road/lot name. Probe that token, never enumerate its substrings.
+    static COMPACT_ADMIN:OnceLock<regex::Regex>=OnceLock::new();
+    let compact_admin=COMPACT_ADMIN.get_or_init(||regex::Regex::new(
+        r"^[가-힣]{2,}(?:시|군|구|읍|면|동|리)[가-힣]"
+    ).expect("compact administrative token"));
     let mut spans=Vec::new();
     let mut offset=0;
     for physical in raw.split_inclusive('\n'){
         let line=physical.trim_end_matches(['\r','\n']);
         for terminal in pattern.find_iter(line){
-            if !line[..terminal.start()].chars().next_back().is_some_and(char::is_whitespace)
+            if line[..terminal.start()].chars().next_back().is_some_and(|c|
+                !c.is_whitespace()&&!matches!(c,':'|'：'|'|'|';'|'；'|'['|']'|'('|')'|','))
                 ||line[terminal.end()..].chars().next().is_some_and(|c|c.is_alphanumeric()||c=='-'){continue;}
             let prefix=line[..terminal.start()].rsplit(|c|matches!(c,':'|'：'|'|'|';'|'；'|'['|']'|'('|')'|',')).next().unwrap_or("");
             let mut start=terminal.start();
@@ -547,7 +555,12 @@ fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
                 if count>6{break;}
                 start=word.as_ptr() as usize-line.as_ptr() as usize;
             }
-            if count==0||count>6||line[start..terminal.end()].chars().count()>160{continue;}
+            let compact_start=count==0&&(compact_admin.is_match(terminal.as_str())
+                ||PROVINCE_ALIASES.iter().any(|(official,aliases)|
+                    std::iter::once(*official).chain(aliases.iter().copied())
+                        .any(|prefix|terminal.as_str().strip_prefix(prefix)
+                            .is_some_and(|tail|tail.chars().next().is_some_and(|c|('가'..='힣').contains(&c))))));
+            if (count==0&&!compact_start)||count>6||line[start..terminal.end()].chars().count()>160{continue;}
             if spans.len()==SOURCE_ADDRESS_LIMIT{return None;}
             spans.push((offset+start,offset+terminal.end()));
         }
@@ -587,7 +600,7 @@ pub(crate) fn official_source_evidence(raw:&str)->Option<Value>{
                     }))
                 }
                 Err(error) if error==AMBIGUOUS_ADDRESS_MATCH=>Some(json!({"kind":"AMBIGUOUS"})),
-                Err(error) if error==NO_ADDRESS_MATCH=>None,
+                Err(error) if error==NO_ADDRESS_MATCH||error==UNSUPPORTED_ADDRESS_MATCH=>None,
                 Err(_)=>return None,
             };
             cache.insert(query.clone(),observation);
