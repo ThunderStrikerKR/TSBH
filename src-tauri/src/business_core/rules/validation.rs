@@ -605,12 +605,20 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
             }
             if field(old,"orderType")!=field(order,"orderType")||
                 field(old,"directShipmentVersion")!=field(order,"directShipmentVersion")||
-                old.get("senderSnapshot")!=order.get("senderSnapshot"){
+                old.get("senderSnapshot")!=order.get("senderSnapshot")||
+                old.get("senderSnapshotsByRecipient")!=order.get("senderSnapshotsByRecipient"){
                 return Err("확정 주문의 유형과 송하인 스냅샷은 변경할 수 없습니다.".into());
             }
         }
         if !fresh||!v1{continue;}
-        let expected_sender=snapshot_sender(order,state);
+        let mut draft=order.clone();
+        draft["confirmedAt"]=Value::Null;
+        draft["pricesLocked"]=serde_json::json!(false);
+        let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,&draft);
+        if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
+            return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());
+        }
+        let expected_sender=snapshot_sender(&draft,state);
         if field(order,"senderSnapshot")!=&expected_sender{
             return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
         }

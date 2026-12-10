@@ -290,6 +290,9 @@ fn change_confirmed_dispatch_origin(payload:&Value)->Result<Value,String>{
         return Err("운임 확인을 취소한 뒤 발송지를 수정하세요.".into());
     }
     let previous=&order["recipients"][ri];
+    if !super::reconciliation::has_frozen_delivery_sender(order,previous,origin){
+        return Err("최초 확정 송하인이 없는 출고지로는 변경할 수 없습니다.".into());
+    }
     if str_field(previous,"dispatchOrigin")==origin &&
         rows(field(previous,"items")).iter().all(|item|str_field(item,"origin")==origin){
         return Ok(json!({"state":before,"unchanged":true}));

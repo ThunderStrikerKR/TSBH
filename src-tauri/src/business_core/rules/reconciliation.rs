@@ -239,26 +239,95 @@ pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
 }
 // All callers share this projection. Only the historical pre-native
 // order path may use the old source parser.
-/// Only own-company dispatch uses the directory's default sender.
-fn directory_company_sender(state:&Value,order:&Value)->Option<Value>{
-    let client=party(state,order).unwrap_or(&Value::Null);
-    let (business,channel)=super::workflow::directory_context(state,order,client)?;
-    let explicit=str_field(order,"senderId");
-    let channel_sender=channel.filter(|c|business.is_some_and(|b|
-        str_field(c,"businessId")==str_field(b,"id")))
-        .map(|c|str_field(c,"senderId")).unwrap_or("");
-    let business_sender=business.map(|b|str_field(b,"senderId")).unwrap_or("");
-    let id=[explicit,channel_sender,business_sender].into_iter()
-        .find(|id|!id.is_empty()).unwrap_or("");
-    let sender=if id.is_empty(){None}
-        else{find_by_id(field(field(state,"settings"),"senderProfiles"),id)};
-    let Some(sender)=sender else{return Some(json!({}));};
+/// Resolve a registry reference as a whole identity, without mixing contact
+/// details from another sender. Inactive entries remain in frozen history.
+fn registered_sender(state:&Value,id:&str)->Value{
+    let Some(sender)=find_by_id(field(field(state,"settings"),"senderProfiles"),id)
+        .filter(|s|!id.is_empty()&&field(s,"active").as_bool()!=Some(false))
+        else{return json!({});};
     let mut value=sender.clone();
     let detail=str_field(sender,"detailAddress").trim();
     if !detail.is_empty(){
         value["address"]=json!(format!("{} {}",str_field(sender,"address").trim(),detail).trim());
     }
-    Some(value)
+    value
+}
+
+fn delivery_origins(row:&Value)->Vec<&str>{
+    let mut origins=Vec::new();
+    for item in rows(field(row,"items")){
+        let origin=str_field(item,"origin");
+        if !origin.is_empty()&&!origins.contains(&origin){origins.push(origin);}
+    }
+    let selected=str_field(row,"dispatchOrigin");
+    if origins.is_empty()&&!selected.is_empty(){origins.push(selected);}
+    origins
+}
+
+/// AGENCY remains governed by its recognized/registered dealer sender,
+/// except for a deliberate delivery-level registry selection.
+fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)->Option<Value>{
+    let explicit=str_field(row,"senderId");
+    if !explicit.is_empty(){return Some(registered_sender(state,explicit));}
+    if !matches!(str_field(order,"orderType"),"DEALER"|"RETAIL"){return None;}
+    let explicit=str_field(order,"senderId");
+    if !explicit.is_empty(){return Some(registered_sender(state,explicit));}
+    let location=rows(field(field(state,"settings"),"dispatchLocations")).iter()
+        .find(|r|str_field(r,"id")==origin);
+    let location_sender=location.map(|r|str_field(r,"senderId")).unwrap_or("");
+    if !location_sender.is_empty(){return Some(registered_sender(state,location_sender));}
+    directory_company_sender(state,order)
+}
+
+/// Only opt-in directory orders need the additional immutable map.
+pub(super) fn delivery_sender_snapshots(state:&Value,order:&Value)->Option<Value>{
+    let mut snapshots=serde_json::Map::new();
+    let mut configured=false;
+    for row in rows(field(order,"recipients")){
+        let mut by_origin=serde_json::Map::new();
+        for origin in delivery_origins(row){
+            let sender=configured_delivery_sender(state,order,row,origin);
+            configured|=sender.is_some();
+            by_origin.insert(origin.to_owned(),sender.unwrap_or_else(||sender_for_confirmation(state,order)));
+        }
+        snapshots.insert(str_field(row,"id").to_owned(),Value::Object(by_origin));
+    }
+    configured.then_some(Value::Object(snapshots))
+}
+fn frozen_delivery_sender(order:&Value,row:&Value,origin:&str)->Option<Value>{
+    let snapshots=order.get("senderSnapshotsByRecipient").filter(|v|v.is_object())?;
+    Some(field(field(snapshots,str_field(row,"id")),origin).as_object()
+        .map(|v|Value::Object(v.clone())).unwrap_or_else(||json!({})))
+}
+pub(super) fn sender_for_recipient(state:&Value,order:&Value,row:&Value)->Value{
+    if let Some(origin)=delivery_origins(row).first(){
+        if let Some(sender)=frozen_delivery_sender(order,row,origin){return sender;}
+        if !has_value(field(order,"confirmedAt"))&&!has_value(field(order,"senderSnapshot")){
+            if let Some(sender)=configured_delivery_sender(state,order,row,origin){return sender;}
+        }
+    }
+    sender_for(state,order)
+}
+pub(super) fn sender_for_delivery(state:&Value,order:&Value,shipment:&Value,row:&Value,origin:&str)->Value{
+    frozen_delivery_sender(order,row,origin).unwrap_or_else(||sender_for_transfer(state,order,shipment))
+}
+pub(super) fn has_frozen_delivery_sender(order:&Value,row:&Value,origin:&str)->bool{
+    order.get("senderSnapshotsByRecipient").is_none_or(|snapshots|
+        field(field(snapshots,str_field(row,"id")),origin).is_object())
+}
+
+/// Only own-company dispatch uses the directory's default sender.
+fn directory_company_sender(state:&Value,order:&Value)->Option<Value>{
+    let explicit=str_field(order,"senderId");
+    if !explicit.is_empty(){return Some(registered_sender(state,explicit));}
+    let client=party(state,order).unwrap_or(&Value::Null);
+    let (business,channel)=super::workflow::directory_context(state,order,client)?;
+    let channel_sender=channel.filter(|c|business.is_some_and(|b|
+        str_field(c,"businessId")==str_field(b,"id")))
+        .map(|c|str_field(c,"senderId")).unwrap_or("");
+    let business_sender=business.map(|b|str_field(b,"senderId")).unwrap_or("");
+    let id=[channel_sender,business_sender].into_iter().find(|id|!id.is_empty()).unwrap_or("");
+    Some(registered_sender(state,id))
 }
 
 fn resolve_sender(state:&Value,order:&Value,base:&Value,legacy:bool)->Value{
@@ -328,7 +397,7 @@ fn complete_sender_fields(frozen:&Value,source:&Value)->Value{
 }
 /// Excel output never parses the order text or chooses a different owner.
 pub fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
-    if sender_complete(frozen){return frozen.clone();}
+    if sender_complete(frozen)||order.get("senderSnapshotsByRecipient").is_some(){return frozen.clone();}
     let kind=str_field(order,"orderType");
     // Frozen order evidence precedes a mutable live review or master record.
     let confirmed=order.pointer("/confirmationSnapshot/data").filter(|v|v.is_object()).unwrap_or(order);
@@ -830,7 +899,7 @@ fn reconcile_inner(payload:&Value,order_scope:Option<&str>,scoped_seed:Option<&s
             }
             let order=state["orders"][oi].clone();
             let client=party(&state,&order).ok_or("거래처 정보를 확인하세요.")?.clone();
-            let sender=sender_for(&state,&order);
+            let sender=sender_for_recipient(&state,&order,&recipient);
             let previous_info=index.map(|si|str_field(
                 &state["workflow"]["shipments"][si],"infoSignature")).unwrap_or("");
             let info=compatible_info_signature(&order,&recipient,&sender,previous_info);

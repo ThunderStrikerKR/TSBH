@@ -207,7 +207,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     }
     if !sender_complete(sender) {
         return Err(if matches!(text(order,"orderType"),"DEALER"|"RETAIL"){
-            "반도스탠드 송하인 상호, 주소, 연락처를 설정에서 확인하세요."
+            "배송 건의 송하인 상호, 주소, 연락처를 확인하세요."
         }else{
             "대리발송 송하인의 상호, 주소, 연락처가 누락되었습니다."
         }.into());

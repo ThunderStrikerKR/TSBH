@@ -55,7 +55,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
             set(&mut order,"clientId",json!(""))?;
             set(&mut order,"raw",json!(""))?;
             let party=super::validation::company_party(input);
-            let sender=super::reconciliation::company_client(input);
+            let sender=super::reconciliation::sender_for_confirmation(input,&order);
             set(&mut order,"clientSnapshot",party.clone())?;
             set(&mut order,"senderSnapshot",sender.clone())?;
             for recipient in order["recipients"].as_array_mut().ok_or("수취인 목록 누락")?{
@@ -65,6 +65,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
                     set(item,"unitPrice",Value::Null)?;
                     set(item,"origin",origin.clone())?;
                 }
+            }
+            if let Some(snapshots)=super::reconciliation::delivery_sender_snapshots(input,&order){
+                set(&mut order,"senderSnapshotsByRecipient",snapshots)?;
             }
             for (key,value) in [
                 ("confirmedAt",json!(at)),("createdAt",json!(at)),
@@ -96,7 +99,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
                 if str_field(ship,"orderId")!=oid{continue;}
                 super::workflow_stages::reset(ship,4)?;
                 set(ship,"completedAt",json!({"1":at}))?;
-                set(ship,"sender",sender.clone())?;
+                let row=find_by_id(field(&order,"recipients"),str_field(ship,"recipientId")).unwrap_or(&Value::Null);
+                set(ship,"sender",super::reconciliation::sender_for_recipient(input,&order,row))?;
             }
             let group_id=format!("group:{oid}");
             state["workflow"]["events"].as_array_mut().ok_or("업무 이벤트 목록 누락")?

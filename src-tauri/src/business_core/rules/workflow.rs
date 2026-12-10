@@ -772,7 +772,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // The caller cannot supply a separate sender decision.
                 let sender=super::reconciliation::sender_for_confirmation(
                     &state,&state["orders"][oi]);
+                let delivery_senders=super::reconciliation::delivery_sender_snapshots(&state,&state["orders"][oi]);
                 let order=&mut state["orders"][oi];
+                if let Some(snapshots)=delivery_senders{
+                    set(order,"senderSnapshotsByRecipient",snapshots)?;
+                }
                 // Preserve the explicit staff-to-source product selection
                 // before capturing the immutable first-receipt snapshot.
                 preserve_confirmed_selections(order)?;
@@ -829,7 +833,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let ship_id=str_field(&state["workflow"]["shipments"][*si],"id").to_string();
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 if next==1 {
-                    let sender=super::reconciliation::sender_for(&state,&state["orders"][oi]);
+                    let sender=super::reconciliation::sender_for_recipient(&state,&state["orders"][oi],&state["orders"][oi]["recipients"][ri]);
                     set(&mut state["workflow"]["shipments"][*si],"sender",sender)?;
                 }
                 if next==2 {
@@ -1163,8 +1167,17 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // Retain the existing client-link check without using that
                 // client as an independent shipment sender fallback.
                 party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
-                let sender=super::reconciliation::sender_for_transfer(
-                    &state,&order,&state["workflow"]["shipments"][si]);
+                let origins=row_origins(&row);
+                if origins.iter().any(|origin|!super::reconciliation::has_frozen_delivery_sender(&order,&row,origin)){
+                    return Err("최초 확정된 출고지별 송하인 정보가 없습니다.".into());
+                }
+                let sender_for_origin=|origin:&str|super::reconciliation::sender_for_delivery(
+                    &state,&order,&state["workflow"]["shipments"][si],&row,origin);
+                // Resolve before mutating state; each queue entry owns its sender.
+                let senders=origins.iter().map(|origin|((*origin).to_owned(),sender_for_origin(origin)))
+                    .collect::<std::collections::BTreeMap<_,_>>();
+                let sender=origins.first().and_then(|origin|senders.get(*origin)).cloned()
+                    .unwrap_or_else(||super::reconciliation::sender_for_transfer(&state,&order,&state["workflow"]["shipments"][si]));
                 let totals=shipment_totals(&state,&ship_id)?;
                 // The original processGroup persists RETAIL queue snapshots
                 // even when their outside-payment accounting fields are null.
@@ -1178,6 +1191,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
                 let freight_code=shipment_freight_code(&order,&row).to_string();
                 if flag(&row,"quickDelivery"){
+                    if senders.values().any(|other|other!=&sender){return Err("송하인이 다른 퀵 배송은 배송 건을 분리하세요.".into());}
                     quick_count+=1;
                     let snapshot=json!({"recipient":row,"sender":sender,
                         "freightCode":freight_code,"total":field(&totals,"total"),
@@ -1202,7 +1216,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     let entry=json!({
                         "id":entry_id,"shipmentId":ship_id,"origin":origin,
                         "at":now,"actor":actor,"status":"QUEUED",
-                        "snapshot":{"recipient":selected,"sender":sender,
+                        "snapshot":{"recipient":selected,"sender":senders.get(origin).cloned().unwrap_or_else(||sender.clone()),
                             "freightCode":freight_code,"total":field(&totals,"total"),
                             "vat":field(&totals,"vat"),"subtotal":field(&totals,"subtotal"),
                             "shipping":field(&totals,"shipping")}
