@@ -99,11 +99,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I scripts/run-locked-auditor.py --requirements security/ocr/requirements.lock
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: security-xlsx-resource-independent-roots-v1
+          workspaces: |
+            egui-app -> target
+            crates/bando-data-access -> target
+            egui-app/packaging -> target
       - name: Require actual XLSX boundary regression execution
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path egui-app/Cargo.toml native_workbooks::xlsx_resource_tests:: 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --test native_workbooks native_workbooks::xlsx_resource_tests:: 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
@@ -114,7 +121,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path egui-app/Cargo.toml business_state::auto_database_location_tests:: 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui business_state::auto_database_location_tests:: 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
@@ -125,7 +132,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path egui-app/Cargo.toml private_storage::tests:: 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui --test portable_ocr private_storage::tests:: 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
@@ -136,7 +143,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path egui-app/Cargo.toml factory_reply_inbox::tests::original_archive_is_content_addressed_and_never_overwrites_mismatch 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui factory_reply_inbox::tests::original_archive_is_content_addressed_and_never_overwrites_mismatch 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
@@ -181,7 +188,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = cargo test --locked --manifest-path egui-app/Cargo.toml large_daily_workbook_roundtrip_without_individual_files 2>&1 | Out-String
+          $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui large_daily_workbook_roundtrip_without_individual_files 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $output
           if ($code -ne 0) { exit $code }
@@ -192,7 +199,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($filter in @('user_error::tests::','legacy_original_is_verified_and_read_from_exact_row')) {
-            $output = cargo test --locked --manifest-path egui-app/Cargo.toml $filter 2>&1 | Out-String
+            $output = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $filter 2>&1 | Out-String
             $code = $LASTEXITCODE
             Write-Host $output
             if ($code -ne 0) { exit $code }

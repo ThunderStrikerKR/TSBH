@@ -303,8 +303,8 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 |---|---|---|
 | CI-D01-A | exact-SHA 배포 계약 및 기존 검사 책임 감사 | DESIGN DONE |
 | CI-D01-B | 동일 함수·harness·컴파일 경로 대조 | DESIGN DONE |
-| CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PROPOSED / 승인 대기 |
-| CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | BLOCKED / 미구현 |
+| CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
+| CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
 | CI-D02 | compile gate 책임 정상화 | 후보 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | 후보, 삭제 승인 아님 |
 | CI-D04 | Cargo 반복 호출 | 후보 |
@@ -312,3 +312,9 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
 
 CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
+
+### 273차 CI-D01-C — 승인된 최소 개선 반영 (2026-12-10)
+
+기준 MAIN 6e9f12b5684eaecde31f5cadf37b07c8b82cda31. security-dependency-audit.yml의 xlsx-resource Windows Job만 변경. 기존 Windows hash-locked Python scanner 뒤에 기존 pinned Swatinem/rust-cache(d1527c8f67ef9af357290475d4af4b0fab8f12e0) 추가, 새 key security-xlsx-resource-independent-roots-v1 및 egui-app/target, crates/bando-data-access/target, egui-app/packaging/target 각각 독립 graph 등록. 기존 toolchain/프로필/feature/target 실행 경로 변경 없음. egui cargo test 선언 6개(기존 반복 포함 실제 7호출)의 target만 명시: XLSX resource는 --bin bando-hub-egui --test native_workbooks, private storage는 --bin bando-hub-egui --test portable_ocr를 동일 명령 내 지정하여 두 실제 harness 모두 유지. DB path, factory archive, 5000행, user_error 및 legacy original은 --bin bando-hub-egui. 기존 11/7/3/9 최소 통과 개수, exact 1/no ignored, metadata marker, native exit code, 기존 호출/필터/스크립트/Debug/Release/Windows fixture 유지. DA --lib와 packager --bin 및 -VerifyPackagingPython release 명령 불변. 원래 workflow 문자열에 추가 cache 블록 및 6개 target 옵션만 역변환하면 기존 소스와 완전히 일치함을 변경 작성 중 확인. 기존 검사를 새로 실행하지 않음.
+
+기존 Workflow/Job 이름 및 trigger/권한/취소 정책, 배포 엔진과 exact-SHA 보안 의무, RustSec matrix 및 Linux/Windows Python 감사, 교차 Workflow 테스트 책임 전부 불변. 신규 검증/추가 빌드/수동 CI/기존 완료 로그 재조회/운영 소스 수정/Work 모드 없음. 구현과 이 문서를 하나의 정상 커밋으로 반영하여 기존 자동 CI만 발동하도록 함. CI-D01-C PATCH, D01-D PARTIAL: 실제 자동 성공, 최초 miss 및 이후 hit, 기존 복수 harness 실행·컴파일 비용 미입증. 3/5분 목표 미확정(기존 미달 상태 유지). CI-D02~06 후보 및 CI-00~06 기존 판정 유지.
