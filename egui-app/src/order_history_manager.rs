@@ -25,8 +25,13 @@ const SHOW_ORDER_DETAIL_ACTION:bool=false;
 // An expanded detail is a contiguous card + two-button group. Do not cap
 // the card at 780/1140pt: that used to leave a huge empty strip to its right.
 // Give the actions a fixed slot and allocate ALL remaining width to products.
-const DETAIL_ACTIONS_WIDTH: f32 = 208.0;
+// A native action's minimum width is not a maximum: the label, padding,
+// atoms and frame must fit before the shared clipped boundary.
+const HISTORY_LOGISTICS_ACTION_WIDTH:f32=112.0;
+const HISTORY_ORDER_ACTION_WIDTH:f32=92.0;
 const DETAIL_ACTIONS_GAP: f32 = theme::SPACE_8;
+const DETAIL_ACTIONS_WIDTH: f32 = 2.0*HISTORY_LOGISTICS_ACTION_WIDTH
+    +DETAIL_ACTIONS_GAP+theme::SPACE_4;
 const DETAIL_RIGHT_INSET: f32 = theme::SPACE_12;
 // All THREE visible distances are exactly 8pt: parent-to-first card,
 // between sibling cards, and last card-to-next parent. For adjacent rows,
@@ -657,8 +662,8 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 control,area.intersect(control),egui::Layout::left_to_right(Align::Center),
                 true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                    let management_width=84.0;
-                    let copy_width=(control.width()-theme::SPACE_8-management_width).max(0.0);
+                    let management_width=HISTORY_ORDER_ACTION_WIDTH;
+                    let copy_width=HISTORY_LOGISTICS_ACTION_WIDTH;
                     let detail=crate::button::action_with_min_width(actions,"주문 상세",
                         theme::ButtonRole::TableSecondary,true,management_width);
                     #[cfg(test)]
@@ -734,7 +739,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 .layout(egui::Layout::left_to_right(Align::Center)),|actions|{
                     actions.restrict_shared_clip(actions_rect.intersect(area));
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-                    let action_width=(actions_rect.width()-DETAIL_ACTIONS_GAP)/2.0;
+                    let action_width=HISTORY_LOGISTICS_ACTION_WIDTH;
                     let memo_button=crate::button::action_with_min_width(actions,"사용자 메모",
                         theme::ButtonRole::TableSecondary,shipment.is_some(),action_width);
                     if memo_button.clicked(){
@@ -1687,7 +1692,8 @@ mod tests{
         assert!(columns[6].contains_rect(detail)&&columns[6].contains_rect(copy));
         assert!(detail.right()<=copy.left());
         assert!(detail.width()<copy.width());
-        assert!(detail.width()<=92.0);
+        assert!((detail.width()-HISTORY_ORDER_ACTION_WIDTH).abs()<=1.0);
+        assert!((copy.width()-HISTORY_LOGISTICS_ACTION_WIDTH).abs()<=1.0);
         assert!(initial.iter().any(|(role,rect)|*role=="history payment confirmation single line"&&*rect==columns[5]));
         let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         for pos in [columns[1].center(),columns[2].center()]{
@@ -1759,12 +1765,12 @@ mod tests{
         assert_eq!(approval_label(&earlier),"2026-11-27 10:30");
         assert_eq!(approval_label(&json!({"date":"2026-11-27"})),"2026-11-27");
         assert_eq!(approval_label(&Value::Null),"미확인");
-        // The longer order-detail caption needs 24pt more action space.
-        // Keep the payment column and combined three-column budget.
+        // Reserve both native action widths, inter-button gap, cell
+        // insets and 4pt trailing paint clearance. Preserve total width.
         assert_eq!(COLS[2]+COLS[5]+COLS[6],676.0);
-        assert_eq!(COLS[2],244.0);
+        assert_eq!(COLS[2],220.0);
         assert_eq!(COLS[5],224.0);
-        assert_eq!(COLS[6],208.0);
+        assert_eq!(COLS[6],232.0);
         let ctx=crate::ui_test_support::test_context();
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{

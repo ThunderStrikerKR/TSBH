@@ -645,7 +645,7 @@ const fn management_columns_min_width<const N:usize>(base:[f32;N],gap:f32)->f32{
     sum+N.saturating_sub(1) as f32*gap
 }
 const FREIGHT_ASSIGNMENT_BASE_COLUMNS:[f32;6]=[44.0,202.0,104.0,258.0,150.0,144.0];
-const ORDER_HISTORY_BASE_COLUMNS:[f32;7]=[112.0,156.0,244.0,126.0,124.0,224.0,208.0];
+const ORDER_HISTORY_BASE_COLUMNS:[f32;7]=[112.0,156.0,220.0,126.0,124.0,224.0,232.0];
 
 // Freight > Shipping Group Assignment: selection, product, color/option,
 // category, shipping group, settings. Fixed 42pt rows; 6 columns + 5 gaps.
@@ -1263,10 +1263,10 @@ mod management_primary_card_geometry_tests {
         assert!((freight_wide[1] - 266.0).abs() < 0.01);
         assert!((freight_wide[3] - 294.0).abs() < 0.01);
         let history_wide = history.widths_for(history.min_width + 100.0);
-        assert!((history_wide[2] - 344.0).abs() < 0.01);
-        assert_eq!(history.base_columns[2]+history.base_columns[5],468.0);
+        assert!((history_wide[2] - 320.0).abs() < 0.01);
+        assert_eq!(history.base_columns[2]+history.base_columns[5],444.0);
         assert_eq!(history_wide[5],224.0);
-        assert_eq!(history_wide[6],208.0);
+        assert_eq!(history_wide[6],232.0);
         assert_eq!(freight.row_policy, ManagementMasterRowPolicy::Fixed);
         assert_eq!(history.row_policy, ManagementMasterRowPolicy::ExpandableDetails);
         assert_eq!(freight.toolbar_policy, ManagementMasterToolbarPolicy::SingleLine);
