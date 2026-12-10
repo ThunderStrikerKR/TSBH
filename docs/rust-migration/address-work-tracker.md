@@ -1,6 +1,6 @@
 # 공식 주소 API·데이터 연계 업무추적표
 
-> 269차 / 2026-12-10. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 2/9 (22.2%). 부분 구현은 별도 기록한다.
+> 269차 / 2026-12-10. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 3/9 (33.3%). 부분 구현은 별도 기록한다.
 
 ## 운영 원칙
 - 기존 공통 Rust/SQLite 업무 엔진과 UI 재사용. 종결 업무 재구현 및 신규 검증 업무, 기존 검사 반복, 추가 빌드, 수동 CI, 과잉설계, Work 모드 금지.
@@ -15,7 +15,7 @@
 | ADDR-02 | 저장·DB 연계 | CLOSED | 02A~02E 종결, 구현 8be00a6c, 설정 수정 852a6be8, 후속 747ce8d5 CI 48502130971 Windows compile 및 필수 UI 계약 PASS. 268차 성능 개선 제외. |
 | ADDR-03 | 발주서 분석·우편번호 자동입력 | CLOSED — 명시된 안전 범위 | c24855db 구현, 기존 수동 분류 PASS, 직접 자동 CI 9/10 PASS 및 92ca2dcb 승계 의존성 보안 PASS. 인접 2행 기본주소는 조회·문서 검토 전용. 3행 이상/불명확한 경계는 기존 인식 유지. 아래 최종 종결 심사 참조. |
 | ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | 구현 연결 / CI 부분 통과·종결 보류 | 4cb5fe5b 기존 자동 CI 4/11 PASS, 7 미종결, 확인된 실패 0. 별도 검색 UI·팝업 제외. |
-| ADDR-05 | 매장·공장 엑셀 | 대기 | 동일. |
+| ADDR-05 | 매장·공장 엑셀 주소 연계 | CLOSED — 기존 구현·증거 재사용 | 확정 수취인 주소·우편번호·공식 검증 근거의 배송/출력 스냅샷 보존. 기존 승인 로젠 B/F/G/J 공란, M 송하인 우편번호, 16열 문자열 출력 유지. 코드 수정 없음. |
 | ADDR-06 | 거래처·송하인 | 대기 | 동일. |
 | ADDR-07 | 도서·산간 | 대기 | 동일. |
 | ADDR-08 | 거래처 일괄 정리 | 대기 | 동일. |
@@ -132,3 +132,11 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 미종결 workflow 내부 신규 완료 Job 5개 SUCCESS: dependency Python 149114888745, rust-reception 149114763193, category-assignment-contract 149114768765, design-ownership 149114769464, Linux unused 149114725081. 기존 retired integration-release-build 149114771261 skipped는 통과로 집계하지 않는다. 완료 Job과 workflow를 중복 집계하지 않는다.
 - 현재 결과에 실제 실패가 없어 실패 원본 로그 회수 및 운영 코드 추가 수정 없음. 수동 주소 편집→기존 공식 조회→우편번호/검토→기존 remote/quote 및 최초 학습 근거 보호의 이전 소스 대조를 재사용한다. Windows/수동 분류 및 관련 dispatcher/SQLite 미완료를 PASS로 간주하지 않는다. 기존 합성 검사는 실제 설치된 주소 DB에 대한 운영 조회 성능이나 실사용 검증을 대신하지 않는다.
 - ADDR-04 CLOSED 보류, 전체 ADDR-02/03 2/9(22.2%) 유지. 이후 위 미종결 검사/Job의 새 완료 결과만 회수하며 이미 확보된 4 workflow 및 5 Job은 반복 조회하지 않는다. 신규 검증, 추가 빌드, 수동 CI, 과잉설계, Work 및 268차 작업 없음. 기록만 [skip ci]로 갱신(기존 exact-SHA 보안 정책에 따른 자동 등록 가능).
+
+## 269차 ADDR-05 기존 매장·공장 Excel 주소 연결 대조 및 종결 (2026-12-10)
+- 사용자 지시에 따라 ADDR-04 기존 자동 CI 회수 및 종결은 보류하고 ADDR-05 독립 책임 착수. 기존 증거만 재사용, 이번 신규 CI 조회/실행 없음.
+- 기준 MAIN d072f141cc36bd66b177d82b43f315ae2dc7e4df. reconciliation.rs: recipientSnapshot에 수취인 전체 보존, 이관·legacyArchived 이후 갱신 금지. workflow.rs: 이관 시 수취인 row 전체 복제 후 출고지별 품목만 분리, queue.snapshot.recipient 및 출고지별 확정 송하인 보존. 따라서 기존 address/postcode/officialAddress의 추가 복사·별도 매핑 불필요.
+- output/export.rs: 매장·공장/기타 출고지 기존 공통 출력에서 queue의 확정 recipient.address 사용, sender_for_export의 기존 동일 주소·송하인 보호 유지, 16열 출력. egui-app/src/excel_service.rs: 모든 셀 문자열 기록 및 기존 revision/file/ledger 보호. output/export_history.rs: 동일 revision 및 준비 행 재대조, queue snapshot 전체와 outputRows 기록. 신규 DB 조회·정규화·우편번호 재계산 없이 확정 주소와 원문 상세주소/기존 이력 보호.
+- 규격 충돌 명시: 과거 MIGRATION_EXCEL_PLAN.md는 미확인 수하인 우편번호 공란을 언급하나, 현재 승인된 output/export.rs 및 tests/rust-migration/output/src/lib.rs::approved_logen_layout_keeps_reserved_cells_blank_even_when_postcode_is_known는 매장/공장 모두 B/F/G/J 공란을 명시. 현행 승인 계약 우선. B 수하인 우편번호는 공식 일치여도 비워두고 내부 스냅샷에 보존. M 송하인 우편번호와 N 송하인 주소는 기존 규격 유지. B열 자동입력은 별도의 사용자 규격 변경 승인 없이 도입하지 않는다.
+- export.rs, export_history.rs, excel_service.rs, output 기존 검사 lib.rs의 blob SHA가 기존 ADDR-03 종결 기준 c24855db와 동일. 기존 output/dispatcher 48514385240 성공, 승계 92ca2dcb의 dispatcher 48526362267 및 dependency/XLSX 48526362561 성공 기록, 270차 XLSX 48531397878 기존 성공 기록 재사용. 최신 MAIN의 workflow 이관 연결은 소스 대조. ADDR-04 신규 변경의 실제 CI 및 운영 DB 종단 실행을 통과로 간주하지 않는다.
+- 실제 주소 데이터 전달 누락 없음. 기존 출력 규격/스냅샷/이력 보존 범위로 ADDR-05 CLOSED, 코드 수정 0. ADDR-04 미종결 상태 유지. 전체 ADDR-02/03/05 3/9(33.3%) CLOSED. 신규 UI·엔진·검증·빌드·수동 CI·Work·268차 개입 없음. 문서만 [skip ci] 기록, 기존 보안 자동 등록 정책 유지.
