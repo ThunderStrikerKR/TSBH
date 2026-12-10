@@ -11,7 +11,6 @@ pub(crate) mod geometry;
 pub(crate) mod pixel_paint;
 use geometry::{aligned_rect,AlignedUiBuilderExt,SharedAllocationExt,SharedUiClipExt,
     set_fixed_height,CardWidthPolicy,UiWidthPolicyExt};
-#[cfg(test)]
 use geometry::reserve_min_height;
 
 #[cfg(test)]
@@ -234,8 +233,8 @@ pub(crate) fn fixed_row<R>(
     (rect,result)
 }
 
-/// Test fixture for a bounded result viewport; no production caller remains.
-#[cfg(test)]
+/// Fixed scroll viewport: content cannot resize the containing layout.
+/// Use for bounded lists and previews whose content changes independently.
 pub(crate) fn fixed_result_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->(Rect,R){

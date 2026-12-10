@@ -29,6 +29,8 @@ const SHOW_ORDER_DETAIL_ACTION:bool=false;
 // atoms and frame must fit before the shared clipped boundary.
 const HISTORY_LOGISTICS_ACTION_WIDTH:f32=112.0;
 const HISTORY_ORDER_ACTION_WIDTH:f32=92.0;
+const HISTORY_ORDER_COPY_WIDTH:f32=128.0;
+const DELIVERY_COPY_VISIBLE_ROWS:f32=5.0;
 const DETAIL_ACTIONS_GAP: f32 = theme::SPACE_8;
 const DETAIL_ACTIONS_WIDTH: f32 = 2.0*HISTORY_LOGISTICS_ACTION_WIDTH
     +DETAIL_ACTIONS_GAP+theme::SPACE_4;
@@ -668,7 +670,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 true,true,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                     let management_width=HISTORY_ORDER_ACTION_WIDTH;
-                    let copy_width=HISTORY_LOGISTICS_ACTION_WIDTH;
+                    let copy_width=HISTORY_ORDER_COPY_WIDTH;
                     let detail=crate::button::action_with_min_width(actions,"주문 상세",
                         theme::ButtonRole::TableSecondary,true,management_width);
                     #[cfg(test)]
@@ -1044,19 +1046,26 @@ impl OrderHistoryManager {
                             for entry in entries.iter_mut(){entry.selected=all&&!entry.message.is_empty();}
                         }
                         crate::ui_primitives::section_divider(ui);
-                        for (index,entry) in entries.iter_mut().enumerate(){
-                            ui.push_id(("delivery-copy-entry",index),|ui|{
-                                crate::checkbox::checkbox(ui,&mut entry.selected,&entry.label,!entry.message.is_empty());
-                            });
-                        }
+                        let list_height=DELIVERY_COPY_VISIBLE_ROWS*theme::INPUT_HEIGHT;
+                        crate::ui_layout::fixed_result_viewport(ui,"history-delivery-copy-list",list_height,|list|{
+                            for (index,entry) in entries.iter_mut().enumerate(){
+                                crate::checkbox::checkbox_list_row(list,("delivery-copy-entry",index),
+                                    &mut entry.selected,&entry.label,!entry.message.is_empty(),theme::INPUT_HEIGHT);
+                            }
+                        });
                         let selected=entries.iter().filter(|entry|entry.selected&&!entry.message.is_empty()).collect::<Vec<_>>();
                         preview=selected.iter().map(|entry|entry.message.as_str()).collect::<Vec<_>>().join("\n");
                         ui.label(typography::caption(&format!("전체 {}건 · 선택 {}건",entries.len(),selected.len())));
                         crate::ui_primitives::section_divider(ui);
                         ui.label(typography::subsection_heading("복사 내용 미리보기"));
+                        let line_height=egui::WidgetText::from(typography::body("가"))
+                            .into_galley(ui,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Body).size().y;
+                        let preview_height=DELIVERY_COPY_VISIBLE_ROWS*line_height;
                         crate::card::preview_surface_frame().show(ui,|body|{
-                            if preview.is_empty(){body.label(typography::caption("복사할 수하인을 선택하세요."));}
-                            else{body.label(typography::body(&preview));}
+                            crate::ui_layout::fixed_result_viewport(body,"history-delivery-copy-preview",preview_height,|text|{
+                                if preview.is_empty(){text.label(typography::caption("복사할 수하인을 선택하세요."));}
+                                else{text.label(typography::body(&preview));}
+                            });
                         });
                     });
                     workspace.footer_single(|bar|{
@@ -1751,7 +1760,7 @@ mod tests{
         assert!(detail.right()<=copy.left());
         assert!(detail.width()<copy.width());
         assert!((detail.width()-HISTORY_ORDER_ACTION_WIDTH).abs()<=1.0);
-        assert!((copy.width()-HISTORY_LOGISTICS_ACTION_WIDTH).abs()<=1.0);
+        assert!((copy.width()-HISTORY_ORDER_COPY_WIDTH).abs()<=1.0);
         assert!(initial.iter().any(|(role,rect)|*role=="history payment confirmation single line"&&*rect==columns[5]));
         let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
         for pos in [columns[1].center(),columns[2].center()]{
@@ -1826,9 +1835,9 @@ mod tests{
         // Reserve both native action widths, inter-button gap, cell
         // insets and 4pt trailing paint clearance. Preserve total width.
         assert_eq!(COLS[2]+COLS[5]+COLS[6],676.0);
-        assert_eq!(COLS[2],220.0);
+        assert_eq!(COLS[2],204.0);
         assert_eq!(COLS[5],224.0);
-        assert_eq!(COLS[6],232.0);
+        assert_eq!(COLS[6],248.0);
         let ctx=crate::ui_test_support::test_context();
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
