@@ -22,7 +22,7 @@ mod sender_context;
 mod recipient_projection;
 mod learning_evaluation;
 #[path = "../postcode.rs"]
-mod postcode;
+pub(crate) mod postcode;
 #[path = "../address_relation.rs"]
 mod address_relation;
 use address_relation::extends as address_extends;
@@ -285,6 +285,7 @@ pub fn catalog_input_digest(state:&Value)->Result<String,String>{
 pub fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
     learning_profile::initial_source_upper_bound(n)
 }
+#[cfg(test)]
 pub(crate) fn fit_confirmed_profiles(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     learning_profile::fit_native(payload,read_facts)
@@ -295,6 +296,7 @@ pub fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitReview<'_>,S
 pub fn fit_snapshot_client_id(order:&Value)->Option<&str>{
     learning_context::snapshot_client_id(order)
 }
+#[cfg(test)]
 pub(crate) fn fit_confirmed_profiles_review<'src,'q>(payload:&'src Value,
     review:Option<&mut InitialFitReview<'src>>,query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,

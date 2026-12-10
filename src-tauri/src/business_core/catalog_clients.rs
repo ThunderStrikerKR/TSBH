@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 #[path = "catalog_clients/title_clients.rs"]
 mod title_clients;
 #[path = "catalog_clients/client_search.rs"]
-mod client_search;
+pub(crate) mod client_search;
 #[path = "catalog_clients/client_mutation.rs"]
 mod client_mutation;
 #[path = "catalog_clients/client_preview.rs"]

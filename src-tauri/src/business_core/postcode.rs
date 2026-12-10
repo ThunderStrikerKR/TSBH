@@ -28,7 +28,7 @@ pub(super) fn labelled_suffix(line:&str)->Option<(usize,&str)>{
     Some((c.get(0)?.start(),c.get(1)?.as_str()))
 }
 
-pub(super) fn manual_address(value:&str)->(&str,Option<&str>){
+pub(crate) fn manual_address(value:&str)->(&str,Option<&str>){
     static RE:OnceLock<Regex>=OnceLock::new();
     let re=RE.get_or_init(||Regex::new(
         r"^\s*(?:\[([0-9]{5})\]|\(([0-9]{5})\)|([0-9]{5}))\s+"

@@ -14,7 +14,6 @@ pub(crate) struct Decision {
     pub(crate) color: String,
     color_conflict: bool,
     alias_registration_warning: Option<String>,
-    pub(crate) origin: String,
     pub(crate) kind: String,
     pub(crate) term: String,
     pub(crate) reason: Option<String>,
@@ -1736,16 +1735,15 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     }
     let candidates: Vec<_> = available.iter()
         .filter_map(|e| candidate_json.remove(str_field(e.p,"id"))).take(20).collect();
-    let (product_id, variant_id, name, origin) = if let Some(ref entry) = chosen {
+    let (product_id, variant_id, name) = if let Some(ref entry) = chosen {
         let p = entry.p;
         // domain.ts::itemFromProduct: only a single sale variant without
         // a configuration requirement may be selected automatically.
         let selected_variant=if color_conflict{None}else{single_sale_variant(p,explicit.as_deref())};
         (Some(str_field(p,"id").to_owned()),
             selected_variant.map(|v| str_field(v,"id").to_owned()),
-            str_field(p,"name").to_owned(),
-            str_field(p,"origin").to_owned())
-    } else { (None,None,source.trim().to_owned(),"FACTORY".to_owned()) };
+            str_field(p,"name").to_owned())
+    } else { (None,None,source.trim().to_owned()) };
     let span = chosen.as_ref().map(|e|e.span)
         .or_else(|| available.first().map(|e|e.span));
     // Diagnostic evidence is produced only on request; it does not
@@ -1790,7 +1788,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     });
     Decision {
         product_id, variant_id, name, color: explicit.unwrap_or_default(),color_conflict,
-        alias_registration_warning,origin, kind: kind.to_owned(),
+        alias_registration_warning,kind: kind.to_owned(),
         term: first_alias.map(|a| str_field(a,"text").to_owned())
             .unwrap_or_else(|| span.map(|(a,b)| source[a..b].to_owned())
                 .unwrap_or_else(|| source.to_owned())),

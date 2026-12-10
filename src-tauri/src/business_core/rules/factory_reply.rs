@@ -137,7 +137,7 @@ fn matching_queues<'a>(index:&QueueMatchIndex<'a>,row:&Value)->Vec<&'a Value>{
     if narrowed.is_empty(){candidates}else{narrowed}
 }
 /// The legacy Tauri write guard must use exactly the same business matcher.
-pub(crate) fn factory_reply_matches_shipment(state:&Value,row:&Value,id:&str)->bool{
+pub fn factory_reply_matches_shipment(state:&Value,row:&Value,id:&str)->bool{
     let index=queue_match_index(state);
     let ids=matching_queues(&index,row).into_iter()
         .map(|q|s(q,"shipmentId")).collect::<HashSet<_>>();
@@ -487,6 +487,7 @@ fn analyze(payload:&Value)->Result<Value,String>{
 }
 /// Automatic inbox only: the caller supplies the authoritative transaction
 /// before-image, not an external preview. Parse and match exactly once.
+#[cfg(test)]
 pub(crate) fn import_automatic_factory_reply(state:&Value,payload:&Value)->Result<Value,String>{
     apply_prepared_factory_reply(state,&parse_reply(payload)?,payload)
 }

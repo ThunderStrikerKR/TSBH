@@ -18,8 +18,7 @@ fn product_url_ok(value:&str)->bool {
             .contains(&url.host_str().unwrap_or("")) &&
         url.path().starts_with("/product/")
 }
-#[path = "../../src-tauri/src/business_core/catalog_clients/client_search.rs"]
-mod client_search;
+use bando_data_access::native_client_search as client_search;
 #[path = "../../src-tauri/src/business_core/catalog_clients/queries.rs"]
 mod native_queries;
 pub(crate) use native_queries::{registered_product,UNASSIGNED_BRAND_FILTER};

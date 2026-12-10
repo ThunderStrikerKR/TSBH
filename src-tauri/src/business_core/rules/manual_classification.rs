@@ -2,8 +2,7 @@
 //! The grid keeps local UI draft state; this reducer exclusively owns the
 //! application of rows, evidence ownership and issue resolution updates.
 use serde_json::{json, Value, Map};
-#[path = "../postcode.rs"]
-mod postcode;
+use super::super::recognition::postcode;
 use super::{field, has_value, req, required_str, rows, set, str_field};
 
 // Exact single-cell quantity syntax from parser.ts::quantities and

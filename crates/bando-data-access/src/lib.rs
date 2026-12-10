@@ -55,8 +55,12 @@ pub mod native_rules {
         refresh_material_states_display, is_direct_shipment, direct_shipment_party,
         workflow_party, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
-        applied_manual_freight, valid_quick_phone,
+        applied_manual_freight, valid_quick_phone, factory_reply_matches_shipment,
     };
+}
+// Share the catalog search adapter with the egui query bridge.
+pub mod native_client_search {
+    pub use super::product_commands::catalog_clients::client_search::{execute,search};
 }
 pub mod native_recognition {
     pub use super::recognition::{

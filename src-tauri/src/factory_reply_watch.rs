@@ -250,7 +250,7 @@ fn validate_automatic_change(before: &Value, next: &Value, id: &str, name: &str)
             || effective_actual != Some(actual) {
             return Err("운송장번호와 운임이 반영된 배송 건의 값이 다릅니다.".into());
         }
-        if !crate::business_core::rules::factory_reply_matches_shipment(before,row,shipment_id){
+        if !bando_data_access::native_rules::factory_reply_matches_shipment(before,row,shipment_id){
             return Err("회신 수하인과 연결 대상 배송 건이 일치하지 않습니다.".into());
         }
         if new_shipments.iter().any(|s| s["id"] != shipment_id

@@ -860,6 +860,7 @@ pub(super) fn initial_source_upper_bound(n:usize)->Result<Option<Value>,String>{
 
 // Initial review verifies all retained cohorts; explicit-boundary diagnostics
 // verify only the selected training orders. Caller JSON cannot impersonate the ledger.
+#[cfg(test)]
 pub(super) fn fit_native(payload:&Value,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>)->Result<Value,String>{
     let initial_as_of=native_initial_time(payload)?;
@@ -889,6 +890,7 @@ pub(super) fn prepare_initial_fit_review(payload:&Value)->Result<InitialFitRevie
     let common=VerifiedOrders{pattern:&payload["pattern"],orders,exclusion_reasons};
     Ok(InitialFitReview{common,as_of})
 }
+#[cfg(test)]
 pub(super) fn fit_native_review<'src,'q>(payload:&'src Value,review:Option<&mut InitialFitReview<'src>>,
     query:&'q Value,consume:bool,
     read_facts:impl FnOnce(&[&Value],&Value)->Result<BTreeMap<String,Value>,String>,
