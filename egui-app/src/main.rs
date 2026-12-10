@@ -6923,7 +6923,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if self.workflow_ui.active_pending_stage()==Some(draft.id.as_str()){
                         None
                     }else{
-                        selected_id.as_ref().map(|id|source_highlight::key(id,id,"name"))
+                        selected_id.as_deref().map(source_highlight::recipient_preview_key)
                     }
                 });
             let mut hovered_source=None;
@@ -7035,7 +7035,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let spans=self.workflow_source_display.as_ref().unwrap().spans.clone();
             let selected_id=Some(shipment.recipient_id.as_str());
             let active=self.link_hover.active_for(&shipment.order_id).cloned()
-                .filter(|key|spans.iter().any(|span|span.key==*key));
+                .filter(|key|spans.iter().any(|span|span.key==*key))
+                .or_else(||{
+                    (self.workflow_ui.active_preview()==Some(group.id.as_str()) &&
+                        self.workflow_ui.preview_shipment.as_deref()==Some(shipment.id.as_str()))
+                        .then(||source_highlight::recipient_preview_key(&shipment.recipient_id))
+                });
             let mut hovered_source=None;
             let mut clicked_source=None;
             let mut new_clicked=false;
@@ -7385,18 +7390,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .and_then(|recipient|recipient.get("id"))
                         .and_then(serde_json::Value::as_str)
                         .map(str::to_owned);
-                    // Use one shared evidence highlight for workflow
-                    // row previews and source/detail field hover.
+                    // A board-driven recipient preview emphasizes all existing
+                    // evidence for that recipient in the source only. Never
+                    // fabricate source spans or publish a synthetic field hover.
                     let board_link=self.workflow_ui.pending_preview()
                         .filter(|target|self.active_id.as_deref()
                             ==Some(target.order_id.as_str()))
                         .and_then(|target|target.recipient_id.as_deref())
-                        .and_then(|id|spans.iter()
-                            .find(|span|span.key.recipient_id==id &&
-                                span.key.field=="name")
-                            .or_else(||spans.iter().find(|span|
-                                span.key.recipient_id==id)))
-                        .map(|span|span.key.clone());
+                        .map(source_highlight::recipient_preview_key);
                     let active_link=self.active_id.as_deref()
                         .and_then(|id|self.link_hover.active_for(id))
                         .cloned().or(board_link);
@@ -8826,7 +8827,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         let recipient_id=reception_service::text(row,"id");
                                         let fields=["name","address","mobile","phone","note"];
                                         let active_fields=fields.map(|field|
-                                            (hover_stage!=one_touch::Stage::Review && linked_active.is_none() && field=="name") ||
                                             source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field)
                                         );
                                         let responses=crate::composite_reception::reception_recipient_fields(
@@ -9114,15 +9114,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             // content to scroll when the user narrows this pane.
                             crate::ui_layout::reception_section_scroll(ui,recipient_height,
                                 ("recognized-recipient-fields",self.active_id.as_deref(),recipient_id), |fields| {
-                                    let board_preview=self.workflow_ui.pending_preview()
-                                        .is_some_and(|target|
-                                            self.active_id.as_deref()
-                                                ==Some(target.order_id.as_str()) &&
-                                            target.recipient_id.as_deref()==Some(recipient_id));
                                     let active_fields=[
                                         "name","address","mobile","phone","note"
-                                    ].map(|field|(board_preview && field=="name") ||
-                                        source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field));
+                                    ].map(|field|source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field));
                                     let responses = crate::composite_reception::reception_recipient_fields(
                                         fields, &mut name, &mut address, &mut mobile,
                                         &mut phone, &mut note, crate::highlight::FieldHighlights::new(
@@ -9258,15 +9252,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     .and_then(serde_json::Value::as_i64)
                                                     .map(crate::display_format::display_won)
                                                     .unwrap_or_else(||"—".to_owned());
-                                                let board_preview=self.workflow_ui.pending_preview()
-                                                    .is_some_and(|target|
-                                                        self.active_id.as_deref()
-                                                            ==Some(target.order_id.as_str()) &&
-                                                        target.recipient_id.as_deref()==Some(recipient_id));
                                                 let active_fields=[
                                                     "product","quantity","price"
-                                                ].map(|field|(board_preview && field=="product") ||
-                                                    source_highlight::is_active_field(linked_active.as_ref(),recipient_id,item_id,field));
+                                                ].map(|field|source_highlight::is_active_field(linked_active.as_ref(),recipient_id,item_id,field));
                                                 let cells=crate::composite_reception::reception_item_row(
                                                     items_ui,reception_service::item_title_ref(item),
                                                     &quantity,&amount,crate::highlight::FieldHighlights::new(

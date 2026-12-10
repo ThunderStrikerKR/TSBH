@@ -368,6 +368,19 @@ pub fn key(recipient:&str,target:&str,field:&str)->LinkKey {
     LinkKey{recipient_id:recipient.into(),target_id:target.into(),field:field.into()}
 }
 
+/// Render-only recipient scope for the workflow card preview. The empty
+/// target and reserved field never represent a recognized source span.
+/// Keep it local to source layout/paint; do not put it in HoverState or use
+/// it as a field/action target. Existing visual-cache keys include this scope.
+pub(crate) fn recipient_preview_key(recipient:&str)->LinkKey{
+    key(recipient,"","__recipient_preview__")
+}
+fn source_focus_matches(span:&LinkKey,active:&LinkKey)->bool{
+    if active.target_id.is_empty()&&active.field=="__recipient_preview__"{
+        !active.recipient_id.is_empty()&&span.recipient_id==active.recipient_id
+    }else{same_target(span,active)}
+}
+
 /// Shared evidence emphasis for source, recipient input values and item cells.
 /// All three destinations use the same blue fill, text and four-sided inset
 /// border. The source only projects native evidence; never alters ownership.
@@ -595,7 +608,7 @@ fn style_visual_blocks(
         }
         let mut visible=covering.iter().map(|&index|&spans[index]);
         let focused=active.and_then(|key|visible.clone().find(|s|
-            same_target(&s.key,key)));
+            source_focus_matches(&s.key,key)));
         let contextual=visible.clone().find(|s|
             selected_recipient==Some(s.key.recipient_id.as_str()) ||
             active.is_some_and(|key|key.recipient_id==s.key.recipient_id));
