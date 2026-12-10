@@ -56,7 +56,7 @@ fn account_for<'a>(state:&'a Value,view:&Value,client:&Value)->Option<&'a Value>
         by_id(rows(state,"products"),string(i,"productId"))
             .is_some_and(|p|string(p,"catalog")=="BANDOMALL")
     });
-    let chosen=rules::settings_accounts::legacy_account_id(settings,if mall{"BANDOMALL"}else{"BANDOSTAND"},false);
+    let chosen=rules::legacy_account_id(settings,if mall{"BANDOMALL"}else{"BANDOSTAND"},false);
     by_id(accounts,chosen)
 }
 fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64),String>{

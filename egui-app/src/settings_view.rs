@@ -906,7 +906,7 @@ impl SettingsView{
         crate::popup::modal_window(ctx,title,"dispatch-editor",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
             .show(ctx,|ui|{
-                ui.set_width(width);
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
                         let _=crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
@@ -1104,7 +1104,7 @@ impl SettingsView{
         crate::popup::modal_window(ctx,title,"business-editor",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
             .show(ctx,|ui|{
-                ui.set_width(width);
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
                         let _=crate::ui_layout::fixed_result_viewport(host,"business-editor-body",height,|body|{
@@ -1252,7 +1252,7 @@ impl SettingsView{
         crate::popup::modal_window(ctx,title,"channel-editor",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
             .show(ctx,|ui|{
-                ui.set_width(width);
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
                     workspace.body_region(|host|{
                         let _=crate::ui_layout::fixed_result_viewport(host,"channel-editor-body",height,|body|{
@@ -1391,7 +1391,6 @@ impl SettingsView{
                         let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
                         if response.clicked(){delete=Some(i);}
                         else if used{let _=response.on_disabled_hover_text(&reason);}
-                        else{let _=response.on_hover_text("저장 시 기존 주문의 직접 지정 참조도 확인합니다.");}
                         let response=crate::button::action(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&(!active||!used));
                         if response.clicked(){toggle=Some(i);}
                         else if active&&used{let _=response.on_disabled_hover_text(&reason);}
@@ -1493,7 +1492,7 @@ impl SettingsView{
         crate::popup::modal_window(ctx,title,"sender-editor",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
             .show(ctx,|ui|{
-                ui.set_width(width);
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
                         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
@@ -1887,7 +1886,6 @@ impl SettingsView{
                     let action=crate::button::action(actions,"이관",ButtonRole::Standard,linked&&clean);
                     if action.clicked(){transfer=Some(id.clone());}
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이관하세요."}else{"이관할 계좌 연결이 없습니다."});}
-                    else{let _=action.on_hover_text("이 계좌의 연결 정보를 다른 계좌로 옮깁니다.");}
                 });
             });
         #[cfg(test)]
@@ -1966,7 +1964,7 @@ impl SettingsView{
         crate::popup::modal_window(ctx,"계좌 이관","account-transfer",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
             .show(ctx,|ui|{
-                ui.set_width(width);
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,"계좌 이관","닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
                         crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
