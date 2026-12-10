@@ -308,7 +308,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D02 | compile gate 책임 정상화 | PATCH / 소스 반영 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | PATCH / 교차 삭제 0, 동일 Job 2개 제외 반영 |
 | CI-D04 | Cargo 반복 호출 | PATCH / 동일 Step 목록 재사용 반영 |
-| CI-D05 | 영향 범위 분류 | 후보 |
+| CI-D05 | 영향 범위 분류 | DESIGN DONE / workbook 무관 경로 분류 승인 대기 |
 | CI-D06 | 보안 도구 설치 중복 | 후보 |
 
 CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입증. 이번 변경은 설계 기록만이며 사용자 금지에 따라 문서-only [skip ci]를 사용; 이 문서 커밋에는 exact-SHA 보안 PASS가 없어 기존 배포 게이트가 그대로 차단해야 한다. 기존 trigger/보안/운영 코드 변경 및 새 검사/빌드/수동 CI/Work 모드 없음. 이후 사용자가 승인한 실제 변경의 정상 자동 CI만 활용; 신규 검사 업무 만들지 않는다.
@@ -464,3 +464,43 @@ CI-D01~03 PATCH/PARTIAL, D03-E 보류, CI-00~06 기존 판정 유지. D05/06 후
 기준 MAIN a1eba4a241cd9b64b8b5606b8d40bafaa1112e43, compile workflow 422a12f77ca937ac25f0f65d95fda28412c66b5d, manual workflow 794fa1fface22c6217b0db59a940d821cfad03ef. 기존 Mandatory native brand deletion safety 및 Verify archived product reference rules 두 Step에서 각 4개 필터 반복문 내부의 cargo test --list를 반복문 직전 전체 --list 1회로 이동. --locked/manifest/--lib/기존 compile --target-dir egui-app/target 및 manual Job target/profile 그대로. 전체 목록의 suffix 발견 조건은 -clike로 변경하여 기존 Cargo filter의 대소문자 구분을 보존. 기존 각 필터/발견 오류 문구/실행 명령 및 순서/각 native exit guard/compile 강제 조건/개별 프로세스 격리 유지. 목록 조회의 exit guard도 직전 1회 유지. 기존 두 변경 블록만 역변환 시 각 workflow 전체 원문과 일치. 별도 archive_product_detaches_model_group 최소 발견2 guard, ignored 목록, D03 변경, 나머지 모든 Step/Job/Workflow, trigger/concurrency, cache/profile, exact-SHA 보안 의무 및 운영 소스 불변.
 
 정상 경로에서 두 Step 각각 목록 4->1, 총 6회 감소. 전체 목록 조회 27->21, 전체 Cargo test 호출 267->261(compile132->129, manual135->132)이라는 D04 소스 집계 기준의 예상치이며 실제 완료 결과/시간/재컴파일량 미확인. 전체 목록 출력량은 늘 수 있고 후속 개별 조회 실패 시점은 단일 목록 조회로 통합되지만 실패는 그대로 차단. 직접 실행 파일 호출/교차 Step 공유/신규 검증/기존 검사 실행/완료 로그 재조회/추가 빌드/수동 CI/Work 모드 없음. 두 workflow와 업무추적표를 단일 정상 커밋으로 반영; 기존 자동 CI만 발동. D04-C PATCH, D04-D PARTIAL, D04-E 보류 유지. D01~03 및 CI-00~06 기존 판정, D03-E 보류, D05/06 후보 유지. 3/5분 목표 달성 선언 없음.
+
+
+### 273차 CI-D05 — 자동 CI 변경 영향 범위 설계 감사 (2026-12-11)
+
+기준 MAIN 066d973516d1f56ead569495efa59ee54b9823f8, scripts/ci-precision-scope.sh blob 2073b07943bf58b15c870954f4d862211fa68fb6. D03의 36 workflow 분류를 재사용하고 22개 자동 이벤트 선언의 push/PR/schedule 경로 및 조건을 현재 소스로 대조. 기존 완료 로그 재조회/검사 실행 없음.
+
+| 자동 CI | 실제 trigger/책임 | 판정 |
+|---|---|---|
+| compile gate | 모든 **/*.rs, egui-app/**, shared DB/Tauri, CMD 및 정적 계약 | 광범위: standalone fixture/packager 단독 변경도 Windows 전체 gate. 필수 검사/강제 실패 계약 때문에 paths 축소 보류 |
+| interaction/manual classification | egui src 전체, business_core/DA, recognition fixtures, app/packager manifest, scope/stage/seed 및 config | Linux standalone/Windows app 정상 회귀 유지; 기존 quick/opt0/1 및 stage 경계 유지 |
+| unused-code | egui-app/** 제외 packaging/**, shared src/resource/toolchain | 별도 --force-warn production/test, 유지 |
+| state-layout, cell-navigation, ui-terminology | egui source/선택 UI, 문서-only push 제외 terminology | 정적 및 Ubuntu 독립 검증 유지 |
+| workflow-performance | business_core/DA/output/seed/config 및 egui src, 이미 theme/typography/layout/ui_primitives 제외 | 기존 Release 측정/경로 제외 유지; 새로운 UI 전체 제외 금지 |
+| migration-output | business_core/DA/fixtures/config, recognition_owner 조건 | 기존 독립 harness 및 bounded main push owner, PR/manual fallback 유지 |
+| native-xlsx | XLSX/UI/DA/관련 shared modules/manifest/config 및 자체 workflow/scope | 정상 8개 Cargo 실행 무조건, ignored benchmark2는 full 출력만 소비; 혼합 무관 경로 누락 확정 |
+| freight-sqlite | DA 전체 및 선택 gateway/shipping/Tauri, PR 범위 더 좁음 | 실제 Tauri initializer와 egui gateway 연계, ignored phase benchmark 및 정상 검사 유지. 별도 scope 신설 금지 |
+| client-name | 선택 client/backup/UI, PR은 push보다 좁음 | 독립 소스 guard와 Windows migration 검증 유지 |
+| verify-tauri | Tauri src/DA/reception harness | Linux standalone, Windows backup/SQLite 독립 유지 |
+| recommendation-performance | 자체 workflow push 또는 명시 dispatch | 의도적인 Release 성능 경계 유지 |
+| security-dependency-audit, security-gitleaks | 모든 main push/PR 및 dispatch | 문서-only 포함 exact-SHA 의무, trigger/job/검사 축소 금지 |
+| juso-address-data, kasi-holidays | 일정/명시 호출, holiday는 자체 workflow/script push | 공식 데이터 갱신 유지 |
+| OCR approval-transfer, candidate-network, reviewed-portable-comparison, runtime-bytecode-review, runtime-review-export | 명시 요청/독립 검토/후보 입력/관련 도구 경로, main 제한; reviewed caller의 exact security 및 실제 portable acceptance | 승인/후보/실제 Release 분리 유지, 자동 조건 축소 금지 |
+
+소스 의존성: recognition standalone lib.rs는 production recognition/mod.rs와 seed 및 fixtures를 가져오며 recognition/mod.rs는 rules/catalog_membership.rs, postcode.rs, address_relation.rs를 직접 포함. DA lib.rs는 rules/mod.rs, recognition/mod.rs 공유 및 storage.rs의 reception.rs 경로; output harness는 output/rules/recognition 실제 모듈을 가져옴. egui main.rs는 공통 UI/업무 모듈 전체를 컴파일하고 build.rs는 Tauri icon과 HEAD/GITHUB_SHA를 추적. 따라서 독립 manifest, UI 영향 없는 정밀 실행과 전체 컴파일/정상 회귀 의무는 구분. 현재 compile broad **/*.rs 및 freight DA 전체는 과포함 후보이나 반대로 compile의 root config/icon 일부 및 freight/client PR path 비대칭도 확인; 실제 의존성/required check 전체 미확정 상태에서 기존 경로 축소/확대 금지. branch protection 전체 조회 기존 403 제한 유지.
+
+확정 분류 불일치: scope는 recognition/learning에서 기존 명시 CI 경로를 known-unrelated로 취급하지만 workbook에는 기존 세 UI 진입점 및 docs만 허용한다. workbook의 자체 workflow 또는 scope 변경은 trigger 자체에 포함되고, 예컨대 이미 workbook trigger에 맞는 client_manager.rs와 theme.rs/타 독립 CI 설정이 함께 변경되면 현재 full=true로 두 대규모 benchmark 실행. 단 theme 단독 또는 독립 타 CI 설정 단독은 workbook trigger에 맞지 않음. 기존 c5f7548f 기록은 5개 CI 설정 수정(자체 native-workbook-boundary 포함), workbook full=true/boundary=false, 51.49+21.46=72.95초의 실제 benchmark 비용(기존 48531397878/job149099445598, 전체595.846s). 이전 warm 48525261766/job149078206866 benchmark31.44+15.05=46.49초. 기존 증거 재사용; 동일 조건 실측/새 절감률 없음. 자체 workflow 파일의 미래 변경은 검사 명령/fixture/profile 변경일 수 있으므로 경로만 보고 항상 무관하다고 간주하지 않는다; 이전 c5f sample 전체를 새 규칙으로 생략할 수 있다고 주장 금지.
+
+실제 두 benchmark: crates/bando-data-access/src/excel_aggregate_jobs.rs:692~ (SQLite isolated in-memory, STORE/REPLY 1만/10만, 5회), egui-app/src/excel_aggregate.rs:809~ (isolated disk SQLite, XLSX encode/publish, 3회), excel_service header/width 및 공통 jobs 사용. 현재 두 함수 및 해당 fixture는 theme.rs, typography.rs, layout.rs, ui_primitives.rs 렌더링 모듈을 사용하지 않음. 이 네 파일은 기존 learning 및 Release workflow-performance에서 이미 독립 경로로 분류, 원본도 재대조. 일반 egui compile/정상 XLSX UI 검사는 계속 필수. 현재 workbook scope의 full 외 boundary_full을 직접 소비하지 않는 점(기존 UI-only PR에서 full=false 가능)은 별도 기존 정책 차이; 이번 축소안에서 PR 결과나 boundary 조건을 변경하지 않는다.
+
+최소 개선 설계(승인 전 미구현): scripts/ci-precision-scope.sh 한 파일만 수정. 기존 full/owner/boundary 출력, 검증, diff 수집, mode 분기 및 trigger 유지. workbook mode의 일반 MAIN push AND boundary_full=false 조건에서만 기존 허용 목록에 네 개 명시 UI 파일(theme.rs, typography.rs, layout.rs, ui_primitives.rs) 및 기존 recognition/learning의 명시된 독립 CI workflow 목록 중 native-workbook-boundary.yml을 제외한 12개 경로를 추가 허용: egui-manual-classification-check.yml, migration-output.yml, workflow-performance.yml, freight-sqlite-verify.yml, egui-compile-gate.yml, client-name-migration-safety.yml, egui-unused-code.yml, cell-navigation-contract.yml, security-dependency-audit.yml, security-gitleaks.yml, ui-terminology.yml, verify-tauri.yml. 이들 workflow 설정은 해당 XLSX benchmark의 crate/fixture/호출 인자가 아님. 전체 diff가 기존 또는 이 추가 known-unrelated 경로만 구성될 때만 full=false; 하나라도 관련/unknown이면 기존 full. 자체 native-workbook-boundary.yml, scripts/ci-precision-scope.sh, manifest/lock/build/config/resource/fixture/DA/Excel engine/관련 source는 기존 full 유지. PR/manual, missing/zero/invalid base, unavailable/diff failed/empty/ambiguous PR, non-main, stage/release 경계 보존. 기존 workflow 정상 8개 Cargo 검사 및 두 benchmark의 명령/판정/실행 조건 불변; 기존 1만/10만 benchmark는 관련 변경에서 모두 실행. 기존 CI-only 경로라도 자기 workflow나 scope 변경은 exemption 대상 아님. 전역 paths 변경/Job 생략/새 mode/새 분류 엔진/기존 보안 조건 수정 없음. 기존 실제 성능은 비용 규모의 증거만, 개선 효과는 향후 정상 자동 CI로만 판정; 적용 범위가 좁아 전체 3/5분 목표 달성 보장 없음.
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D05-A | 자동 22개 이벤트 및 path/의존성 대조 | DESIGN DONE |
+| CI-D05-B | precision 분류와 기존 비용/보안 계약 대조 | DESIGN DONE |
+| CI-D05-C | workbook의 명시적 무관 혼합 경로 분류만 개선 | PROPOSED / 승인 대기 |
+| CI-D05-D | 기존 자동 CI의 무관/관련 분류와 정상 검사 결과 | BLOCKED / 미구현 |
+| CI-D05-E | 전역 trigger/Job 축소 및 의존 경로 비대칭 | 보류 / 기존 의무 보존 근거 부족 |
+
+CI-D01~04 PATCH/PARTIAL, D03-E/D04-E 보류, CI-00~06 기존 판정 유지, D06 후보. 이번은 설계 문서만 [skip ci]로 기록; 이 SHA의 exact-SHA 보안 PASS 부재 시 기존 배포 게이트 차단. 신규 검증/추가 빌드/기존 완료 로그 재조회/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
