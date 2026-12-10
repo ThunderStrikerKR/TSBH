@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
 | MC-01-D 테스트 소유권/DA profile 분리 | 보류 / 계약 및 순효과 미확정 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 debug1 cold PASS, 관련·warm 미확인 및 별도 소스 결함 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 관련 cold·warm PASS, 일반 warm·full 및 Error/Warning0 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -642,3 +642,21 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 - b75b3dee: interaction48633162759 recognition149464758245/manual149464757660 in_progress, 신규 완료 관련 debug1 warm 증거 없음. compile48633162664/job149462318063 FAILURE 원본에서도 동일 E0433, package candidate39 PASS 및 expected CMD exit1 PASS는 전체 compile 성공 아님. dependency48633162538/job149462450770 동일 첫 XLSX regression 실패 및 egui test warning25; Rust3/Python 성공. unused48633162755 Linux/Windows failure 메타데이터, layout48633162836 failure 메타데이터; 실제 다른 업무의 실패를 MC profile 결함으로 오인 금지. 후속 업무 source b5912b34의 계좌 선택 연결 이후 automatic_full.rs:59가 기존 rules::settings_accounts::legacy_account_id를 호출하고 DA lib.rs68ac66ea native_rules에는 해당 namespace 없음, settings_accounts.rs455be350:113 기존 public 함수 존재, gateway production alias/test direct path 차이 확인. 이는 262차 facade 계약의 실제 소비 연결 누락이며 debug1 이전 계좌 범용화 소스 변경에서 발생. 276차 담당 범위와 중복 수정 방지 위해 운영 소스 수정하지 않음; 기존 함수/단일 소유권 재사용한 최소 공개 연결로 해당 담당에서 해결 필요. Warning25도 독립 원인 대조 및 기존 warning gate 담당에서 처리해야 하며 이번 승인된 profile 범위에서 경고 은폐/테스트 구조 변경 금지. 실패 원본의 E0433 정확한 위치 확인을 위해 149458985372/149462318063 로그 각각 1회 추가 발췌 조회(기존 성공 로그 반복 아님). 다른 실패의 세부 원인은 미회수.
 
 MC-01-C PATCH 유지, E PARTIAL: 일반 debug1 cold PASS 확보, 일반/관련 warm/관련 opt1 및 정식 full 경계 실측 미확인, Error/Warning0 전체 미충족. 273차 profile 자체 확인된 신규 결함0, 별도 운영 컴파일 결함 E0433 1종 및 test warning25 실제 존재, exact-SHA 배포 차단 유지. D01~04 CLOSED(4/5,80%), D05 PARTIAL, D06 기존 유지, MC-01-D 보류 유지. 기존 검사 반복/신규 최적화/검증/추가 빌드/수동 CI/Work 없음. 추적표만 [skip ci] 갱신. 다음은 기존 완료되지 않은 interaction의 신규 완료 증거와 실제 후속 수정이 보존된 적격 debug1 자동 CI만 회수; 이미 성공한 원본 재조회 금지. 다른 차수 소스 수정 없이 보류.
+
+
+### 273차 MC-01-E — 관련 opt1 debug1 cold/warm 증거 회수 (2026-12-11)
+
+기준 MAIN 31b93cdf00b8352e11db0945d62f1835029c7582. 기존 32d58baa 일반 opt0 debug1 cold301.036s/18 PASS/egui test warning25 증거 재사용. b75b3dee/42c49877/06559eef/31b93cdf manual workflow832785024c68f3fdd515536b3f90f8b5fa9f53a6 동일. 32d58baa 이후 문서/주소 일정 skip CI 변경은 관련 실행 증거 아님.
+
+| 신규 완료 SHA / run / job | 기존 검사 및 실제 비용 |
+|---|---|
+| b75b3dee / 48633162759 / 149464757660 | SUCCESS, recognition149464758245 SUCCESS. learning true related-or-unknown/boundary false/opt1/debug1, No cache found 19:55:47.1017919Z, Saving cache 20:13:40.5796068Z. Job 로그1105.287s, Compiling v숫자 행283, Cargo Finished599+183=782s, learning19/0/0 194.12s, 결과125행 합산517 pass, egui test25 및 DA lib test6 warnings. |
+| 42c49877 / 48635617830 / 149477720908 | SUCCESS, recognition149477721465 SUCCESS. learning true related-or-unknown/boundary false/opt1/debug1, exact cache hit346MB, key v0-rust-test-opt1-single-root-v2-debug1-manual-classification-Windows_NT-x64-50152353-85961968, full match true. Job 로그626.323s, Compiling 행3, Cargo Finished277+123=400s, learning19/0/0 128.34s, 결과125행 합산517 pass, egui test25 및 DA lib test6 warnings. |
+
+두 관련 실행 모두 actual native-worker-start orders=62 contexts=2 prior_general_consumed=20, native-worker-finished pending=0 general_prior=20 general_new=0 preserved_diagnostic=true client_reserved=0 matched=62 revision=2 approval=false, requested_type_learning_uses_native_assignment_and_audit 성공. 기존 자식 프로세스/fixture/실제 worker 및 관련19개 검사 보호 증거. 실제 1030-order scale 포함 전체20 및 PR/명시 full boundary 실측 없음; 정책 소스 불변. Error0 해당 두 Job, warning25+6 별도 컴파일 target summary(고유 원인31개라고 단정 금지). 시간은 로그 첫/마지막 timestamp, 대기 제외, Cargo Finished는 준비 포함 단계 경과.
+
+기존 관련 opt1 debug 기본 warm 1222.834s/617+243=860s/215.53s와 비교: 신규 관련 cold1105.287s/782s/194.12s; warm626.323s/400s/128.34s. 최신 warm 관측 감소 전체596.511s(48.78%), 주요 단계460s(53.49%), 학습87.19s(40.45%). debug1 cold→warm478.964s(43.33%) 감소. 이전 warm442MB→346MB 관측 약96MB 감소. 서로 다른 SHA/runner/source/cache/작업량이므로 debug1 자체 인과 효과 또는 학습 알고리즘 개선으로 단정 금지. 관련5분 목표326.323s 초과; 일반3분 목표 기존301.036s로 미달, 일반 debug1 warm 미확인.
+
+별도 오류: 06559eef compile48638345715/job149480759749 원본 E0433 automatic_full.rs:59 동일, packager39 성공은 전체 compile 성공 아님. unused48638345769/job149480760018 원본 production --bin 0 unused-code diagnostics but cargo exit101 E0433, --tests 0 unused-code diagnostics exit0; 기존 force-warn 검사 한정 집계이며 실제 test warning25/6과 동일 범위 아님. 최신31b93cdf의 DA lib68ac66ea, automatic_full74d1fb0d, gateway4f262eff 원문 동일, native_rules 공개 연결 누락 여전히 존재. 42c49877/06559eef dependency·compile·layout·unused 실패 메타데이터, 해당 SHA exact-SHA 보안 미충족, 다른 차수 운영 결함으로 수정하지 않음. Warning도 기존 담당에서 원인별 해결 필요, 은폐 금지. 06559eef interaction48638345599 manual149485056099 in_progress, recognition149485056953 success(메타데이터만); 31b93cdf interaction48639980377 pending, compile48639980352/dependency48639980276/unused48639980425 in_progress. 미완료 PASS 추정 금지.
+
+MC-01-C PATCH 유지, E PARTIAL: 일반 cold/관련 cold·warm/실제 Worker 실행 증거 확보. 일반 warm, 기존 full 경계 및 Error/Warning0 미충족, 성능 3/5분 목표 미달. MC profile 자체 실제 신규 결함0. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, MC-01-D 보류 유지. 추가 운영/CI 수정0, 기존 성공 로그 재조회/검사 반복0, 신규 최적화/검증/추가 빌드/수동 CI/Work 없음. 공식 추적표만 [skip ci] 갱신. 기존 성공 증거 재사용, 미완료 관련 후속 및 실제 오류·경고 해결의 신규 완료 증거만 회수. 다른 차수 중복 수정 금지.
