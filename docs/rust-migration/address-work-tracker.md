@@ -19,7 +19,7 @@
 | ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
 | ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
 | ADDR-08 | 기존 거래처 주소 일괄 정리 | CLOSED — 기존 자동 CI 증거 충족 | 검사 책임 13/13 충족. 6be78c05 및 7909eda6 manual-classification PASS, b4f9645f 레이아웃 수정 보존. 승인·백업·revision CAS·원문 보호 유지. 실제 운영 데이터 일괄 적용 없음. |
-| ADDR-09 | 학습 엔진 연계 | 구현 연결 / 기존 자동 CI 미확인 | 공식 주소 검토 행동 출처·대상 감사 및 공통 정정 후보 제외, 동일 원문 거래처 재분석 동결 관측 재사용. 기존 학습 원장·승인 차단 유지. |
+| ADDR-09 | 학습 엔진 연계 | 구현 연결 / 기존 CI 부분 통과·종결 보류 | cabc3036 기존 CI 2/11 SUCCESS, 9 진행 중, 확인된 실패 0. 핵심 interaction/Windows/SQLite 미완료. 기존 학습 원장·승인 차단 유지. |
 
 ## ADDR-03 — 269차 착수
 최초 설계 회수 요지: 발주서 분석 결과를 업무 서비스 계층에서 공식 주소로 보완. 정확 일치/약칭/동일 건물만 자동 적용. 건물번호 차이/복수 후보/우편번호 충돌/귀속 불명확은 사용자 확인. 늦은 응답 폐기, 원문 및 하이라이트 보호.
@@ -207,3 +207,10 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 공통 recognition/corrections::extract에서 해당 schemaVersion과 유효한 행동 종류, 동일 수취인 ID의 address 셀만 명시 binding/직접 정정 후보 추출에서 제외. 공식 검토 자체는 별도 원문 binding을 수행하지 않으며 독립 binding은 별도 사용자 이벤트에서 기존 방식으로 추출. observations의 강한 전이 증명은 기존 공통 추출 결과 소비(정정 후보 없이는 해당 새 type/owner 증명 불가). 기존 원문과 일치한 약한 unchanged 사실 및 다른 필드/사용자 직접 정정·독립 원문 분류, 전이/후속 변경 보호 유지. 과거 marker 없는 감사는 기존 동작, 소급 재작성/새 정답 생성 없음. 별도 테이블·학습 엔진·가중치 없음.
 - B: native_order_change::prepare_cancellable 내 거래처 재분석을 기존 analyze_reception_order로 연결. 동일 raw+최초 분석 존재 시 recognitionContext.officialAddressEvidence(없으면 명시 null) 전달, 최초 분석 없음/원문 변경 시 기존 fresh 관측. 기존 거래처별 alias/catalog, 사후 주소 보정, 수동 모델, 가격/운임, HTTP 기본 계약 및 최초 분석/확정 보호 유지. 기존 main과 동일 선택 계약, 새 DB 조회/캐시 없음.
 - 기존 baseline-v1·독립 자료/소비 원장·운영 승인 권한 및 확정 주문 정책 수정 없음. 구현 연결, 기존 자동 CI 미확인. 실제 학습 활성화/운영 DB 변경 없음. 전체 CLOSED 4/9(44.4%) 유지. ADDR-04/06/07 별도 CI 회수 및 268차 제외, 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음. 기존 자동 CI의 관련 완료 증거만 후속 회수.
+
+## 275차 ADDR-09 기존 자동 CI 최초 회수 (2026-12-11)
+- 구현 cabc3036bbfedd0f29e25af4c0dc1269ab66f76a의 기존 push workflow 11개 중 완료 SUCCESS 2개: terminology 48615656441, conditional layout 48615656307. 확인된 실패 0. 기존 ADDR-02/03/05/08 CLOSED 유지.
+- 미완료 9개: secret 48615656323, performance/projection 48615656651, dispatcher 48615656351, unused 48615656398, dependency 48615656408, Windows compile 48615656366, cell-navigation 48615656263, interaction 48615656368, reception/SQLite 48615656311.
+- 미완료 workflow 내부 신규 완료 SUCCESS Job 4개: design-ownership 149399693315, category-assignment-contract 149399693456, dependency Python 149399693240, Linux unused 149399693173. retired integration-release-build 149399695381 skipped는 성공으로 집계하지 않음. Job/workflow 중복 집계 금지.
+- 핵심 미완료 Job: recognition-core 149399692479, manual-classification 149399693346, Windows compile 149399693083, SQLite backup 149399692333, rust-reception 149399693014, Windows SQLite 149399693100, Windows unused 149399693673, dependency XLSX 149399692654/egui 149399693334/packaging 149399693363/DA 149399693411. recognition-core의 retired residual-review reference audit Step 성공은 전체 인식 검사 통과 아님.
+- 공식 검토 행동의 원문 정정 후보 제외, 직접 수정/binding 보호, 동일 raw의 동결 주소 관측 재사용, 기존 원장/승인 정책 보존은 직전 구현 소스 근거를 재사용하되 핵심 회귀/컴파일 미완료로 실행 기반 종결 보류. 실제 학습 오염 해소 또는 실운영 학습 효과 입증으로 해석하지 않음. 확인된 실패 없음으로 운영 코드 수정 0, 신규 검사/빌드/수동 CI 없음. 공식 CLOSED 4/9(44.4%) 유지. 이후 위 미완료 책임의 신규 완료 결과만 회수하고 성공 2 workflow 및 4 Job은 반복하지 않는다. ADDR-04/06/07 별도 회수 및 268차 제외, Work 없음. 기록만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
