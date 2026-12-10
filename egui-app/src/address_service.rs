@@ -68,8 +68,7 @@ fn compact(s:&str)->String{s.chars().filter(|c|!c.is_whitespace()).collect()}
 fn numeric_runs(s:&str)->Vec<&str>{
     s.split(|c:char|!c.is_ascii_digit()).filter(|v|!v.is_empty()).collect()
 }
-fn province_key(key:&str)->String{
-    const ALIASES:&[(&str,&[&str])]=&[
+const PROVINCE_ALIASES:&[(&str,&[&str])]=&[
         ("서울특별시",&["서울시","서울"]),
         ("부산광역시",&["부산시","부산"]),
         ("대구광역시",&["대구시","대구"]),
@@ -87,9 +86,10 @@ fn province_key(key:&str)->String{
         ("경상북도",&["경북"]),
         ("경상남도",&["경남"]),
         ("제주특별자치도",&["제주도","제주"]),
-    ];
-    if ALIASES.iter().any(|(official,_)|key.starts_with(*official)){return key.to_owned();}
-    for &(official,aliases) in ALIASES{
+];
+fn province_key(key:&str)->String{
+    if PROVINCE_ALIASES.iter().any(|(official,_)|key.starts_with(*official)){return key.to_owned();}
+    for &(official,aliases) in PROVINCE_ALIASES{
         for &alias in aliases{
             if let Some(tail)=key.strip_prefix(alias){
                 if !tail.is_empty(){return format!("{official}{tail}");}
@@ -97,6 +97,34 @@ fn province_key(key:&str)->String{
         }
     }
     key.to_owned()
+}
+// An omitted province is restored only by prefixing the entire entered
+// base, not by removing or changing any supplied administrative component.
+// Each key is an equality probe using the existing compact indexes.
+fn normalized_candidate_keys(query:&str)->Vec<String>{
+    let key=compact(query);
+    let mut keys=BTreeSet::from([key.clone(),province_key(&key)]);
+    if !PROVINCE_ALIASES.iter().any(|(official,_)|key.starts_with(*official)){
+        for &(official,_) in PROVINCE_ALIASES{
+            keys.insert(format!("{official}{key}"));
+        }
+    }
+    keys.into_iter().collect()
+}
+fn is_supported_candidate(query:&str,matched:&str)->bool{
+    if numeric_runs(query)!=numeric_runs(matched){return false;}
+    let key=compact(query);
+    let matched_key=compact(matched);
+    if matched_key==key||matched_key==province_key(&key){return true;}
+    // Require a retained administrative component at a real official
+    // token boundary. In particular, a bare road in a city with no
+    // district must not be treated as a safely completed province.
+    let Some((province,rest))=matched.split_once(' ')else{return false;};
+    if !PROVINCE_ALIASES.iter().any(|(official,_)|*official==province){return false;}
+    let Some(first)=rest.split_whitespace().next()else{return false;};
+    first.chars().count()>=2&&
+        first.ends_with(['시','군','구','읍','면','동','리'])&&
+        compact(rest)==key
 }
 // Map the entered base back to the original byte boundary. The suffix is
 // never normalized or reclassified, including its original whitespace.
@@ -332,17 +360,21 @@ fn status()->Result<String,String>{
 fn field<'a>(v:&'a Value,key:&str)->&'a str{v[key].as_str().unwrap_or("")}
 // Reuse the same active composite-key join for exact and formatting-equivalent
 // searches. Include the matched spelling (also for related lots) in the union.
-fn address_matches(tx:&Transaction<'_>,key:&str,alias:&str,normalized:bool)->Result<Vec<Value>,String>{
+fn address_matches(tx:&Transaction<'_>,keys:&[String],normalized:bool)->Result<Vec<Value>,String>{
+    // At most 17 provinces plus the entered and alias keys. Numbered
+    // parameters are reused across all three indexed address sources.
+    if keys.is_empty()||keys.len()>PROVINCE_ALIASES.len()+2{return Err("주소 검색 범위를 확인하세요.".into());}
+    let placeholders=(1..=keys.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
     let road=if normalized{"replace(road,' ','')"}else{"road"};
     let lot=if normalized{"replace(jibun,' ','')"}else{"jibun"};
     let sql=format!("WITH matches AS (
-        SELECT id,road_code,level,main,sub,road AS matched FROM addresses WHERE {road} IN (?1,?2) AND active=1
-        UNION SELECT id,road_code,level,main,sub,jibun FROM addresses WHERE {lot} IN (?1,?2) AND active=1
-        UNION SELECT id,road_code,level,road_main,road_sub,jibun FROM related_lots WHERE {lot} IN (?1,?2) AND active=1
+        SELECT id,road_code,level,main,sub,road AS matched FROM addresses WHERE {road} IN ({placeholders}) AND active=1
+        UNION SELECT id,road_code,level,main,sub,jibun FROM addresses WHERE {lot} IN ({placeholders}) AND active=1
+        UNION SELECT id,road_code,level,road_main,road_sub,jibun FROM related_lots WHERE {lot} IN ({placeholders}) AND active=1
       ) SELECT a.id,a.road,a.jibun,a.postcode,a.legal_code,a.road_code,a.building,a.province,a.district,a.town,a.village,m.matched
       FROM matches m JOIN addresses a USING(id,road_code,level,main,sub) WHERE a.active=1 LIMIT 2");
     let mut stmt=tx.prepare(&sql).map_err(db_error)?;
-    let rows=stmt.query_map([key,alias],|r|Ok(json!({
+    let rows=stmt.query_map(rusqlite::params_from_iter(keys.iter()),|r|Ok(json!({
         "roadAddressManagementNo":r.get::<_,String>(0)?,"roadAddress":r.get::<_,String>(1)?,
         "jibunAddress":r.get::<_,String>(2)?,"postcode":r.get::<_,String>(3)?,
         "administrativeCode":r.get::<_,String>(4)?,"roadCode":r.get::<_,String>(5)?,
@@ -358,20 +390,21 @@ pub(crate) fn lookup_exact_address(keyword:&str,address:&str,existing_postcode:&
     let end=base_boundary(&query,address).ok_or("입력한 기본 주소가 현재 주소와 일치하지 않습니다.")?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
-    let mut rows=address_matches(&tx,&query,&query,false)?;
-    // An explicit exact match has precedence. Never resolve an ambiguous
-    // exact result by falling back to a more permissive search.
+    let mut rows=address_matches(&tx,std::slice::from_ref(&query),false)?;
+    // Exact matches take precedence. If normalization is required, consider
+    // all allowed keys together so an ambiguous provincial alias cannot
+    // hide another address reached by restoring an omitted province.
     if rows.is_empty(){
         if !search_ready(&tx)?{return Err("주소 정규화 검색 인덱스 준비 중입니다. 시스템에서 주소 데이터를 업데이트하세요.".into());}
-        let key=compact(&query);
-        let alias=province_key(&key);
-        rows=address_matches(&tx,&key,&alias,true)?;
+        let keys=normalized_candidate_keys(&query);
+        rows=address_matches(&tx,&keys,true)?;
     }
-    if rows.len()!=1{return Err("공식 주소가 정확히 한 건 일치하지 않습니다.".into());}
-    let mut info=rows.pop().unwrap();
+    // Two results suffice to prove ambiguity; never choose the first one.
+    if rows.len()>1{return Err("공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.".into());}
+    let mut info=rows.pop().ok_or("공식 주소가 정확히 한 건 일치하지 않습니다.")?;
     let matched=field(&info,"matchedAddress").to_owned();
-    if numeric_runs(&query)!=numeric_runs(&matched){
-        return Err("공식 주소 번호와 입력한 주소 번호가 일치하지 않습니다.".into());
+    if !is_supported_candidate(&query,&matched){
+        return Err("입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.".into());
     }
     let code=field(&info,"postcode").to_owned();
     if !postal(&code){return Err("공식 우편번호가 확인되지 않았습니다.".into());}
