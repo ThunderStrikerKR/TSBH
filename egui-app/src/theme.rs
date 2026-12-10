@@ -257,10 +257,7 @@ const PRIMARY_ACTION_FILL: Color32 = BRIGHT;
 // Compact inline-cell edit inset; shared with the 4pt and 8pt layout tokens.
 pub use crate::ui_tokens::{SPACE_2,SPACE_4,SPACE_6,SPACE_8,SPACE_12,SPACE_16,SPACE_24};
 pub const SETTINGS_HELP_ICON_SIZE: f32 = 22.0;
-// Settings/Basic compresses the form into three shared section cards.
-// Above the split threshold, the two information cards remain left of the
-// independently scrolling account card. These are logical egui points.
-pub const SETTINGS_BASIC_LEFT_PANE_WIDTH:f32=410.0;
+// Settings form field widths in logical egui points.
 pub const SETTINGS_OPERATOR_FIELD_WIDTH:f32=112.0;
 pub const SETTINGS_SENDER_NAME_WIDTH:f32=164.0;
 pub const SETTINGS_SENDER_POSTCODE_WIDTH:f32=106.0;
