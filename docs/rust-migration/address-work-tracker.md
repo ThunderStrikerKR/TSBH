@@ -1,6 +1,6 @@
 # 공식 주소 API·데이터 연계 업무추적표
 
-> 275차 / 2026-12-11. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 5/9 (55.6%). 부분 구현은 별도 기록한다.
+> 275차 / 2026-12-11. 주소 담당 전용. 다른 인식·학습/출고지 업무의 진행률과 합산하지 않는다. 최초 설계 9개 책임 기준 공식 CLOSED 8/9 (88.9%). 부분 구현은 별도 기록한다.
 
 ## 운영 원칙
 - 기존 공통 Rust/SQLite 업무 엔진과 UI 재사용. 종결 업무 재구현 및 신규 검증 업무, 기존 검사 반복, 추가 빌드, 수동 CI, 과잉설계, Work 모드 금지.
@@ -11,13 +11,13 @@
 ## 최초 설계 책임
 | ID | 책임 | 상태 | 근거 및 다음 업무 |
 |---|---|---|---|
-| ADDR-01 | 공통 주소 API·설정 | OPEN — 기존 구현 | 기존 설정·배포 경로 존재. 최초 세부 종결 조건 및 실제 배포 상태 미확정. |
+| ADDR-01 | 공통 주소 API·설정 | PARTIAL — 실제 배포·개발용 설치 성공 / 운영 증거 보류 | 기존 verification-ledger ADDR-01F: 최초 공식 자료 공개 배포, 원본 전수 대조, Windows 개발용 설치·조회·재시작 PASS. 정기 예약 수집 실행 및 운영 설치 미확인. 268차 성능 업무 제외. |
 | ADDR-02 | 저장·DB 연계 | CLOSED | 02A~02E 종결, 구현 8be00a6c, 설정 수정 852a6be8, 후속 747ce8d5 CI 48502130971 Windows compile 및 필수 UI 계약 PASS. 268차 성능 개선 제외. |
 | ADDR-03 | 발주서 분석·우편번호 자동입력 | CLOSED — 명시된 안전 범위 | c24855db 구현, 기존 수동 분류 PASS, 직접 자동 CI 9/10 PASS 및 92ca2dcb 승계 의존성 보안 PASS. 인접 2행 기본주소는 조회·문서 검토 전용. 3행 이상/불명확한 경계는 기존 인식 유지. 아래 최종 종결 심사 참조. |
-| ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | 구현 연결 / CI 부분 통과·종결 보류 | 4cb5fe5b 기존 자동 CI 4/11 PASS, 7 미종결, 확인된 실패 0. 별도 검색 UI·팝업 제외. |
+| ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | CLOSED — 기존 CI 승계 | 4cb5fe5b 6/11 PASS, 5 취소. cabc3036 후속 성공으로 11개 검사 책임 충족. 수동 원문/상세주소 보호 및 기존 검토 연결 유지. 별도 검색 UI·팝업 제외. |
 | ADDR-05 | 매장·공장 엑셀 주소 연계 | CLOSED — 기존 구현·증거 재사용 | 확정 수취인 주소·우편번호·공식 검증 근거의 배송/출력 스냅샷 보존. 기존 승인 로젠 B/F/G/J 공란, M 송하인 우편번호, 16열 문자열 출력 유지. 코드 수정 없음. |
-| ADDR-06 | 거래처·송하인 주소 연계 | 구현 연결 / 기존 자동 CI 미확인 | 거래처 단건 등록·수정 및 기존/등록형 송하인 설정 저장 시 공식 주소·우편번호 검증, 확정 스냅샷 보호. |
-| ADDR-07 | 도서·산간 판정 연계 | 구현 연결 / 기존 자동 CI 미확인 | 정확한 주소·우편번호에 결합된 공식 행정구역을 기존 99개 지역 규칙에 공급. 기존 수동·확정·운임 정책 유지. |
+| ADDR-06 | 거래처·송하인 주소 연계 | CLOSED — 기존 CI 승계 | feef2fe6 6/9 PASS, 3 취소. cabc3036 interaction/Windows/security PASS로 9개 검사 책임 충족. 단건 저장·CAS 및 확정 스냅샷 보호 유지. |
+| ADDR-07 | 도서·산간 판정 연계 | CLOSED — 기존 오류 수정 및 CI 승계 | 0344de18 8/13 PASS, 5 실패(E0425), 0dbb66a0 수정 보존, cabc3036 후속 성공으로 13개 검사 책임 충족(기존 운임/XLSX 포함). 기존 수동·확정·운임 정책 유지. |
 | ADDR-08 | 기존 거래처 주소 일괄 정리 | CLOSED — 기존 자동 CI 증거 충족 | 검사 책임 13/13 충족. 6be78c05 및 7909eda6 manual-classification PASS, b4f9645f 레이아웃 수정 보존. 승인·백업·revision CAS·원문 보호 유지. 실제 운영 데이터 일괄 적용 없음. |
 | ADDR-09 | 학습 엔진 연계 | CLOSED — 기존 자동 CI 증거 충족 | cabc3036 기존 CI 11/11 SUCCESS. recognition-core/manual-classification/Windows/SQLite 완료. 공식 검토 출처 분리 및 동결 거래처 재분석 연결, 기존 원장·승인 차단 유지. |
 
@@ -221,3 +221,12 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 핵심 신규 완료 Job SUCCESS: recognition-core 149399692479(기존 고정 baseline 및 독립 주석 field truth 비교, native recognition suite); manual-classification 149399693346(정정 감사 내구성/legacy migration, 원문 근거 후보 추출, 패턴별 학습 원장 및 lifecycle, 문서/수동 귀속·authoritative replay, 주소·가격, 주문 범위 ID/assignment, admission/scope); Windows compile 149399693083(현 Windows egui source 실제 compile, packager/CMD/native security); SQLite backup 149399692333, rust-reception 149399693014, Windows SQLite 149399693100(실제 app Rust/SQLite 지속성 및 격리 fixture 백업·복구·트랜잭션). dependency XLSX 149399692654, RustSec exact lockfile egui 149399693334/packaging 149399693363/DA 149399693411, Windows unused 149399693673 모두 SUCCESS. 이전 skipped release build 성공 집계 없음.
 - 종결 판단: 직전 승인 구현의 소스 근거(공식 주소 검토 action provenance 및 대상 address 셀만 정정 후보 제외, 기존 독립 직접 정정·명시 binding 경로 보호, 동일 raw 최초 주소 관측/명시 null 재사용, 기존 공통 replay·원장·자료 독립성·소비 원장·baseline-v1·미승인 운영 반영 차단·확정 주문 보호 불변)와 정확한 구현 SHA의 기존 CI 완료 증거를 결합해 ADDR-09A/B 기술 구현 및 기존 회귀 책임 충족. 새 주소 검토 분기별 전용 실행 증거, 실제 운영 DB 학습 성과 또는 독립 승인 권한 확보를 입증한 것으로 해석하지 않음. 별도 학습 엔진 종결 책임 및 활성화 승인 상태 불변. 실제 잔여 결함 확인 0, 운영 소스 수정 0.
 - ADDR-09 공식 CLOSED, 전체 ADDR-02/03/05/08/09 5/9(55.6%) CLOSED. ADDR-01 및 ADDR-04/06/07 기존 상태 유지, 268차 제외. 신규 검증·기존 검사 반복·추가 빌드·수동 CI·Work 없음. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 잔여 ADDR-01/04/06/07 종결 심사 (2026-12-11)
+- 사용자 잔여 업무 진행 승인에 따라 이전 별도 CI 회수 보류 해제. 268차 주소 갱신 성능 업무 및 다른 인식/CI 최적화 책임은 제외. 기존 ADDR-02/03/05/08/09 종결 증거 재사용. 신규 CI/검사/빌드 없음.
+- ADDR-04: 4cb5fe5b 기존 성공 4 workflow와 5 Job 재사용. 신규 완료 cell-navigation 48535803122, unused 48535803227 SUCCESS. dispatcher 48535803049, dependency 48535802988, reception/SQLite 48535802971, Windows 48535802893, interaction 48535803116 cancelled. cabc3036은 원 구현의 후손(ahead39/behind0), 기존 성공 dispatcher 48615656351, dependency 48615656408, reception 48615656311, Windows 48615656366, interaction 48615656368 증거 승계. address_service.rs:929~1017의 실제 변경된 미확정 주소만 조회, 명시 MANUAL 검토, 원문 주소 보호 및 번호 충돌 분기와 manual_workspace.rs:1077/1922 연결 보존 대조. 기존 issues/manual_classification/reception_merge 파일은 후속 비교 변경 없음. 11/11 검사 책임 충족, CLOSED.
+- ADDR-06: feef2fe6 기존 push SUCCESS layout 48537639086, secret 48537639033, terminology 48537639025, performance 48537639045, unused 48537639206, XLSX 48537639270. interaction 48537639060, dependency 48537639117, Windows 48537639071 cancelled; cabc3036 기존 성공 동일 책임 승계. 후손 비교 ahead30/behind0, client_master.rs:72~103의 verify_master_address→CAS, address_service.rs:885~918의 원문 주소 유지/이전 번호·근거 폐기/명시 충돌 차단, settings_store.rs:255~310의 ID별 등록형 및 기본 송하인 검증/CAS 유지(설정 두 파일 이후 변경 없음). ADDR-08 일괄 정리와 별도 책임. 9/9 검사 책임 충족, CLOSED.
+- ADDR-07: 0344de18 기존 push SUCCESS freight 48538468153, secret 48538468327, performance 48538468354, terminology 48538468088, layout 48538468149, reception/SQLite 48538468164, dispatcher 48538468044, interaction 48538468109. 기존 실패 unused 48538468145(job 149123998356), XLSX 48538468257(149123998102), Windows 48538468340(149124030342), cell 48538468246(149123998290), dependency 48538468139(149124026581)의 원본 로그는 모두 E0425 official_remote_locality 미노출. 기존 0dbb66a0의 DA lib native_rules 재노출 수정 확인; 현재 cabc3036의 lib.rs:59 보존. 후손 비교 ahead24/behind0, remote_delivery.rs:85~145, reconciliation 및 reception_service는 변경 없음. manual_workspace.rs:554/659 공식 지역 캐시/quote 조건 유지. 기존 운임/원문·수동 및 확정 보호 유지. 이전 실패는 실패 그대로, 후속 cabc3036의 unused/Windows/cell/dependency 성공 및 dependency XLSX Job 149399692654, 기존 ADDR-08 b4f9645f XLSX 48607553762 PASS를 사용(기존 ADDR-08/09 기록만 재사용). 13/13 검사 책임 충족, CLOSED.
+- 위 세 책임의 판정은 기존 구현 소스 보존 및 기존 회귀 성공 증거를 결합한 기술 종결이며 신규 분기별 전용 실운영 실행/주소 DB 정확도·성능 측정으로 해석하지 않는다. 기존 실패 원인 이미 해소되어 추가 운영 코드 수정 0.
+- ADDR-01: 최초 승인 회수 요지(실시간 API 대신 공식 로컬 DB, 전체분 설치 및 일변동분 자동 갱신)와 기존 docs/rust-migration/verification-ledger.json의 addressDataCollection20261210(ADDR-01F) 대조. 기존 실제 공식 전체분 20261130 + 20261201~09 일변동 9개 공개 배포 address-data-v1, manifest/ZIP 10개 해시 확인, 861d92e4 원본 8,205,516행 파서 대조 불일치/거부 0, b330c04b 실제 Windows 개발 앱 설치 20261209/16시도/활성 주소 6,428,191 및 관련지번 1,773,175, 수상·관련지번 조회 및 재시작/탭 이동 PASS 기록 확보. 기존 화면 파일/개발 DB를 이번에 직접 열지는 않음. 운영 DB 및 운영 실행본 설치는 이전 사용자 지시에 따라 미수행. 정기 workflow juso-address-data.yml은 매일 13:17 KST schedule 설정, 실제 예약 실행 성공 미확인; 연결된 GitHub fetch의 workflow 목록 및 workflow별 run URL 거부로 새 예약 증거 미회수. 기존 최초 배포 성공과 실제 정기 수집 성공 구분. 268차 성능 개선에 개입하거나 재실행/수동 dispatch/운영 DB 조작하지 않는다. ADDR-01 PARTIAL 유지; 다음 기존 예약 실행 증거 및 기존 사용자 운영 수용 조건 확인만 필요, 신규 개발/검증 업무 생성 없음.
+- 전체 공식 CLOSED 8/9(88.9%), 남은 ADDR-01만 PARTIAL. 문서만 [skip ci] 갱신, 기존 exact-SHA 보안 자동 등록 정책 유지. 기존 성공 검사 반복 실행, 추가 빌드, 수동 CI, Work 모드 없음.
