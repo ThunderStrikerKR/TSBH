@@ -619,8 +619,14 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 |---|---|
 | MC-01-A 262차 전후 운영 소유권 및 기존 CI 대조 | DESIGN DONE |
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
-| MC-01-C 기존 Windows test debug 정보 최소 개선 | PROPOSED / 승인 대기 |
+| MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영 |
 | MC-01-D 테스트 소유권/DA profile 분리 | 보류 / 계약 및 순효과 미확정 |
-| MC-01-E 기존 자동 CI 실측 | BLOCKED / 미구현 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 정상 자동 CI 결과 대기 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
+
+### 273차 MC-01-C — 승인된 Windows test 디버그 정보 최소 개선 (2026-12-11)
+
+기준 MAIN 6c6df9d812ee7fdcc35b85fc8869265c371569e2, 기존 manual workflow 13f770aa92cf5e70bdd7280f909139b515b3619d. 기존 Windows Select existing Windows test profile Step에 boundary_full 출력을 전달, GITHUB_EVENT_NAME=push AND GITHUB_REF_NAME=main AND BOUNDARY_FULL=false에서만 CARGO_PROFILE_TEST_DEBUG=1을 GITHUB_ENV에 설정. 기존 LEARNING_FULL/level0·1 선택 및 출력 보존, 별도 profile/Job/Step 신설 없음. 해당 경로에만 TEST_DEBUG_CACHE_SUFFIX=-debug1, 기존 key 뒤에 suffix 추가(일반 test-opt0-single-root-v2-debug1 / 관련 test-opt1-single-root-v2-debug1). 조건 불충족 및 누락/unknown boundary에서는 debug env를 설정하지 않고 suffix 빈 문자열, 기존 key 및 profile 유지. 기존 scope script, cache action/workspaces/target, Linux recognition, debug assertions=true/overflow=true, PR/dispatch/stage/release/unknown full 경계, 모든 기존 cargo 명령 및 테스트/발견/실패/순서/fixture/worker current_exe, 운영 engine ownership, warning gate, exact-SHA security 계약 불변. 기존 selector/key 변경만 역변환 시 원문 전체와 일치. 기존 profile/manifest 및 분류 원문 대조, 저장소의 PDB/Backtrace::/CARGO_PROFILE_TEST_DEBUG/debuginfo 검색 결과 없음(검색의 완전성 보장 아님); 기존 검사에서 별도 PDB 소비 요구 확인되지 않음. 제한된 디버그 정보는 상세 변수/타입 등 디버깅 정보 일부 축소 가능; 실제 진단 및 성능 결과 미확인. 새 key 초기 miss 가능, 이후 warm 결과와 구분; 기존 full cache와 키를 분리하되 cache action의 fallback 재사용 가능성은 기존 정책 유지, Cargo fingerprint에 따른 artifact 재컴파일 필요. 기존 617+243s 및 215.53s/1222.834s 기준 재사용. 성능 절감량·3/5분 목표·최신 Error/Warning0 실증 선언 없음.
+
+두 파일만 단일 정상 커밋에 반영하여 기존 자동 CI만 발동. MC-01-C PATCH, MC-01-E PARTIAL, MC-01-D 보류. D01~04 CLOSED, D05 PARTIAL, D06 기존 유지 및 기존 4/5(80%) 종결률 별도 유지. 운영/manifest/engine/test ownership 변경0, 신규 검증/추가 빌드/기존 검사 반복/기존 완료 로그 재조회/수동 CI/Work 없음. 이후 기존 자동 CI의 새로운 debug1 cold/warm, 기존 검사 및 오류/경고, 일반/관련 비용 증거만 회수.
