@@ -177,7 +177,7 @@ fn actual_selected_calendar_and_table_row_keep_one_perimeter(){
                 crate::table::RowTone::SelectedIf(true),|_,_|{});
         });
         if phase==2{
-            assert_outline(&output,day,Stroke::new(theme::SELECTION_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Focus)),Geometry::Control);
+            assert_outline(&output,day,Stroke::new(theme::SELECTION_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Focus)),Geometry::TableRow);
             assert_outline(&output,row,palette(Role::Selected).stroke.unwrap(),Geometry::TableRow);
         }
     }

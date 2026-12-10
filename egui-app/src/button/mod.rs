@@ -607,7 +607,7 @@ pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:b
         let accessible_label=label.text.clone();
         let galley=ui.fonts_mut(|fonts|fonts.layout_job(label));
         let response=ui.shared_add_sized(size,
-            egui::Button::new("").frame(true).corner_radius(crate::highlight::Geometry::Control.corners()));
+            egui::Button::new("").frame(true).corner_radius(crate::highlight::Geometry::TableRow.corners()));
         // Anchor every day number at the same top-center baseline.
         let origin=egui::pos2(response.rect.center().x-galley.rect.center().x,
             response.rect.top()+theme::SPACE_6-galley.rect.top());
