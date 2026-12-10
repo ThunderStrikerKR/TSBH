@@ -22,6 +22,7 @@
     "module | pub ( crate ) fn template_editor_frame ( ) -> egui :: Frame {",
     "module | pub ( crate ) fn multiline_text_field ( ui : & mut Ui , value : & mut String , enabled : bool , desired_width : f32 , desired_rows : usize , hint : Option < & str > ) -> Response {",
     "module | pub ( crate ) fn multiline_text_field_sized ( ui : & mut Ui , value : & mut String , enabled : bool , size : Vec2 , font : egui :: FontId , frame : bool , margin : egui :: Margin , desired_rows : usize ) -> Response {",
+    "module | pub ( crate ) fn multiline_text_field_sized_with_hint ( ui : & mut Ui , value : & mut String , enabled : bool , size : Vec2 , font : egui :: FontId , frame : bool , margin : egui :: Margin , desired_rows : usize , hint : Option < & str > ) -> Response {",
     "module | pub ( crate ) fn ocr_zoom_slider ( ui : & mut Ui , zoom : & mut f32 ) -> Response {",
     "module | pub ( crate ) fn parse_money_input ( raw : & str ) -> Option < i64 > {",
     "module | pub ( crate ) fn reception_freight_inline_cell_editor ( ui : & mut Ui , cell : Rect , value : & mut String , request_focus : bool , click_at : Option < egui :: Pos2 > ) -> Response {",

@@ -67,5 +67,18 @@
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"
+  },
+  "messageEditorStableDetailSlots": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "e3e3f5329f9c5582c2ef8e20160035aa82e6e3d7",
+    "files": {
+      "egui-app/src/automatic_message_manager.rs": "5582e75b6cf11a1c14d29f6b3420815c5fe7d00d",
+      "egui-app/src/input/mod.rs": "a0d72ac7a5deeca8323e1114764dc6bb764dc658"
+    },
+    "scope": "Fixed shared detail description/metadata rows, common 84pt inner edit viewport and 120pt inner preview viewport, same input frame for plain and token templates, optional variable actions inside editor scroll. Provisional detail uses same slots and preserves native example hint. Existing outer editor scroll, footer, variables, required-token protection, message preview and saves retained. Long text remains accessible in inner scroll; elided one-line metadata uses native tooltip. No new verification workflow. Existing geometry expectation recognizes the provisional description slot; no new test.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
   }
 }

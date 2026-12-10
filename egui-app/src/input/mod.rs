@@ -765,12 +765,20 @@ pub(crate) fn multiline_text_field_sized(
     ui:&mut Ui,value:&mut String,enabled:bool,size:Vec2,
     font:egui::FontId,frame:bool,margin:egui::Margin,desired_rows:usize
 )->Response{
-    let editor=multiline_editor(value,size.x)
+    multiline_text_field_sized_with_hint(ui,value,enabled,size,font,frame,margin,desired_rows,None)
+}
+
+pub(crate) fn multiline_text_field_sized_with_hint(
+    ui:&mut Ui,value:&mut String,enabled:bool,size:Vec2,
+    font:egui::FontId,frame:bool,margin:egui::Margin,desired_rows:usize,hint:Option<&str>
+)->Response{
+    let mut editor=multiline_editor(value,size.x)
         .interactive(enabled)
         .font(font)
         .frame(frame)
         .margin(margin)
         .desired_rows(desired_rows);
+    if let Some(hint)=hint{editor=editor.hint_text(input_placeholder(hint));}
     let response=ui.shared_add_sized(size,editor);
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("multiline input",response.rect,ui.clip_rect());
