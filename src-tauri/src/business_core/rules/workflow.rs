@@ -75,7 +75,11 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
         let order=find_by_id(field(state,"orders"),str_field(ship,"orderId"))?;
         let recipient=find_by_id(field(order,"recipients"),str_field(ship,"recipientId"))?;
         let mut freight=serde_json::Map::new();
-        for origin in ["FACTORY","STORE"] {
+        let mut origins=vec!["FACTORY","STORE"];
+        for origin in row_origins(recipient){
+            if !origins.contains(&origin){origins.push(origin);}
+        }
+        for origin in origins {
             let value=field(ship,"actualFreight").get(origin).cloned()
                 .unwrap_or_else(||field(recipient,"actualFreight").clone());
             freight.insert(origin.to_string(),value);
@@ -628,8 +632,8 @@ fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,s
 fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<bool,String>{
     let ship_id=required_str(payload,"shipmentId")?;
     let origin=required_str(payload,"origin")?;
-    if !["FACTORY","STORE"].contains(&origin) {
-        return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
+    if !super::shipping::registered_dispatch_location(state,origin) {
+        return Err("등록된 출고지를 확인하세요.".into());
     }
     let value=req(payload,"value")?;
     if !value.is_null() && safe(value).is_none() {
@@ -926,8 +930,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
         "set_shipment_freight" => {
             let ship_id=required_str(payload,"shipmentId")?;
             let origin=required_str(payload,"origin")?;
-            if !["STORE","FACTORY"].contains(&origin) {
-                return Err("이 배송 건의 출고지가 아닙니다.".into());
+            if !super::shipping::registered_dispatch_location(&state,origin) {
+                return Err("등록된 출고지를 확인하세요.".into());
             }
             let has_applied=payload.get("appliedCharge").is_some();
             let has_legacy_value=payload.get("value").is_some();
@@ -1151,6 +1155,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 let order=state["orders"][oi].clone();
                 let row=order["recipients"][ri].clone();
+                // Queue/export/reply hosts are still legacy-only. Never
+                // publish an unsupported origin as a completed transfer.
+                if row_origins(&row).iter().any(|id|!matches!(*id,"STORE"|"FACTORY")){
+                    return Err("신규 출고지의 배송 이관 기능이 아직 연결되지 않았습니다.".into());
+                }
                 // Retain the existing client-link check without using that
                 // client as an independent shipment sender fallback.
                 party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
@@ -1241,7 +1250,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 if origins.is_empty(){return Err("퀵 배송 출고지를 확인하세요.".into());}
                 let mut costs=Vec::new();
                 for origin in origins{
-                    if !["FACTORY","STORE"].contains(&origin){return Err("퀵 배송 출고지를 확인하세요.".into());}
+                    if !super::shipping::registered_dispatch_location(&state,origin){return Err("퀵 배송 출고지를 확인하세요.".into());}
                     let fee=safe(field(field(ship,"charges"),origin)).ok_or("퀵 배송 운임을 확인하세요.")?;
                     costs.push((origin.to_owned(),if code=="020"{0}else{fee}));
                 }

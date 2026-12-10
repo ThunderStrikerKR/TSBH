@@ -334,14 +334,14 @@ fn edit_fields(
         // were silently discarded on the native SQLite commit.
         let origin=row.get("dispatchOrigin").and_then(Value::as_str)
             .unwrap_or("FACTORY");
-        if !matches!(origin,"FACTORY"|"STORE"){
-            return Err("발송지는 공장 또는 매장이어야 합니다.".into());
+        if !crate::registered_dispatch_location(state,origin){
+            return Err("등록된 출고지를 확인하세요.".into());
         }
         let native_origin=s(&list(native,"rows")?[idx],"dispatchOrigin");
         if native_origin!=origin && !(native_origin.is_empty()&&origin=="FACTORY"){
             apply_step("set_manual_delivery_option",native,keys,json!({
                 "cell":{"recipientId":rid,"field":"dispatchOrigin"},
-                "value":origin
+                "value":origin,"state":state
             }))?;
         }
         let code=row.get("freightCode").and_then(Value::as_str)
@@ -390,13 +390,13 @@ fn edit_fields(
         }
         if let Some(charges)=row.get("shippingCharges"){
             let map=charges.as_object().ok_or("수취인 운임 정보 형식 오류")?;
-            if map.keys().any(|key|!matches!(key.as_str(),"FACTORY"|"STORE")){
+            if map.keys().any(|key|!crate::registered_dispatch_location(state,key)){
                 return Err("수취인 운임 발송지 정보 오류".into());
             }
             if let Some(value)=map.get(origin){
                 apply_step("set_manual_delivery_option",native,keys,json!({
                     "cell":{"recipientId":rid,"field":"shippingBaseCharge"},
-                    "value":value
+                    "value":value,"state":state
                 }))?;
             }
         }

@@ -322,6 +322,9 @@ fn apply(payload:&Value)->Result<Value,String>{
                 set(recipient,"dispatchOrigin",json!("FACTORY"))?;
             }
             let origin=field(recipient,"dispatchOrigin").clone();
+            if !super::shipping::registered_dispatch_location(state,origin.as_str().unwrap_or("")){
+                return Err("등록된 출고지를 확인하세요.".into());
+            }
             if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
                 for item in items {set(item,"origin",origin.clone())?;}
             }

@@ -117,8 +117,8 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
     if !product.get("category").is_some_and(Value::is_string) {
         return Err("상품 카테고리 정보가 올바르지 않습니다.".into());
     }
-    if !["STORE", "FACTORY"].contains(&field(product, "origin")) {
-        return Err("상품 출고구분이 올바르지 않습니다.".into());
+    if !bando_data_access::registered_dispatch_location(state,field(product,"origin")) {
+        return Err("상품의 등록 출고지를 확인하세요.".into());
     }
     if !product.get("active").is_some_and(Value::is_boolean) {
         return Err("상품 거래 상태가 올바르지 않습니다.".into());

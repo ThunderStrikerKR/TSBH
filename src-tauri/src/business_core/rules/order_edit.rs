@@ -267,8 +267,8 @@ fn change_confirmed_dispatch_origin(payload:&Value)->Result<Value,String>{
     let origin=required_str(payload,"origin")?;
     let now=required_str(payload,"now")?;
     let seed=required_str(payload,"eventSeed")?;
-    if !matches!(origin,"FACTORY"|"STORE"){
-        return Err("발송지는 공장 또는 매장만 선택할 수 있습니다.".into());
+    if !super::shipping::registered_dispatch_location(before,origin){
+        return Err("등록된 출고지를 선택하세요.".into());
     }
     let ship=rows(field(field(before,"workflow"),"shipments")).iter()
         .find(|ship|str_field(ship,"id")==shipment_id &&
@@ -507,11 +507,11 @@ fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
                 "color":field(&variants[0],"color"),"quantity":quantity
             }))?["item"].clone();
             let origin=replacement.map(|i|str_field(i,"origin"))
-                .filter(|o|matches!(*o,"FACTORY"|"STORE"))
+                .filter(|o|super::shipping::registered_dispatch_location(before,o))
                 .or_else(||old.get("dispatchOrigin").and_then(Value::as_str)
-                    .filter(|o|matches!(*o,"FACTORY"|"STORE")))
+                    .filter(|o|super::shipping::registered_dispatch_location(before,o)))
                 .or_else(||rows(field(old,"items")).first().map(|i|str_field(i,"origin"))
-                    .filter(|o|matches!(*o,"FACTORY"|"STORE")))
+                    .filter(|o|super::shipping::registered_dispatch_location(before,o)))
                 .unwrap_or("FACTORY");
             set(&mut item,"origin",json!(origin))?;
             set(&mut item,"quantityConfirmed",json!(replacement.is_none_or(|i|flag(i,"quantityConfirmed"))))?;
@@ -539,10 +539,10 @@ fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
     // retaining a price for different goods or an address.
     if matches!(key,"address"|"quantity"|"addItem"|"removeItem"|"product"){
         let mut charges=serde_json::Map::new();
-        for origin in ["FACTORY","STORE"]{
-            if rows(field(&recipient,"items")).iter().any(|i|str_field(i,"origin")==origin){
-                charges.insert(origin.into(),retained_origin_override(old,ship,origin)?);
-            }
+        for item in rows(field(&recipient,"items")){
+            let origin=str_field(item,"origin");
+            if !super::shipping::registered_dispatch_location(before,origin){return Err("등록된 출고지를 확인하세요.".into());}
+            if !charges.contains_key(origin){charges.insert(origin.into(),retained_origin_override(old,ship,origin)?);}
         }
         set(&mut recipient,"shippingCharges",Value::Object(charges))?;
     }

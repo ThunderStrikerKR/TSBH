@@ -258,9 +258,14 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                         return Err("배송 건 고유 ID와 최초 연결은 보존해야 합니다.".into());
                     }
                 }
-                for origin in ["STORE","FACTORY"] {
-                    let old_actual=field(old,"actualFreight");
-                    let current_actual=field(current,"actualFreight");
+                let old_actual=field(old,"actualFreight");
+                let current_actual=field(current,"actualFreight");
+                let mut origins=vec!["STORE","FACTORY"];
+                for key in [old_actual,current_actual].into_iter()
+                    .filter_map(Value::as_object).flat_map(|map|map.keys()){
+                    if !origins.contains(&key.as_str()){origins.push(key.as_str());}
+                }
+                for origin in origins {
                     let old_freight = field(old_actual,origin);
                     let current_freight = field(current_actual,origin);
                     // TypeScript uses JSON.stringify(undefined) vs
@@ -519,7 +524,7 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
         .filter(|i|str_field(i,"severity")=="ACTION")
         .map(|i|str_field(&i,"title").to_string()).collect::<Vec<_>>();
     for row in rows(field(order,"recipients")){
-        if !["FACTORY","STORE"].contains(&str_field(row,"dispatchOrigin")){
+        if !super::shipping::registered_dispatch_location(state,str_field(row,"dispatchOrigin")){
             issues.push("출고지를 선택하세요.".into());
         }
         let actual=field(row,"actualFreight");

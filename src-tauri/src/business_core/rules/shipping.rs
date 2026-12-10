@@ -154,7 +154,7 @@ pub(super) fn parcel_combination_allowed(order:&Value,recipient:&Value)->bool{
         && !flag(recipient,"quickDelivery")
 }
 /// Registered location identity is independent of its execution mode.
-pub(super) fn registered_dispatch_location(state:&Value,id:&str)->bool{
+pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
     if matches!(id,"STORE"|"FACTORY"){return true;}
     !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|
         str_field(row,"id")==id&&matches!(str_field(row,"mode"),"DIRECT"|"REQUEST"))

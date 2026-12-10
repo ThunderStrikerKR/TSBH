@@ -336,8 +336,8 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         match option {
             "dispatchOrigin" => {
                 let origin=value.as_str().ok_or("발송지를 선택하세요.")?;
-                if !matches!(origin,"FACTORY"|"STORE"){
-                    return Err("발송지는 공장 또는 매장만 선택할 수 있습니다.".into());
+                if !super::shipping::registered_dispatch_location(field(payload,"state"),origin){
+                    return Err("등록된 출고지를 선택하세요.".into());
                 }
                 let old=recipient.get("dispatchOrigin").and_then(Value::as_str)
                     .unwrap_or("FACTORY").to_owned();
@@ -345,7 +345,11 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
                     for item in items{set(item,"origin",json!(origin))?;}
                 }
-                if old!=origin {
+                if old!=origin && (!matches!(old.as_str(),"FACTORY"|"STORE")||!matches!(origin,"FACTORY"|"STORE")){
+                    let retained=field(field(recipient,"shippingCharges"),origin).clone();
+                    set(recipient,"shippingCharges",json!({(origin):retained}))?;
+                    if let Some(map)=recipient.as_object_mut(){map.remove("shippingCharge");}
+                }else if old!=origin {
                     if let Some(previous)=recipient.get("shippingCharges")
                         .and_then(|v|v.get(&old)).cloned() {
                         let mut charges=Map::new();
@@ -388,8 +392,8 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 let amount=super::manual_amount(value)?;
                 let origin=recipient.get("dispatchOrigin")
                     .and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
-                if !matches!(origin.as_str(),"FACTORY"|"STORE"){
-                    return Err("발송지 정보를 확인하세요.".into());
+                if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
+                    return Err("출고지 정보를 확인하세요.".into());
                 }
                 if super::remote_delivery::multiply(amount,recipient).is_none()
                     && amount.is_some() {
@@ -404,8 +408,8 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 super::manual_amount(value)?;
                 let origin=recipient.get("dispatchOrigin")
                     .and_then(Value::as_str).unwrap_or("FACTORY").to_owned();
-                if !matches!(origin.as_str(),"FACTORY"|"STORE"){
-                    return Err("운임을 변경할 발송지가 잘못되었습니다.".into());
+                if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
+                    return Err("운임을 변경할 출고지가 잘못되었습니다.".into());
                 }
                 let applied=super::remote_delivery::normalize_applied_input(&json!({
                     "recipient":recipient.clone(),
