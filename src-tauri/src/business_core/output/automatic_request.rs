@@ -68,6 +68,16 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         let mut row_issues=Vec::new();
         for issue in issues.iter().filter(|issue|matches_issue(issue,row)){
             row_issues.push(issue);
+            if s(issue,"kind")=="SALE_STATUS"{
+                if issue["inquiryRequested"]==true{
+                    let problem=s(&issue["inquiryBasis"],"evidence");
+                    if matches!(problem,"판매중지"|"품절"){
+                        let who=if s(row,"name").is_empty(){"수취인"}else{s(row,"name")};
+                        custom.push(format!("{who}님 주문 상품 '{}'은 현재 {problem} 상태입니다. 주문 변경 여부를 확인 부탁드립니다.",item_name(row,issue)));
+                    }
+                }
+                continue;
+            }
             // A failed source relationship is not a missing customer field.
             // Explicit employee inquiries use a neutral confirmation label.
             if issue["internalReviewFirst"]==true{

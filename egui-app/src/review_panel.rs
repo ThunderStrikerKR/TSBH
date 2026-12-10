@@ -20,7 +20,7 @@ pub(crate) use notice::{
     show_inquiry_action,inquiry_request,INQUIRY_GUIDANCE,MODEL_RESOLUTION_GUIDANCE,
 };
 use notice::{model_resolution_kind,unidentified_product_caption,inherited_message_groups,
-    review_caption,PRODUCT_ACTION,APPROVE_ACTION,INQUIRY_WAIT,navigation_caption};
+    review_caption,PRODUCT_ACTION,INQUIRY_WAIT,navigation_caption};
 
 fn text<'a>(row:&'a Value,key:&str)->&'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
@@ -76,6 +76,7 @@ pub struct ReviewPanel {
 #[derive(Debug)]
 pub enum Action {
     ToggleSender,
+    OpenAliases(String),
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
@@ -259,6 +260,19 @@ impl ReviewPanel {
         }
     }
     pub fn ready(&self)->bool{self.ready && !self.pending.required() && self.error.is_none()}
+    pub(crate) fn ready_for(&self,source:&WorkingReception,analysis:&ReceptionAnalysis)->bool{
+        self.ready()&&self.key.as_ref().is_some_and(|key|key.matches(source,analysis))
+    }
+    pub(crate) fn issue_requires_assignment(&self,recipient_id:&str)->bool{
+        self.issues.iter().any(|issue|text(issue,"kind")=="ITEM"&&
+            text(issue,"recipientId")==recipient_id&&issue["internalReviewFirst"]==true)
+    }
+    pub(crate) fn client_candidate_allowed(&self,analysis:&ReceptionAnalysis,id:&str)->bool{
+        !id.is_empty()&&(client_review_candidates(analysis).iter().any(|c|
+            text(c,"clientId")==id&&!text(c,"name").is_empty()) ||
+            self.issues.iter().any(|issue|text(issue,"kind")=="CLIENT_MATCH_CONFLICT"&&
+                text(issue,"severity")!="INFO"&&text(issue,"selectedClientId")==id))
+    }
     pub fn draft_message(&self,source:&WorkingReception,analysis:&ReceptionAnalysis)
         ->Option<&Result<String,String>>{
         if !self.ready() || !self.key.as_ref().is_some_and(|key|key.matches(source,analysis)){return None;}
@@ -301,7 +315,7 @@ impl ReviewPanel {
             .and_then(|rows|rows.get(selected_recipient)).map(|row|text(row,"id")).unwrap_or("");
         let Some(issue)=preferred_model_issue(&self.issues,&self.action_indices,rid) else{return (false,None);};
         let clicked=crate::button::review_action(ui,PRODUCT_ACTION,ButtonRole::Standard,
-            self.ready()&&enabled).clicked();
+            self.ready()&&enabled&&notice::review_item_context(issue,&analysis.recognition).is_some()).clicked();
         (true,clicked.then(||model_navigation(issue)))
     }
     /// A client action may be queued while an unrelated delivery edit commits.
@@ -516,6 +530,10 @@ fn model_navigation(issue:&Value)->Action{
         item_id:issue.get("itemId").and_then(Value::as_str).map(str::to_owned),
         link_key:issue.get("linkKey").and_then(Value::as_str).map(str::to_owned)}
 }
+fn client_review_candidates(analysis:&ReceptionAnalysis)->&[Value]{
+    analysis.client_match.get("candidates").and_then(Value::as_array)
+        .filter(|rows|!rows.is_empty()).map(Vec::as_slice).unwrap_or(&analysis.client_candidates)
+}
 fn recommendation_issue(issue:&Value)->bool{
     text(issue,"severity")!="INFO" &&
     matches!(text(issue,"kind"),"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT") &&
@@ -595,7 +613,8 @@ fn issue_card(
                 }
                 return;
             }
-            let model_action=model_resolution_kind(kind)&&severity!="INFO"&&!rid.is_empty()&&iid.is_some_and(|id|!id.is_empty());
+            let model_action=model_resolution_kind(kind)&&severity!="INFO"&&
+                notice::review_item_context(issue,&analysis.recognition).is_some();
             if let Some((heading,lines))=presentation.as_ref(){
                 cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
                 for line in lines{
@@ -642,12 +661,23 @@ fn issue_card(
             }
             // Keep all actions in one wrapping row, regardless of issue tone.
             cell.horizontal_wrapped(|buttons|{
+                // Sale status is first communicated to the dealer, then changed if agreed.
+                if kind=="SALE_STATUS"{
+                    if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){
+                        *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),request:inquiry_request(issue),cancel});
+                    }
+                }
+                if let Some(query)=notice::alias_review_query(issue,&analysis.recognition){
+                    if crate::button::review_action(buttons,"별칭 관리",ButtonRole::Standard,enabled).clicked(){
+                        *selected=Some(Action::OpenAliases(query));
+                    }
+                }
                 if model_action && crate::button::review_action(
                     buttons,PRODUCT_ACTION,ButtonRole::Standard,enabled
                 ).clicked(){
                     *selected=Some(model_navigation(issue));
                 }
-                if recommendation_issue(issue){
+                if recommendation_issue(issue)&&notice::review_item_context(issue,&analysis.recognition).is_some(){
                     for candidate in issue["productRecommendations"].as_array().into_iter().flatten(){
                         let pid=text(candidate,"productId");
                         let vid=text(candidate,"variantId");
@@ -670,7 +700,7 @@ fn issue_card(
                 }
                 if kind=="CLIENT_MATCH_CONFLICT" && severity!="INFO"{
                     if let Some(id)=issue.get("selectedClientId").and_then(Value::as_str).filter(|id|!id.is_empty()){
-                        if crate::button::review_action(buttons,APPROVE_ACTION,ButtonRole::Standard,enabled).clicked(){
+                        if crate::button::review_action(buttons,"현재 거래처 승인",ButtonRole::Standard,enabled).clicked(){
                             *selected=Some(Action::ChooseClient(id.to_owned()));
                         }
                     }
@@ -678,10 +708,7 @@ fn issue_card(
                 if is_client && severity!="INFO"{
                     // React uses the current native match's candidate list,
                     // falling back to directory candidates for a missing match.
-                    let native=analysis.client_match.get("candidates")
-                        .and_then(Value::as_array).filter(|rows|!rows.is_empty());
-                    let candidates=native.unwrap_or(&analysis.client_candidates);
-                    for candidate in candidates {
+                    for candidate in client_review_candidates(analysis) {
                         let id=text(candidate,"clientId");
                         let name=text(candidate,"name");
                         if !id.is_empty() && !name.is_empty()
@@ -700,8 +727,7 @@ fn issue_card(
                             let label=text(candidate,"label");
                             let value=text(candidate,"value");
                             if !value.is_empty() &&crate::button::review_action(
-                                buttons,&format!("{} → 적용",
-                                    if label.is_empty(){value}else{label}),
+                                buttons,if label.is_empty(){value}else{label},
                                 ButtonRole::Quiet,enabled
                             ).clicked(){
                                 *selected=Some(Action::Candidate{
@@ -716,7 +742,7 @@ fn issue_card(
                     if let Some(item_id)=iid {
                         if crate::button::review_action(
                             buttons,"1개로 잠정 처리",ButtonRole::Standard,
-                            enabled && issue["canApproveOne"]==true
+                            enabled && issue["canApproveOne"]==true&&notice::review_item_context(issue,&analysis.recognition).is_some()
                         ).clicked(){
                             *selected=Some(Action::ApproveOne{
                                 recipient_id:rid.to_owned(),item_id:item_id.to_owned()
@@ -728,7 +754,7 @@ fn issue_card(
                     &&text(issue,"resolution")=="PROVISIONALLY_APPROVED" {
                     if let Some(item_id)=iid {
                         if crate::button::review_action(
-                            buttons,"잠정 승인 취소",ButtonRole::Standard,enabled
+                            buttons,"잠정 처리 취소",ButtonRole::Standard,enabled&&notice::review_item_context(issue,&analysis.recognition).is_some()
                         ).clicked(){
                             *selected=Some(Action::CancelApproval{
                                 recipient_id:rid.to_owned(),item_id:item_id.to_owned()
@@ -736,27 +762,29 @@ fn issue_card(
                         }
                     }
                 }
-                // React's informational client-match evidence has no action.
-                if !model_action && !(kind=="CLIENT_MATCH_EVIDENCE" && severity=="INFO"){
-                    let caption=navigation_caption(kind);
-                    if crate::button::review_action(buttons,caption,ButtonRole::Standard,enabled).clicked(){
-                        *selected=Some(Action::Navigate{
-                            kind:kind.to_owned(),recipient_id:rid.to_owned(),
-                            item_id:iid.map(str::to_owned),
-                            link_key:link_key.map(str::to_owned)
-                        });
+                if !model_action{
+                    if let Some(caption)=navigation_caption(issue,&analysis.recognition){
+                        if crate::button::review_action(buttons,caption,ButtonRole::Standard,enabled).clicked(){
+                            *selected=Some(Action::Navigate{
+                                kind:kind.to_owned(),recipient_id:rid.to_owned(),
+                                item_id:iid.map(str::to_owned),
+                                link_key:link_key.map(str::to_owned)
+                            });
+                        }
                     }
-                    if let Some(target)=notice::show_freight_rate_actions(buttons,issue,enabled){
-                        *selected=Some(Action::OpenFreightRate(target));
-                    }
+                }
+                if let Some(target)=notice::show_freight_rate_actions(buttons,issue,enabled){
+                    *selected=Some(Action::OpenFreightRate(target));
                 }
                 if let Some(cancel)=show_validation_approval_action(buttons,issue,enabled){
                     *selected=Some(Action::ValidationApproval{recipient_id:rid.to_owned(),
                         request:validation_approval_request(issue),cancel});
                 }
-                if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){
-                    *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),
-                        request:inquiry_request(issue),cancel});
+                if kind!="SALE_STATUS"{
+                    if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){
+                        *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),
+                            request:inquiry_request(issue),cancel});
+                    }
                 }
             });
             // Keep the immediate action ahead of the secondary reference
@@ -856,12 +884,12 @@ mod tests {
         for (issue,labels) in [
             (json!({"kind":"QUANTITY_MISSING","severity":"ACTION","recipientId":"r","itemId":"i",
                 "canApproveOne":true,"canRequestInquiry":true}),
-                vec!["1개로 잠정 처리","수량 수정","거래처에 문의"]),
+                vec!["1개로 잠정 처리","수량 입력","거래처에 문의"]),
             (json!({"kind":"QUANTITY_MISSING","severity":"INFO","recipientId":"r","itemId":"i",
                 "resolution":"PROVISIONALLY_APPROVED"}),
-                vec!["1개로 잠정 처리","잠정 승인 취소","수량 수정"]),
+                vec!["1개로 잠정 처리","잠정 처리 취소","수량 수정"]),
             (json!({"kind":"MODEL_CHOICE","severity":"ACTION","recipientId":"r","itemId":"i",
-                "canRequestInquiry":true}),vec!["상품 확인","거래처에 문의"]),
+                "canRequestInquiry":true}),vec!["상품 선택","거래처에 문의"]),
         ]{
             let ctx=crate::ui_test_support::test_context();
             let mut selected=None;

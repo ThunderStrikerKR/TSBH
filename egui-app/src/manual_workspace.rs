@@ -987,7 +987,8 @@ pub fn apply_inline(
             "inquiryBasis":change.value["inquiryBasis"],
             "actor":actor,"now":chrono::Utc::now().to_rfc3339()
         });
-        if change.value["approvalBasis"]["kind"]=="SALE_STATUS"{
+        if change.value["approvalBasis"]["kind"]=="SALE_STATUS"||
+            change.value["inquiryBasis"]["kind"]=="SALE_STATUS"{
             approval_request["state"]=gateway.load_catalog()?;
         }
         let approved=gateway.execute(ReadOperation::ApplyIssueAction,approval_request)?;

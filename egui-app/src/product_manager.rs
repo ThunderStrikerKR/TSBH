@@ -672,6 +672,11 @@ impl ProductManager {
     pub fn take_selection(&mut self)->Option<Value>{
         self.selection_result.take()
     }
+    pub(crate) fn open_review_aliases(&mut self,query:String,ctx:Context){
+        self.tab=3;
+        self.sync_tab_navigation(ctx);
+        self.aliases.set_review_query(query);
+    }
     pub(crate) fn suspend_navigation(&mut self,now:Instant){
         self.tab_snapshots.suspend(now);
     }

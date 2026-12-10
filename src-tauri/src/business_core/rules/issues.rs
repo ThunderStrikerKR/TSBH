@@ -236,7 +236,23 @@ pub(super) fn prune_validation_approvals(row:&mut Value){
             .map(|i|if str_field(&i,"itemId").is_empty(){str_field(&i,"kind").to_owned()}
                  else{format!("{}:{}",str_field(&i,"itemId"),str_field(&i,"kind"))})
             .collect::<HashSet<_>>();
-        if let Some(records)=row["customerInquiries"].as_object_mut(){records.retain(|k,_|keys.contains(k));}
+        // Sale-status inquiries are catalog-backed, so the row-only issue
+        // projection cannot decide whether the status still exists. Retain
+        // only exact item-bound records; sale_issues rechecks live status.
+        let sale_keys=field(row,"customerInquiries").as_object().into_iter().flatten()
+            .filter(|(key,record)|{
+                let basis=field(record,"basis");
+                let problem=str_field(basis,"evidence");
+                if str_field(basis,"kind")!="SALE_STATUS"||
+                    !matches!(problem,"판매중지"|"품절")||
+                    str_field(record,"requestedAt").is_empty(){return false;}
+                rows(field(row,"items")).iter().any(|item|
+                    key.as_str()==format!("{}:SALE_STATUS",str_field(item,"id")) &&
+                    inquiry_basis(row,Some(item),"SALE_STATUS",Some(problem)).as_ref()==Some(basis))
+            }).map(|(key,_)|key.clone()).collect::<HashSet<_>>();
+        if let Some(records)=row["customerInquiries"].as_object_mut(){
+            records.retain(|k,_|keys.contains(k)||sale_keys.contains(k));
+        }
     }
 }
 fn address_format_ok(row:&Value,allow_legacy:bool)->bool{
@@ -314,7 +330,7 @@ struct Info<'a>{
     resolution:Option<&'a str>,
 }
 // Inquiry records do not confirm delivery or validate the field.
-fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)->Option<Value>{
+pub(super) fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)->Option<Value>{
     if str_field(row,"id").is_empty(){return None;}
     let current=match kind{
         "NAME"|"CANDIDATE_name"=>field(row,"name").clone(),
@@ -324,7 +340,7 @@ fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Option<&str>)
         "CANDIDATE_mobile"=>field(row,"mobile").clone(),
         "ITEM"=>json!([]),
         "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"OPTION"|"MODEL_CONFIRM"|
-        "QUANTITY_MISSING"|"QUANTITY_INVALID"|"QUANTITY_LINK"=>{
+        "SALE_STATUS"|"QUANTITY_MISSING"|"QUANTITY_INVALID"|"QUANTITY_LINK"=>{
             let item=item?;
             if str_field(item,"id").is_empty(){return None;}
             let product=json!([field(item,"raw"),field(item,"name"),field(item,"productId"),
@@ -753,7 +769,12 @@ pub(super) fn issue_action(payload:&Value)->Result<Value,String> {
             let rid=required_str(payload,"recipientId")?;
             let basis=req(payload,"inquiryBasis")?;
             let cancel=action=="cancel_customer_inquiry";
-            let issue=order_issues(&order).into_iter().find(|i|
+            let mut candidates=order_issues(&order);
+            if str_field(basis,"kind")=="SALE_STATUS"{
+                let state=req(payload,"state")?;
+                candidates.extend(super::workflow_issues::sale_issues(state,&order,""));
+            }
+            let issue=candidates.into_iter().find(|i|
                 str_field(i,"issueId")==id && str_field(i,"recipientId")==rid &&
                 field(i,"inquiryBasis")==basis &&
                 field(i,if cancel{"canCancelInquiry"}else{"canRequestInquiry"})==&Value::Bool(true))

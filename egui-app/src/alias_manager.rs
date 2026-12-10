@@ -109,6 +109,7 @@ impl AliasManager {
         std::mem::take(&mut self.global_approved)
     }
     pub fn take_tab(&mut self)->Option<usize>{self.next_tab.take()}
+    pub(crate) fn set_review_query(&mut self,query:String){self.list_query=query;}
     pub fn reset_navigation(&mut self){
         self.editor_open=false;self.list_query.clear();
         self.product_picker=None;

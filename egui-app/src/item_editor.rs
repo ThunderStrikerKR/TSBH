@@ -141,7 +141,7 @@ impl ItemEditor{
             None
         }else{Some(Event::Closed)}
     }
-    fn open_search(&mut self,gateway:Arc<dyn BandoGateway>,ctx:&Context){
+    pub(crate) fn open_search(&mut self,gateway:Arc<dyn BandoGateway>,ctx:&Context){
         let raw_name=field(&self.initial,"name");
         let query=raw_name.split(" / ").next().unwrap_or(raw_name).to_owned();
         self.search=Some(ProductManager::new_selection_with_query(

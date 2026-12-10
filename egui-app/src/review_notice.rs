@@ -140,25 +140,59 @@ fn compact_freight_catalog_preserves_existing_target_resolution(){
     assert_eq!(freight_rate_targets(&compact,recipient,&[],None).len(),2);
 }
 
-pub(crate) const PRODUCT_ACTION:&str="상품 확인";
+pub(crate) const PRODUCT_ACTION:&str="상품 선택";
 pub(crate) const FREIGHT_ACTION:&str="운임 입력";
 pub(crate) const APPROVE_ACTION:&str="현재 정보 승인";
 pub(crate) const INQUIRY_WAIT:&str="거래처 회신 대기";
 
 pub(crate) fn input_action_caption(field:&str)->&'static str{
-    match field{"unitPrice"=>"단가 입력","quantity"=>"수량 수정",_=>"입력 위치로 이동"}
+    match field{"name"=>"수취인명 수정","address"=>"배송주소 수정","phone"=>"전화번호 수정",
+        "mobile"=>"휴대폰 번호 수정","unitPrice"=>"단가 입력","quantity"=>"수량 수정",_=>"입력 위치로 이동"}
 }
-pub(crate) fn navigation_caption(kind:&str)->&'static str{
-    match kind{
-        "QUANTITY_MISSING"=>input_action_caption("quantity"),
-        "PRICE"=>input_action_caption("unitPrice"),
-        "FREIGHT"=>FREIGHT_ACTION,
-        "DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"=>"수동 분류에서 확인",
-        "CLIENT"=>"거래처 선택",
-        k if k.starts_with("CLIENT_MATCH_")=>"거래처 선택",
-        "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"QUANTITY_LINK"|"OPTION"=>"해결 절차 보기",
-        _=>input_action_caption(""),
+// Only render actions with an existing, identifiable destination.
+pub(crate) fn navigation_caption(issue:&Value,recognition:&Value)->Option<&'static str>{
+    let kind=text(issue,"kind");
+    let rid=text(issue,"recipientId");
+    let row=recognition["recipients"].as_array().into_iter().flatten()
+        .find(|row|!rid.is_empty()&&text(row,"id")==rid);
+    let item=review_item_context(issue,recognition);
+    let title=text(issue,"title");
+    let label=match kind{
+        "CLIENT"|"CLIENT_MATCH_CONFLICT"|"CLIENT_MATCH_ERROR" if rid.is_empty()=>"거래처 선택",
+        "DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"|"RECIPIENT" if rid.is_empty()=>"직접 분류",
+        "NAME" if row.is_some()=>if title.contains("원문 연결"){"수취인명 수정"}else{"수취인명 입력"},
+        "ADDRESS" if row.is_some()=>if row.is_some_and(|r|text(r,"address").trim().is_empty()){"배송주소 입력"}else{"배송주소 수정"},
+        "CONTACT" if row.is_some()=>if row.is_some_and(|r|text(r,"phone").is_empty()&&text(r,"mobile").is_empty()){"연락처 입력"}
+            else if text(issue,"linkKey").ends_with(":phone"){"전화번호 수정"}else{"휴대폰 번호 수정"},
+        "CANDIDATE_name" if row.is_some()=>"수취인명 수정",
+        "CANDIDATE_address" if row.is_some()=>"배송주소 수정",
+        "CANDIDATE_phone" if row.is_some()=>"전화번호 수정",
+        "CANDIDATE_mobile" if row.is_some()=>"휴대폰 번호 수정",
+        "ITEM" if row.is_some()=>if issue["internalReviewFirst"]==true{"직접 분류"}else{"상품 추가"},
+        "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"MODEL_CONFIRM" if item.is_some()=>PRODUCT_ACTION,
+        "OPTION" if item.is_some()=>"옵션 수정",
+        "SALE_STATUS" if item.is_some()=>"상품 변경",
+        "QUANTITY_LINK" if item.is_some()=>"수량 분류",
+        "QUANTITY_MISSING" if item.is_some()=>if text(issue,"resolution")=="PROVISIONALLY_APPROVED"{"수량 수정"}else{"수량 입력"},
+        "QUANTITY_INVALID" if item.is_some()=>"수량 수정",
+        "PRICE" if item.is_some()=>"단가 입력",
+        "APPLIED" if item.is_some()=>"적용 위치 확인",
+        _=>return None,
+    };
+    Some(label)
+}
+pub(crate) fn alias_review_query(issue:&Value,recognition:&Value)->Option<String>{
+    let kind=text(issue,"kind");
+    if !matches!(kind,"ALIAS_CONFLICT"|"ALIAS_REGISTRATION_WARNING"){return None;}
+    let (_,item)=review_item_context(issue,recognition)?;
+    if kind=="ALIAS_REGISTRATION_WARNING"{
+        return Some(text(item,"name").split('/').next().unwrap_or("").trim().to_owned());
     }
+    let terms=item["reviewConflict"]["registrations"].as_array().into_iter().flatten()
+        .map(|r|text(r,"term")).filter(|s|!s.is_empty()).collect::<std::collections::BTreeSet<_>>();
+    // Multiple independent conflicting terms must not be hidden by
+    // arbitrarily selecting the first. Show the existing full list.
+    Some(if terms.len()==1{terms.into_iter().next().unwrap_or("").to_owned()}else{String::new()})
 }
 pub(crate) fn confirmed_input_field(issue:&Value)->Option<&'static str>{
     if text(issue,"severity")!="ACTION"{return None;}
@@ -174,7 +208,7 @@ pub(crate) fn confirmed_input_field(issue:&Value)->Option<&'static str>{
     }
 }
 pub(crate) fn confirmed_product_action(issue:&Value)->bool{
-    text(issue,"severity")=="ACTION"&&(model_resolution_kind(text(issue,"kind"))||text(issue,"kind")=="OPTION")
+    text(issue,"severity")=="ACTION"&&(model_resolution_kind(text(issue,"kind"))||matches!(text(issue,"kind"),"OPTION"|"SALE_STATUS"))
 }
 
 // Normal stage waiting notices remain visible even when the order card
@@ -223,8 +257,16 @@ pub(crate) fn validation_approval_request(issue:&Value)->Value{
 pub(crate) fn show_validation_approval_action(ui:&mut Ui,issue:&Value,enabled:bool)->Option<bool>{
     let cancel=issue["canCancelCurrent"]==true;
     if !cancel && issue["canApproveCurrent"]!=true{return None;}
-    crate::button::review_action(ui,if cancel{"승인 취소"}else if text(issue,"kind")=="DOCUMENT_UNASSIGNED"{"주문 정보 아님"}else if text(issue,"kind")=="ANALYSIS_INCOMPLETE"{"원문 전체 검토 완료"}else{APPROVE_ACTION},
-        ButtonRole::Standard,enabled).clicked().then_some(cancel)
+    let caption=if cancel{"승인 취소"}else{match text(issue,"kind"){
+        "DOCUMENT_UNASSIGNED"=>"주문 정보 아님","ANALYSIS_INCOMPLETE"=>"검토 완료",
+        "ADDRESS"|"CANDIDATE_address"=>"현재 주소 승인",
+        "CONTACT"|"CANDIDATE_phone"|"CANDIDATE_mobile"=>"현재 번호 승인",
+        "CANDIDATE_name"=>"현재 이름 승인","OPTION"=>"현재 옵션 승인",
+        "SALE_STATUS"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|"MODEL_CONFIRM"=>"현재 상품 승인",
+        "QUANTITY_LINK"|"QUANTITY_MISSING"=>"현재 수량 승인",
+        _=>APPROVE_ACTION,
+    }};
+    crate::button::review_action(ui,caption,ButtonRole::Standard,enabled).clicked().then_some(cancel)
 }
 pub(crate) fn inquiry_request(issue:&Value)->Value{
     json!({"issueId":issue["issueId"],"inquiryBasis":issue["inquiryBasis"]})
@@ -232,8 +274,10 @@ pub(crate) fn inquiry_request(issue:&Value)->Value{
 pub(crate) fn show_inquiry_action(ui:&mut Ui,issue:&Value,enabled:bool)->Option<bool>{
     let cancel=issue["canCancelInquiry"]==true;
     if !cancel && issue["canRequestInquiry"]!=true{return None;}
-    crate::button::review_action(ui,if cancel{"문의 취소"}else{"거래처에 문의"},
-        ButtonRole::Standard,enabled).clicked().then_some(cancel)
+    let caption=if cancel{"문의 취소"}else if text(issue,"kind")=="SALE_STATUS"{
+        match text(&issue["inquiryBasis"],"evidence"){"판매중지"=>"판매중지 안내","품절"=>"품절 안내",_=>"거래처에 문의"}
+    }else{"거래처에 문의"};
+    crate::button::review_action(ui,caption,ButtonRole::Standard,enabled).clicked().then_some(cancel)
 }
 pub(crate) const INQUIRY_GUIDANCE:&str="복사용 자동 메시지를 전달하고 회신 내용을 입력하세요.";
 // Presentation only: retain native issue identity, approval and routing.

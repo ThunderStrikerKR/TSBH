@@ -84,6 +84,23 @@ pub(super) fn sale_issues(state:&Value,order:&Value,group_id:&str)->Vec<Value>{
                         str_field(row,"name"),str_field(item,"name")));
                 }
             }
+            // A sale-status notice requests a dealer response, never a
+            // permission to ship an unavailable product. The live catalog
+            // and the exact item/status bind the existing inquiry record.
+            if issue["severity"]=="ACTION"&&matches!(problem,"판매중지"|"품절"){
+                if let Some(basis)=super::issues::inquiry_basis(row,Some(item),"SALE_STATUS",Some(problem)){
+                    let active=field(row,"customerInquiries").get(format!("{}:SALE_STATUS",str_field(item,"id")))
+                        .is_some_and(|record|field(record,"basis")==&basis &&
+                            !str_field(record,"requestedAt").is_empty());
+                    issue["inquiryBasis"]=basis;
+                    issue["canRequestInquiry"]=json!(!active);
+                    issue["canCancelInquiry"]=json!(active);
+                    if active{
+                        issue["inquiryRequested"]=json!(true);
+                        issue["resolution"]=json!("PENDING_CUSTOMER");
+                    }
+                }
+            }
             issues.push(issue);
         }
     }

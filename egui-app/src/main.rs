@@ -2248,14 +2248,16 @@ impl BandoEgui {
     /// matcher, and the choice applies to this isolated preview order only.
     fn select_client_candidate(&mut self, client_id: &str, ctx: &egui::Context) {
         let allowed = self.analysis.as_ref().is_some_and(|analysis|
-            analysis.client_candidates.iter().any(|candidate|
-                reception_service::text(candidate, "clientId") == client_id
-            ));
+            self.review_panel.client_candidate_allowed(analysis,client_id));
         if !allowed {
-            self.source_save_error = Some("검색 결과에 없는 거래처는 선택할 수 없습니다.".into());
+            self.report_review_action_error(ctx,"현재 확인 항목에 없는 거래처입니다. 다시 확인하세요.");
             return;
         }
+        self.source_save_error=None;
         self.apply_manual_client(client_id, ctx);
+        if let Some(error)=self.source_save_error.clone(){
+            self.report_review_action_error(ctx,&error);
+        }
     }
 
     // All-client choices use one guarded native Rust order-edit path.
@@ -3144,9 +3146,7 @@ impl BandoEgui {
         &mut self,target:InlineTarget,value:serde_json::Value,ctx:&egui::Context
     ){
         if self.inline_editor.is_some() || self.inline_change.is_some(){
-            self.source_save_error=Some(
-                "현재 셀 편집을 먼저 확정하거나 취소하세요.".into()
-            );
+            self.report_review_action_error(ctx,"현재 셀 편집을 먼저 확정하거나 취소하세요.");
             return;
         }
         match self.reception_job_admission(ReceptionJob::InlineEdit,false){
@@ -3162,16 +3162,17 @@ impl BandoEgui {
         }
         let Some(source)=self.active_id.as_deref().and_then(|id|
             self.drafts.iter().find(|row|row.id==id)
-        ).cloned()else{return};
+        ).cloned()else{
+            self.report_review_action_error(ctx,"현재 발주서를 확인할 수 없습니다.");
+            return;
+        };
         let direct_input=source.raw.trim().is_empty() &&
             source.manual_model.as_ref().is_some_and(|saved|
                 saved.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT")
             );
         if !direct_input && (source.analysis_raw.as_deref()!=Some(source.raw.as_str())
             ||source.analysis_evidence.is_none()){
-            self.source_save_error=Some(
-                "원문 인식이 완료된 뒤 확인 항목을 처리하세요.".into()
-            );
+            self.report_review_action_error(ctx,"원문 인식이 완료된 뒤 확인 항목을 처리하세요.");
             return;
         }
         self.source_save_error=None;
@@ -3341,10 +3342,48 @@ impl BandoEgui {
         floating_notice::publish(ctx,"reception.sender_review",floating_notice::Tone::Error,message);
     }
 
+    fn report_review_action_error(&mut self,ctx:&egui::Context,message:&str){
+        self.source_save_error=Some(message.to_owned());
+        floating_notice::publish(ctx,"reception.review",floating_notice::Tone::Validation,message);
+    }
+
+    fn review_action_current(&self)->bool{
+        self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .zip(self.analysis.as_ref()).is_some_and(|(row,analysis)|
+                row.raw==self.raw_source&&row.order_type==self.order_type.as_str()&&
+                self.review_panel.ready_for(row,analysis))
+    }
+
+    fn open_review_aliases(&mut self,query:String,ctx:&egui::Context){
+        if self.page!=Page::Reception||self.reception_modal_open()||self.inline_editor.is_some()
+            ||self.confirmed_cell.is_some()||self.confirmed_modal_target.is_some()
+            ||self.workflow_freight_editor.is_some()||self.active_confirmation_locked()||self.active_delete_locked()
+            ||self.reception_job_admission(ReceptionJob::NavigateReception,false)!=JobAdmission::Start
+            ||self.client_manager.as_ref().is_some_and(|manager|manager.has_modal())
+            ||self.freight_manager.as_ref().is_some_and(|manager|manager.blocks_navigation())
+            ||self.freight_pending_page.is_some(){
+            self.report_review_action_error(ctx,"현재 업무를 완료한 뒤 별칭 관리로 이동하세요.");
+            return;
+        }
+        if self.product_manager.as_mut().is_some_and(|manager|manager.has_modal()||!manager.allow_leave()){
+            self.report_review_action_error(ctx,"상품 관리의 기존 편집을 완료한 뒤 다시 이동하세요.");
+            return;
+        }
+        self.page=Page::Products;
+        self.workflow_ui.stop_preview();
+        self.sync_navigation_snapshot(ctx,Instant::now());
+        let manager=self.product_manager.get_or_insert_with(||product_manager::ProductManager::new(Arc::clone(&self.gateway),ctx.clone()));
+        manager.open_review_aliases(query,ctx.clone());
+        ctx.request_repaint();
+    }
+
     fn handle_review_action(
         &mut self,action:review_panel::Action,ctx:&egui::Context
     ){
-        if !self.review_panel.ready() && !matches!(&action,review_panel::Action::ToggleSender){return;}
+        if !self.review_action_current() && !matches!(&action,review_panel::Action::ToggleSender){
+            self.report_review_action_error(ctx,"현재 발주서의 확인 내용이 변경되었습니다. 다시 확인하세요.");
+            return;
+        }
         let client_action=match &action{
             review_panel::Action::ChooseClient(_)=>true,
             review_panel::Action::Navigate{kind,recipient_id,..}=>recipient_id.is_empty() &&
@@ -3372,8 +3411,17 @@ impl BandoEgui {
                 self.apply_client_with_sender_review(&client_id,ctx,Some(selection),Some(review));
                 return;
             }
+            review_panel::Action::OpenAliases(query)=>{
+                self.open_review_aliases(query,ctx);
+                return;
+            }
             review_panel::Action::OpenFreightRate(target)=>{
+                self.source_save_error=None;
                 self.open_reception_rate(target,ctx);
+                if self.reception_rate_editor.is_none(){
+                    let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 운임 기준을 편집할 수 없습니다.".into());
+                    self.report_review_action_error(ctx,&error);
+                }
                 return;
             }
             review_panel::Action::ChooseClient(id)=>{
@@ -3418,13 +3466,18 @@ impl BandoEgui {
                 let Some(index)=self.analysis.as_ref().and_then(|analysis|
                     reception_service::recipients(analysis).iter().position(|row|
                         reception_service::text(row,"id")==recipient_id)
-                )else{return};
+                )else{
+                    self.report_review_action_error(ctx,"선택한 수취인이 현재 발주서에 없습니다.");
+                    return;
+                };
                 self.selected_recipient=index;
                 self.workflow_ui.stop_preview();
                 self.link_hover.clear();
                 let field=match field.as_str(){
                     "name"=>"name","address"=>"address",
-                    "phone"=>"phone","mobile"=>"mobile",_=>return
+                    "phone"=>"phone","mobile"=>"mobile",_=>{
+                        self.report_review_action_error(ctx,"선택한 후보의 입력 항목이 올바르지 않습니다.");return;
+                    }
                 };
                 // Selecting even the same text confirms the field in Rust.
                 self.start_review_inline_action(
@@ -3436,18 +3489,23 @@ impl BandoEgui {
             review_panel::Action::Navigate{
                 kind,recipient_id,item_id,link_key
             }=>{
+                self.source_save_error=None;
                 if recipient_id.is_empty(){
                     if kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_"){
                         self.open_client_chooser(ctx);
+                        if self.client_chooser.is_none(){
+                            let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 거래처를 선택할 수 없습니다.".into());
+                            self.report_review_action_error(ctx,&error);
+                        }
                     }else if matches!(kind.as_str(),"RECIPIENT"|"DOCUMENT_UNASSIGNED"|"ANALYSIS_INCOMPLETE"){
-                        let direct=self.active_id.as_deref()
-                            .and_then(|id|self.drafts.iter().find(|row|row.id==id))
-                            .is_some_and(|row|row.raw.trim().is_empty() &&
-                                row.manual_model.as_ref().is_some_and(|saved|
-                                    saved.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT")
-                                ));
-                        if direct{self.open_direct_workspace(ctx);}
+                        if self.raw_source.trim().is_empty(){self.open_direct_workspace(ctx);}
                         else{self.open_manual_workspace(ctx);}
+                        if self.manual_workspace.is_none(){
+                            let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 수동 분류를 열 수 없습니다.".into());
+                            self.report_review_action_error(ctx,&error);
+                        }
+                    }else{
+                        self.report_review_action_error(ctx,"이 확인 항목에 연결된 입력 위치가 없습니다.");
                     }
                     return;
                 }
@@ -3455,7 +3513,10 @@ impl BandoEgui {
                     reception_service::recipients(analysis).iter()
                         .position(|row|
                             reception_service::text(row,"id")==recipient_id)
-                )else{return};
+                )else{
+                    self.report_review_action_error(ctx,"해당 수취인 정보가 변경되었습니다. 다시 확인하세요.");
+                    return;
+                };
                 self.selected_recipient=index;
                 self.workflow_ui.stop_preview();
                 self.link_hover.clear();
@@ -3463,6 +3524,18 @@ impl BandoEgui {
                 let field=link_key.as_deref()
                     .and_then(|key|key.rsplit_once(':').map(|(_,field)|field))
                     .unwrap_or(if item_id.is_some(){"product"}else{"name"});
+                if kind=="SALE_STATUS"{
+                    if let Some(id)=item_id.as_deref(){
+                        self.open_item_editor(&recipient_id,id,ctx);
+                        if let Some(editor)=self.item_editor.as_mut(){
+                            editor.open_search(Arc::clone(&self.gateway),ctx);
+                            return;
+                        }
+                    }
+                    let error=self.source_save_error.clone().unwrap_or_else(||"현재 상품 변경 화면을 열 수 없습니다.".into());
+                    self.report_review_action_error(ctx,&error);
+                    return;
+                }
                 if kind=="APPLIED"{
                     // Informational auto-matches navigate/highlight the actual
                     // product cell. They never start an unnecessary write.
@@ -3475,9 +3548,22 @@ impl BandoEgui {
                             self.link_hover.active=Some(link.clone());
                             self.link_hover.scroll_to=Some(link);
                         }
+                    }else{
+                        self.report_review_action_error(ctx,"적용된 상품 위치를 확인할 수 없습니다.");
                     }
                     ctx.request_repaint();
                     return;
+                }
+                if kind=="ITEM"{
+                    let requires_assignment=self.review_panel.issue_requires_assignment(&recipient_id);
+                    if !requires_assignment{
+                        self.open_product_picker(recipient_id.clone(),ctx);
+                        if self.product_picker.is_none(){
+                            let error=self.source_save_error.clone().unwrap_or_else(||"상품 추가 화면을 열 수 없습니다.".into());
+                            self.report_review_action_error(ctx,&error);
+                        }
+                        return;
+                    }
                 }
                 let manual=matches!(kind.as_str(),
                     "ITEM"|"OPTION"|
@@ -3495,8 +3581,11 @@ impl BandoEgui {
                     if let Some(editor)=self.manual_workspace.as_mut(){
                         editor.focus_cell(
                             index,item_id,
-                            if field=="product"{"product"}else{field}
+                            if kind=="QUANTITY_LINK"{"quantity"}else{field}
                         );
+                    }else{
+                        let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 수동 분류를 열 수 없습니다.".into());
+                        self.report_review_action_error(ctx,&error);
                     }
                     return;
                 }
@@ -3507,7 +3596,10 @@ impl BandoEgui {
                     "phone"=>"phone","mobile"=>"mobile",
                     "note"=>"note","quantity"=>"quantity",
                     "unitPrice"|"price"=>"unitPrice",
-                    _=>return
+                    _=>{
+                        self.report_review_action_error(ctx,"해당 확인 항목에 연결된 입력칸이 없습니다.");
+                        return;
+                    }
                 };
                 let target=InlineTarget{
                     recipient_id:recipient_id.clone(),item_id,
@@ -3518,7 +3610,9 @@ impl BandoEgui {
                     .and_then(|row|row.pricing_preview.as_ref());
                 if let Some(original)=self.analysis.as_ref()
                     .and_then(|analysis|current_inline_value(
-                        &analysis.recognition,quote,&target)){
+                        &analysis.recognition,quote,&target))
+                    .or_else(||(target.item_id.is_none()&&matches!(target.field,"name"|"address"|"phone"|"mobile"|"note"))
+                        .then(String::new)){
                     // A click commits the selection immediately; the visual
                     // source link still uses the shared four-panel state.
                     let source_field=if edit_field=="unitPrice"{"price"}else{edit_field};
@@ -3543,7 +3637,12 @@ impl BandoEgui {
                             _=>"입력 내용을 확인하세요.",
                         };
                         self.inline_validation_focus=Some((target,message.to_owned()));
+                    }else{
+                        let error=self.source_save_error.clone().unwrap_or_else(||"해당 입력칸을 열 수 없습니다.".into());
+                        self.report_review_action_error(ctx,&error);
                     }
+                }else{
+                    self.report_review_action_error(ctx,"해당 입력 위치를 현재 발주서에서 확인할 수 없습니다.");
                 }
             }
         }
@@ -4174,9 +4273,22 @@ impl BandoEgui {
                 self.restore_failed_stage_target(&format!("group:{order_id}"),ctx);
             }
         }else if let Some(action)=pending.next_client_review{
-            // The completed delivery command no longer owns the draft. On
-            // failure the previous state is intact; client selection is safe.
-            self.handle_review_action(action,ctx);
+            // Order identity/raw were verified above. A delivery edit changes
+            // the review key, not the selected dealer's candidate evidence.
+            // Reuse the same guarded client-selection entry points.
+            match action{
+                review_panel::Action::ChooseClient(id)=>self.select_client_candidate(&id,ctx),
+                review_panel::Action::Navigate{kind,recipient_id,..}
+                    if recipient_id.is_empty()&&(kind=="CLIENT"||kind.starts_with("CLIENT_MATCH_"))=>{
+                        self.source_save_error=None;
+                        self.open_client_chooser(ctx);
+                        if self.client_chooser.is_none(){
+                            let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 거래처를 선택할 수 없습니다.".into());
+                            self.report_review_action_error(ctx,&error);
+                        }
+                    },
+                _=>self.report_review_action_error(ctx,"대기 중인 거래처 선택 요청을 확인할 수 없습니다."),
+            }
         }
         ctx.request_repaint();
     }
@@ -7925,6 +8037,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let mut confirmed_navigation_request:Option<(InlineTarget,CellNavigationKey)>=None;
             let mut review_edit:Option<(workflow_board_ui::Selection,InlineTarget)>=None;
             let mut review_product:Option<(String,serde_json::Value)>=None;
+            let mut review_add:Option<String>=None;
+            let mut review_origin:Option<(String,&'static str)>=None;
+            let mut review_aliases:Option<String>=None;
             let mut review_rate_target:Option<serde_json::Value>=None;
             let mut confirmed_validation_approval:Option<(String,serde_json::Value,bool)>=None;
             let mut confirmed_customer_inquiry:Option<(String,serde_json::Value,bool)>=None;
@@ -7985,7 +8100,19 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             issue["recipientId"].as_str()==Some(s.recipient_id.as_str()) &&
                                             issue["orderId"].as_str()==Some(s.order_id.as_str())){
                                             let enabled=confirmed_review_editable && confirmed_controls_idle
+                                                && !board.groups.iter().flat_map(|g|g.shipments.iter())
+                                                    .any(|other|other.order_id==target.order_id && other.transferred)
                                                 && !target.transferred && self.workflow_ui.active_preview().is_none();
+                                            if issue["kind"]=="SALE_STATUS"{
+                                                if let Some(cancel)=review_panel::show_inquiry_action(content,issue,enabled){
+                                                    confirmed_customer_inquiry=Some((target.id.clone(),review_panel::inquiry_request(issue),cancel));
+                                                }
+                                            }
+                                            if let Some(query)=review_panel::notice::alias_review_query(issue,&recognition){
+                                                if crate::button::review_action(content,"별칭 관리",theme::ButtonRole::Standard,enabled).clicked(){
+                                                    review_aliases=Some(query);
+                                                }
+                                            }
                                             if issue["severity"]=="ACTION"{
                                                 let item_id=issue["itemId"].as_str();
                                                 let field=review_panel::notice::confirmed_input_field(issue);
@@ -7994,17 +8121,36 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                         item_id:item_id.map(str::to_owned),field};
                                                     let editable=confirmed_navigation_entries(target,enabled&&target.edit_allowed("recipient"),false)
                                                         .iter().any(|entry|entry.cell.enabled&&entry.target==inline);
-                                                    let caption=review_panel::notice::input_action_caption(field);
+                                                    let caption=if issue["kind"]=="QUANTITY_LINK"{
+                                                        review_panel::notice::input_action_caption(field)
+                                                    }else{
+                                                        review_panel::notice::navigation_caption(issue,&recognition)
+                                                            .unwrap_or_else(||review_panel::notice::input_action_caption(field))
+                                                    };
                                                     if crate::button::review_action(content,caption,theme::ButtonRole::Standard,editable).clicked(){
                                                         review_edit=Some((workflow_board_ui::Selection{
                                                             group_id:group.id.clone(),order_id:target.order_id.clone(),shipment_id:target.id.clone()
                                                         },inline));
                                                     }
                                                 }
+                                                if issue["kind"]=="ITEM"&&crate::button::review_action(
+                                                    content,"상품 추가",theme::ButtonRole::Standard,enabled&&target.edit_allowed("recipient")).clicked(){
+                                                    review_add=Some(target.id.clone());
+                                                }
+                                                if issue["kind"]=="ORIGIN"{
+                                                    let (origin,_)=crate::composite_reception::reception_origin_and_quick(
+                                                        content,target.recipient["dispatchOrigin"].as_str(),enabled&&target.edit_allowed("recipient"),None);
+                                                    if let Some(origin)=origin{
+                                                        review_origin=Some((target.id.clone(),origin));
+                                                    }
+                                                }
                                                 if review_panel::notice::confirmed_product_action(issue){
                                                     if let Some(item)=target.recipient["items"].as_array().and_then(|items|
                                                         items.iter().find(|i|i["id"].as_str()==item_id && item_id.is_some())){
-                                                        if crate::button::review_action(content,review_panel::notice::PRODUCT_ACTION,theme::ButtonRole::Standard,enabled&&target.edit_allowed("recipient")).clicked(){
+                                                        let caption=match issue["kind"].as_str(){
+                                                            Some("SALE_STATUS")=>"상품 변경",Some("OPTION")=>"옵션 수정",_=>review_panel::notice::PRODUCT_ACTION
+                                                        };
+                                                        if crate::button::review_action(content,caption,theme::ButtonRole::Standard,enabled&&target.edit_allowed("recipient")).clicked(){
                                                             review_product=Some((target.id.clone(),item.clone()));
                                                         }
                                                     }
@@ -8016,8 +8162,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 content.add(egui::Label::new(typography::review_detail(
                                                     review_panel::INQUIRY_GUIDANCE,tone)).wrap());
                                             }
-                                            if let Some(cancel)=review_panel::show_inquiry_action(content,issue,enabled){
-                                                confirmed_customer_inquiry=Some((target.id.clone(),review_panel::inquiry_request(issue),cancel));
+                                            if issue["kind"]!="SALE_STATUS"{
+                                                if let Some(cancel)=review_panel::show_inquiry_action(content,issue,enabled){
+                                                    confirmed_customer_inquiry=Some((target.id.clone(),review_panel::inquiry_request(issue),cancel));
+                                                }
                                             }
                                             if let Some(cancel)=review_panel::show_validation_approval_action(content,issue,enabled){
                                                 confirmed_validation_approval=Some((target.id.clone(),
@@ -8413,20 +8561,48 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.workflow_freight_next_selection=None;
             }
             // Destination click wins over the previous editor's blur.
-            else if let Some(target)=review_rate_target{
+            else if let Some(query)=review_aliases{
+                self.open_review_aliases(query,ui.ctx());
+            }else if let Some((target_id,origin))=review_origin{
+                self.start_workflow_action_with_args("change_confirmed_dispatch_origin",&group.id,Some(&target_id),
+                    None,false,serde_json::json!({"origin":origin}),ui.ctx());
+            }else if let Some(target_id)=review_add{
+                if let Some(target_ship)=group.shipments.iter().find(|s|s.id==target_id){
+                    if let Some(bound)=self.confirmed_edit_target(&board,group,target_ship){
+                        self.product_picker=Some((target_ship.order_id.clone(),target_ship.source_raw.clone(),target_ship.recipient_id.clone(),
+                            product_manager::ProductManager::new_selection(Arc::clone(&self.gateway),ui.ctx().clone(),group.dealer_id.clone())));
+                        self.confirmed_modal_target=Some(bound);
+                        ui.ctx().request_repaint();
+                    }else{
+                        self.report_review_action_error(ui.ctx(),"현재 주문 정보를 다시 확인하세요.");
+                    }
+                }else{
+                    self.report_review_action_error(ui.ctx(),"상품 추가 대상 배송 건을 확인할 수 없습니다.");
+                }
+            }else if let Some(target)=review_rate_target{
                 self.open_reception_rate(target,ui.ctx());
+                if self.reception_rate_editor.is_none(){
+                    let error=self.source_save_error.clone().unwrap_or_else(||"현재 상태에서는 운임 기준을 편집할 수 없습니다.".into());
+                    self.report_review_action_error(ui.ctx(),&error);
+                }
             }else if let Some((selection,target))=review_edit{
                 self.switch_confirmed_editor(selection,target,None,false,ui.ctx());
             }else if let Some((target_id,item))=review_product{
                 if let Some(target_ship)=group.shipments.iter().find(|s|s.id==target_id){
                     if let Some(bound)=self.confirmed_edit_target(&board,group,target_ship){
                         let price=item["unitPrice"].as_i64();
-                        self.item_editor=Some(item_editor::ItemEditor::new(
+                        let mut editor=item_editor::ItemEditor::new(
                             target_ship.order_id.clone(),target_ship.source_raw.clone(),
-                            target_ship.recipient_id.clone(),item,group.dealer_id.clone(),price));
+                            target_ship.recipient_id.clone(),item,group.dealer_id.clone(),price);
+                        editor.open_search(Arc::clone(&self.gateway),ui.ctx());
+                        self.item_editor=Some(editor);
                         self.confirmed_modal_target=Some(bound);
                         ui.ctx().request_repaint();
+                    }else{
+                        self.report_review_action_error(ui.ctx(),"현재 주문 정보를 다시 확인하세요.");
                     }
+                }else{
+                    self.report_review_action_error(ui.ctx(),"상품 변경 대상 배송 건을 확인할 수 없습니다.");
                 }
             }else if let Some((target,_original,click_at))=confirmed_open{
                 self.switch_confirmed_editor(workflow_board_ui::Selection{
@@ -8769,7 +8945,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&self.vat_dialog.is_none()&&self.client_change.is_none()
             &&self.working_sync.is_none()&&self.workflow_ui.pending_preview().is_none()
             &&!self.active_confirmation_locked()&&!self.active_delete_locked()
-            &&self.inline_change.is_none();
+            &&self.inline_change.is_none()&&!self.reception_modal_open()
+            &&self.review_action_current()
+            &&self.reception_job_admission(ReceptionJob::ManualWorkspace,false)==JobAdmission::Start;
         let mut hovered_detail: Option<source_highlight::LinkKey>=None;
         let linked_active=self.active_id.as_deref()
             .and_then(|id|self.link_hover.active_for(id)).cloned();
@@ -8800,9 +8978,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             &&self.client_change.is_none()
                             &&self.working_sync.is_none()
                             &&self.workflow_ui.pending_preview().is_none()&&self.reception_rate_editor.is_none();
-                        let other_ready=other_ready && !self.active_confirmation_locked() && !self.active_delete_locked();
-                        let can_act=other_ready && self.inline_change.is_none();
-                        let client_can_act=other_ready && (self.inline_change.is_none() ||
+                        let other_ready=other_ready && !self.active_confirmation_locked() && !self.active_delete_locked()
+                            &&!self.reception_modal_open()&&self.review_action_current();
+                        let can_act=other_ready && self.inline_change.is_none()
+                            &&self.reception_job_admission(ReceptionJob::InlineEdit,false)==JobAdmission::Start
+                            &&self.reception_job_admission(ReceptionJob::ManualWorkspace,false)==JobAdmission::Start;
+                        let client_can_act=other_ready && ((self.inline_change.is_none()
+                            &&self.reception_job_admission(ReceptionJob::ManualClient,false)==JobAdmission::Start) ||
                             self.inline_change.as_ref().is_some_and(|p|p.is_delivery_command() &&
                                 p.next_client_review.is_none()));
                         let sender_blocker=analysis.recognition.get("senderReview")
