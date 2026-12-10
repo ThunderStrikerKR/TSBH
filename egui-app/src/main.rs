@@ -1216,6 +1216,7 @@ struct BandoEgui {
     client_names: HashMap<String,String>,
     client_summaries: HashMap<String,crate::composite_client::ClientDisplaySummary>,
     business_directory:serde_json::Value,
+    client_business_defaults:HashMap<String,String>,
 
     analysis_request: u64,
     analysis_pending: bool,
@@ -1351,6 +1352,7 @@ impl BandoEgui {
             client_names: HashMap::new(),
             client_summaries: HashMap::new(),
             business_directory:serde_json::Value::Null,
+            client_business_defaults:HashMap::new(),
 
             analysis_request: 0,
             analysis_pending: false,
@@ -1496,6 +1498,7 @@ impl BandoEgui {
                         if let Ok(clients)=metadata.clients{
                             let mut names=HashMap::new();
                             let mut summaries=HashMap::new();
+                            let mut business_defaults=HashMap::new();
                             for client in clients{
                                 if client.get("deletedAt").is_some_and(|v|!v.is_null()){continue;}
                                 let id=client["id"].as_str().unwrap_or("");
@@ -1503,11 +1506,15 @@ impl BandoEgui {
                                 let summary=crate::composite_client::ClientDisplaySummary::from_client(&client);
                                 if client["active"]!=serde_json::Value::Bool(false) && !summary.name.is_empty(){
                                     names.insert(id.to_owned(),summary.name.clone());
+                                    if let Some(business)=client["defaultBusinessId"].as_str().filter(|id|!id.is_empty()){
+                                        business_defaults.insert(id.to_owned(),business.to_owned());
+                                    }
                                 }
                                 summaries.insert(id.to_owned(),summary);
                             }
                             if self.client_names!=names{self.client_names=names;}
                             if self.client_summaries!=summaries{self.client_summaries=summaries;}
+                            self.client_business_defaults=business_defaults;
                         }
                     }
                     ctx.request_repaint();
@@ -6942,7 +6949,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut order=serde_json::json!({});
         row.attach_directory(&mut order);
         let state=serde_json::json!({"settings":self.business_directory});
-        gateway::rules::directory_business_name(&state,&order,&serde_json::Value::Null).map(str::to_owned)
+        let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
+            .and_then(|id|self.client_business_defaults.get(id))});
+        gateway::rules::directory_business_name(&state,&order,&client).map(str::to_owned)
     }
     fn reception_directory_selectors(&mut self,ui:&mut Ui){
         let Some(id)=self.active_id.as_deref()else{return;};
@@ -6953,11 +6962,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let enabled=self.reception_metadata_ready&&self.workflow_action.is_none()&&self.client_change.is_none()&&
             self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none();
         let old=(row.business_id.clone(),row.sales_channel_id.clone());
+        let mut order=serde_json::json!({});
+        row.attach_directory(&mut order);
+        let state=serde_json::json!({"settings":self.business_directory});
+        let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
+            .and_then(|id|self.client_business_defaults.get(id))});
+        let automatic_caption=gateway::rules::directory_business_name(&state,&order,&client)
+            .map(|name|format!("자동 · {name}")).unwrap_or_else(||"사업자 자동 선택".into());
         ui.push_id(("reception-business-directory",id),|ui|{
             ui.horizontal(|ui|{
                 let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.0).max(1.0);
                 let label=row.business_id.as_deref().map(|id|businesses.iter().find(|b|b["id"].as_str()==Some(id))
-                    .and_then(|b|b["name"].as_str()).unwrap_or("사업자 확인 필요")).unwrap_or("사업자 자동 선택");
+                    .and_then(|b|b["name"].as_str()).unwrap_or("사업자 확인 필요")).unwrap_or(automatic_caption.as_str());
                 let caption=label.to_owned();
                 crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
                     crate::dropdown::management_dropdown_option(options,&mut row.business_id,None,"사업자 자동 선택");

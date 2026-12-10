@@ -170,7 +170,16 @@ pub(crate) fn directory_context<'a>(
 /// Freeze the selected business before first confirmation, so a later
 /// default change or legacy account fallback cannot reassign the order.
 pub(crate) fn capture_order_directory(state:&Value,order:&mut Value,client:&Value)->Result<(),String>{
-    let Some((business,channel))=directory_context(state,order,client)else{return Ok(());};
+    // This helper runs only on a new/working order, including a repriced
+    // draft whose prices have already been locked. Do not treat it as legacy.
+    let mut draft=order.clone();
+    if !has_value(field(&draft,"confirmedAt")){set(&mut draft,"pricesLocked",json!(false))?;}
+    let Some((business,channel))=directory_context(state,&draft,client)else{
+        if !has_value(field(order,"confirmedAt")){
+            order.as_object_mut().ok_or("주문 형식 오류")?.remove("businessName");
+        }
+        return Ok(());
+    };
     let business=business.filter(|b|field(b,"active").as_bool()!=Some(false))
         .ok_or("사용 중인 사업자를 선택하세요.")?;
     let id=str_field(business,"id");

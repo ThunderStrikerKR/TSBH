@@ -126,6 +126,9 @@ fn legacy_directory_import(draft:&Value)->Option<Value>{
             ("BANDOMALL","legacy-bandomall","반도몰")
         ]{
             let account=brand_account(key);
+            // Match the legacy account resolver: the ordinary business
+            // falls back to the global default, never the mall account.
+            let account=if key=="BANDOSTAND"&&account.is_empty(){field(draft,"defaultAccountId")}else{account};
             let mut row=json!({"id":id,"name":name,"active":true});
             if !account.is_empty(){
                 row["accountId"]=json!(account);

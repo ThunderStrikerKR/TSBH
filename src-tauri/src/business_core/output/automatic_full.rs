@@ -97,7 +97,8 @@ fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64)
     let mut view=first.clone();
     view["recipients"]=json!(recipients);
     view["shippingFee"]=json!(shipping);
-    view["pricesLocked"]=json!(false);
+    // Keep the first order's legacy lock for directory/party resolution.
+    // Group totals are supplied separately by calculate_shipment_totals.
     view["vatAmount"]=Value::Null;
     view["accountMode"]=group.get("accountMode")
         .filter(|v|!v.is_null())
