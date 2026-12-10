@@ -759,3 +759,38 @@ MC-01-E 신규 완료 관련 warm 2개:
 CT-01-E: 정책 확정8a35fb78 이후 실제 96eb3d34 한 커밋8파일(운영6(DA2+egui4), tracker1/review1)로 출고지 관리 목록·편집·이관 구현 및 공식 추적표 포함, 후속 b5a9dcd4 5파일은 참조 조회/격리 충돌 예방 별도 수정. 타 차수 적용 규율 채택/CAS 사용/중간 미반영 횟수는 commit 목록만으로 입증 불가. 실제 push 자동 결과 96eb3d34 13 workflows: success4/failure5/cancelled4; b5a9dcd4 12 workflows: success5/failure5/in_progress2(조회 시점). 후속 변경으로 취소·실패가 잔존, 동일 업무 기존 반영 횟수 및 비교 가능한 시간 근거 없음. 정책 문서 확정 CT-01-C CLOSED 유지, 실제 절감 효과 CT-01-E PARTIAL, 새 단일 multi-file commit을 순감소 또는 정책 효과라고 단정 금지. 273차 본 기록은 기존 문서-only [skip ci] 단일 blob/tree/commit 및 expected_sha CAS force=false, exact SHA 승계 없음.
 
 최종 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, MC-01-E PARTIAL, MC-01-D 보류, CT-01-C CLOSED/CT-01-D BLOCKED/CT-01-E PARTIAL. 일반3분/관련5분 목표 미달. 신규 최적화·검증·빌드·수동 CI·성공 원본 반복·다른 차수 수정·Work 없음, 운영/CI 설정 변경0. 기존 적격 자동 신규 완료 증거 없을 때는 추가 조작 없이 보류. 공식 추적표만 갱신.
+
+
+### 277차 CI 잔여 실행 증거 회수 및 미종결 판정 (2026-12-11)
+
+273차 최신 공식 기록 4c539d08 및 기존 CI-00~06/D01~06/MC-01/CT-01 책임·승인 규율 유지. 신규 증거 기준 b5a9dcd4c09aab686179a26ccb5172807d695201 및 228fd4d20371157cab2f404a687f91adca7ba47a. 이전 성공 원본 및 캐시 적중 검증은 반복하지 않고 신규 완료 opt1 Job 및 기존 성공 opt0 Job의 Cargo Finished 구간만 회수.
+
+**Windows 일반 검사 정상 컴파일 비용 (228fd4d2)**
+
+| 기존 run / job | 실제 Cargo 완료 및 검사 결과 |
+|---|---|
+| 48645251072 / 149505782761 | SUCCESS, test profile unoptimized + debuginfo. DA 74s, Tauri SQLite 105s, egui Gateway 145s, 주요 세 구간 합324s. 동일 루트 후속 호출 0.13~0.48s. 실제 Gateway SQLite roundtrip 1/0/0, 기존 운임/트랜잭션 검증 성공. 전체 run 생성~종료451s(7m31s). |
+| 48645251107 / 149505455162 | SUCCESS, test profile unoptimized + debuginfo. Tauri SQLite 120s, 실제 전체 Rust/SQLite 700 passed / 0 failed / 6 ignored, 테스트74.40s. 전체 workflow 생성~종료249s(4m09s). |
+
+Cargo Finished는 명령 단위 컴파일·링크 등 준비 비용이며 순수 rustc CPU 시간 또는 동일 소스 전후 절감량 아님. 운임의 별도 루트에서 컴파일 비용 집중, target/cfg/profile/격리 계약을 무시한 루트 통합이나 검사 삭제 근거 아님. 위 두 Job은 일반 학습 분류 opt0 warm 성공이나 production egui compile gate 성공 증거가 아님. 일반3분 목표 미달.
+
+**MC-01-E 신규 완료 관련 opt1/debug1 증거 (b5a9dcd4)**
+
+기존 자동 run 48643421685, Windows manual-classification Job149503440344 SUCCESS, Linux recognition-core Job149503439704 SUCCESS(별도 플랫폼). 273차 기록 당시 진행 중이었던 완료 원본만 신규 회수. learning scope true(related-or-unknown), boundary_full=false, 실제 환경 CARGO_PROFILE_TEST_OPT_LEVEL=1 / CARGO_PROFILE_TEST_DEBUG=1 / CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=true / CARGO_PROFILE_TEST_OVERFLOW_CHECKS=true, Cargo test profile optimized + debuginfo. compile행3, 주요 Cargo Finished 442s+177s=619s, 핵심 학습19/0/0 212.12s, 125 결과행/517 합산 pass(고유 테스트 수 아님). 실제 Worker start orders62/contexts2/prior_general_consumed20, finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. 관련 검사 유지 입증. Windows 로그 시작20:51:42.778Z~마지막 경고21:07:47.100Z 약964.3s 관측 구간(정식 job duration 아님). 전체 workflow 생성~종료1394s(23m14s; 대기 포함), 관련5분 목표 미달. 주요 컴파일+핵심 학습 합831.12s 중 컴파일 비중74.5%(전체 Job 비중 아님).
+
+| 기존/신규 관련 warm | 주요 Cargo 완료 합 | 핵심 학습 |
+|---|---:|---:|
+| 기존 273차 기록 | 400s | 128.34s |
+| 06559eef | 411s | 129.55s |
+| 51f5089d | 604s | 209.80s |
+| b5a9dcd4 신규 | 619s | 212.12s |
+
+기존 273차 수치는 공식 기록 재사용. 다른 SHA/runner/작업량으로 debug1 단독 인과 효과 또는 성능 퇴행률 확정 금지. 일반 cold301.036s 기존 증거 유지, 일반 학습 opt0 warm 및 정식 전체20/PR/full boundary 신규 완료 증거 없음. 신규 228fd4d2 interaction48645251227은 회수 당시 in_progress(최종 성공 주장 없음). opt1 실제 적용/관련 학습 성공 자체 이미 입증, 동일 증거 반복 수집 금지.
+
+**미종결 및 별도 차수 책임**
+
+228fd4d2 compile48645251460/job149505456348 및 XLSX48645251153/job149505454522 production E0433 cannot find settings_accounts in rules, 정상 컴파일 성공 및 실패 소요 시간의 개선률 계산에서 제외. test cfg PASS를 production PASS로 승계 금지. 신규 opt1 egui25/DA6 warnings, 일반 SQLite Tauri69 warnings, 운임 egui25/DA6 warnings 관측; Error/Warning0 미충족. 기존 276차 등 소스/공유 경고 담당 경계 유지, 중복 수정 금지. D05 적격 무관 혼합 scope false+정상8 PASS+정밀2 skip 신규 증거 없음. CT-01-E 실제 MAIN 업무 단위 반영 절감 비교 근거 신규 없음.
+
+판정: 기존 CI-00~06 상태 유지. D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지. MC-01-D 보류, MC-01-E PARTIAL(관련 opt1/debug1 성공 및 정상 컴파일 비용 신규 확보, 일반 warm/full/시간목표/Error·Warning0 미충족). CT-01-C CLOSED / CT-01-D BLOCKED / CT-01-E PARTIAL. 일반3분/관련5분 목표 미달, 실제 컴파일 비용 절감 미입증. 기존 검증 책임·정식 전체 검사·정확한 SHA 보안 승인 유지. 새 적격 자동 완료 없으면 추가 조작 없이 보류.
+
+이번 변경은 docs/ci-test-routing.md 말미 신규 증거 추가만 수행. 기존 기록 보존, 기존 blob/tree/commit 및 expected_sha CAS force=false 사용, [skip ci] 문서 전용 반영. 운영 소스/CI 설정/검사 삭제·완화/신규 검증·빌드·수동 CI/타 차수 변경/Work 모두0. 이 문서 커밋에 이전 SHA의 exact 보안 또는 배포 승인을 승계하지 않음.
