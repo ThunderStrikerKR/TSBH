@@ -1110,12 +1110,20 @@ pub(crate) fn show_name_confirmation_with_cancel(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
     label:&str,value:&mut String,hint:&str,action_label:&str,can_cancel:bool,enabled:bool
 )->ConfirmDecision{
+    show_name_confirmation_with_fields(ctx,area,id,title,label,value,hint,action_label,can_cancel,enabled,|_|{})
+}
+pub(crate) fn show_name_confirmation_with_fields(
+    ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
+    label:&str,value:&mut String,hint:&str,action_label:&str,can_cancel:bool,enabled:bool,
+    fields:impl FnOnce(&mut Ui)
+)->ConfirmDecision{
     let mut result=ConfirmDecision::Pending;
     show_decision_window(ctx,title,id,area,|ui|{
         decision_workspace(ui,|decision|{
             let cancelled=decision.header(title,"취소",can_cancel);
             decision.body(|body|{
                 modal_named_text_field(body,label,value,hint,enabled);
+                fields(body);
             });
             let confirmed=decision.actions(|actions|
                 crate::button::action(actions,action_label,theme::ButtonRole::Primary,

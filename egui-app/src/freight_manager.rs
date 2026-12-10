@@ -621,6 +621,7 @@ pub struct FreightManager {
     bulk_group: Option<String>,
     bulk_feedback: Option<String>,
     new_name: String,
+    new_group_origin:String,
     create_group_open: bool,
     delete_target: Option<String>,
     rate_editor: Option<RateEditor>,
@@ -743,6 +744,7 @@ impl FreightManager {
             bulk_group: None,
             bulk_feedback: None,
             new_name: String::new(),
+            new_group_origin:String::new(),
             create_group_open: false,
             delete_target: None,
             rate_editor: None,
@@ -963,6 +965,7 @@ impl FreightManager {
                         match action.as_str(){
                             "create_group"=>{
                                 self.new_name.clear();
+                                self.new_group_origin.clear();
                                 self.create_group_open=false;
                             },
                             "delete_group"=>{self.delete_target=None;self.rate_editor=None;},
@@ -1224,13 +1227,36 @@ impl FreightManager {
             let mut close_product_reset=false;
             if self.tab==FreightTab::Rates && self.create_group_open {
                 crate::popup::modal_backdrop(ctx,"freight-create-backdrop",false);
-                match crate::popup::show_name_confirmation_with_cancel(
-                    ctx,area,"freight-create","배송 그룹 추가",
-                    "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled
-                ){
+                let locations=rows(&state["settings"]["dispatchLocations"]);
+                let decision=if locations.is_empty(){
+                    crate::popup::show_name_confirmation_with_cancel(
+                        ctx,area,"freight-create","배송 그룹 추가",
+                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled
+                    )
+                }else{
+                    let selected=&mut self.new_group_origin;
+                    crate::popup::show_name_confirmation_with_fields(
+                        ctx,area,"freight-create","배송 그룹 추가",
+                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled,|body|{
+                            let preview=if selected.is_empty(){"기존 출고지 공통".to_owned()}
+                                else{crate::display_format::dispatch_location_label(&state["settings"],selected)};
+                            crate::popup::modal_labeled_row_with_width(body,"출고지",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                let width=line.available_width();
+                                crate::dropdown::management_dropdown(line,preview.as_str(),width,enabled,|menu|{
+                                    crate::dropdown::management_dropdown_option(menu,selected,String::new(),"기존 출고지 공통");
+                                    for location in locations{
+                                        if location["active"]==false{continue;}
+                                        crate::dropdown::management_dropdown_option(menu,selected,text(location,"id").to_owned(),text(location,"name"));
+                                    }
+                                });
+                            });
+                        }
+                    )
+                };
+                match decision{
                     crate::popup::ConfirmDecision::Cancel=>close_create=true,
                     crate::popup::ConfirmDecision::Confirm=>action=Some(("create_group".into(),json!({
-                        "name":self.new_name.trim()
+                        "name":self.new_name.trim(),"dispatchLocationId":self.new_group_origin
                     }))),
                     crate::popup::ConfirmDecision::Pending=>{}
                 }
@@ -1314,6 +1340,7 @@ impl FreightManager {
             if close_create{
                 self.create_group_open=false;
                 self.new_name.clear();
+                self.new_group_origin.clear();
             }
             if close_delete{self.delete_target=None;}
             if close_product_reset{self.product_reset_target=None;}
@@ -1824,6 +1851,7 @@ impl FreightManager {
                                             menu,&mut current,String::new(),"그룹 선택"
                                         );
                                         for group in groups {
+                                            if !bando_data_access::dispatch_tariff_matches(group,text(product,"origin")){continue;}
                                             crate::dropdown::management_dropdown_option(
                                                 menu,&mut current,text(group,"id").into(),
                                                 text(group,"name")

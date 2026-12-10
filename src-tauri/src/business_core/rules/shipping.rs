@@ -968,7 +968,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let group_id=str_field(product,"shippingGroupId").to_string();
             let group_index=rows(field(field(&state,"shipping"),"groups")).iter()
                 .position(|g|str_field(g,"id")==group_id &&
-                    field(g,"deletedAt").is_null());
+                    field(g,"deletedAt").is_null()&&dispatch_tariff_matches(g,str_field(product,"origin")));
             let product_origin=str_field(product,"origin").to_owned();
             let mut default=json!({
                 "version":version,"at":now,
