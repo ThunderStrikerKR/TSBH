@@ -41,8 +41,8 @@
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: XLSX full PASS, 비관련 benchmark 제외 실측 미확보 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
 | CI-04 | 전체 변경 영향 범위 검토 | PATCH: 92ca2dcb CI-only 5경로 누락 실증·최소 수정; 관련/full 및 owner 분류 최종 실증 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: c5f7548f Windows 4 cold jobs PASS, cache hit 후속 효과 및 학습 Windows 미확정 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 신규 완료 5 jobs PASS, 전체 시간 목표 미달·warm 성능 미실증 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: c5f7548f Windows cold 5 jobs PASS, 일반 opt0·학습18 PASS; Windows warm 및 관련 opt1 실측 미확보 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: c5f7548f 대상 Windows·인식 완료, 전체 3/5분 목표 미달·warm 성능 미실증 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -264,3 +264,11 @@ CI-03 CLOSED: 완료 dispatcher 두 실행의 31+581+55 및 독립 recognition f
 수동 분류 Windows 149103644126은 조회 시점 in_progress, scope/profile 선택/cache step success 및 학습 단계 in_progress. 완료 원본 없음. 따라서 이전 137 lines/17m16s/13m21s와 비교할 최신 Windows 학습 비용, opt0/opt1 실제 선택, 전체 78개 --bin 변경의 실행 검증, 전체 workflow 시간 미확정. Linux quick에서는 CI-only 경로가 정상적으로 분류된 실행 증거 확보(이번 diff는 c5f7548f 자체이며 92ca2dcb의 5개 경로 각각에 대한 재현 증거 아님). XLSX는 기존 workbook 보수 분류에 따라 full benchmark 실행 유지. 새 최적화는 적용하지 않음.
 
 CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 유지, CI-05 PARTIAL/CI-06 PARTIAL. 완료 5 jobs 실패0, 추가 수정할 실제 결함 없음. 일반 전체 3분/관련5분 성능 목표는 아직 충족하지 않음. 신규 최적화/검증/기존 검사 반복/수동 CI/추가 빌드/운영 및 CI 설정 변경 없음. 기록만 갱신. 이후 기존 자동 실행에서 미회수 완료 Windows 학습 및 실제 후속 cache hit 결과가 확보되는 경우에만 증분 회수; 새 검증 업무 생성 금지.
+
+### 273차 — 270차 미종결 CI 증거 인수 및 Windows 학습 완료 (2026-12-10)
+
+기준 MAIN 7d9a2b4853da4009b497b4fa14a97aea9dff51c3, 구현 c5f7548f4f338737c51959cd39964a7b1d07f56a. 기존 자동 interaction 48531397693 / manual-classification 149103644126 SUCCESS. 기존 인식 job 149103643240 PASS는 이전 기록 재사용. Windows 학습 로그: 11:10:14.742Z~11:18:34.246Z, 약 499.5s(8m20s, runner 로그 첫/마지막 시각 차이, queue 제외). learning scope false (only-known-unrelated-paths), Windows test optimization level 0, No cache found. 학습18 PASS/0 failed/9.72s, 기존 opt1 일반18 1.95~2.04s보다 개별 테스트는 느려졌으나 전체 Windows job은 이전 주요 compile 단독 13m21s/17m16s보다 짧다. 첫 실행 결과까지 약 4m52s(전체 job 시작 기준, 준비 및 테스트 포함; 순수 compile 합계 아님). 정확 compile lines/단독 합계는 이번 추출에서 확정하지 않았으며 0으로 판정하지 않는다. 수동 분류·원문·수취인·운임·학습 원장·기존 admission/scope 계약 단계 전부 SUCCESS. 일반 opt0 실행과 기존 검사 통과 확인; 관련 opt1 및 별도 integration target의 전체 후속 실측은 미확보. 일반18의 실행 시간 증가와 전체 job 개선 관측을 함께 기록하며 조건이 다른 이전 warm/opt1과 직접 개선율 산출 금지.
+
+기존 7d9a2b48에 기록된 Windows compile/freight/client/XLSX 4 cold jobs PASS 및 Linux recognition exact hit PASS 재사용. 273차 초기에 이전 채팅 인수 정보가 7d9a2b48 기록보다 이전 상태여서 Windows 4개 완료 로그를 중복 회수했으나 검사 재실행은 하지 않았으며 기존 측정값을 변경하지 않는다. 최초 5개 통과 Job 원본은 재조회하지 않았다. 후속 기존 문서-only push 0450fb11 및 7d9a2b48은 Git history/dependency security만 등록되어 Windows 동일 새 key 적중 성능 증거 없음. c5f7548f dependency security의 Python은 기존 PASS, Rust 3 및 XLSX-resource 1 cancelled; 보안 전체 PASS 승계 금지. 0450fb11의 보안 workflow는 SUCCESS(메타데이터만), 7d9a2b48 보안은 조회 당시 in_progress; 서로 다른 SHA이므로 c5f7548f 취소 판정을 대체하지 않는다.
+
+CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습19/full/owner 분류 및 비관련 XLSX benchmark 제외 실증 잔여). CI-05/06 PARTIAL 유지: 지정 Windows 작업 모두 PASS, 신규 실제 실패 없음, 일반3분/관련5분 목표 미달, Windows 후속 warm cache 및 관련 opt1 실측 미확보. 운영/CI 설정 변경·신규 최적화·신규 검증·검사 재실행·추가 빌드·수동 CI·Work 모드 없음. 기록만 1회 갱신(기존 exact-SHA 보안 자동 실행 가능). 다음 회수는 동일 구성 후속 기존 자동 CI의 실제 warm evidence가 생긴 경우에만 시행.
