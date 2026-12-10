@@ -56,7 +56,7 @@ pub mod native_rules {
         refresh_material_states_display, is_direct_shipment, direct_shipment_party,
         workflow_party, directory_account, directory_business_name, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
-        applied_manual_freight, valid_quick_phone, queue_dispatch_mode,
+        applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
     };
     pub use super::rules::factory_reply::factory_reply_matches_shipment;
 }
