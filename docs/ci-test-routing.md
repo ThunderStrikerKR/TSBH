@@ -305,7 +305,7 @@ CI-00/03 CLOSED 유지. CI-01/02/04 기존 미종결 조건 보존(관련 학습
 | CI-D01-B | 동일 함수·harness·컴파일 경로 대조 | DESIGN DONE |
 | CI-D01-C | 기존 보안 Job 내 cache/정확 target 최소 개선 | PATCH / 소스 반영 |
 | CI-D01-D | 기존 자동 CI 성공 및 실제 성능 증거 판정 | PARTIAL / 정상 자동 CI 결과 대기 |
-| CI-D02 | compile gate 책임 정상화 | 후보 |
+| CI-D02 | compile gate 책임 정상화 | DESIGN DONE / 구현 승인 대기 |
 | CI-D03 | 교차 workflow 중복 검사 책임 | 후보, 삭제 승인 아님 |
 | CI-D04 | Cargo 반복 호출 | 후보 |
 | CI-D05 | 영향 범위 분류 | 후보 |
@@ -318,3 +318,37 @@ CI-00/03 CLOSED 및 나머지 기존 상태 유지. 3/5분 목표 달성 미입�
 기준 MAIN 6e9f12b5684eaecde31f5cadf37b07c8b82cda31. security-dependency-audit.yml의 xlsx-resource Windows Job만 변경. 기존 Windows hash-locked Python scanner 뒤에 기존 pinned Swatinem/rust-cache(d1527c8f67ef9af357290475d4af4b0fab8f12e0) 추가, 새 key security-xlsx-resource-independent-roots-v1 및 egui-app/target, crates/bando-data-access/target, egui-app/packaging/target 각각 독립 graph 등록. 기존 toolchain/프로필/feature/target 실행 경로 변경 없음. egui cargo test 선언 6개(기존 반복 포함 실제 7호출)의 target만 명시: XLSX resource는 --bin bando-hub-egui --test native_workbooks, private storage는 --bin bando-hub-egui --test portable_ocr를 동일 명령 내 지정하여 두 실제 harness 모두 유지. DB path, factory archive, 5000행, user_error 및 legacy original은 --bin bando-hub-egui. 기존 11/7/3/9 최소 통과 개수, exact 1/no ignored, metadata marker, native exit code, 기존 호출/필터/스크립트/Debug/Release/Windows fixture 유지. DA --lib와 packager --bin 및 -VerifyPackagingPython release 명령 불변. 원래 workflow 문자열에 추가 cache 블록 및 6개 target 옵션만 역변환하면 기존 소스와 완전히 일치함을 변경 작성 중 확인. 기존 검사를 새로 실행하지 않음.
 
 기존 Workflow/Job 이름 및 trigger/권한/취소 정책, 배포 엔진과 exact-SHA 보안 의무, RustSec matrix 및 Linux/Windows Python 감사, 교차 Workflow 테스트 책임 전부 불변. 신규 검증/추가 빌드/수동 CI/기존 완료 로그 재조회/운영 소스 수정/Work 모드 없음. 구현과 이 문서를 하나의 정상 커밋으로 반영하여 기존 자동 CI만 발동하도록 함. CI-D01-C PATCH, D01-D PARTIAL: 실제 자동 성공, 최초 miss 및 이후 hit, 기존 복수 harness 실행·컴파일 비용 미입증. 3/5분 목표 미확정(기존 미달 상태 유지). CI-D02~06 후보 및 CI-00~06 기존 판정 유지.
+
+
+### 273차 CI-D02 — Windows compile gate 책임 정상화 설계 감사 (2026-12-10)
+
+기준 MAIN f4611387cf72c56d471ea5ed8066c89c24e78d40, egui-compile-gate.yml blob b004e80a5c679f186014079992da98033252af5d. 기존 완료 로그 재조회 없이 CI-05/06 기록과 현재 workflow, egui/packager manifests, PACKAGE_WINDOWS_EGUI.cmd, packaging/main.rs/policy.rs/security.rs, egui-app/build.rs, egui-unused-code.yml 및 scripts/check-egui-unused.py, manual-classification/security CI 소스를 대조. 현재 Job은 category-assignment-contract, design-ownership (Ubuntu), compile (Windows), integration-release-build (기존 false로 퇴역, 재활성화 금지). 기존 모든 식별자/트리거/권한/timeout/취소 정책 유지.
+
+| 책임 | 현행 실제 실행 | 판정 |
+|---|---|---|
+| Packager candidate | compile:135~142, 발견 최소28 및 전체 bin test (기존 실제39 PASS) | egui compile의 선행 의존성 아님, 검사 보존 |
+| CMD dispatch | 143~157, 실제 CMD가 cargo run --release --locked를 호출, --help exit0 및 -Full -Update exit1/정확 메시지, 마지막 exit0 | egui compile의 선행 의존성 아님; 실제 release CLI/CMD 전달 검사는 unit test와 별개 |
+| Windows app compile | 158~160, cargo check --locked, compile_source ID | 비테스트 운영 코드 검사, 기존 명령 보존 |
+| Security regression | 161~210, 정확32개, 각 발견 및 1 PASS/0 fail/0 ignored + portable OCR exact1 | 기존 대상/개수/실패 조건 보존 |
+| Image/notification | 211~229, DA group 1 및 exact1 | 기존 보호 유지 |
+| UI popup/editor | 230~273, exact29, 누락/실패 집계 | 기존 보호 유지 |
+| Shared design/rendering | 274~331, prefix40 그룹, 동적 전체 그룹 포함, compile 성공 및 !cancelled 조건 | 앞선 일반 회귀 실패 후에도 수행되는 현재 조건 보존 |
+| Business transition/legacy/gate/dependency/change/category/drag | 332~394, DA 7개 그룹 발견/실행 | 기존 보호 유지 |
+| Native brand deletion | 395~411, DA filter4, compile 성공 및 !cancelled 조건 | 앞선 일반 회귀 실패 후에도 수행되는 현재 조건 보존 |
+
+정확한 선행 낭비: packager는 독립 manifest이며 egui Cargo.toml에 의존하지 않고 CLI help/옵션 충돌 경로는 앱 compile/실행이나 실제 운영 DB를 요구하지 않는다. 기존 747ce8d5 job148998811350 기록의 packager test/release 126 compile lines 각각, 66s+96s=162s(2m42s) 주요 compile 비용이 egui cargo check 앞에 놓임. 기존 c5f7548f job149099447295 cold575 lines, 주요 compile375s/전체612.274s PASS; 이전 warm159 lines/518.999s. 현재 실행 실측 및 통제된 전후 절감률 없음. 162s는 해당 과거 sample의 선행 compile만, 현행 고정 비용/전체 단축량 아님.
+
+컴파일 중복 분류: (1) packager Debug test와 Release CMD는 동일 crate지만 profile과 실행 대상 다름; 둘 다 필수. (2) egui cargo check는 비테스트 운영 컴파일, egui bin test/portable_ocr/DA --lib는 실행 검증이며 cfg(test), linking, graph 차이; check 삭제/테스트로 대체 금지. (3) unused-code는 --force-warn Rustflags와 production/test 진단 별도 계약으로 일반 check 대체 금지. (4) CI-D01 security Job은 packager Debug metadata와 Release bootstrap을 별도 Runner에서 빌드하고 egui의 2 DB path/3 private storage/5 user_error exact와 겹침. manual-classification은 folder_image, item_editor, brand/modal, category/model/alias/table 등 동일 모듈을 실행. 모듈 중복과 별도 compile 경로는 확인되지만 exact-SHA/opt0·opt1/profile/fixture/trigger/실패 계약 및 실제 fingerprint를 동일하다고 단정하지 않음. CI-D03에서만 검토. (5) compile 내부 egui exact32+29=61과 prefix40의 문자열 prefix 교차/그룹 상호 포함은 발견되지 않음; 단 --list 3회 및 다수 반복 cargo 호출은 CI-D04로 이관. 270차 독립 root cache와 DA 공통 target 유지, cross-runner artifact 전송/새 cache key/프로필 변경 금지. (6) build.rs는 HEAD/GITHUB_SHA와 Windows icon resource를 추적하므로 서로 다른 SHA의 완성 앱/테스트 실행 파일 재사용 금지.
+
+최소 개선안(승인 전 미구현): 기존 compile Job 안에서 checkout/toolchain/cache 뒤에 기존 compile_source cargo check를 가장 먼저 배치한다. Packager 두 Step의 명령/순서/발견 개수/exit0·exit1/문구 및 실제 CMD Release 실행을 그대로 유지. 기존 setup 실패/취소 시 packager 실행 금지; compile_source outcome success 또는 failure이고 !cancelled()일 때만 packager candidate 실행, 기존 packager candidate outcome success 및 !cancelled()일 때만 CMD 실행(새 step ID 두 개만). compile failure여도 원래 실행되던 독립 packager 검사를 수행하고 실패는 그대로 Job failure(continue-on-error 금지). 일반 security/UI/DA 단계는 기존 success() 유지. 기존 shared design 및 brand deletion 두 특수 조건은 !cancelled() AND compile_source success AND packager candidate success AND CMD success로 기존 실질 전제 복구; 앞선 일반 회귀 실패 후에도 수행되는 기존 진단 정책 유지. Packager 실패에도 선행 compile 결과가 이미 생성되는 것이 유일한 의도적 증거 순서 차이이며 Job 성공 조건은 완화하지 않는다. 추가 job/workflow, 검사 생략, 경로 필터 변경, 검사 횟수 축소, parallel runner 추가, 패키저 명령 변경, 운영/배포 코드 수정 없음. 이 개선은 첫 compile 결과 관측 시점만 당기며 정상 전체 wall clock의 직접 감소를 보장하지 않는다. 실제 총 비용 단축 후보인 동일 검사 owner/반복 cargo는 D03/D04에서 별도 승인; D02에 편입하지 않는다.
+
+배포 계약: packaging/security.rs source_ci()가 exact SHA의 security-gitleaks/history 및 security-dependency-audit 5개 Job을 확인하며 compile gate는 직접 열거되지 않으나 기존 검증 의무로 유지. Full/Update/독립 OCR 승인/실제 Release/portable acceptance 및 CI-D01 변경 불변. 퇴역 release job의 false, 정적 category/design Jobs와 기존 artifact 및 !cancelled 정책 그대로. 이전 branch protection 전체 조회 403 제한 유지(설정 변경 없음).
+
+| ID | 책임 | 상태 |
+|---|---|---|
+| CI-D02-A | 실제 단계 책임/선행 의존성 분석 | DESIGN DONE |
+| CI-D02-B | 컴파일 중복 및 실패 정책 분류 | DESIGN DONE |
+| CI-D02-C | 동일 Job 내 compile 우선 배치 및 기존 실패 계약 보존 | PROPOSED / 승인 대기 |
+| CI-D02-D | 기존 자동 CI 결과/첫 compile 시점/전체 비용 판정 | BLOCKED / 미구현 |
+
+CI-D01 PATCH/PARTIAL 및 CI-00~06 기존 판정 유지. CI-D03~06 미착수. 일반3분/관련5분 목표 미입증. 이번은 설계 문서만 [skip ci]로 기록하여 신규 검사 실행을 피함; 이 SHA에 exact-SHA 보안 PASS가 없으면 기존 배포 게이트가 차단해야 함. 신규 검증/추가 빌드/기존 검사 반복/수동 CI/Work 모드/운영 및 CI 설정 변경 없음.
