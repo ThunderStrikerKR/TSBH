@@ -21,7 +21,9 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
         let address=settings["senderAddress"].as_str().unwrap_or("");
         let valid=info.is_object()&&!address.is_empty()&&code.len()==5&&code.bytes().all(|b|b.is_ascii_digit())&&
             info["verifiedAddress"].as_str()==Some(address)&&info["postcode"].as_str()==Some(code)&&
-            ["roadAddress","buildingManagementNo","verifiedAt"].iter().all(|key|
+            ["roadAddress","verifiedAt"].iter().all(|key|
+                info[*key].as_str().is_some_and(|v|!v.trim().is_empty()))&&
+            ["roadAddressManagementNo","buildingManagementNo"].iter().any(|key|
                 info[*key].as_str().is_some_and(|v|!v.trim().is_empty()));
         if !valid{
             if changes.get("senderOfficialAddress").is_some_and(|v|!v.is_null()){

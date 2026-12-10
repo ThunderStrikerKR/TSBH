@@ -82,14 +82,6 @@ fn form_field_width(ui:&Ui,preferred:f32)->f32{
     preferred.min(ui.available_width().max(60.0))
 }
 
-/// Masked credential input uses the same native form geometry and never a business JSON field.
-pub(crate) fn password_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
-    let width=width.min(ui.available_width().max(1.0)).max(1.0);
-    let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
-        typography::form_input_text_margin()).password(true);
-    allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None)
-}
-
 /// Short body-text input (for rates and percentages): same caret, selection,
 /// margins and row height as every form editor. Font remains proportional,
 /// so the independent Consolas +2.5pt data-value tweak is not involved.

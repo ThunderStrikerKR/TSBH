@@ -23,7 +23,7 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
-enum AddressReply{KeyRegistered,KeyChecked,KeyRemoved,Sender{address:String,postcode:String,result:Value}}
+enum AddressReply{Database(String),Cancelled,Sender{address:String,postcode:String,result:Value}}
 
 pub struct SettingsView{
     tab:SettingsTab,
@@ -39,7 +39,8 @@ pub struct SettingsView{
     reload_confirmation:bool,
     pub error:Option<String>,
     notice:Option<String>,
-    address_key:String,
+    address_date:String,
+    address_status:String,
     address_query:String,
     address_job:crate::latest_job::LatestJob<AddressReply>,
 }
@@ -232,11 +233,11 @@ impl SettingsView{
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,
-            error:None,notice:None,address_key:String::new(),address_query:String::new(),
+            error:None,notice:None,address_date:String::new(),address_status:"상태 확인 필요".into(),address_query:String::new(),
             address_job:crate::latest_job::LatestJob::default()
         }
     }
-    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.address_key.clear();self.tab_snapshots.suspend(now);}
+    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
     fn sync_tab_navigation(&mut self){
         self.tab_snapshots.visit(self.tab as usize,std::time::Instant::now());
     }
@@ -256,7 +257,7 @@ impl SettingsView{
     }
     pub fn discard(&mut self){
         self.draft=settings(&self.source).clone();
-        self.address_key.clear();self.address_query.clear();
+        self.address_query.clear();
         self.error=None;
         self.requested_tab=None;
         self.switch_after_save=false;
@@ -268,9 +269,8 @@ impl SettingsView{
     pub fn poll(&mut self,ctx:&Context){
         if let Some(answer)=self.address_job.poll(){
             match answer{
-                Ok(AddressReply::KeyRegistered)=>self.notice=Some("공식 주소 API 인증키를 등록했습니다.".into()),
-                Ok(AddressReply::KeyChecked)=>self.notice=Some("공식 주소 API 연결 정상".into()),
-                Ok(AddressReply::KeyRemoved)=>self.notice=Some("공식 주소 API 인증키를 삭제했습니다.".into()),
+                Ok(AddressReply::Database(status))=>self.address_status=status,
+                Ok(AddressReply::Cancelled)=>{},
                 Ok(AddressReply::Sender{address,postcode,result})=>{
                     if field(&self.draft,"senderAddress")==address&&field(&self.draft,"senderPostcode")==postcode{
                         self.draft["senderPostcode"]=result["postcode"].clone();
@@ -378,7 +378,6 @@ impl SettingsView{
     }
     pub fn request_tab(&mut self,next:SettingsTab){
         if self.tab==next || self.busy(){return;}
-        self.address_key.clear();
         if self.dirty(){self.requested_tab=Some(next);}
         else{self.tab=next;}
     }
@@ -883,38 +882,33 @@ impl SettingsView{
         }
     }
     fn show_system(&mut self,ui:&mut Ui){
-        card(ui,"공식 주소 API",|area|{
+        card(ui,"주소 데이터 관리",|area|{
             let enabled=cfg!(windows)&&!self.busy();
-            area.label(typography::body("검색용 인증키는 Windows 자격 증명에만 저장됩니다."));
-            area.add_enabled_ui(enabled,|form|{
-                crate::popup::modal_labeled_row(form,"검색용 인증키",|line|{
-                    let width=line.available_width();
-                    crate::input::password_field(line,&mut self.address_key,width);
+            area.label(typography::body(&self.address_status));
+            area.label(typography::body("공식 한글 주소 및 관련지번 TXT를 압축 해제한 폴더를 선택하세요."));
+            crate::popup::modal_labeled_row(area,"전체분 기준일",|line|{
+                let width=line.available_width();
+                crate::input::flexible_text_field(line,&mut self.address_date,width,"YYYYMMDD");
+            });
+            if crate::button::action(area,"전체분 설치",ButtonRole::Primary,
+                enabled&&!self.address_date.trim().is_empty()).clicked(){
+                let date=self.address_date.trim().to_owned();
+                self.begin_address_job(area.ctx(),move||{
+                    let Some(folder)=crate::address_service::pick_source_folder() else{return Ok(AddressReply::Cancelled)};
+                    crate::address_service::install_full(&folder,&date)?;
+                    Ok(AddressReply::Database(crate::address_service::status()?))
                 });
-            });
-            area.horizontal(|actions|{
-                if crate::button::action(actions,"키 등록",ButtonRole::Primary,
-                    enabled&&!self.address_key.trim().is_empty()).clicked(){
-                    let key=std::mem::take(&mut self.address_key);
-                    self.begin_address_job(actions.ctx(),move||{
-                        crate::address_service::register_key(&key)?;
-                        Ok(AddressReply::KeyRegistered)
-                    });
-                }
-                if crate::button::action(actions,"연결 확인",ButtonRole::Standard,enabled).clicked(){
-                    self.begin_address_job(actions.ctx(),||{
-                        crate::address_service::check_connection()?;
-                        Ok(AddressReply::KeyChecked)
-                    });
-                }
-                if crate::button::action(actions,"키 삭제",ButtonRole::Standard,enabled).clicked(){
-                    self.address_key.clear();
-                    self.begin_address_job(actions.ctx(),||{
-                        crate::address_service::remove_key()?;
-                        Ok(AddressReply::KeyRemoved)
-                    });
-                }
-            });
+            }
+            if crate::button::action(area,"일변동분 반영",ButtonRole::Standard,enabled).clicked(){
+                self.begin_address_job(area.ctx(),||{
+                    let Some(folder)=crate::address_service::pick_source_folder() else{return Ok(AddressReply::Cancelled)};
+                    crate::address_service::apply_daily(&folder)?;
+                    Ok(AddressReply::Database(crate::address_service::status()?))
+                });
+            }
+            if crate::button::action(area,"상태 확인",ButtonRole::Standard,enabled).clicked(){
+                self.begin_address_job(area.ctx(),||Ok(AddressReply::Database(crate::address_service::status()?)));
+            }
         });
         card(ui,"프로그램 정보",|area|{
             let version=env!("CARGO_PKG_VERSION");
