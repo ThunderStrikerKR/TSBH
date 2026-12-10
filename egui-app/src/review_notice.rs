@@ -885,14 +885,24 @@ mod shared_review_notice_policy_tests{
     use super::*;
     #[test]
     fn confirmed_and_reception_use_same_money_and_input_captions(){
-        for (kind,field) in [("PRICE","unitPrice"),("QUANTITY_MISSING","quantity"),
-            ("ADDRESS","address"),("NAME","name")]{
-            let issue=json!({"kind":kind,"severity":"ACTION"});
+        let recognition=json!({"recipients":[{"id":"r","name":"","address":"",
+            "items":[{"id":"i"}]}]});
+        for (kind,field,caption,edit_caption) in [
+            ("PRICE","unitPrice","단가 입력","단가 입력"),
+            ("QUANTITY_MISSING","quantity","수량 입력","수량 수정"),
+            ("ADDRESS","address","배송주소 입력","배송주소 수정"),
+            ("NAME","name","수취인명 입력","수취인명 수정")]{
+            let issue=json!({"kind":kind,"severity":"ACTION","recipientId":"r",
+                "itemId":if matches!(kind,"PRICE"|"QUANTITY_MISSING"){"i"}else{""}});
             assert_eq!(confirmed_input_field(&issue),Some(field));
-            assert_eq!(navigation_caption(kind),input_action_caption(field));
+            assert_eq!(navigation_caption(&issue,&recognition),Some(caption));
+            assert_eq!(input_action_caption(field),edit_caption);
         }
-        assert_eq!(navigation_caption("FREIGHT"),FREIGHT_ACTION);
-        assert_eq!(navigation_caption("CLIENT_MATCH_ERROR"),"거래처 선택");
+        // Freight editing is routed by the confirmed shipment's dedicated
+        // freight controls, not a generic reception navigation action.
+        assert_eq!(navigation_caption(&json!({"kind":"FREIGHT","recipientId":"r"}),&recognition),None);
+        assert_eq!(FREIGHT_ACTION,"운임 입력");
+        assert_eq!(navigation_caption(&json!({"kind":"CLIENT_MATCH_ERROR"}),&recognition),Some("거래처 선택"));
         assert!(confirmed_input_field(&json!({"kind":"PRICE","severity":"INFO"})).is_none());
         assert!(!confirmed_product_action(&json!({"kind":"MODEL","severity":"INFO"})));
         assert!(confirmed_product_action(&json!({"kind":"MODEL","severity":"ACTION"})));
