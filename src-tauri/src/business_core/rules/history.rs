@@ -125,7 +125,12 @@ fn component(parts:&[Value],key:&str)->Value{
 }
 /// Original single-day history contract used by settlement and legacy TS.
 pub(super) fn list(state:&Value,query:&str,date:&str)->Result<Value,String>{
+    list_scoped(state,query,date,super::business_scope::Scope::default())
+}
+pub(super) fn list_scoped(state:&Value,query:&str,date:&str,
+    scope:super::business_scope::Scope<'_>)->Result<Value,String>{
     list_filtered(state,query,|order|{
+        if !scope.matches(order){return false}
         if date.is_empty(){return true}
         let day=if has_value(field(order,"confirmedAt")){
             str_field(order,"confirmedAt")
@@ -212,6 +217,12 @@ pub(super) fn list_view(
 )->Result<Value,String> {
     enrich_view(state,list(state,query,date)?,tracking_order)
 }
+pub(super) fn list_view_scoped(
+    state:&Value,query:&str,date:&str,tracking_order:&Value,
+    scope:super::business_scope::Scope<'_>
+)->Result<Value,String>{
+    enrich_view(state,list_scoped(state,query,date,scope)?,tracking_order)
+}
 
 /// Extended UI-only date filtering. The original list/order history contract
 /// and the daily settlement date calculations remain unchanged.
@@ -222,6 +233,12 @@ pub(super) fn list_view(
 pub(super) fn list_view_range(
     state:&Value,query:&str,from:&str,to:&str,basis:&str,
     tracking_order:&Value
+)->Result<Value,String>{
+    list_view_range_scoped(state,query,from,to,basis,tracking_order,super::business_scope::Scope::default())
+}
+pub(super) fn list_view_range_scoped(
+    state:&Value,query:&str,from:&str,to:&str,basis:&str,
+    tracking_order:&Value,scope:super::business_scope::Scope<'_>
 )->Result<Value,String>{
     for day in [from,to]{
         if !day.is_empty() && NaiveDate::parse_from_str(day,"%Y-%m-%d")
@@ -240,6 +257,7 @@ pub(super) fn list_view_range(
     let result=match basis {
         "RECEPTION"=>{
             list_filtered(state,query,|order|{
+                if !scope.matches(order){return false}
                 if from.is_empty() && to.is_empty(){return true}
                 let date=if has_value(field(order,"confirmedAt")){
                     str_field(order,"confirmedAt")
@@ -260,7 +278,7 @@ pub(super) fn list_view_range(
                 .filter(|id|!id.is_empty())
                 .collect::<HashSet<_>>();
             list_filtered(state,query,|order|{
-                active_shipments(state,str_field(order,"id")).iter().any(|ship|
+                scope.matches(order) && active_shipments(state,str_field(order,"id")).iter().any(|ship|
                     paid_shipment_ids.contains(str_field(ship,"id")))
             })?
         }

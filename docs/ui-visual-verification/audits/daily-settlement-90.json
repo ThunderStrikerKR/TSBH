@@ -5,7 +5,8 @@
   "files": [
     "egui-app/src/daily_settlement_manager.rs",
     "egui-app/src/components.rs",
-    "egui-app/src/button/mod.rs"
+    "egui-app/src/button/mod.rs",
+    "egui-app/src/business_scope.rs"
   ],
   "visualStatus": "FAIL",
   "reason": "90차 후속 Windows 좌표 회귀에서 일일결산 표 헤더가 좁은 작업영역의 오른쪽을 초과하는 문제가 재현되었다. 공통 management_list_table_header가 자식 콘텐츠 너비만 사용하던 것을 실제 클리핑 뷰포트와 교차해 고정 헤더 폭을 제한하도록 수정했다(de3653e23e93cea15cd2a76bfa89d264993b8343). 이 수정의 Windows CI 재검증 및 동일 소스 blob의 실제 화면 캡처·조작 검증은 아직 완료되지 않았다. 증거 확보 전까지 PASS로 승격하지 않는다.",
@@ -50,6 +51,19 @@
     },
     "observed": "User Windows capture: calendar segment hover outline missing along lower edge.",
     "scope": "Fit native date-segment button content and padding inside the existing 34pt inner slot of the 36pt date frame. Reuse 4pt horizontal / 6pt vertical spacing tokens and restore original padding immediately. No change to shared clip boundary, hover palette, outer dimensions, dates, or event behavior. Applicable to shared date picker callers. Runtime rendering not yet verified.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "businessScope271": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "5c451d753604f715a30afd7628341c8a8d03a383",
+    "files": {
+      "egui-app/src/business_scope.rs": "21a4e303fbc4a58368f72602d65374c327efa1e2",
+      "egui-app/src/daily_settlement_manager.rs": "dae419153ce85a4330c8404bd197637ceda4e82b"
+    },
+    "scope": "기존 공통 관리 드롭다운으로 전체/미지정/개별 사업자 및 판매처 조회. 기존 표·날짜·금액 계산과 원장 유지. 일일 결산의 귀속 입금액과 전체 입금액 구분.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

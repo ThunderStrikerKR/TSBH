@@ -90,7 +90,18 @@ fn freight(state: &Value, row: &Value) -> Result<(i64,bool), String> {
     }
     Ok((total,complete))
 }
-fn receipt_rows(state: &Value, date: &str) -> Result<Vec<Value>, String> {
+fn receipt_rows(state: &Value, date: &str, scope:super::business_scope::Scope<'_>) -> Result<Vec<Value>, String> {
+    // Bank-day cash is independent of the selected order reception day.
+    // Only explicit shipment -> persisted order links can allocate cash to a scope.
+    let order_ids:HashSet<&str>=if scope.active(){
+        list(state,"orders").iter().filter(|order|scope.matches(order))
+            .map(|order|s(order,"id")).filter(|id|!id.is_empty()).collect()
+    }else{HashSet::new()};
+    let shipment_ids:HashSet<&str>=if scope.active(){
+        list(&state["workflow"],"shipments").iter()
+            .filter(|ship|order_ids.contains(s(ship,"orderId")))
+            .map(|ship|s(ship,"id")).filter(|id|!id.is_empty()).collect()
+    }else{HashSet::new()};
     let mut seen = HashSet::new();
     let mut receipts = vec![];
     for payment in list(&state["workflow"],"payments") {
@@ -100,11 +111,19 @@ fn receipt_rows(state: &Value, date: &str) -> Result<Vec<Value>, String> {
         }
         let amount = safe(&payment["amount"]).ok_or("입금액이 올바르지 않습니다.")?;
         let mut allocations = vec![];
+        let mut scoped_allocations = vec![];
         for item in list(payment,"allocations") {
-            allocations.push(safe(&item["amount"]).ok_or("입금 배분액이 올바르지 않습니다.")?);
+            let value=safe(&item["amount"]).ok_or("입금 배분액이 올바르지 않습니다.")?;
+            allocations.push(value);
+            if scope.active() && shipment_ids.contains(s(item,"shipmentId")){
+                scoped_allocations.push(value);
+            }
         }
         let allocated = sum(allocations)?;
         if allocated > amount { return Err("입금 배분액이 입금액보다 큽니다.".into()); }
+        let scoped_amount=if scope.active(){sum(scoped_allocations)?}else{amount};
+        if scope.active() && scoped_amount==0{continue;}
+        let scoped_allocated=if scope.active(){scoped_amount}else{allocated};
         let dealer_id = s(payment,"dealerId");
         let dealer = list(state,"clients").iter()
             .find(|client|s(client,"id")==dealer_id)
@@ -115,7 +134,8 @@ fn receipt_rows(state: &Value, date: &str) -> Result<Vec<Value>, String> {
         receipts.push(json!({
             "id":s(payment,"id"), "paidAt":s(payment,"paidAt"),
             "dealer":dealer, "account":account_line,
-            "amount":amount,"allocated":allocated,"unallocated":amount-allocated,
+            "amount":scoped_amount,"allocated":scoped_allocated,
+            "unallocated":if scope.active(){None}else{Some(amount-allocated)},
             "memo":s(payment,"memo")
         }));
     }
@@ -129,6 +149,10 @@ fn count_unknown(rows: &[Value], field: &str) -> usize {
     rows.iter().filter(|row|row.get(field).is_none_or(Value::is_null)).count()
 }
 pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result<Value,String> {
+    prepare_scoped(state,date,history_rows,super::business_scope::Scope::default())
+}
+pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
+    scope:super::business_scope::Scope<'_>)->Result<Value,String>{
     let parsed = NaiveDate::parse_from_str(date,"%Y-%m-%d")
         .map_err(|_|"결산 날짜를 확인하세요.")?;
     if parsed.format("%Y-%m-%d").to_string() != date {
@@ -138,6 +162,7 @@ pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result
     let mut orders = vec![];
     for row in history {
         let order = &row["order"];
+        if !scope.matches(order){continue;}
         let client = &row["client"];
         let snapshot_payment = order.get("clientSnapshot").and_then(|c|c.get("payment"))
             .and_then(Value::as_str);
@@ -185,9 +210,12 @@ pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result
             "shipmentIds":row["shipmentIds"]
         }));
     }
-    let receipts = receipt_rows(state,date)?;
+    let receipts = receipt_rows(state,date,scope)?;
     let billed_unknown = count_unknown(&orders,"total");
     let mut warnings = vec![];
+    if scope.active(){
+        warnings.push("선택한 범위의 입금액은 배송 건에 배분된 금액만 표시합니다. 미배분액과 귀속 근거가 없는 입금은 전체 결산에서 확인하세요.".into());
+    }
     if billed_unknown>0 { warnings.push(format!("청구 합계가 미확정된 주문 {}건은 확정 청구액 및 확정 주문 구성 금액에서 제외했습니다.",billed_unknown)); }
     if orders.iter().any(|r|r["legacyDate"]==true) {
         warnings.push("확정일이 없는 과거 주문은 최초 작성일을 기준으로 분류했습니다.".into());
@@ -227,7 +255,8 @@ pub(super) fn prepare(state: &Value, date: &str, history_rows: &Value) -> Result
         "productKnown":known(&orders,"subtotal")?,
         "shippingKnown":known(&orders,"shippingCharge")?,
         "vatKnown":known(&orders,"vat")?,
-        "paidCash":paid_cash,"allocatedCash":allocated_cash,"unallocatedCash":paid_cash-allocated_cash,
+        "paidCash":paid_cash,"allocatedCash":allocated_cash,
+        "unallocatedCash":if scope.active(){None}else{Some(paid_cash-allocated_cash)},
         "postpaidKnown":postpaid,"outstandingKnown":known(&orders,"outstanding")?,
         "outstandingUnknown":count_unknown(&orders,"outstanding"),
         "actualFreightKnown":known(&orders,"freightCost")?,

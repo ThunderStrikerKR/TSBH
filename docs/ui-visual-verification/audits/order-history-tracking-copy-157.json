@@ -10,7 +10,8 @@
     "egui-app/src/excel_manager.rs",
     "egui-app/src/workflow_board_ui.rs",
     "egui-app/src/order_history_detail.rs",
-    "egui-app/src/order_history_memo.rs"
+    "egui-app/src/order_history_memo.rs",
+    "egui-app/src/business_scope.rs"
   ],
   "visualStatus": "FAIL",
   "reason": "활성 운송장 복사에 기존 Standard 버튼 역할을 적용. 비활성 공통 팔레트와 복사 가능 조건, 복사 내용, 버튼 높이 및 배치는 유지. Windows 실화면 및 자동 테스트 미확인. 202차 사용자 후속 승인: 주문 내역 행 클릭은 펼침/접힘, 상세 버튼은 기존 발주서 상세, 처리 132→264pt 및 입금 확인 일시 244→112pt. 기존 1242pt 최소폭, 복사 동작 유지. 입금 일시 날짜/시간 두 줄 표시 및 전체 툴팁. 합성 포인터 회귀 추가, 최신 CI와 Windows 실화면 미검증. 엑셀 관리 팝업 및 삭제/변경 정책은 별도 사용자 디자인 협의 대기. 202차 승인: 거래처는 유효 주문확인, 수취인/품목/운임은 유효 운임확인에 연동 잠금. Rust read_shipments 권한 투영, 기존 실행취소 후 최신 revision 재조회로 복원. 실제 입금/발송 보호 유지. 자동화 및 실화면 미검증. 엑셀 대기 주문 관리 독립 모달, 상태 제거, 택배 건수/품목별 수량, 접수 화면 복귀·주문 삭제 확인. 실제 출고 운임 입력 제거, 매장 발송 확인 유지. 대기 주문 전체 복귀 및 차액 안내, 삭제의 정확한 금융 배분 제거 구현. 최신 CI, SQLite 통합/Windows 실화면 검증 전 완료 금지. 독립 승인 및 혼합 진행 단계에서도 최고 유효 승인부터 실행취소 가능하도록 권한 보완. 실화면 검증 대기.",
@@ -65,6 +66,20 @@
     },
     "observed": "User Windows screenshot: right outer border clipped on aggregate tracking copy and child driver contact/tracking copy. No customer screenshot uploaded.",
     "scope": "Native minimum-width buttons can grow beyond their original allocated width. Reserve 92pt parent order detail, 112pt shared logistics and memo slots, 8pt gap, 4pt trailing clearance; action column 232pt including existing 16pt cell insets, detail action area 236pt including clearance. Preserve 1242pt minimum table width by reallocating 24pt from product column; all labels, existing shared button palette/height, clipping boundaries and business logic retained. Existing geometry expectations updated only.",
+    "unit": "NOT_EXECUTED",
+    "ci": "NOT_VERIFIED",
+    "windowsVisual": "NOT_VERIFIED"
+  },
+  "businessScope271": {
+    "status": "PATCH_CANDIDATE_WINDOWS_UNVERIFIED",
+    "date": "2026-12-10",
+    "mainBase": "5c451d753604f715a30afd7628341c8a8d03a383",
+    "files": {
+      "egui-app/src/business_scope.rs": "21a4e303fbc4a58368f72602d65374c327efa1e2",
+      "egui-app/src/order_history_manager.rs": "006ada1620cd730637ce4aaee9deef15379a1599",
+      "egui-app/src/main.rs": "0333a87a572b713ceda5714dc4a42bbbbb6c1962"
+    },
+    "scope": "기존 공통 관리 드롭다운으로 전체/미지정/개별 사업자 및 판매처 조회. 기존 표·날짜·금액 계산과 원장 유지. 일일 결산의 귀속 입금액과 전체 입금액 구분.",
     "unit": "NOT_EXECUTED",
     "ci": "NOT_VERIFIED",
     "windowsVisual": "NOT_VERIFIED"

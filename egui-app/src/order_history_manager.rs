@@ -169,12 +169,12 @@ fn tracking_metadata(state:&Value)->Value{
 }
 fn fetch(
     gateway:&dyn BandoGateway,query:&str,from:&str,to:&str,
-    basis:HistoryDateBasis
+    basis:HistoryDateBasis,scope:&crate::business_scope::BusinessScope
 )->Result<HistorySnapshot,String>{
     let state=gateway.load_business_state()?;
     let value=gateway.execute(ReadOperation::ListOrderHistoryView,json!({
         "state":&state,"query":query,"dateFrom":from,"dateTo":to,
-        "dateBasis":basis.key(),
+        "dateBasis":basis.key(),"businessScope":scope.payload(),
         "trackingOrder":tracking_metadata(&state)
     }))?;
     let entries=value.as_array().ok_or("주문내역을 불러오지 못했습니다.")?;
@@ -909,6 +909,8 @@ pub struct OrderHistoryManager {
     geometry_cache:crate::screen_refresh::ViewProjectionCache<(Option<Sort>,BTreeSet<String>,[u32;7],u32), (Vec<HistoryLine>,Vec<DetailSpacing>,Vec<f32>,Vec<f32>)>,
     error:Option<String>,
     query:String,
+    business_scope:crate::business_scope::BusinessScope,
+    business_directory:Value,
     date_basis:HistoryDateBasis,
     date_from:String,
     date_to:String,
@@ -930,7 +932,8 @@ impl OrderHistoryManager {
         let today=seoul_today();
         let mut manager=Self {
             gateway,refresh_job:Default::default(),snapshot:None,geometry_cache:Default::default(),error:None,
-            query:String::new(),date_basis:HistoryDateBasis::Reception,
+            query:String::new(),business_scope:Default::default(),business_directory:Value::Null,
+            date_basis:HistoryDateBasis::Reception,
             date_from:today.clone(),date_to:today.clone(),
             from_input:today.clone(),to_input:today.clone(),
             from_month:month_start(NaiveDate::parse_from_str(&today,"%Y-%m-%d")
@@ -948,7 +951,7 @@ impl OrderHistoryManager {
         self.delivery_copy=None;
         if self.memo_editor.is_some()||self.memo_save_job.is_some(){return;}
         let today=seoul_today();
-        self.query.clear();self.date_basis=HistoryDateBasis::Reception;
+        self.query.clear();self.business_scope=Default::default();self.date_basis=HistoryDateBasis::Reception;
         self.date_from=today.clone();self.date_to=today.clone();
         self.from_input=today.clone();self.to_input=today.clone();
         self.from_month=month_start(NaiveDate::parse_from_str(&today,"%Y-%m-%d").expect("today in YYYY-MM-DD"));
@@ -965,11 +968,13 @@ impl OrderHistoryManager {
         let from=self.date_from.clone();
         let to=self.date_to.clone();
         let basis=self.date_basis;
-        self.refresh_job.submit_required(ctx,move||fetch(gateway.as_ref(),&query,&from,&to,basis));
+        let scope=self.business_scope.clone();
+        self.refresh_job.submit_required(ctx,move||fetch(gateway.as_ref(),&query,&from,&to,basis,&scope));
     }
     fn poll(&mut self){
         match self.refresh_job.poll(){
             Some(Ok(snapshot))=>{
+                self.business_directory=crate::business_scope::directory(&snapshot.state);
                 self.refresh_job.publish(&mut self.snapshot,snapshot);self.geometry_cache.invalidate();
                 self.error=None;
             }
@@ -1225,12 +1230,18 @@ impl OrderHistoryManager {
         self.poll_memo_save(ui.ctx().clone());
         self.poll();
         crate::ui_layout::management_page_title_top_gap(ui);
+        let mut scope_changed=false;
         crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal(|heading|{
+            top.horizontal_wrapped(|heading|{
                 heading.label(typography::page_heading("주문 내역"));
                 settings_help::icon(heading,"주문 내역");
+                scope_changed=self.business_scope.show(heading,&self.business_directory);
             });
         });
+        if scope_changed{
+            self.snapshot=None;self.geometry_cache.invalidate();self.expanded.clear();
+            self.refresh(ui.ctx().clone());
+        }
         // No subtabs or KPIs: the approved common-card anchor owns the blank
         // area below this genuine title, without creating placeholder cards.
         ui.add_space(theme::SPACE_12);

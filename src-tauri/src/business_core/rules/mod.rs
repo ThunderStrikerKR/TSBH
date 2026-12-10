@@ -240,31 +240,45 @@ pub fn valid_quick_phone(phone:&str)->bool{
     (10..=11).contains(&digits.len()) && ["010","011","016","017","018","019"].iter().any(|p|digits.starts_with(*p))
 }
 
+#[path="../business_scope.rs"]
+mod business_scope;
+
 pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
     match operation {
-        "list_order_history" => history::list(
-            req(&payload,"state")?,
-            str_field(&payload,"query"),
-            str_field(&payload,"date"),
-        ),
+        "list_order_history" => {
+            let scope=business_scope::Scope::from_payload(&payload)?;
+            if scope.active(){
+                history::list_scoped(req(&payload,"state")?,str_field(&payload,"query"),
+                    str_field(&payload,"date"),scope)
+            }else{
+                history::list(req(&payload,"state")?,str_field(&payload,"query"),
+                    str_field(&payload,"date"))
+            }
+        },
         // The legacy single-date call stays identical. The new native
         // management UI opts into an inclusive start/end range and chooses
         // reception-day or allocated-bank-payment-day explicitly.
         "list_order_history_view" => {
+            let scope=business_scope::Scope::from_payload(&payload)?;
             if payload.get("dateFrom").is_some() ||
                 payload.get("dateTo").is_some() ||
                 payload.get("dateBasis").is_some()
             {
-                history::list_view_range(
-                    req(&payload,"state")?,str_field(&payload,"query"),
-                    str_field(&payload,"dateFrom"),str_field(&payload,"dateTo"),
-                    str_field(&payload,"dateBasis"),field(&payload,"trackingOrder")
-                )
+                if scope.active(){
+                    history::list_view_range_scoped(req(&payload,"state")?,str_field(&payload,"query"),
+                        str_field(&payload,"dateFrom"),str_field(&payload,"dateTo"),
+                        str_field(&payload,"dateBasis"),field(&payload,"trackingOrder"),scope)
+                }else{
+                    history::list_view_range(req(&payload,"state")?,str_field(&payload,"query"),
+                        str_field(&payload,"dateFrom"),str_field(&payload,"dateTo"),
+                        str_field(&payload,"dateBasis"),field(&payload,"trackingOrder"))
+                }
+            }else if scope.active(){
+                history::list_view_scoped(req(&payload,"state")?,str_field(&payload,"query"),
+                    str_field(&payload,"date"),field(&payload,"trackingOrder"),scope)
             }else{
-                history::list_view(
-                    req(&payload,"state")?,str_field(&payload,"query"),
-                    str_field(&payload,"date"),field(&payload,"trackingOrder")
-                )
+                history::list_view(req(&payload,"state")?,str_field(&payload,"query"),
+                    str_field(&payload,"date"),field(&payload,"trackingOrder"))
             }
         },
         "order_history_status" => Ok(json!({"status":history::status(

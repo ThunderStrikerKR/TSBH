@@ -7,6 +7,8 @@ mod automatic_request;
 mod automatic_full;
 pub(crate) use automatic_full::AutomaticPreviewCache;
 mod settlement;
+#[path="../business_scope.rs"]
+mod business_scope;
 mod corrections;
 mod factory_review;
 
@@ -46,11 +48,14 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "project_factory_reply_review" => factory_review::project(&payload),
         "decorate_automatic_copy" => automatic_full::decorate_copy(&payload),
         "payment_copy_status" => automatic_full::execute(&payload),
-        "prepare_settlement" => settlement::prepare(
-            payload.get("state").unwrap_or(&Value::Null),
-            payload.get("date").and_then(Value::as_str).unwrap_or(""),
-            payload.get("historyRows").unwrap_or(&Value::Null),
-        ),
+        "prepare_settlement" => {
+            let scope=business_scope::Scope::from_payload(&payload)?;
+            let state=payload.get("state").unwrap_or(&Value::Null);
+            let date=payload.get("date").and_then(Value::as_str).unwrap_or("");
+            let history=payload.get("historyRows").unwrap_or(&Value::Null);
+            if scope.active(){settlement::prepare_scoped(state,date,history,scope)}
+            else{settlement::prepare(state,date,history)}
+        },
         _ => Err(format!("지원하지 않는 출력 업무입니다: {}", operation)),
     }
 }

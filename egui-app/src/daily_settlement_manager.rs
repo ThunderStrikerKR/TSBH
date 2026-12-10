@@ -152,16 +152,16 @@ fn sorted_indices(data:&[Value],sort:Option<Sort>,payment:bool)->Vec<usize>{
     }
     indices
 }
-fn fetch(gateway:&dyn BandoGateway,date:&str)->Result<Value,String>{
+fn fetch(gateway:&dyn BandoGateway,date:&str,scope:&crate::business_scope::BusinessScope)->Result<Value,String>{
     if !valid_date(date){return Err("결산 날짜를 확인하세요.".into());}
     // One snapshot for BOTH consecutive authoritative native Rust reads.
     // Never join separately loaded revisions or calculate amounts here.
     let state=gateway.load_business_state()?;
     let history=gateway.execute(ReadOperation::ListOrderHistory,json!({
-        "state":&state,"query":"","date":date
+        "state":&state,"query":"","date":date,"businessScope":scope.payload()
     }))?;
-    let report=gateway.execute(ReadOperation::PrepareSettlement,json!({
-        "state":&state,"date":date,"historyRows":history
+    let mut report=gateway.execute(ReadOperation::PrepareSettlement,json!({
+        "state":&state,"date":date,"historyRows":history,"businessScope":scope.payload()
     }))?;
     if report["date"].as_str()!=Some(date) ||
         report.get("orderRows").and_then(Value::as_array).is_none() ||
@@ -170,6 +170,7 @@ fn fetch(gateway:&dyn BandoGateway,date:&str)->Result<Value,String>{
         report["revision"]!=state["revision"]{
         return Err("결산 정보를 불러오지 못했습니다.".into());
     }
+    report["businessDirectory"]=crate::business_scope::directory(&state);
     Ok(report)
 }
 
@@ -315,6 +316,8 @@ pub struct DailySettlementManager{
     payment_cache:crate::screen_refresh::ViewProjectionCache<(Option<Sort>,bool),Vec<usize>>,
     error:Option<String>,
     date:String,
+    business_scope:crate::business_scope::BusinessScope,
+    business_directory:Value,
     date_input:String,
     calendar_month:NaiveDate,
     order_sort:Option<Sort>,
@@ -326,6 +329,7 @@ impl DailySettlementManager{
         let mut manager=Self{
             gateway,refresh_job:Default::default(),report:None,order_cache:Default::default(),payment_cache:Default::default(),error:None,
             date:today.clone(),date_input:today.clone(),
+            business_scope:Default::default(),business_directory:Value::Null,
             calendar_month:crate::navigation::calendar_month_start(
                 NaiveDate::parse_from_str(&today,"%Y-%m-%d")
                     .expect("today in YYYY-MM-DD")
@@ -337,7 +341,9 @@ impl DailySettlementManager{
     }
     pub(crate) fn reset_navigation(&mut self,ctx:egui::Context){
         let today=seoul_today();
-        let changed=self.date!=today;
+        let changed=self.date!=today||self.business_scope.active();
+        if self.business_scope.active(){self.report=None;self.order_cache.invalidate();self.payment_cache.invalidate();}
+        self.business_scope=Default::default();
         self.date=today.clone();self.date_input=today.clone();
         self.calendar_month=crate::navigation::calendar_month_start(NaiveDate::parse_from_str(&today,"%Y-%m-%d").expect("today in YYYY-MM-DD"));
         self.order_sort=None;self.payment_sort=None;
@@ -351,11 +357,15 @@ impl DailySettlementManager{
         self.error=None;
         let gateway=Arc::clone(&self.gateway);
         let date=self.date.clone();
-        self.refresh_job.submit_required(ctx,move||fetch(gateway.as_ref(),&date));
+        let scope=self.business_scope.clone();
+        self.refresh_job.submit_required(ctx,move||fetch(gateway.as_ref(),&date,&scope));
     }
     fn poll(&mut self){
         match self.refresh_job.poll(){
             Some(Ok(report)) if report["date"].as_str()==Some(self.date.as_str())=>{
+                if let Some(directory)=report.get("businessDirectory"){
+                    self.business_directory=directory.clone();
+                }
                 self.refresh_job.publish(&mut self.report,report);
                 self.order_cache.invalidate();self.payment_cache.invalidate();
                 self.error=None;
@@ -370,9 +380,18 @@ impl DailySettlementManager{
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         self.poll();
         crate::ui_layout::management_page_title_top_gap(ui);
+        let mut scope_changed=false;
         crate::ui_layout::management_top_content(ui,|top|{
-            top.label(typography::page_heading("일일 결산"));
+            top.horizontal_wrapped(|heading|{
+                heading.label(typography::page_heading("일일 결산"));
+                scope_changed=self.business_scope.show(heading,&self.business_directory);
+            });
         });
+        if scope_changed{
+            self.report=None;self.order_cache.invalidate();self.payment_cache.invalidate();
+            self.refresh(ui.ctx().clone());
+        }
+        let scoped=self.business_scope.active();
         // Always reserve four KPI slots so async report arrival never moves
         // the date toolbar or the master card below the summary row.
         // Missing values are placeholders, not fabricated settlement totals.
@@ -393,7 +412,7 @@ impl DailySettlementManager{
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                 for (index,(name,value)) in [
                     "접수 주문","청구 합계 확인분",
-                    "계좌 입금","미확정 청구 주문"
+                    if scoped{"귀속 입금액"}else{"계좌 입금"},"미확정 청구 주문"
                 ].into_iter().zip(values.iter()).enumerate(){
                     let state=match report{
                         None=>theme::TextState::Pending,
@@ -531,25 +550,29 @@ impl DailySettlementManager{
                     // its report rows own their independent horizontal scroll.
                     section.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,section_inner_max_width);
                     section.label(typography::section_heading(
-                        "입금 내역 / 입금 일시 기준"
+                        if scoped{"귀속 입금 내역 / 입금 일시 기준"}else{"입금 내역 / 입금 일시 기준"}
                     ));
                     crate::ui_primitives::section_divider(section);
                     section.horizontal_wrapped(|line|{
                         crate::ui_layout::apply_spacing_role(line,crate::ui_layout::SpacingRole::ReportMetrics);
                         for (title,key) in [
-                            ("입금 합계","paidCash"),
+                            (if scoped{"귀속 입금 합계"}else{"입금 합계"},"paidCash"),
                             ("배송 건 배분액","allocatedCash"),
                             ("미배분 입금액","unallocatedCash"),
                         ]{
-                            metric(line,title,if visible_report.is_some(){won(&report[key])}else{"—".to_owned()},
-                                if visible_report.is_some(){theme::TextState::value(report[key].as_i64().is_some())}else{theme::TextState::Pending});
+                            if scoped&&key=="unallocatedCash"{
+                                metric(line,title,"전체 결산에서 확인".to_owned(),theme::TextState::Normal);
+                            }else{
+                                metric(line,title,if visible_report.is_some(){won(&report[key])}else{"—".to_owned()},
+                                    if visible_report.is_some(){theme::TextState::value(report[key].as_i64().is_some())}else{theme::TextState::Pending});
+                            }
                         }
                     });
                     let indices=self.payment_cache.get((self.payment_sort,visible_report.is_some()),||sorted_indices(payments,self.payment_sort,true));
                     let scroll_keys=|i:usize|crate::scrollbar::row_key(field(&payments[indices[i]],"id"));
                     report_table(
                         section,"settlement-payments",
-                        ["입금 일시","거래처","계좌","입금액",
+                        ["입금 일시","거래처","계좌",if scoped{"귀속 입금액"}else{"입금액"},
                          "배분액","미배분","메모"],
                         theme::SETTLEMENT_PAYMENT_COL_WIDTHS,
                         [Align2::LEFT_CENTER,Align2::LEFT_CENTER,Align2::LEFT_CENTER,
@@ -570,7 +593,7 @@ impl DailySettlementManager{
                                 field(payment,"account").to_owned(),
                                 won(&payment["amount"]),
                                 won(&payment["allocated"]),
-                                won(&payment["unallocated"]),
+                                if scoped{"—".to_owned()}else{won(&payment["unallocated"])},
                                 field(payment,"memo").to_owned(),
                             ]
                         },
@@ -578,7 +601,8 @@ impl DailySettlementManager{
                             let payment=&payments[index];
                             let mut states=[theme::TextState::Normal;7];
                             for (column,key) in ["amount","allocated","unallocated"].into_iter().enumerate(){
-                                states[column+3]=theme::TextState::value(payment[key].as_i64().is_some());
+                                states[column+3]=if scoped&&key=="unallocated"{theme::TextState::Normal}
+                                    else{theme::TextState::value(payment[key].as_i64().is_some())};
                             }
                             states[6]=theme::TextState::optional(!field(payment,"memo").trim().is_empty());
                             states

@@ -97,6 +97,7 @@ mod settings_view;
 mod settings_help;
 mod freight_manager;
 mod order_history_manager;
+mod business_scope;
 mod order_history_detail;
 mod order_history_memo;
 mod daily_settlement_manager;
