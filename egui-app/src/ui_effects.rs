@@ -140,7 +140,7 @@ pub(crate) enum SlidePane{Recipient,Goods}
 #[derive(Clone)]
 struct PaintSnapshot{
     rect:egui::Rect,
-    scale:f32,
+    scale_key:u32,
     shapes:std::sync::Arc<[egui::epaint::ClippedShape]>,
 }
 #[derive(Clone,Default)]
@@ -210,8 +210,8 @@ pub(crate) fn begin_recipient_slide(ctx:&Context,target:Option<SlideTarget>,allo
     if frame.active(){ctx.request_repaint();}
     frame
 }
-fn same_view(snapshot:&PaintSnapshot,rect:egui::Rect,scale:f32)->bool{
-    snapshot.rect==rect&&snapshot.scale==scale
+fn same_view(snapshot:&PaintSnapshot,rect:egui::Rect,scale_key:u32)->bool{
+    snapshot.rect==rect&&snapshot.scale_key==scale_key
 }
 /// Paint-only fade using the same color transform as egui's Painter.
 /// Preserve placeholder glyph colors and the original cached shapes.
@@ -237,17 +237,18 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
         return;
     }
     let rect=ui.available_rect_before_wrap().intersect(ui.clip_rect());
-    let scale=ui.pixels_per_point();
+    // Invalidate cached paint when DPI changes; never use DPI for layout.
+    let scale_key=ui.pixels_per_point().to_bits();
     let layer=ui.layer_id();
     let outgoing=ctx.data_mut(|data|{
         let history=data.get_temp_mut_or_default::<SlidePaint>(id);
         if history.generation!=frame.generation{
             history.generation=frame.generation;
             history.outgoing=if frame.active(){
-                history.current.take().filter(|s|same_view(s,rect,scale))
+                history.current.take().filter(|s|same_view(s,rect,scale_key))
             }else{None};
         }
-        if !frame.active()||history.outgoing.as_ref().is_some_and(|s|!same_view(s,rect,scale)){
+        if !frame.active()||history.outgoing.as_ref().is_some_and(|s|!same_view(s,rect,scale_key)){
             history.outgoing=None;
         }
         history.outgoing.clone()
@@ -264,7 +265,7 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
         (end,shapes)
     });
     ctx.data_mut(|data|{
-        data.get_temp_mut_or_default::<SlidePaint>(id).current=Some(PaintSnapshot{rect,scale,shapes});
+        data.get_temp_mut_or_default::<SlidePaint>(id).current=Some(PaintSnapshot{rect,scale_key,shapes});
     });
     let Some(old)=outgoing else{return;};
     let distance=RECIPIENT_SLIDE_DISTANCE.min(rect.width().max(0.0)*0.05);

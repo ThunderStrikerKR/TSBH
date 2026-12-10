@@ -1256,10 +1256,11 @@ mod management_primary_card_geometry_tests {
         assert!((freight_wide[1] - 266.0).abs() < 0.01);
         assert!((freight_wide[3] - 294.0).abs() < 0.01);
         let history_wide = history.widths_for(history.min_width + 100.0);
-        assert!((history_wide[2] - 320.0).abs() < 0.01);
-        assert_eq!(history.base_columns[2]+history.base_columns[5],444.0);
+        // Preserve the 16pt moved to the action column for the full copy button.
+        assert!((history_wide[2] - 304.0).abs() < 0.01);
+        assert_eq!(history.base_columns[2]+history.base_columns[5],428.0);
         assert_eq!(history_wide[5],224.0);
-        assert_eq!(history_wide[6],232.0);
+        assert_eq!(history_wide[6],248.0);
         assert_eq!(freight.row_policy, ManagementMasterRowPolicy::Fixed);
         assert_eq!(history.row_policy, ManagementMasterRowPolicy::ExpandableDetails);
         assert_eq!(freight.toolbar_policy, ManagementMasterToolbarPolicy::SingleLine);

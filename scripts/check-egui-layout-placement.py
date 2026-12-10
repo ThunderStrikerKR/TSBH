@@ -204,6 +204,13 @@ def pixel_math_violations(name, code):
     # direct bit-key expression is allowed in these cache owners.
     if name in {"text_fit.rs", "order_history_manager.rs"}:
         dpi_remaining = mask_matches(dpi_remaining, r"\bpixels_per_point\s*\(\s*\)\s*\.\s*to_bits\s*\(\s*\)")
+    # The recipient transition stores only an exact DPI bit key for its
+    # cached paint snapshot. Restrict this to the existing capture function.
+    if name == "ui_effects.rs":
+        for fn, start, body_start, end in function_regions(code, {"recipient_slide_body"}):
+            body = dpi_remaining[body_start:end]
+            body = mask_matches(body, r"\blet\s+scale_key\s*=\s*ui\s*\.\s*pixels_per_point\s*\(\s*\)\s*\.\s*to_bits\s*\(\s*\)\s*;")
+            dpi_remaining = dpi_remaining[:body_start] + body + dpi_remaining[end:]
     # The product editor reads DPI solely for the diagnostic tolerance.
     if name == "product_manager.rs":
         dpi_remaining = mask_matches(dpi_remaining, r"\binvalid_gaps\s*\(\s*1\.0\s*/\s*modal\s*\.\s*ctx\s*\(\s*\)\s*\.\s*pixels_per_point\s*\(\s*\)\s*\.\s*max\s*\(\s*1\.0\s*\)\s*\)")
