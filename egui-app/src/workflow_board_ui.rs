@@ -618,8 +618,9 @@ fn workflow_action_line(
     }
 }
 /// Keep the expanded shipment detail inset; the compact header and action
-/// bands alone are full width. Neither selected nor hover preview changes
-/// the surrounding card's fixed geometry.
+/// bands alone are full width. The shared inline table owns its border;
+/// the symmetric detail padding is the only separation from the bands.
+/// Neither selected nor hover preview changes the surrounding card's fixed geometry.
 fn workflow_details<R>(
     ui:&mut Ui,body:impl FnOnce(&mut Ui)->R
 )->R{
@@ -742,8 +743,6 @@ fn group_frame(
         }
         if open || in_preview{
             workflow_details(ui,|ui|{
-                crate::ui_primitives::soft_divider(ui);
-                ui.add_space(theme::SPACE_4);
                 crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
             for ship in &group.shipments{
                 // Orange means committed selection ONLY on the base card.
@@ -943,8 +942,6 @@ fn pending_frame(
         }
         if open{
             workflow_details(ui,|ui|{
-                crate::ui_primitives::soft_divider(ui);
-                ui.add_space(theme::SPACE_4);
                 crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
             if recipients.is_empty(){
                 let excerpt=draft.raw.lines().find(|s|!s.trim().is_empty())

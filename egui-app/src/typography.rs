@@ -398,13 +398,13 @@ pub fn modal_title(text: &str) -> RichText { render(text, Role::ModalTitle) }
 pub fn section_heading(text: &str) -> RichText { render(text, Role::Section) }
 
 pub fn subsection_heading(text: &str) -> RichText { render(text, Role::Subsection) }
-/// Working-order dealer title: approved 14pt emphasized Korean UI face.
+/// Working-order dealer title: 16pt emphasized section-heading face.
 /// Paint into the fixed text slot; never let its natural width reposition the
 /// neighboring signal block or management controls.
 pub fn workflow_dealer_galley(
     ui:&egui::Ui,text:&str
 )->std::sync::Arc<egui::Galley>{
-    let role=spec(Role::Subsection);
+    let role=spec(Role::Section);
     let format=egui::TextFormat {
         font_id:FontId::new(
             role.size,FontFamily::Name(EMPHASIS_FAMILY.into())
