@@ -61,11 +61,6 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
             "BANDOMALL":value.and_then(|v|v.get("BANDOMALL"))
                 .and_then(Value::as_str).unwrap_or(""),
         }),
-        "senderName"=>{
-            let value=value.and_then(Value::as_str).filter(|v|!v.is_empty())
-                .unwrap_or("반도스탠드");
-            json!(value)
-        },
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
@@ -97,6 +92,52 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
 fn changed(saved:&Value,edited:&Value)->bool{
     !diff(saved,edited,false).0.as_object().is_none_or(Map::is_empty)
 }
+/// Prepare an explicit, non-destructive import of populated legacy settings.
+/// Blank factory defaults are not evidence of a registered company.
+fn legacy_directory_import(draft:&Value)->Option<Value>{
+    let name=field(draft,"senderName");
+    let sender_present=!name.trim().is_empty() &&
+        ["senderAddress","senderPostcode","senderPhone","senderMobile"].iter()
+            .any(|key|!field(draft,key).trim().is_empty());
+    let brand_account=|key:&str|field(&draft["brandAccounts"],key);
+    let bando_present=(sender_present&&name.trim()=="반도스탠드")||
+        ["BANDOSTAND","BANDOMALL"].iter().any(|key|!brand_account(key).is_empty());
+    let mut next=draft.clone();
+    let mut changed=false;
+    if sender_present&&draft["senderProfiles"].as_array().is_none_or(Vec::is_empty){
+        next["senderProfiles"]=json!([{
+            "id":"legacy-default-sender","name":name,"active":true,
+            "postcode":field(draft,"senderPostcode"),
+            "address":field(draft,"senderAddress"),
+            "phone":field(draft,"senderPhone"),"mobile":field(draft,"senderMobile"),
+            "officialAddress":draft["senderOfficialAddress"].clone()
+        }]);
+        changed=true;
+    }
+    if bando_present&&draft["businessProfiles"].as_array().is_none_or(Vec::is_empty){
+        let mut profiles=Vec::new();
+        for (key,id,name) in [
+            ("BANDOSTAND","legacy-bandostand","반도스탠드"),
+            ("BANDOMALL","legacy-bandomall","반도몰")
+        ]{
+            let account=brand_account(key);
+            let mut row=json!({"id":id,"name":name,"active":true});
+            if !account.is_empty(){
+                row["accountId"]=json!(account);
+            }
+            // A shared sender is not automatically attributed to another company.
+            if key=="BANDOSTAND"&&next["senderProfiles"].as_array().is_some_and(|rows|
+                rows.iter().any(|row|field(row,"id")=="legacy-default-sender"&&field(row,"name")==name)){
+                row["senderId"]=json!("legacy-default-sender");
+            }
+            profiles.push(row);
+        }
+        next["businessProfiles"]=json!(profiles);
+        changed=true;
+    }
+    changed.then_some(next)
+}
+
 fn account_complete(account:&Value)->bool {
     ["bank","number","holder"].iter().all(|field|
         account.get(field).and_then(Value::as_str)
@@ -539,7 +580,10 @@ impl SettingsView{
                 .auto_shrink([false,false])
                 .show(ui,|scroll|{
                     match self.tab{
-                        SettingsTab::Business=>self.show_directory(scroll,editable,"businessProfiles","사업자 정보"),
+                        SettingsTab::Business=>{
+                            self.show_legacy_import(scroll,editable);
+                            self.show_directory(scroll,editable,"businessProfiles","사업자 정보");
+                        },
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable),
                         SettingsTab::Senders=>{
                             self.show_directory(scroll,editable,"senderProfiles","송하인 정보");
@@ -571,6 +615,23 @@ impl SettingsView{
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         self.show_work_settings(ui,editable,gateway);
+    }
+    fn show_legacy_import(&mut self,ui:&mut Ui,editable:bool){
+        let Some(import)=legacy_directory_import(&self.draft)else{return;};
+        card(ui,"기존 설정 이관",|form|{
+            form.label(typography::body("기존 송하인과 반도 사업자별 추천 계좌를 등록 목록으로 복사합니다. 기존 정보는 유지되며 저장 전 확인할 수 있습니다."));
+            if crate::button::action(form,"기존 설정 가져오기",ButtonRole::Standard,editable).clicked(){
+                match bando_data_access::validate_business_directory(&import){
+                    Ok(())=>{
+                        self.draft=import;
+                        self.error=None;
+                        self.notice=Some("가져온 사업자와 송하인 정보를 확인하고 저장하세요.".into());
+                    }
+                    Err(error)=>self.error=Some(error),
+                }
+            }
+        });
+        ui.add_space(theme::SPACE_12);
     }
     fn show_directory(&mut self,ui:&mut Ui,editable:bool,key:&str,title:&str){
         let mut rows=self.draft[key].as_array().cloned().unwrap_or_default();

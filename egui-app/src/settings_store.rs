@@ -25,7 +25,7 @@ const EDIT_FIELDS:[&str;21]=[
 fn local_defaults()->Value {
     json!({
         "uiScale":100,"operatorName":"",
-        "senderName":"반도스탠드","senderAddress":"",
+        "senderName":"","senderAddress":"",
         "senderPostcode":"","senderPhone":"","senderMobile":"",
         "accounts":[],"defaultAccountId":"",
         "brandAccounts":{"BANDOSTAND":"","BANDOMALL":""},
