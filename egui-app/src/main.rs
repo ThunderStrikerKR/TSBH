@@ -11711,6 +11711,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             typography::install(&cc.egui_ctx);
+            ui_effects::set_level(&cc.egui_ctx,window_state::load_effect_level());
             let brand_texture = cc.egui_ctx.load_texture(
                 "bando-original-brand",
                 brand_image,

@@ -385,7 +385,8 @@ pub(crate) fn explorer_body(menu:&mut Ui,nodes:&[CategoryNode],index:&HashMap<&s
     let mut product_move=None;
     let mut folder_move=None;
     let now=menu.input(|i|i.time);
-    if state.motion.as_ref().is_some_and(|m|m.elapsed(now)>=450.0){state.finish_motion();menu.ctx().request_repaint();}
+    let animate=ui_effects::full_motion(menu.ctx());
+    if state.motion.as_ref().is_some_and(|m|!animate||m.elapsed(now)>=450.0){state.finish_motion();menu.ctx().request_repaint();}
     else if state.motion.is_some(){menu.ctx().request_repaint();}
     let motion=state.motion.clone();
     let busy=motion.is_some();
@@ -550,6 +551,7 @@ pub(crate) fn explorer_body(menu:&mut Ui,nodes:&[CategoryNode],index:&HashMap<&s
             menu.ctx().request_repaint();
         }else if let Some(path)=next_path{
             begin_move(state,path,nodes,index,now,source,list_height);
+            if !animate{state.finish_motion();}
             menu.ctx().request_repaint();
         }
     }

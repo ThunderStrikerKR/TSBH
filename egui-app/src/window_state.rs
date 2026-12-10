@@ -13,6 +13,17 @@ pub(crate) fn ui_state_path(name:&str)->Option<PathBuf>{
             .map(|p|PathBuf::from(p).join(".config").join("bando-hub-egui-preview")))?;
     Some(scoped_path(&root,crate::launch_profile::test_launch(),name))
 }
+/// Performance preferences use the existing per-mode, per-PC UI state directory.
+pub(crate) fn load_effect_level()->crate::ui_effects::EffectLevel{
+    ui_state_path("ui-effects.txt").and_then(|path|std::fs::read_to_string(path).ok())
+        .map(|raw|crate::ui_effects::EffectLevel::from_key(&raw)).unwrap_or_default()
+}
+pub(crate) fn save_effect_level(level:crate::ui_effects::EffectLevel)->io::Result<()>{
+    let path=ui_state_path("ui-effects.txt").ok_or_else(||
+        io::Error::new(io::ErrorKind::NotFound,"UI state path unavailable"))?;
+    write_atomic(&path,level.key().as_bytes())
+}
+
 pub(crate) fn write_atomic(path:&Path,bytes:&[u8])->io::Result<()>{
     use std::io::Write;
     if let Some(parent)=path.parent(){std::fs::create_dir_all(parent)?;}

@@ -4,6 +4,37 @@
 use eframe::egui::{self,Color32,Context};
 use std::time::Duration;
 
+/// Local presentation preference; evidence and business feedback are never disabled.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub(crate) enum EffectLevel{
+    #[default]
+    Normal,
+    Simple,
+    Off,
+}
+impl EffectLevel{
+    pub(crate) const ALL:[Self;3]=[Self::Normal,Self::Simple,Self::Off];
+    pub(crate) fn label(self)->&'static str{
+        match self{Self::Normal=>"일반",Self::Simple=>"간소화",Self::Off=>"사용 안 함"}
+    }
+    pub(crate) fn key(self)->&'static str{
+        match self{Self::Normal=>"normal",Self::Simple=>"simple",Self::Off=>"off"}
+    }
+    pub(crate) fn from_key(key:&str)->Self{
+        match key.trim(){"simple"=>Self::Simple,"off"=>Self::Off,_=>Self::Normal}
+    }
+}
+fn level_id()->egui::Id{egui::Id::new("ui-effect-level")}
+pub(crate) fn level(ctx:&Context)->EffectLevel{
+    ctx.data(|data|data.get_temp::<EffectLevel>(level_id())).unwrap_or_default()
+}
+pub(crate) fn set_level(ctx:&Context,value:EffectLevel){
+    if level(ctx)!=value{reset_recipient_slide(ctx);}
+    ctx.data_mut(|data|data.insert_temp(level_id(),value));
+    ctx.request_repaint();
+}
+pub(crate) fn full_motion(ctx:&Context)->bool{level(ctx)==EffectLevel::Normal}
+
 // Distinct approved timing profiles, not a single universal hover delay.
 pub(crate) const SOURCE_LINK_ENTER:Duration=Duration::from_millis(50);
 pub(crate) const SOURCE_LINK_EXIT:Duration=Duration::from_millis(150);
@@ -15,6 +46,7 @@ pub(crate) const NAVIGATION_FEEDBACK_SECONDS:f64=0.7;
 
 /// Normalized linear progress. Motion durations are positive by construction.
 pub(crate) fn progress(now:f64,started:f64,duration:f64)->f32{
+    if duration<=0.0{return 1.0;}
     ((now-started)/duration).clamp(0.0,1.0) as f32
 }
 pub(crate) fn ease_out_cubic(t:f32)->f32{
@@ -33,6 +65,7 @@ pub(crate) fn category_motion_ms(depth:usize)->f64{
 /// One-shot quadratic decay on the existing egui frame clock. The caller
 /// decides when an accepted change starts/cancels the deadline.
 pub(crate) fn fade_out_quadratic(ctx:&Context,until:&mut Option<f64>,now:f64,duration:f64)->f32{
+    if !full_motion(ctx){*until=None;return 0.0;}
     let remaining=until.map(|end|((end-now)/duration).clamp(0.0,1.0) as f32).unwrap_or(0.0);
     if remaining>0.0{ctx.request_repaint();}
     else{*until=None;}
@@ -55,6 +88,11 @@ pub(crate) fn disclosure_body(ui:&mut egui::Ui,id:egui::Id,open:bool,preview:boo
     }
     let mut state=egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(),id,open);
     state.set_open(open);
+    if level(ui.ctx())==EffectLevel::Off{
+        state.store(ui.ctx());
+        if open{render(ui);}
+        return;
+    }
     let _=state.show_body_unindented(ui,render);
 }
 
@@ -122,13 +160,18 @@ pub(crate) fn reset_recipient_slide(ctx:&Context){
     });
 }
 pub(crate) fn mark_recipient_navigation(ctx:&Context){
-    ctx.data_mut(|data|data.get_temp_mut_or_default::<RecipientSlide>(slide_id()).navigate=true);
+    if full_motion(ctx){
+        ctx.data_mut(|data|data.get_temp_mut_or_default::<RecipientSlide>(slide_id()).navigate=true);
+    }
     ctx.request_repaint();
 }
 /// Called once for the resolved visible target, shared by both detail panes.
 /// No transition for first display, direct evidence hover, or an active editor.
 pub(crate) fn begin_recipient_slide(ctx:&Context,target:Option<SlideTarget>,allowed:bool)->SlideFrame{
     let now=ctx.input(|i|i.time);
+    if !full_motion(ctx){
+        return SlideFrame{generation:0,direction:1.0,progress:1.0,capture:false};
+    }
     let capture=allowed&&target.is_some();
     let frame=ctx.data_mut(|data|{
         let state=data.get_temp_mut_or_default::<RecipientSlide>(slide_id());

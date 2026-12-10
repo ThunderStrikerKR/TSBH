@@ -545,6 +545,7 @@ impl SettingsView{
                 section(form,"작업 환경",|content|{
                     crate::popup::modal_form_row_spacing(content);
                     self.scale_selector(content,Arc::clone(&gateway));
+                    self.effect_selector(content);
                     edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH);
                 });
             });
@@ -591,6 +592,32 @@ impl SettingsView{
             // React persists only uiScale immediately. Unrelated edits
             // remain dirty, and the per-field CAS is preserved.
             self.save_keys(gateway,ui.ctx().clone(),SaveKind::Scale);
+        }
+    }
+    fn effect_selector(&mut self,ui:&mut Ui){
+        use crate::ui_effects::{self,EffectLevel};
+        let before=ui_effects::level(ui.ctx());
+        let mut next=before;
+        crate::popup::modal_labeled_row(ui,"UI 이펙트 수준",|line|{
+            crate::dropdown::management_dropdown(line,before.label(),
+                theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH.min(line.available_width()),
+                !self.read_only()&&!self.busy(),|choices|{
+                    for candidate in EffectLevel::ALL{
+                        crate::dropdown::management_dropdown_option(choices,&mut next,candidate,candidate.label());
+                    }
+                });
+        });
+        if before!=next{
+            crate::floating_notice::dispatch_pointer(ui.ctx(),"settings.action");
+            match crate::window_state::save_effect_level(next){
+                Ok(())=>{
+                    ui_effects::set_level(ui.ctx(),next);
+                    crate::floating_notice::publish(ui.ctx(),"settings.action",
+                        crate::floating_notice::Tone::Success,"UI 이펙트 수준을 저장했습니다.");
+                }
+                Err(error)=>crate::floating_notice::publish(ui.ctx(),"settings.action",
+                    crate::floating_notice::Tone::Error,format!("UI 이펙트 설정 저장 실패: {error}")),
+            }
         }
     }
     fn show_accounts(&mut self,ui:&mut Ui,editable:bool){

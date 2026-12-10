@@ -622,19 +622,21 @@ impl CategoryManager {
         self.map_cache=Some((revision,self.query.clone(),std::sync::Arc::clone(&index)));
         index
     }
-    fn select_map(&mut self,cats:&[Category],target:&str,now:f64){
+    fn select_map(&mut self,cats:&[Category],target:&str,now:f64,animate:bool){
         if self.selected==target{return;}
-        let from=path(cats,&self.selected).into_iter().map(|c|c.id).collect::<Vec<_>>();
-        let to=path(cats,target).into_iter().map(|c|c.id).collect::<Vec<_>>();
-        let reverse=from.starts_with(&to);
-        let depth=if reverse{from.len().saturating_sub(to.len())}else{1};
-        self.nav_motion=Some(NavMotion{from,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0,reverse});
+        self.nav_motion=if animate{
+            let from=path(cats,&self.selected).into_iter().map(|c|c.id).collect::<Vec<_>>();
+            let to=path(cats,target).into_iter().map(|c|c.id).collect::<Vec<_>>();
+            let reverse=from.starts_with(&to);
+            let depth=if reverse{from.len().saturating_sub(to.len())}else{1};
+            Some(NavMotion{from,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0,reverse})
+        }else{None};
         self.selected=target.to_owned();
         self.name=self.current(cats).map(|c|c.name).unwrap_or_default();
     }
-    fn start_fold(&mut self,id:&str,opening:bool,now:f64,depth:usize){
+    fn start_fold(&mut self,id:&str,opening:bool,now:f64,depth:usize,animate:bool){
         if opening{self.expanded.insert(id.to_owned());}else{self.expanded.remove(id);}
-        self.tree_motion=Some(TreeMotion{id:id.to_owned(),opening,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0});
+        self.tree_motion=animate.then(||TreeMotion{id:id.to_owned(),opening,started:now,duration:ui_effects::category_motion_ms(depth)/1000.0});
     }
     fn visible_descendants(&self,cats:&[Category],index:&CategoryMapIndex,id:&str,seen:&mut HashSet<String>)->usize{
         if !seen.insert(id.to_owned()){return 0;}
@@ -688,10 +690,10 @@ impl CategoryManager {
             ui.ctx().request_repaint();
         }
         if response.clicked()&&folder_enabled&&self.product_move.is_none()&&self.folder_drop.is_none(){
-            self.select_map(cats,&item.id,ui.input(|i|i.time));
+            self.select_map(cats,&item.id,ui.input(|i|i.time),ui_effects::full_motion(ui.ctx()));
             ui.ctx().request_repaint();
             if has_children && self.query.trim().is_empty(){
-                self.start_fold(&item.id,!open,ui.input(|i|i.time),1);
+                self.start_fold(&item.id,!open,ui.input(|i|i.time),1,ui_effects::full_motion(ui.ctx()));
                 ui.ctx().request_repaint();
             }
         }
@@ -759,7 +761,7 @@ impl CategoryManager {
         if crate::checkbox::checkbox(actions,&mut focused,"집중 탐색",!busy).changed(){
             let depth=path(cats,&self.selected).len();
             self.mode_motion=Some(ModeMotion{target:focused,started:actions.input(|i|i.time),
-                duration:ui_effects::category_motion_ms(depth)/1000.0});
+                duration:if ui_effects::full_motion(actions.ctx()){ui_effects::category_motion_ms(depth)/1000.0}else{0.0}});
             actions.ctx().request_repaint();
         }
     }
@@ -779,6 +781,17 @@ impl CategoryManager {
             (cats,nodes)
         });
         let cats=&projection.0;
+        if !ui_effects::full_motion(ui.ctx()){
+            self.tree_motion=None;
+            self.nav_motion=None;
+            if self.focused&&self.focus.moving(){
+                self.focus.finish_motion();
+                self.selected=self.focus.path.last().cloned().unwrap_or_default();
+                self.name=self.current(cats).map(|c|c.name).unwrap_or_default();
+                self.query=self.focus.search.clone();
+            }
+            if let Some(motion)=self.mode_motion.as_mut(){motion.duration=0.0;}
+        }
         if !self.selected.is_empty()&&!cats.iter().any(|c|c.id==self.selected){self.selected=ROOTS[0].0.to_owned();}
         if let Some(m)=&self.tree_motion{
             if ui.input(|i|i.time)>=m.started+m.duration{self.tree_motion=None;}
@@ -873,12 +886,12 @@ impl CategoryManager {
                     &nav_path,!busy&&self.nav_motion.is_none(),alpha,slide){
                     let depth=current.len().saturating_sub(target.len());
                     let branch=current.get(target.len()).cloned();
-                    self.select_map(&cats,target.last().map(String::as_str).unwrap_or(""),now);
+                    self.select_map(&cats,target.last().map(String::as_str).unwrap_or(""),now,ui_effects::full_motion(panel.ctx()));
                     panel.ctx().request_repaint();
                     self.query.clear();
                     for ancestor in &target{self.expanded.insert(ancestor.clone());}
                     if let Some(branch)=branch{
-                        if self.expanded.contains(&branch){self.start_fold(&branch,false,panel.input(|i|i.time),depth);}
+                        if self.expanded.contains(&branch){self.start_fold(&branch,false,panel.input(|i|i.time),depth,ui_effects::full_motion(panel.ctx()));}
                     }
                     self.scroll_to=Some(self.selected.clone());
                 }
@@ -898,7 +911,7 @@ impl CategoryManager {
                         root:true,has_children:true,open:true,selected:self.selected.is_empty(),
                     });
                     if root.clicked()&&!busy{
-                        self.select_map(&cats,"",tree.input(|i|i.time));tree.ctx().request_repaint();
+                        self.select_map(&cats,"",tree.input(|i|i.time),ui_effects::full_motion(tree.ctx()));tree.ctx().request_repaint();
                     }
                     if self.scroll_to.as_deref()==Some(""){root.scroll_to_me(Some(Align::Min));self.scroll_to=None;}
                     let roots=ROOTS.iter().filter_map(|(id,_)|cats.iter().find(|c|c.id==*id))
