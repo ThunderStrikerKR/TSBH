@@ -148,3 +148,9 @@
 - XLSX Job 149356862768 성공: precision 분류, 실제 binary XLSX 및 업무 규칙, client CAS/backup, 공통 review/approval UI, factory 원본 보호, daily Excel projection/publication/locking/leading zero/damage recovery, 개별 export/date, SQLite aggregate backup/restore, 기존 10k/100k history 및 XLSX benchmark 총 11 업무 단계 성공. 조건부 S08 skipped. 후속 주소 연계 공개 누락으로 실패했던 XLSX 책임의 정상 복원 인정. 성능 절감률은 실제 비교 수치 미회수 상태 유지.
 - 기존 8/10 증거 재사용 + Windows compile 1 = 9/10 검사 책임 성공 증거 확보. XLSX는 기존 8개 중 하나로 중복 가산하지 않음. dependency security 전체 성공 증거만 잔여(기존 Python 및 3 Rust lockfile 성공 보존, cancelled 전체 PASS 아님). E0425 운영 컴파일/XLSX 복원 완료, 실제 잔여 실패 0 및 소스 수정 대상 없음. 결산 복합 오류 분기 직접 실행 증거 미확인과 기존 실사용 두 조건, GEN-01/CAFE24 보류 유지.
 - 운영 소스/DB 변경, 신규 최적화/검증, 추가 빌드, 수동 CI, Work 모드 없음. 공식 최적화 CI 종결 보류. 다음은 0dbb66a0 이후 기존 자동 dependency security의 신규 완료 증거만 회수하고 변경 범위 및 검사 계약 보존 대조; 이미 성공/취소 판정한 실행 반복 금지. 추가 작업은 실제 실패 발견 시에만 최소 처리.
+
+### 271차 최종 의존성 보안 완료 증거 회수
+
+- 0dbb66a0 이후 기존 MAIN push 완료 목록에서 미판정 dependency security 실행 2개 신규 종료 확인: 48605967790(50064fc2, 2026-12-10 17:35:11Z 생성, 17:39:27Z 종료) cancelled, 48606805021(6be78c053, 17:39:22Z 생성, 17:43:10Z 종료) cancelled. 신규 성공 0/취소 2/실패 0. 기존 48603763464 취소 및 이전 성공/취소 상세·로그 재조회 없음. 조회 범위 전체 완료 33개 중 해당 책임 신규 2개만 판정. 성공 후보가 없어 대체 성공 인정 및 소스/검사 계약 동일성 대조 대상 없음. 취소를 실제 결함이나 PASS로 간주하지 않음.
+- 기존 9/10 성공 증거 유지. E0425 해소 및 XLSX 복원 종결 유지. Python 및 세 Rust lockfile의 기존 성공은 보존하되 전체 dependency security의 후속 성공 증거로 확대하지 않음. 결산 복합 오류 분기 직접 실행 증거 미확인 및 기존 실사용 두 조건, GEN-01/CAFE24 보류 유지. 전체 최적화 CI 종결 보류.
+- 실제 실패/추가 수정 대상 없음. 운영 소스/DB 변경, 신규 최적화/검증 업무, 추가 빌드, 수동 CI, Work 모드 없음. 다음은 기존 자동 dependency security의 신규 완료 결과만 회수; 성공 후보가 생기면 0dbb66a0 이후 관련 의존성/검사 계약 및 소스 변경 범위를 대조하여 인정 여부 판정. 이전 판정 ID 반복 금지.
