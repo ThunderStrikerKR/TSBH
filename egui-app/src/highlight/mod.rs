@@ -208,11 +208,23 @@ pub(crate) fn button_hover_palette(hovered:bool,focused:bool)->(Option<Color32>,
     (if hovered{palette(Role::Hover).fill}else{None},
         if hovered||focused{palette(Role::Focus).stroke}else{None})
 }
+/// Segment highlights share a clipped parent with structural frame/divider
+/// strokes. Reserve one frame-stroke clearance on every edge so neither
+/// the parent's subsequent paint nor edge antialiasing cuts the perimeter.
+/// The response and native glyph remain at their original logical bounds.
+fn action_hover_rect(rect:Rect,geometry:Geometry)->Rect{
+    match geometry{
+        Geometry::DateLeading|Geometry::DateMiddle|Geometry::DateTrailing|
+        Geometry::QuantityUp|Geometry::QuantityDown|
+        Geometry::CountDecrease|Geometry::CountIncrease=>rect.shrink(theme::FRAME_STROKE_WIDTH),
+        _=>rect,
+    }
+}
 pub(crate) fn action_hover(ui:&Ui,response:&Response,geometry:Geometry,light:bool){
     if !response.hovered()&&!response.has_focus(){return;}
     let (fill,stroke)=if light{(None,palette(Role::LightHover).stroke)}
         else{button_hover_palette(response.hovered(),response.has_focus())};
-    paint_parts(ui.painter(),response.rect,geometry,fill,stroke);
+    paint_parts(ui.painter(),action_hover_rect(response.rect,geometry),geometry,fill,stroke);
 }
 /// Common highlight geometry preserves each approved surface hierarchy.
 /// A surface uses its own corners, never a second independent outline radius.

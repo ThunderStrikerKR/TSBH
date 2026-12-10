@@ -522,7 +522,7 @@ pub(crate) fn date_navigation_segment_button_with_fill(
         #[cfg(test)]
         crate::ui_test_support::record_control_response("navigation segment",&response,ui.clip_rect(),None);
         let ink=theme::icon_ink(theme::IconRole::Navigation,theme::VisualState::pointer(enabled,response.hovered()));
-        if enabled{crate::button::paint_button_hover(ui,&response,crate::highlight::Geometry::TableRow);}
+        if enabled{crate::button::paint_button_hover(ui,&response,crate::highlight::Geometry::DateMiddle);}
         let painter=ui.painter().with_shared_clip(response.rect);
         paint_management_chevron_with_color(&painter,response.rect.center(),direction,ink);
         return response;
