@@ -524,3 +524,18 @@
 - REM-02-A~E: 기존 대리발송 거래처 카드의 표면/크기/행/버튼을 공유하며 소매 주문에는 선택/변경과 경로명만 표시. 기존 사업자/경로 드롭다운 2개 및 소매 카드의 반도스탠드 표시 fallback 제거. 기존 공통 고정 표/모달, 카카오톡 제외 영역, 작업본 ID 및 업무 충돌 gate 사용. 판매 경로/사업자 2열, 등록·수정은 기존 설정에 한정.
 - 기존 Rust 판매 경로 판단에 신규 직접발송(RETAIL/directShipmentVersion=1) 범위 연결. 등록된 비B2B 플랫폼 중 활성 사업자 및 활성 경로만 후보, 상품 salesChannelIds 교집합 적용하지 않음(B안), 단일 후보 AUTO/복수 명시 선택/0개 및 미확정 차단. 기존 B2B 정책 및 역사적 소매 주문 유지. 기존 quote·pricingBasis·명시 선택·가격 재계산·작업본 저장 및 최종 stage_issues/업무 revision CAS 재사용. 소매 미확정 안내에는 중복 B2B 사업자 선택 버튼 추가하지 않음.
 - REM-03 기존 경로별 인사말 연결, 직접발송 가격/운임/VAT/입금 안내 생략 및 출고지 정책, 확정·과거 주문 보존. 신규 DB 테이블/가격·저장 엔진/의존성/검사 없음. 기준 MAIN 8a283ec6f12e5e35bb3f3d4d89ffb69ad739da5a. Rust 6개 및 기존 UI 감사 JSON/공식 추적표 단일 [ci checkpoint] 반영 후보. PATCH/정적 대조, 최신 자동 CI/Windows/실제 운영 저장 미확인; 배포 승인 아님. 신규 검사/추가 빌드/수동 CI/Work 없음. REM-03 추가 개발 중단 및 REM-05 보류 유지.
+
+
+### 284차 — 범용화 기존 배송 기능 회귀 감사 REG-03/04 (2026-12-11)
+
+사용자 승인: REG-03 및 REG-04 최소 수정 일괄 반영. GEN-04 기존 계약과 송장·운임·입금 원장·출력 취소의 기존 Rust 저장 검증은 변경하지 않는다. REM 및 타 차수 작업에 개입하지 않는다.
+
+| ID | 감사 및 수정 내용 | 상태 |
+|---|---|---|
+| REG-01 | 구형 상품 Excel 빈 출고지 호환: 초기 상품 360개 모두 FACTORY, 운영 DB 사례 미확인 | 조건부 조사 유지 |
+| REG-02 | 자동 판매 경로와 운영 작업본 재현 순서: commit_working_reception 및 start_working_sync는 cfg(test), 운영 egui는 PreviewStore와 mutate_workflow 사용 | 운영 경로 제외, 수정 없음 |
+| REG-03 | 동일 주문의 타 배송 건 송장으로 전달 전 출력 취소가 막히던 UI 조건을 선택 배송 ID의 송장 존재 검사로 정정. 주문 삭제의 전체 송장 검사와 동일 배송 건의 출고 보호 조건은 유지 | PATCH / STATIC |
+| REG-04 | 이미 조회된 read_shipments의 출고지별 actualFreight를 직접 출고 운임 입력 초기값 및 배송 완료 버튼에 재사용. 명시적 null 보존, 기존 manual_amount 및 valid_tracking 재사용. 송장 함수 본문은 변경 없이 공개 연결만 추가 | PATCH / STATIC, 운영 데이터 사례 미확인 |
+
+- 기준 MAIN b3286c08. egui-app/src/excel_manager.rs, 기존 factory_reply 송장 검증 공개 및 bando-data-access native_rules 재노출만 변경. 기존 Rust 배송 완료/복구/회신·저장 엔진, DB 스키마, Excel 출력 및 취합, 계좌/입금 및 확정 기록 불변. 조회 요청 추가 없음.
+- 기존 CI 정책에 따라 단일 소스 묶음 [ci defer] 반영. 신규 검증, 기존 검사 반복, 추가 빌드, 수동 CI, Work 없음. 실행 증거 및 실제 운영 DB/Windows 재현 미확인; 종결 또는 전체 GEN-04 PASS로 확대 금지.

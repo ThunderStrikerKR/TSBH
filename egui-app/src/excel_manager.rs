@@ -879,8 +879,9 @@ impl ExcelManager{
                                 let label=format!("{} / {} 송장·운임 입력",origin_name(state,origin),text(&sent.recipient,"name"));
                                 ui.push_id(("direct-logistics",sent.id()),|ui|{
                                     if crate::button::action_with_min_width(ui,&label,theme::ButtonRole::Standard,writable,width).clicked(){
-                                        let actual=sent.shipment["actualFreight"][origin].as_i64()
-                                            .or_else(||if origin=="STORE"{sent.recipient["actualFreight"].as_i64()}else{None});
+                                        let actual=rows(&snapshot.shipments["shipments"]).iter()
+                                            .find(|read|text(read,"shipmentId")==text(&sent.shipment,"id"))
+                                            .and_then(|read|crate::gateway::rules::manual_amount(&read["actualFreight"][origin]).ok().flatten());
                                         draft=Some((sent.id().to_owned(),tracking.to_owned(),actual.map(|n|n.to_string()).unwrap_or_default()));
                                     }
                                     if let Some((key,number,actual))=draft.as_mut().filter(|(key,_,_)|key==sent.id()){
@@ -904,17 +905,19 @@ impl ExcelManager{
                                 let entries=rows(&state["workflow"]["queue"]).iter().filter(|q|
                                     text(q,"shipmentId")==sid&&text(q,"status")!="CANCELLED").collect::<Vec<_>>();
                                 if entries.is_empty(){continue;}
-                                let ready=entries.iter().all(|q|{
+                                let shipment_read=rows(&snapshot.shipments["shipments"]).iter()
+                                    .find(|read|text(read,"shipmentId")==sid);
+                                let ready=shipment_read.is_some_and(|read|entries.iter().all(|q|{
                                     let origin=text(q,"origin");
-                                    let actual=ship["actualFreight"][origin].as_i64()
-                                        .or_else(||if matches!(origin,"STORE"|"FACTORY"){q["snapshot"]["recipient"]["actualFreight"].as_i64()}else{None});
+                                    let actual=crate::gateway::rules::manual_amount(&read["actualFreight"][origin]);
                                     let sent=match bando_data_access::queue_dispatch_mode(q){
                                         Some("DIRECT")=>text(q,"status")=="STORE_SENT",
                                         Some("REQUEST")=>text(q,"status")=="EXPORTED"&&q["fileOnly"]!=true,
                                         _=>false,
                                     };
-                                    sent&&!text(&ship["tracking"],origin).is_empty()&&actual.is_some()
-                                });
+                                    sent&&bando_data_access::native_rules::valid_tracking(text(&ship["tracking"],origin))
+                                        &&matches!(actual,Ok(Some(_)))
+                                }));
                                 let name=find(&order["recipients"],text(ship,"recipientId")).map(|r|text(r,"name")).unwrap_or("");
                                 ui.push_id(("complete-delivery",sid),|ui|{
                                     if crate::button::action_with_min_width(ui,&format!("{name} 배송 완료 / 운임 검증"),theme::ButtonRole::Standard,
@@ -934,8 +937,10 @@ impl ExcelManager{
                                             text(q,"status")=="STORE_SENT"||
                                             (text(q,"status")=="EXPORTED"&&(bando_data_access::queue_dispatch_mode(q)!=Some("REQUEST")||
                                                 q["fileOnly"]!=true||!text(q,"factoryDeliveredAt").is_empty()))));
+                                    let shipment_has_tracking=request.shipment["tracking"].as_object()
+                                        .is_some_and(|m|m.values().any(|v|!v.is_null()));
                                     if crate::button::action_with_min_width(ui,"전달 전 출력 취소 / 복구",
-                                        theme::ButtonRole::Standard,writable&&!blocked&&!has_tracking,width).clicked(){
+                                        theme::ButtonRole::Standard,writable&&!blocked&&!shipment_has_tracking,width).clicked(){
                                         request_entry=Some((*request,"reopen_unsent_export"));
                                     }
                                 });

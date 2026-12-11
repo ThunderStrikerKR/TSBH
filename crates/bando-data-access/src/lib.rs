@@ -60,7 +60,7 @@ pub mod native_rules {
         legacy_account_id, legacy_catalog_account_key, reception_dispatch_basis, resolve_reception_dispatch,
         resolve_reception_sales_channel,
     };
-    pub use super::rules::factory_reply::factory_reply_matches_shipment;
+    pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
     pub use super::rules::sales_channel_decision::reception_sales_channel_decision;
 }
 // Share the catalog search adapter with the egui query bridge.
