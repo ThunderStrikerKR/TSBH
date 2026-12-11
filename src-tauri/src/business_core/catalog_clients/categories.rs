@@ -126,7 +126,7 @@ fn change(input:&Value,id:&str,name:&str,parent:Option<&str>,transfer:bool,
                 return Err("사용 중인 사업자의 분류를 선택하세요.".into());
             }
             if moving&&bando_data_access::catalog_group_for_category(input,id).is_some_and(|key|key!=group){
-                return Err("다른 사업자의 상품군으로 분류를 이동할 수 없습니다.".into());
+                return Err(if guard_message.is_empty(){"상품 소속 충돌".into()}else{guard_message.to_owned()});
             }
         }
     }

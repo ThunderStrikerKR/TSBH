@@ -384,7 +384,9 @@ mod tests {
     #[test]
     fn editor_persists_all_four_sales_states_without_touching_orders_or_prices(){
         for status in ["판매중","품절","판매준비중","판매중지"]{
-            let s=state();
+            let mut s=state();
+            s["settings"]["businessProfiles"]=json!([{"id":"business-1","name":"반도스탠드",
+                "legacyCatalogKey":"BANDOSTAND","active":true}]);
             let mut p=product();
             p["saleStatus"]=json!(status);
             // The React editor uses active=true for all explicit choices;

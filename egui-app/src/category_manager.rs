@@ -920,11 +920,14 @@ impl CategoryManager {
             // The same structural divider as Reception and management tables.
             crate::ui_primitives::section_divider(panel);
             let index=self.map_index(&cats,catalog);
-            let output=crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+            let viewport=Vec2::new(panel.available_width(),
+                panel.available_height().max(theme::CATALOG_TREE_ROW_HEIGHT));
+            crate::ui_layout::fixed_row(panel,viewport,Layout::top_down(Align::Min),|pane|{
+                let output=crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
                 .id_salt(("category-map-tree",self.scroll_epoch))
                 .auto_shrink([false,false])
-                .max_height(panel.available_height().max(theme::CATALOG_TREE_ROW_HEIGHT))
-                .show(panel,|tree|{
+                .max_height(viewport.y)
+                .show(pane,|tree|{
                     // Adjacent rows must touch so parent/child guide lines
                     // form one continuous tree rather than broken dashes.
                     crate::category_tree::configure_tree_rows(tree);
@@ -953,7 +956,8 @@ impl CategoryManager {
                         }
                     }
                 });
-            crate::scrollbar::track_native(panel,&output);
+                crate::scrollbar::track_native(pane,&output);
+            });
             }
         });
         self.drag_hover.end_frame();
@@ -1042,10 +1046,16 @@ impl CategoryManager {
                         ){
                             self.request_close_editor(&cats);
                         }
-                        workspace.scroll_region("native-category-editor-fields",crate::popup::modal_editor_body_max_height(
-                            work_area.height()
-                        ),|scroll|{
-                                    scroll.add_enabled_ui(!nested_dialog,|body|{
+                        // Fixed compact form: context heading, two metadata lines,
+                        // divider, two controls and the existing status slot.
+                        let body_height=crate::popup::modal_editor_body_max_height(work_area.height())
+                            .min(4.0*typography::METADATA_LINE_HEIGHT
+                                +2.0*theme::INPUT_HEIGHT+theme::SECTION_DIVIDER_HEIGHT
+                                +theme::SPACE_12+6.0*theme::SPACING);
+                        workspace.body_region(|host|crate::ui_layout::fixed_result_viewport(
+                            host,"native-category-editor-fields",body_height,|scroll|{
+                                crate::popup::modal_form_row_spacing(scroll);
+                                scroll.add_enabled_ui(!nested_dialog,|body|{
                                 if let Some(current)=self.current(&cats){
                                     let name_display=typography::fit_category_path(
                                         body,&current.name,
@@ -1132,7 +1142,7 @@ impl CategoryManager {
                                     );
                                 }
                             });
-                        });
+                        }));
                         // The footer stays visible independently of form length.
                         // Capture intent before calling the existing state machine.
                         let can_delete=self.current(&cats).is_some_and(|cur|{
@@ -1404,11 +1414,13 @@ mod modal_layout_contract_tests{
     fn folder_drag_confirmation_rejects_cycles_roots_and_stale_source_and_counts_subtree(){
         let root="catalog-root:BANDOSTAND";
         let catalog=json!({"revision":1,"categories":[
+            {"id":"catalog-root:BANDOMALL","name":"반도몰","parentId":null},
             {"id":"a","name":"원본","parentId":root},
             {"id":"b","name":"하위","parentId":"a"},
             {"id":"c","name":"대상","parentId":root},
             {"id":"d","name":"비활성","parentId":root,"active":false},
-            {"id":"e","name":"원본","parentId":"c"}
+            {"id":"e","name":"원본","parentId":"c"},
+            {"id":"f","name":"이동 대상","parentId":root}
         ],"products":[
             {"id":"p1","categories":["a","b"]},
             {"id":"p2","categories":["b"]},
@@ -1417,18 +1429,19 @@ mod modal_layout_contract_tests{
         let cats=categories(&catalog);
         let prepare=|id:&str,parent:&str,target:&str|folder_confirmation(&cats,&catalog,
             category_tree::FolderMove{id:id.into(),parent:parent.into(),target:target.into()});
-        let pending=prepare("a",root,"catalog-root:BANDOMALL").unwrap();
+        let pending=prepare("a",root,"f").unwrap();
         assert_eq!(pending.folders,1);
         assert_eq!(pending.products,2);
         assert_eq!(pending.before_path,"반도스탠드 > 원본");
-        assert_eq!(pending.after_path,"반도몰 > 원본");
+        assert_eq!(pending.after_path,"반도스탠드 > 이동 대상 > 원본");
         assert!(prepare("a",root,"a").is_none());
         assert!(prepare("a",root,"b").is_none());
         assert!(prepare("a",root,root).is_none());
         assert!(prepare("a",root,"c").is_none());
         assert!(prepare("a",root,"d").is_none());
-        assert!(prepare("a","stale","catalog-root:BANDOMALL").is_none());
-        assert!(prepare(root,"","catalog-root:BANDOMALL").is_none());
+        assert!(prepare("a","stale","f").is_none());
+        assert!(prepare(root,"","f").is_none());
+        assert!(prepare("a",root,"catalog-root:BANDOMALL").is_none());
         let mut manager=CategoryManager::default();
         manager.folder_confirmation=Some(pending);
         assert!(manager.has_overlay());

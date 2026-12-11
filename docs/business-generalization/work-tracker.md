@@ -250,12 +250,12 @@
 | UI-16K | 기존 주문별 사업자·판매 경로 상시 선택 UI 제거 | PATCH/STATIC; 280차 기존 CI 실패 수습 CLOSED, 실제 사용자 검수 미확인 |
 | UI-16L | 연결·삭제·확정 및 회계 귀속 보호 | 개발/기존 자동 CI CLOSED(c8d86a39, 11/11 및 이전 layout 증거); 실제 사용자 검수 미확인 |
 | GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | A~E PATCH / F STATIC; 원본 자동 CI 4 성공/5 실패/2 취소, 확인된 3개 원인 일괄 수정, 후속 checkpoint 및 사용자 검수 미확인 |
-| ORG-01 | 기존 사업자와 상품군 연결 | PATCH / STATIC; 기존 사업자 재사용, 선택적 legacyCatalogKey 호환 연결; 기존 자동 CI/실사용 미확인 |
-| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 4단계 및 기존 초과 데이터 보호; 기존 자동 CI/실사용 미확인 |
-| ORG-03 | 상품 등록 및 소속/분류 독립화 | PATCH / STATIC; 기존 상품군 및 식별값 보호, 명시적 복수 판매 경로 유지; 기존 자동 CI/실사용 미확인 |
-| ORG-04 | 상품 Excel 범용화 및 호환 | PATCH / STATIC; V1~V3 읽기 유지, 등록 상품군/출고지 및 독립 분류 보호; 기존 자동 CI/실사용 미확인 |
-| ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | PATCH / STATIC; 기존 업무 엔진 및 구형 호환 경계 보호; 기존 자동 CI/실사용 미확인 |
-| ORG-06 | 기존 상품·인식·공식 원본 식별 보호 | PATCH / STATIC; 기존 식별값 보존 및 신규 사업자 명칭의 브랜드 자동 추론 금지; 기존 자동 CI/실사용 미확인 |
+| ORG-01 | 기존 사업자와 상품군 연결 | PATCH / STATIC; 기존 사업자 재사용, 선택적 legacyCatalogKey 호환 연결; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 4단계 및 기존 초과 데이터 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-03 | 상품 등록 및 소속/분류 독립화 | PATCH / STATIC; 기존 상품군 및 식별값 보호, 명시적 복수 판매 경로 유지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-04 | 상품 Excel 범용화 및 호환 | PATCH / STATIC; V1~V3 읽기 유지, 등록 상품군/출고지 및 독립 분류 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | PATCH / STATIC; 기존 업무 엔진 및 구형 호환 경계 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-06 | 기존 상품·인식·공식 원본 식별 보호 | PATCH / STATIC; 기존 식별값 보존 및 신규 사업자 명칭의 브랜드 자동 추론 금지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
 | CAFE24 | 운영 연동 및 원격 상품 매핑 | 사용자 보류; 기존 카페24 원본 전환 합의 보존, 동일 내부 상품의 B2B/카페24 복수 경로 공유 원칙 확정(282차 아래 기록) |
 
 기존 UI-16F 연결·삭제 보호/UI-16G 결산 귀속 보존의 후속 번호 제안은 위 표로 대체하고 해당 책임은 UI-16L에 통합 추적한다. 기존 GEN-05 및 271차 관련 CI 종결/실사용 보류 상태는 변경하지 않는다. 아래의 과거 차수별 미착수/승인 대기/CI 진행 표기는 당시 이력으로 보존하며 현재 할 일로 취급하지 않는다. F~K의 수습 종결은 기존 확인 실패의 해소를 뜻하며 각 UI의 독립 실행/실사용 전수 PASS를 새로 주장하지 않는다.
@@ -468,3 +468,10 @@
 - ORG-06: 기존 상품 식별 키 공통화 및 기존 원본 매핑 유지, 기존 반도 루트의 브랜드 근거 호환 보존, 신규 사업자 명칭 자동 브랜드 근거 제외. 공식 원본 수집/카페24 원격 연동 미변경.
 - 과잉설계 재감사: 기존 설정/상품/분류/Excel/업무 규칙 및 SQLite 저장 경계 재사용. 새 SQL 테이블, 캐시, 이관 마법사, 상품 복제, 원격 매핑/동기화, 의존성, 신규 테스트/검증 작업 없음. 기존 계약과 변경된 동작에 맞춰 기존 fixture 일부 조정, 실행 없음.
 - 판정: ORG-01~06 PATCH / STATIC(변경 코드 및 호출 경계 정적 대조, 자동 CI 및 실행 결과 미확인). 실제 운영 DB와 Windows 화면, Excel 실사용 미검증. 기존 초과 계층 축소 이동의 UI/Rust 경계는 잔여 확인 대상으로 남김. 기존 GEN-03 PARTIAL, GEN-01/CAFE24 사용자 보류 및 UI-16/GEN-05 기존 상태 유지. 기존 자동 CI 정책의 단일 최종 [ci checkpoint] 커밋으로 반영하며 수동 CI/추가 빌드/신규 검사/Work 없음. 병렬 281차 변경은 보존.
+
+#### 282차 — ORG-01~06 기존 자동 CI F1~F6 수습 (사용자 승인)
+
+- a209d0b1 기존 push CI 10개: 성공 2(UI 용어 48712218998, 전체 이력 보안 48712219113), 실패 4(Windows 48712219072, UI 48712219137, output/dispatcher 48712219009, layout 48712219074), 취소 4(unused 48712219066, release projection 48712219008, dependency security 48712219012, cell 48712219014). unused Linux job 149738070015는 운영 bin E0425 실패, unused 진단 0, 테스트 check exit 0; 전체 취소를 PASS로 간주하지 않음. Windows design-ownership/category-assignment-contract 및 UI recognition-core는 성공. Dispatcher Linux 579 pass/2 fail/3 ignored, Windows 통합 698 pass/2 fail/6 ignored, 카테고리 관리 9 pass/1 fail(이전 SHA 증거, 합산/최신 PASS 금지).
+- F1: lib.rs의 production native_rules 공개 목록에 기존 legacy_catalog_account_key 연결. 테스트용 rules 및 기존 계좌 판단 함수 유지. F2: categories.rs의 교차 상품군 이동 차단 유지 및 기존 guard_message/default 오류 반환 계약 복원. F3: 기존 4종 판매 상태 검사에 명시적으로 등록된 활성 사업자/legacyCatalogKey fixture만 제공, 판매 상태/가격/과거 주문의 기존 assertion 유지. F4: 기존 드래그 확인 검사의 정상 대상은 동일 사업자 내 중복 없는 분류로 정합화, 하위 분류/상품 집계 및 경로, 순환/동일 위치/중복/비활성/오래된 출발 정보/루트/다른 사업자 이동 거부와 이탈 확인 의무 유지. 신규 테스트 함수 없음.
+- F5: category_manager show_page 기존 공유 fixed_row에 기존 트리 scroll_area를 배치; viewport 크기는 패널 가용 영역 기준, scroll_epoch/id/track_native/트리 배치 보존. F6: show_overlays 기존 body_region 및 fixed_result_viewport 재사용, 기존 body 높이 예산과 고정 폼의 공통 높이/간격 토큰으로 제한, 폼 간격 및 header/footer/단일 scroll 유지. 실제 Windows 크기/클리핑 미확인. layout gate/기존 검사 기준 변경이나 예외 등록 없음.
+- F1~F6 수정만 승인된 이번 변경에 포함. 신규 검사 실행, 기존 검사 반복 실행, 추가 빌드, 수동 CI, Work, DB 변경, 신규 컴포넌트/의존성/검사 완화 없음. 기존 4단계 초과 계층 축소 이동 잔여 사항 별도 유지. ORG-01~06 PARTIAL(PATCH/STATIC, 최신 자동 CI 및 Windows/운영 DB/Excel 실사용 미확인); GEN-01/CAFE24 보류, GEN-03 PARTIAL 등 기존 업무 상태 유지. 기존 CI 운영 규율에 따른 단일 최종 [ci checkpoint], 다른 차수 변경 보존.

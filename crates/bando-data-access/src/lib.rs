@@ -57,7 +57,7 @@ pub mod native_rules {
         workflow_party, directory_account, directory_business_name, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
-        legacy_account_id, reception_dispatch_basis, resolve_reception_dispatch,
+        legacy_account_id, legacy_catalog_account_key, reception_dispatch_basis, resolve_reception_dispatch,
         resolve_reception_sales_channel,
     };
     pub use super::rules::factory_reply::factory_reply_matches_shipment;
