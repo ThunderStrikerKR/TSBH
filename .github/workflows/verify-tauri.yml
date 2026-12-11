@@ -47,45 +47,19 @@ jobs:
         uses: ./.github/actions/native-backup-checks
 
   windows-native-sqlite:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
+    if: ${{ github.event_name != 'push' }}
     name: Windows SQLite persistence and Rust tests
     runs-on: windows-latest
-    # Combined MAIN budget: original SQLite35 + freight30 + client45 + backup25.
-    timeout-minutes: ${{ github.event_name == 'push' && 135 || 35 }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ github.event_name != 'push' }}
         with:
           workspaces: src-tauri -> target
-          cache-targets: true
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ github.event_name == 'push' }}
-        with:
-          key: separate-roots-v2
-          # Preserve separate dependency graphs; each target cleaned only once.
-          workspaces: |
-            src-tauri -> target
-            egui-app -> target
           cache-targets: true
       - name: Test real app Rust / SQLite persistence on Windows
         id: native_sqlite
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
-      - name: Run existing isolated freight SQLite checks (MAIN checkpoint)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.native_sqlite.outcome == 'success' || steps.native_sqlite.outcome == 'failure') }}
-        uses: ./.github/actions/native-freight-checks
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      - name: Run existing client-name migration checks (MAIN checkpoint)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.native_sqlite.outcome == 'success' || steps.native_sqlite.outcome == 'failure') }}
-        uses: ./.github/actions/native-client-name-checks
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
-      - name: Run existing isolated native SQLite backup checks (MAIN checkpoint)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.native_sqlite.outcome == 'success' || steps.native_sqlite.outcome == 'failure') }}
-        uses: ./.github/actions/native-backup-checks
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target

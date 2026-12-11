@@ -21,9 +21,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  # A newer source revision supersedes only this short compile check.
+  # Preserve running MAIN freight/SQLite checkpoints; defer pushes have their own SHA group.
   group: egui-compile-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   integration-release-build:
     # I10 changed-path build evidence only; never publishes or runs the application.
@@ -92,19 +92,30 @@ jobs:
   compile:
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
-    # MAIN also owns the existing workbook job (previous timeout: 25 minutes).
-    timeout-minutes: ${{ github.event_name == 'push' && 70 || 45 }}
+    # MAIN owns the existing compile/workbook and SQLite groups (70 + 135 minutes).
+    timeout-minutes: ${{ github.event_name == 'push' && 205 || 45 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ github.event_name != 'push' }}
         with:
           workspaces: |
             egui-app -> target
             egui-app/packaging -> target
           key: egui-compile-single-root-v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: ${{ github.event_name == 'push' }}
+        with:
+          # Each manifest graph retains its own cache root. Standalone DA tests reuse egui target.
+          workspaces: |
+            egui-app -> target
+            src-tauri -> target
+            egui-app/packaging -> target
+          key: windows-native-checkpoint-roots-v1
+          cache-targets: true
       - name: Compile current Windows egui source
         id: compile_source
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
@@ -393,3 +404,22 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
         with:
           full: 'true'
+      - name: Test real app Rust / SQLite persistence on Windows
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
+        id: native_sqlite
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
+      - name: Run existing isolated freight SQLite checks (MAIN checkpoint)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
+        uses: ./.github/actions/native-freight-checks
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+      - name: Run existing client-name migration checks (MAIN checkpoint)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
+        uses: ./.github/actions/native-client-name-checks
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+      - name: Run existing isolated native SQLite backup checks (MAIN checkpoint)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
+        uses: ./.github/actions/native-backup-checks
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target

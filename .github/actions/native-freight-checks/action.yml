@@ -19,6 +19,8 @@ runs:
     shell: pwsh
     run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib working_authority_scope_tests -- --nocapture
   - name: Verify scoped freight reconciliation and transactional snapshot reuse
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: |
       cargo test --locked --manifest-path src-tauri/Cargo.toml --lib scoped_freight_reconciliation_matches_full_for_target_and_preserves_other_order -- --nocapture
@@ -26,9 +28,13 @@ runs:
       cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_snapshot_update_reuses_authoritative_before_image_and_rolls_back -- --nocapture
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   - name: Measure isolated SQLite read reducer and transactional write phases
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib sqlite_freight_phase_benchmark -- --ignored --nocapture
   - name: Verify scoped freight before-image and full-ledger parity
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: |
       cargo test --locked --manifest-path src-tauri/Cargo.toml --lib scoped_freight_before_read_matches_full_reducer_and_preserves_ledger -- --nocapture
@@ -36,19 +42,28 @@ runs:
       cargo test --locked --manifest-path src-tauri/Cargo.toml --lib stable_freight_precommit_global_validation_rolls_back_unrelated_invalid_link -- --nocapture
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   - name: Verify explicit event-table migration, backup, append and rollback
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib relational_workflow_event_migration_and_append_preserve_audit -- --nocapture
   - name: Verify shipment and group relational migration, freight, link and restore
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib relational_workflow_state_migration_and_delta_preserve_links -- --nocapture
   - name: Verify freight-only delta does not attempt unchanged core or index SQL
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib freight_delta_skips_unchanged_sql_rows_and_legacy_indexes -- --nocapture
   - name: Verify native v2 freight save and price/history/revision protection
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib freight_commit_preserves_staff_price_history_and_rejects_stale_revision -- --nocapture
   - name: Prepare isolated v2 SQLite fixture using the real native initializer
     env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
       BANDO_EGUI_SHIPPING_FIXTURE_DB: ${{ runner.temp }}\bando-freight-gateway-e2e.sqlite
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib prepare_egui_shipping_gateway_fixture -- --ignored --nocapture
