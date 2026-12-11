@@ -107,6 +107,7 @@ fn product_category_creation_fields(ui:&mut Ui,count:usize,name:&mut String,enab
 pub struct CategoryManager {
     selected:String,
     expanded:HashSet<String>,
+    initial_roots_expanded:bool,
     query:String,
     focused:bool,
     focus:category_dropdown::ExplorerState,
@@ -143,6 +144,7 @@ impl Default for CategoryManager {
         Self{
             selected:String::new(),
             expanded:HashSet::new(),
+            initial_roots_expanded:false,
             query:String::new(),focused:false,focus:Default::default(),crumbs:Default::default(),
             tree_motion:None,nav_motion:None,mode_motion:None,map_cache:None,node_cache:Default::default(),scroll_epoch:0,scroll_to:None,
             product_request:None,product_move:None,drag_hover:Default::default(),product_selection:Default::default(),folder_drop:None,folder_confirmation:None,
@@ -620,6 +622,7 @@ impl CategoryManager {
         let epoch=self.scroll_epoch.wrapping_add(1);
         self.selected.clear();
         self.expanded.clear();
+        self.initial_roots_expanded=false;
         self.query.clear();self.focused=false;self.focus=Default::default();self.crumbs=Default::default();
         self.scroll_epoch=epoch;self.focus.scroll_epoch=epoch;self.tree_motion=None;self.nav_motion=None;self.mode_motion=None;self.scroll_to=None;
         self.invalidate_map_cache();
@@ -803,6 +806,11 @@ impl CategoryManager {
             (cats,nodes)
         });
         let cats=&projection.0;
+        // Preserve the initial expanded roots without reopening a user-collapsed branch.
+        if !self.initial_roots_expanded{
+            self.expanded.extend(cats.iter().filter(|c|is_root(&c.id)&&c.parent.is_empty()).map(|c|c.id.clone()));
+            self.initial_roots_expanded=!self.expanded.is_empty();
+        }
         if !ui_effects::full_motion(ui.ctx()){
             self.tree_motion=None;
             self.nav_motion=None;
