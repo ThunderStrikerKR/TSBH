@@ -1193,3 +1193,13 @@ Windows Interaction 전체20 동일 범위 비교: 이전 149686531069 full/opt1
 | CI-01/02/05/06, D05, MC-01-E | 기존 PARTIAL 유지; CI-04 PATCH 유지, 기존 D01~04/MC-01-D/CT-01-C CLOSED 유지 |
 
 추가 CI 구조 개편 중단. 과거 완료 범위 재개방이나 미실증 항목 강제 종결 금지. 남은 실제 자동 결과 또는 사용자 별도 승인 범위에서만 이어간다. 이번 변경은 추적표 단일 파일 [skip ci] 원자적 commit/CAS, 기존 업무/CI/보안 설정 변경 없음.
+
+### 281차 / 279차 인식 성능 후속 — 원문 및 투영 SourceGeometry 재생성 제거 (2026-12-11)
+
+사용자 승인: 기존 SourceGeometry를 동일 발주 분석/공통 프로파일 재실행 내부에서 참조 재사용, 원문·투영 좌표 독립, UTF-16, 상품 ID, 하이라이트, 학습 근거, 기존 검사 계약 유지. 기준 MAIN 4e4d86b61f28d34d1bd243b13d84e6b409372ad1. recognition/mod.rs 및 recognition/recipient_projection.rs와 본 추적표만 변경. 기존 prepare_sender/Projection::new/attach_sender_preparation은 호출자 원문 geometry 참조, Projection::restore는 기존 local/original geometry 참조 수신. 분석 및 replay 진입부에서 원문 1회, 격리 span이 비어 있지 않을 때 투영 1회, 비어 있으면 원문 geometry 참조 재사용. 원문 문자열은 geometry.raw에서 빌림. 별도 소유 구조/Arc/전역 캐시/새 의존성/좌표 엔진 없음. 두 인덱스는 주문 호출 범위에서만 생존하고 원문은 투영보다 먼저 생성. Projection의 Cow/조각 매핑 그대로 유지; 투영 인덱스는 Projection.text()보다 오래 생존하지 않음.
+
+기존 SourceGeometry 내부 생성/UTF-16 scalar boundary, 공식 주소 원문 검증/투영, sender review/heading release, 송하인 원문 근거, 엄격 span 연속성/원문 텍스트 검증, item/anchor/target ID 재작성, SKU 상대 trace 제외, 투영 학습 line/scalar/paragraph, structuralSource/nested 및 learningSourceEvidence 좌표, competitionInputs/trace 복원, 기존 BASELINE sender 재사용/다른 profile 및 trace 독립 판정/격리 범위 불일치/후보 pool 복구/observe/기존 8 regex 재사용 불변. 기존 테스트는 Projection 호출부 3곳 및 restore 호출 인자만 적응; 기존 assertion 행 및 span/trace/id 재작성 함수 원문 보존. 신규 테스트 없음.
+
+정적 생성 횟수: 일반 격리 있고 sender prepass 수행 및 attach 격리 span 남는 경로 7→2; 송하인 판정 불필요·격리 없음 2→1. 공통 replay 격리 있는 경우 기존 준비 3회(+공식 주소 근거 있으면 1회), 각 성공 trial restore2+sender span 출력1 및 별도 sender prepass가 실행될 때 1회 추가(즉 trial당3~4회); 개선은 원문1+투영1로 고정. 이전 대화 replay 4+3N은 모든 경로를 나타내지 않는 조건부 계산이므로 이 정확한 조건별 계산으로 정정. 격리 해제/빈 span/조기 실패/별도 sender 판정 생략에 따라 실제 생성 횟수 상이. 인덱스 생성 횟수 감소는 시간 절감 실측 아님; caller scope와 Rust 참조 수명 정적 설계, 실제 컴파일 및 실행 결과는 아직 미확정.
+
+MC-01-E PARTIAL/SourceGeometry PATCH. 기존 281차 CI 구조 종결 범위, 이전 sender/regex PATCH 및 LTO 확대 BLOCKED, 기존 시간목표/Warning0/보안 조건 유지. 상품 검색 인덱스, 동결 자료 반복 변환 및 다른 후보 보류. 승인 작업 단일 정상 [ci checkpoint] 반영, 기존 자동 CI만 발동. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.

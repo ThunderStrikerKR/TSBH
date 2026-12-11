@@ -12,9 +12,9 @@ pub(super) struct Projection<'a>{
     pieces:Vec<Piece>,
 }
 impl<'a> Projection<'a>{
-    pub(super) fn new(raw:&'a str,spans:&[DocumentSpan])->Result<Self,String>{
+    pub(super) fn new(geometry:&SourceGeometry<'a>,spans:&[DocumentSpan])->Result<Self,String>{
+        let raw=geometry.raw;
         if spans.is_empty(){return Ok(Self{original:raw,text:Cow::Borrowed(raw),pieces:Vec::new()});}
-        let geometry=SourceGeometry::new(raw);
         let mut ranges=spans.to_vec();
         ranges.sort_unstable();
         for s in &ranges{
@@ -135,17 +135,15 @@ impl<'a> Projection<'a>{
         }
         Ok(())
     }
-    pub(super) fn restore(&self,result:&mut Value)->Result<(),String>{
+    pub(super) fn restore(&self,result:&mut Value,local:&SourceGeometry<'_>,original:&SourceGeometry<'_>)->Result<(),String>{
         if matches!(&self.text,Cow::Borrowed(_)){return Ok(());}
-        let local=SourceGeometry::new(self.text());
-        let original=SourceGeometry::new(self.original);
         let mut ids=HashMap::new();
         if let Some(rows)=result.get_mut("recipients").and_then(Value::as_array_mut){
             for row in rows{
-                if let Some(e)=row.get_mut("evidence"){self.source(e,&local,&original,&mut ids)?;}
+                if let Some(e)=row.get_mut("evidence"){self.source(e,local,original,&mut ids)?;}
                 for key in ["sources","candidates"]{
                     if let Some(sources)=row.get_mut(key).and_then(Value::as_array_mut){
-                        for source in sources{self.source(source,&local,&original,&mut ids)?;}
+                        for source in sources{self.source(source,local,original,&mut ids)?;}
                     }
                 }
                 if let Some(items)=row.get_mut("items").and_then(Value::as_array_mut){
@@ -154,28 +152,28 @@ impl<'a> Projection<'a>{
                             let parts=old.split(':').collect::<Vec<_>>();
                             if parts.len()==4&&parts[0]=="recognition"&&parts[1]=="item"{
                                 let offset=parts[2].parse::<u64>().map_err(|_|"상품 ID 좌표 오류")?;
-                                let start=self.unit(&local,&original,offset,false)?;
+                                let start=self.unit(local,original,offset,false)?;
                                 ids.insert(old.to_owned(),format!("recognition:item:{start}:{}",parts[3]));
                             }
                         }
                         if let Some(sources)=item.get_mut("sources").and_then(Value::as_array_mut){
-                            for source in sources{self.source(source,&local,&original,&mut ids)?;}
+                            for source in sources{self.source(source,local,original,&mut ids)?;}
                         }
                     }
                 }
             }
         }
         if let Some(candidates)=result.get_mut("candidates").and_then(Value::as_array_mut){
-            for c in candidates{self.source(c,&local,&original,&mut ids)?;}
+            for c in candidates{self.source(c,local,original,&mut ids)?;}
         }
         if let Some(decisions)=result.get_mut("recipientOwnerTrace").and_then(|v|v.get_mut("decisions"))
             .and_then(Value::as_array_mut){
             for d in decisions{
                 for key in ["source","selectedAnchor"]{
-                    if let Some(v)=d.get_mut(key){self.span(v,&local,&original,true)?;}
+                    if let Some(v)=d.get_mut(key){self.span(v,local,original,true)?;}
                 }
                 if let Some(c)=d.get_mut("candidates").and_then(Value::as_array_mut){
-                    for v in c{if let Some(a)=v.get_mut("anchor"){self.span(a,&local,&original,true)?;}}
+                    for v in c{if let Some(a)=v.get_mut("anchor"){self.span(a,local,original,true)?;}}
                 }
             }
         }
@@ -185,13 +183,13 @@ impl<'a> Projection<'a>{
             for key in ["slots","structuralSlots","repeats"]{
                 if let Some(slots)=structure.get_mut(key).and_then(Value::as_array_mut){
                     for slot in slots{
-                        self.span(slot,&local,&original,false)?;
+                        self.span(slot,local,original,false)?;
                         if key=="slots"{
                             if let Some(nested)=slot["structuralSource"]["nested"].as_array_mut(){
                                 for source in nested{
                                     for (field,end) in [("end",true),("parentStart",false),("parentEnd",true)]{
                                         let at=source[field].as_u64().ok_or("종속 원문 좌표 누락")?;
-                                        source[field]=json!(self.unit(&local,&original,at,end)?);
+                                        source[field]=json!(self.unit(local,original,at,end)?);
                                     }
                                 }
                             }
@@ -203,23 +201,23 @@ impl<'a> Projection<'a>{
         if let Some(evidence)=result.get_mut("documentStructure").and_then(|v|v.get_mut("learningSourceEvidence")){
             for key in ["occurrences","boundaries"]{
                 if let Some(sources)=evidence.get_mut(key).and_then(Value::as_array_mut){
-                    for source in sources{self.span(source,&local,&original,false)?;}
+                    for source in sources{self.span(source,local,original,false)?;}
                 }
             }
             if let Some(relations)=evidence.get_mut("relations").and_then(Value::as_array_mut){
                 for relation in relations{
-                    for key in ["source","target"]{self.span(&mut relation[key],&local,&original,false)?;}
+                    for key in ["source","target"]{self.span(&mut relation[key],local,original,false)?;}
                 }
             }
         }
         if let Some(inputs)=result.get_mut("competitionInputs").and_then(Value::as_array_mut){
             for input in inputs{
-                self.span(&mut input["source"],&local,&original,true)?;
+                self.span(&mut input["source"],local,original,true)?;
                 if let Some(targets)=input["targets"].as_array_mut(){
                     for target in targets{
-                        self.span(target,&local,&original,true)?;
+                        self.span(target,local,original,true)?;
                         if let Some(members)=target.get_mut("structuralMembers").and_then(Value::as_array_mut){
-                            for member in members{self.span(member,&local,&original,true)?;}
+                            for member in members{self.span(member,local,original,true)?;}
                         }
                     }
                 }
@@ -227,7 +225,7 @@ impl<'a> Projection<'a>{
         }
         if let Some(trace)=result.get_mut("decisionTrace").and_then(|v|v.get_mut("entries"))
             .and_then(Value::as_array_mut){
-            for entry in trace{self.trace(entry,&local,&original)?;}
+            for entry in trace{self.trace(entry,local,original)?;}
         }
         rewrite_ids(result,&ids);
         Ok(())
@@ -292,13 +290,15 @@ mod tests{
     fn projection_restores_nested_source_provenance_without_changing_local_geometry(){
         let raw="송하인\n가 ABC DEF";
         let start=raw.find('가').unwrap();
-        let p=Projection::new(raw,&[DocumentSpan{start:0,end:start-1}]).unwrap();
+        let original=SourceGeometry::new(raw);
+        let p=Projection::new(&original,&[DocumentSpan{start:0,end:start-1}]).unwrap();
         assert_eq!(p.text(),"가 ABC DEF");
         let mut result=json!({"documentStructure":{"slots":[
             {"start":2,"line":0,"scalar":2,"paragraph":0,"structuralSource":{"nested":[]}},
             {"start":6,"line":0,"scalar":6,"paragraph":0,"structuralSource":{"nested":[
                 {"end":9,"parentStart":2,"parentEnd":9,"role":4}]}}] }});
-        p.restore(&mut result).unwrap();
+        let local=SourceGeometry::new(p.text());
+        p.restore(&mut result,&local,&original).unwrap();
         let slots=&result["documentStructure"]["slots"];
         let prefix=raw[..start].encode_utf16().count();
         assert_eq!(slots[0]["start"],json!(prefix+2));
@@ -311,10 +311,10 @@ mod tests{
     fn projection_preserves_blank_lines_and_original_utf16(){
         let raw="😀김가상\r\n가상악기사\r\n\r\n010-2345-6789";
         let start=raw.find("가상악기사").unwrap();
-        let p=Projection::new(raw,&[DocumentSpan{start,end:start+"가상악기사".len()}]).unwrap();
+        let original=SourceGeometry::new(raw);
+        let p=Projection::new(&original,&[DocumentSpan{start,end:start+"가상악기사".len()}]).unwrap();
         assert_eq!(p.text(),"😀김가상\r\n\r\n010-2345-6789");
         let local=SourceGeometry::new(p.text());
-        let original=SourceGeometry::new(raw);
         let at=p.text().find("010").unwrap();
         assert_eq!(p.unit(&local,&original,local.utf16(at) as u64,false).unwrap(),
             original.utf16(raw.find("010").unwrap()) as u64);
