@@ -251,7 +251,7 @@
 | UI-16L | 연결·삭제·확정 및 회계 귀속 보호 | 개발/기존 자동 CI CLOSED(c8d86a39, 11/11 및 이전 layout 증거); 실제 사용자 검수 미확인 |
 | GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | A~E PATCH / F STATIC; 원본 자동 CI 4 성공/5 실패/2 취소, 확인된 3개 원인 일괄 수정, 후속 checkpoint 및 사용자 검수 미확인 |
 | ORG-01 | 기존 사업자와 상품군 연결 | PATCH / STATIC; 기존 사업자 재사용, 선택적 legacyCatalogKey 호환 연결; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 엄격한 4단계(축소 이동 예외 제거), 초기 분류 최대 2단계; 최신 자동 CI/실사용 미확인 |
+| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 엄격한 4단계 유지, 284차 동적 루트 초기 펼침 회귀 수습 85984b29; 최종 자동 CI/실사용 미확인 |
 | ORG-03 | 상품 등록 및 소속/분류 독립화 | PATCH / STATIC; 기존 상품군 및 식별값 보호, 명시적 복수 판매 경로 유지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
 | ORG-04 | 상품 Excel 범용화 및 호환 | PATCH / STATIC; V1~V3 읽기 유지, 등록 상품군/출고지 및 독립 분류 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
 | ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | PATCH / STATIC; 기존 업무 엔진 및 구형 호환 경계 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
@@ -482,3 +482,12 @@
 - 초기 자료 조사 기준 MAIN 9680d5c6, src-tauri/resources/state-seed.json blob 5eacd4be0f2d5614d99969caf5f6753cd317fb62: 상품 360개, 카테고리 32개(사업자 루트 2, 실제 1단계 7, 2단계 23), 최대 2단계, 4단계 초과 0개, 중복 ID/누락 상위/순환 0건. 실제 운영 DB의 최대 깊이는 미확인; 발견 시 별도 사용자 결정, 강제 데이터 변경/이관 금지.
 - category_manager.rs can_move_folder에서 next<old 예외만 제거; 기존 목적지의 신규 하위 분류 제한, 활성/사업자 소속, 하위 가지 전체 판정 유지. category_assignment.rs validate_category_transition에서 이전 깊이 비교 예외만 제거, 카테고리 변경 후 모든 분류 최대 4단계 강제(빈 폴더 포함). 기존 상품 배정/순환/참조/최하위/원자적 저장 및 카테고리 변경과 무관한 가격·주문 편집 보호 유지. 신규 엔진/저장 필드/이관/테스트 없음.
 - ORG-02 초과 축소 이동 별도 후속 제안 철회/소스 정리 PATCH, ORG-01~06 전체 PARTIAL 유지. 9680d5c6의 기존 보안 및 Windows/UI 자동 CI가 진행 중이므로 해당 실행을 방해하지 않는 누적 ORG 수습 [ci defer]로 반영; 다음 실제 통합 checkpoint의 최신 적격 증거 회수 필요. 이전 SHA의 성공을 새 SHA의 PASS로 간주하지 않음. 신규 검사/반복 검사/추가 빌드/수동 CI/Work/DB 변경 없음. 다른 차수 및 GEN-03/GEN-01/CAFE24 기존 상태 보존.
+
+
+#### 284차 — ORG 기존 CI 잔여 실패 회수 및 최소 수습
+
+- 사용자 지시: REM 재개 전에 ORG 마무리 우선. 기존 ORG-01~06 승인 설계 및 구현 범위 유지. 282차 a206e69d 기존 push CI 6 성공/1 실패/3 취소, 9680d5c6 기존 push CI 9 성공/1 실패, fd580d12 기존 push CI 4 성공/6 skipped. fd580d12 Windows run 48716364302의 category-assignment-contract 및 design-ownership 성공, compile/integration-release-build skipped; 최신 Windows 실행 완료 증거 아님.
+- a206e69d 및 9680d5c6 Windows 실패 step은 동일 Mandatory shared design ownership and rendered control contracts. 9680d5c6 run 48715827164, job 149754256217 로그에서 actual_catalog_subtabs_render_populated_records_and_recover_from_errors 실패: categories: catalog data row fixture never reached actual renderer (ui_regressions.rs:2016). 기존 Windows compile 단계 자체는 성공. 해당 실패 이후 mandatory 후속 일부 skipped, 성공으로 간주하지 않음.
+- 정적 원인: catalog_roots는 기존 fixture의 부모 참조로 BANDOSTAND 루트를 정상 생성한다. 282차 category_manager Default에서 기존 루트 펼침 목록이 빈 HashSet으로 변경됐고, node의 하위 분류 렌더링은 expanded 상태에 의존한다. 초기 루트 자동 펼침 회귀로 판단. 기존 사업자 등록/가상 루트 생성/카테고리 깊이 정책은 정상 경계 유지.
+- 85984b290f9e0613851c796518c852f661a79c1f: category_manager.rs 단일 파일에서 초기 실제 루트가 나타날 때 한 번만 펼치고 reset_navigation에서 초기화 상태도 리셋. 최초 빈 조회에서는 초기화 완료로 처리하지 않으며 이후 수동 접기 상태는 유지. 기존 전체 선택, 실제 동적 루트, 4단계 판정, 저장·이동·검색·애니메이션, 검사용 fixture 및 assertion 변경 없음. 신규 DB/검증/캐시/의존성 없음. 사용자 수동 접기 유지 및 실제 Windows 실행은 후속 증거 확인 전 정적 판단.
+- 단일 [ci checkpoint]로 기존 자동 CI 책임 회수 경계 제공; 신규 검사 실행, 기존 검사 수동 반복, 추가 빌드, 수동 CI, Work 없음. 본 문서는 [skip ci] 갱신. ORG-01~06 PATCH/STATIC 및 PARTIAL 유지, 최종 자동 CI 및 실제 사용자 검수 전 CLOSED 금지. REM 구현 및 다른 차수 업무 변경 없음.
