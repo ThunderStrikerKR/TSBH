@@ -1120,6 +1120,7 @@ struct BandoEgui {
     source_autosave: Option<source_autosave::SourceAutosave>,
     source_save_error: Option<String>,
     client_chooser: Option<ClientChooser>,
+    retail_channel_chooser:Option<String>,
     client_manager: Option<client_manager::ClientManager>,
     product_manager: Option<product_manager::ProductManager>,
     settings_view: Option<settings_view::SettingsView>,
@@ -1271,6 +1272,7 @@ impl BandoEgui {
             source_autosave: None,
             source_save_error: None,
             client_chooser: None,
+            retail_channel_chooser:None,
             client_manager: None,
             product_manager: None,
             settings_view: None,
@@ -1403,7 +1405,7 @@ impl BandoEgui {
                 ReceptionJob::WorkflowFreightWrite
             }else{ReceptionJob::WorkflowAction});
         }
-        if self.client_chooser.is_some(){active.push(ReceptionJob::ClientChooser);}
+        if self.client_chooser.is_some()||self.retail_channel_chooser.is_some(){active.push(ReceptionJob::ClientChooser);}
         if self.vat_dialog.is_some(){active.push(ReceptionJob::VatDialog);}
         if self.workflow_dialog.is_some(){active.push(ReceptionJob::WorkflowDialog);}
         active
@@ -1783,6 +1785,7 @@ impl BandoEgui {
                     .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
                 let mut order=directory;
                 order["orderType"]=serde_json::json!(order_type);
+                if retail{order["directShipmentVersion"]=serde_json::json!(1);}
                 order["recipients"]=serde_json::json!(rows);
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
@@ -3028,7 +3031,7 @@ impl BandoEgui {
                 }
                 return;
             }
-            if self.product_picker.is_some() || self.client_chooser.is_some() || self.vat_dialog.is_some(){return;}
+            if self.product_picker.is_some() || self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.vat_dialog.is_some(){return;}
             self.confirmed_modal_target=None;
         }
         let valid=self.item_editor.as_ref().is_some_and(|dialog|
@@ -3259,7 +3262,7 @@ impl BandoEgui {
         if self.page!=Page::Reception || self.active_id.as_deref()!=Some(order_id.as_str())
             || self.raw_source!=raw || self.inline_editor.is_some() || self.inline_change.is_some()
             || self.workflow_ui.selection.is_some() || self.manual_workspace.is_some()
-            || self.client_chooser.is_some() || self.item_editor.is_some()
+            || self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.item_editor.is_some()
             || self.product_picker.is_some() || self.vat_dialog.is_some()
             || self.workflow_dialog.is_some(){
             self.pending_input_guidance=None;return;
@@ -3487,15 +3490,7 @@ impl BandoEgui {
                     self.report_review_action_error(ctx,"판매 경로의 확인 내용이 변경되었거나 다른 업무가 진행 중입니다. 다시 확인하세요.");
                     return;
                 }
-                let Some(row)=self.active_id.as_deref().and_then(|id|
-                    self.drafts.iter_mut().find(|row|row.id==id))else{return;};
-                row.business_id=Some(business_id);
-                row.sales_channel_id=sales_channel_id;
-                row.pricing_preview=None;
-                row.working_synced=false;
-                self.review_panel.clear();
-                self.queue_source_save();
-                self.start_pricing_basis_check(ctx);
+                self.apply_reception_directory_choice(business_id,sales_channel_id,ctx);
                 return;
             }
             review_panel::Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id,representative_group_id}=>{
@@ -6706,7 +6701,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 
     fn reception_modal_open(&self)->bool{
         self.ocr_review.is_some() || self.pending_replace.is_some() ||
-            self.client_chooser.is_some() || self.manual_workspace.is_some() ||
+            self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.manual_workspace.is_some() ||
             self.edit_history_open || self.workflow_dialog.is_some() ||
             self.vat_dialog.is_some() || self.item_editor.is_some() ||
             self.product_picker.is_some() || self.reception_rate_editor.is_some()
@@ -6977,76 +6972,108 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         Some((Arc::clone(board),group_index,ship_index))
     }
 
-    fn draft_business_name(&self)->Option<String>{
-        let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))?;
-        let mut order=serde_json::json!({});
-        row.attach_effective_directory(&mut order);
-        let state=&self.business_directory;
-        let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
-            .and_then(|id|self.client_business_defaults.get(id))});
-        gateway::rules::directory_business_name(state,&order,&client).map(str::to_owned)
+    fn apply_reception_directory_choice(&mut self,business_id:String,sales_channel_id:Option<String>,ctx:&egui::Context){
+        let Some(row)=self.active_id.as_deref().and_then(|id|
+            self.drafts.iter_mut().find(|row|row.id==id))else{return;};
+        row.business_id=Some(business_id);
+        row.sales_channel_id=sales_channel_id;
+        row.pricing_preview=None;
+        row.working_synced=false;
+        self.review_panel.clear();
+        self.queue_source_save();
+        self.start_pricing_basis_check(ctx);
     }
-    fn retail_directory_selectors(&mut self,ui:&mut Ui){
-        let Some(id)=self.active_id.as_deref()else{return;};
-        let Some(row)=self.drafts.iter_mut().find(|r|r.id==id)else{return;};
-        if row.order_type!="RETAIL"{return;}
-        let businesses=self.business_directory["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let channels=self.business_directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        if businesses.is_empty()&&row.business_id.is_none(){return;}
-        let enabled=self.reception_metadata_ready&&self.workflow_action.is_none()&&self.client_change.is_none()&&
-            self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none()&&self.pricing_basis_check.is_none()&&self.manual_workspace.is_none();
-        let old=(row.business_id.clone(),row.sales_channel_id.clone());
-        let mut order=serde_json::json!({});
-        row.attach_effective_directory(&mut order);
-        let state=&self.business_directory;
-        let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
-            .and_then(|id|self.client_business_defaults.get(id))});
-        let automatic_caption=if row.business_id.is_none(){
-            gateway::rules::directory_business_name(state,&order,&client)
-                .map(|name|format!("자동 · {name}")).unwrap_or_else(||"사업자 자동 선택".into())
-        }else{String::new()};
-        ui.push_id(("reception-business-directory",id),|ui|{
-            ui.horizontal(|ui|{
-                let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.0).max(1.0);
-                let label=row.business_id.as_deref().map(|id|businesses.iter().find(|b|b["id"].as_str()==Some(id))
-                    .and_then(|b|b["name"].as_str()).unwrap_or("사업자 확인 필요")).unwrap_or(automatic_caption.as_str());
-                let caption=label.to_owned();
-                crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
-                    crate::dropdown::management_dropdown_option(options,&mut row.business_id,None,"사업자 자동 선택");
-                    for b in businesses.iter().filter(|b|b["active"]!=false){
-                        if let (Some(id),Some(name))=(b["id"].as_str(),b["name"].as_str()){
-                            crate::dropdown::management_dropdown_option(options,&mut row.business_id,Some(id.to_owned()),name);
+
+    fn retail_channel_decision(&self,row:&WorkingReception)->serde_json::Value{
+        let mut order=serde_json::json!({"orderType":"RETAIL","directShipmentVersion":1});
+        // Never promote a quoted AUTO choice to an employee selection.
+        row.attach_directory(&mut order);
+        gateway::rules::resolve_reception_sales_channel(&self.business_directory,&mut order,&serde_json::Value::Null)
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    fn retail_channel_card(&self,ui:&mut Ui,rect:Rect)->bool{
+        let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .filter(|row|row.order_type=="RETAIL");
+        let decision=row.map(|row|self.retail_channel_decision(row)).unwrap_or(serde_json::Value::Null);
+        let selected=if matches!(decision["status"].as_str(),Some("AUTO"|"MANUAL")){
+            decision["salesChannelId"].as_str()
+        }else{None};
+        let name=selected.and_then(|id|self.business_directory["settings"]["salesChannels"].as_array()
+            .into_iter().flatten().find(|c|c["id"].as_str()==Some(id)))
+            .and_then(|c|c["name"].as_str());
+        let label=if !self.reception_metadata_ready{"판매 경로 확인 중"}
+            else{name.unwrap_or("판매 경로 확인 필요")};
+        let enabled=row.is_some()&&self.reception_metadata_ready
+            &&self.reception_job_admission(ReceptionJob::ManualClient,false)==JobAdmission::Start;
+        crate::composite_client::reception_identity_card(ui,rect,None,label,enabled,
+            if name.is_some(){"변경"}else{"선택"},76.0)
+    }
+
+    fn open_retail_channel_chooser(&mut self,ctx:&egui::Context){
+        if self.retail_channel_chooser.is_some()||!self.reception_metadata_ready{return;}
+        if self.reception_job_admission(ReceptionJob::ManualClient,false)!=JobAdmission::Start{return;}
+        if let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .filter(|row|row.order_type=="RETAIL"){
+            self.retail_channel_chooser=Some(row.id.clone());
+            ctx.request_repaint();
+        }
+    }
+
+    fn show_retail_channel_chooser(&mut self,ctx:&egui::Context,area:Rect){
+        let Some(order_id)=self.retail_channel_chooser.clone()else{return;};
+        let Some(row)=self.drafts.iter().find(|row|row.id==order_id&&row.order_type=="RETAIL")
+            .filter(|_|self.active_id.as_deref()==Some(order_id.as_str()))else{
+            self.retail_channel_chooser=None;return;
+        };
+        let decision=self.retail_channel_decision(row);
+        let candidates=decision["candidates"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let channels=&self.business_directory["settings"]["salesChannels"];
+        let businesses=&self.business_directory["settings"]["businessProfiles"];
+        let current=decision["salesChannelId"].as_str();
+        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+        let height=crate::popup::modal_body_height_budget(area.height(),false).min(360.0).max(1.0);
+        let mut closed=false;let mut chosen=None;
+        crate::popup::modal_window(ctx,"판매 경로 선택","reception-retail-channel-chooser",area)
+            .fixed_size(egui::vec2(width,height+theme::MODAL_HEADER_HEIGHT+theme::MODAL_MASTER_WORKSPACE_GAP))
+            .show(ctx,|ui|{
+                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
+                crate::popup::modal_flow_workspace(ui,|workspace|{
+                    closed=workspace.header("판매 경로 선택","닫기",true);
+                    workspace.framed_region(|body|{
+                        let viewport=crate::table::registry_table(body,"reception-retail-channels",
+                            ["판매 경로","사업자"],crate::table::RegistryColumns::balanced_text([200.0,140.0],2),
+                            height,candidates.len(),|i|candidates[i]["salesChannelId"].as_str()==current,
+                            |row_ui,cells,i,rect|{
+                                let candidate=&candidates[i];
+                                let id=candidate["salesChannelId"].as_str().unwrap_or("");
+                                let business_id=candidate["businessId"].as_str().unwrap_or("");
+                                let name=channels.as_array().into_iter().flatten().find(|c|c["id"].as_str()==Some(id))
+                                    .and_then(|c|c["name"].as_str()).unwrap_or(id);
+                                let business=businesses.as_array().into_iter().flatten().find(|b|b["id"].as_str()==Some(business_id))
+                                    .and_then(|b|b["name"].as_str()).unwrap_or(business_id);
+                                crate::table::registry_cell(row_ui,cells[0],name,typography::ManagementTableCellRole::Text,false,(id,0));
+                                crate::table::registry_cell(row_ui,cells[1],business,typography::ManagementTableCellRole::Text,false,(id,1));
+                                if self.reception_metadata_ready&&row_ui.interact(rect.intersect(row_ui.clip_rect()),
+                                    row_ui.make_persistent_id(("retail-channel",id)),Sense::click()).clicked(){
+                                    chosen=Some((business_id.to_owned(),id.to_owned()));
+                                }
+                            });
+                        if candidates.is_empty()||!self.reception_metadata_ready{
+                            crate::status_notice::management_body_state_overlay(body,viewport,Some(
+                                if self.reception_metadata_ready{"설정에서 소매 판매 경로를 등록하세요."}else{"판매 경로 확인 중"}));
                         }
-                    }
+                    });
                 });
-                if old.0!=row.business_id{row.sales_channel_id=None;}
-                let effective=order["salesChannelId"].as_str().filter(|id|!id.is_empty());
-                let caption=if let Some(id)=row.sales_channel_id.as_deref().or(effective){
-                    let name=channels.iter().find(|c|c["id"].as_str()==Some(id))
-                        .and_then(|c|c["name"].as_str()).unwrap_or("판매 경로 확인 필요");
-                    if row.sales_channel_id.is_none(){format!("자동 지정: {name}")}else{name.to_owned()}
-                }else{"판매 경로 선택 안 함".to_owned()};
-                crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
-                    crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,None,"판매 경로 선택 안 함");
-                    for c in channels.iter().filter(|c|c["active"]!=false&&
-                        row.business_id.as_deref().is_none_or(|id|c["businessId"].as_str()==Some(id))&&
-                        businesses.iter().any(|b|b["id"]==c["businessId"]&&b["active"]!=false)){
-                        if let (Some(id),Some(name))=(c["id"].as_str(),c["name"].as_str()){
-                            crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,Some(id.to_owned()),name);
-                        }
-                    }
-                });
-                if old.1!=row.sales_channel_id{
-                    if let Some(channel)=channels.iter().find(|c|c["id"].as_str()==row.sales_channel_id.as_deref()&&row.sales_channel_id.is_some()){
-                        row.business_id=channel["businessId"].as_str().map(str::to_owned);
-                    }
-                }
             });
-        });
-        if old!=(row.business_id.clone(),row.sales_channel_id.clone()){
-            row.working_synced=false;
-            if row.client_id.is_some(){self.pricing_basis_due=Some(row.id.clone());}
-            self.queue_source_save();
+        if closed||chosen.is_some(){self.retail_channel_chooser=None;}
+        if let Some((business,id))=chosen{
+            if self.reception_metadata_ready&&self.reception_job_admission(ReceptionJob::ManualClient,false)==JobAdmission::Start
+                &&self.active_id.as_deref()==Some(order_id.as_str()){
+                // The candidate came from the current native decision; the
+                // final quote and transaction independently recheck it.
+                self.apply_reception_directory_choice(business,Some(id),ctx);
+            }
         }
     }
 
@@ -7292,6 +7319,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut start_clipboard = None;
         let mut start_region_capture=false;
         let mut open_client_chooser = false;
+        let mut open_retail_channel_chooser=false;
         let mut open_manual_workspace = false;
         let can_receive_clipboard =
             self.clipboard_monitor.kind().has_intake() && !self.clipboard_busy;
@@ -7319,10 +7347,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // Only the source-body layout owns spacing; the section header
             // and neighboring message pane keep their established tokens.
             crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::DocumentBody);
-            if !ocr_processing&&self.order_type==OrderType::Retail{
-                self.retail_directory_selectors(ui);
-            }
-            let business_name=self.draft_business_name();
             if ocr_processing {
                 // Match the React/Electron source-document blocking state:
                 // replace the entire source body instead of overlaying a
@@ -7423,10 +7447,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 floating_notice::section(
                     ui.ctx(),"reception.client_change",card_rect
                 );
-                if crate::composite_client::reception_client_summary_card_editable(
-                    ui,card_rect,linked_id.is_some(),display,
-                        if self.order_type==OrderType::Retail{business_name.as_deref().unwrap_or("반도스탠드")}else{name},
-                        self.order_type!=OrderType::Retail
+                if self.order_type==OrderType::Retail{
+                    open_retail_channel_chooser=self.retail_channel_card(ui,card_rect);
+                }else if crate::composite_client::reception_client_summary_card_editable(
+                    ui,card_rect,linked_id.is_some(),display,name,true
                 ){
                     open_client_chooser=true;
                 }
@@ -7498,10 +7522,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     floating_notice::section(
                         ui.ctx(),"reception.client_change",card_rect
                     );
-                    if crate::composite_client::reception_client_summary_card_editable(
-                        ui,card_rect,linked_id.is_some(),display,
-                        if self.order_type==OrderType::Retail{business_name.as_deref().unwrap_or("반도스탠드")}else{name},
-                        self.order_type!=OrderType::Retail
+                    if self.order_type==OrderType::Retail{
+                        open_retail_channel_chooser=self.retail_channel_card(ui,card_rect);
+                    }else if crate::composite_client::reception_client_summary_card_editable(
+                        ui,card_rect,linked_id.is_some(),display,name,true
                     ){
                         open_client_chooser=true;
                     }
@@ -7896,6 +7920,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if open_client_chooser {
             self.open_client_chooser(ui.ctx());
         }
+        if open_retail_channel_chooser{self.open_retail_channel_chooser(ui.ctx());}
         if open_manual_workspace {
             self.open_manual_workspace(ui.ctx());
         }
@@ -11389,7 +11414,7 @@ impl eframe::App for BandoEgui {
         let work_area=self.modal_work_area(ctx);
         if self.ocr_review.is_some() || self.pending_replace.is_some() ||
             (self.page==Page::Reception &&
-                (self.client_chooser.is_some() || self.manual_workspace.is_some() ||
+                (self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.manual_workspace.is_some() ||
                 self.edit_history_open || self.workflow_dialog.is_some()
                  || self.vat_dialog.is_some() || self.item_editor.is_some()
                  || self.product_picker.is_some())) {
@@ -11399,8 +11424,10 @@ impl eframe::App for BandoEgui {
         }
         self.show_ocr_review(ctx,work_area);
         self.show_replacement_confirmation(ctx,work_area);
+        if self.page!=Page::Reception{self.retail_channel_chooser=None;}
         if self.page == Page::Reception {
             self.show_client_chooser(ctx,work_area);
+            self.show_retail_channel_chooser(ctx,work_area);
             self.show_manual_workspace(ctx,work_area);
             self.show_item_editor(ctx,work_area);
             self.show_product_picker(ctx,work_area);

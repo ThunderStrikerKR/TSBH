@@ -153,7 +153,8 @@ pub struct ReceptionMetadata {
 fn directory_metadata(settings:&Value)->Value{
     let project=|key:&str|settings[key].as_array().into_iter().flatten()
         .map(|row|serde_json::json!({"id":row["id"],"name":row["name"],"active":row["active"],
-            "businessId":row["businessId"],"defaultDispatchLocationId":row["defaultDispatchLocationId"]})).collect::<Vec<_>>();
+            "businessId":row["businessId"],"defaultDispatchLocationId":row["defaultDispatchLocationId"],
+            "platform":row["platform"]})).collect::<Vec<_>>();
     serde_json::json!({"businessProfiles":project("businessProfiles"),"salesChannels":project("salesChannels"),
         "defaultBusinessId":settings["defaultBusinessId"]})
 }

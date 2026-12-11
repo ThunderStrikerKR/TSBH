@@ -359,7 +359,8 @@ pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
 /// A single order-scoped staff issue, derived from the same B2B decision
 /// as the quote. No customer inquiry or provisional approval is offered.
 pub(super) fn reception_directory_issue(state:&Value,order:&Value,group_id:&str)->Option<Value>{
-    let client=w::party(state,order)?;
+    let retail=super::direct_shipment_policy::enabled(order);
+    let client=if retail{w::party(state,order).unwrap_or(&Value::Null)}else{w::party(state,order)?};
     let decision=w::reception_sales_channel_decision(state,order,client);
     let status=str_field(&decision,"status");
     let candidates=rows(field(&decision,"candidates"));
@@ -367,6 +368,13 @@ pub(super) fn reception_directory_issue(state:&Value,order:&Value,group_id:&str)
         .collect::<std::collections::BTreeSet<_>>();
     let mut choices=Vec::new();
     let (title,detail)=match status{
+        "AMBIGUOUS"|"INVALID_SELECTION" if retail=>{
+            // The source-card chooser owns retail selection. Do not offer
+            // product-based business choices in the staff review panel.
+            ("판매 경로 선택 필요","발주 원문 카드에서 이번 주문의 판매 경로를 선택해 주세요.".into())
+        }
+        "NO_CHANNEL" if retail=>("판매 경로 등록 필요",
+            "사용할 수 있는 소매 판매 경로가 없습니다. 설정의 판매 경로 관리에서 등록해 주세요.".into()),
         "AMBIGUOUS"|"INVALID_SELECTION"=>{
             let settings=field(state,"settings");
             let by_business=businesses.len()>1;
@@ -546,6 +554,11 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
             }
             "INCOMPLETE" if messages.is_empty()=>{
                 messages.push("주문 상품을 확인한 뒤 판매 경로를 결정해 주세요.".into());
+            }
+            _ if super::direct_shipment_policy::enabled(first_order)
+                &&!matches!(str_field(&decision,"status"),"AUTO"|"MANUAL")
+                &&messages.is_empty()=>{
+                messages.push("판매 경로를 선택한 뒤 주문을 확정하세요.".into());
             }
             _=>{}
         }

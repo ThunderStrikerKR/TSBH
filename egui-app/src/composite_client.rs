@@ -167,11 +167,17 @@ pub fn reception_client_summary_card_editable(
     ui:&mut Ui,rect:Rect,linked:bool,
     summary:Option<&ClientDisplaySummary>,fallback:&str,editable:bool,
 )->bool{
+    reception_identity_card(ui,rect,summary,fallback,editable,
+        if linked{"변경"}else{"거래처 찾기"},if linked{76.0}else{112.0})
+}
+
+pub(crate) fn reception_identity_card(
+    ui:&mut Ui,rect:Rect,summary:Option<&ClientDisplaySummary>,fallback:&str,
+    editable:bool,button_label:&str,button_width:f32,
+)->bool{
     paint_reception_client_summary_surface(ui,rect);
     if rect.width()<40.0||rect.height()<18.0{return false;}
     let inset=theme::SPACE_12.min(rect.width()/6.0);
-    let button_label=if linked{"변경"}else{"거래처 찾기"};
-    let button_width=if linked{76.0}else{112.0};
     let has_button=rect.width()>button_width+2.0*inset+48.0
         && rect.height()>=theme::ACTION_STANDARD_HEIGHT;
     let button_x=rect.right()-inset-button_width;

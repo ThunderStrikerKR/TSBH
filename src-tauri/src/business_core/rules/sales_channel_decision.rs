@@ -14,7 +14,8 @@ fn has_value(value:&Value)->bool{!value.is_null()}
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
 pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
-    if !matches!(str_field(order,"orderType"),"AGENCY"|"DEALER") || has_value(field(order,"confirmedAt"))
+    let retail=super::direct_shipment_policy::enabled(order);
+    if (!retail&&!matches!(str_field(order,"orderType"),"AGENCY"|"DEALER")) || has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Value::Null;}
     use std::collections::{BTreeMap,BTreeSet,HashMap};
     let settings=field(state,"settings");
@@ -24,7 +25,10 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
         .filter(|b|field(b,"active")!=false)
         .map(|b|str_field(b,"id")).collect::<BTreeSet<_>>();
     let channels=rows(field(settings,"salesChannels")).iter()
-        .filter(|c|sales_channel_platform_key(c)=="b2b")
+        .filter(|c|{
+            let platform=sales_channel_platform_key(c);
+            if retail{!platform.is_empty()&&platform!="b2b"}else{platform=="b2b"}
+        })
         .collect::<Vec<_>>();
     let eligible=channels.into_iter().filter(|c|field(c,"active")!=false
         &&!str_field(c,"id").is_empty()&&!str_field(c,"businessId").is_empty()
@@ -34,6 +38,31 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
     let auto=str_field(order,"salesChannelSelection")=="AUTO";
     let explicit_channel=if auto{""}else{str_field(order,"salesChannelId")};
     let explicit_business=if auto{""}else{str_field(order,"businessId")};
+    if retail{
+        // Retail attribution is independent of product channel membership.
+        // A choice identifies both the channel and its registered business.
+        let candidates=eligible.iter().map(|(id,business)|
+            json!({"salesChannelId":id,"businessId":business})).collect::<Vec<_>>();
+        let mut result=json!({"status":if eligible.is_empty(){"NO_CHANNEL"}else{"AMBIGUOUS"},
+            "candidates":candidates,"missingProductIds":[]});
+        if eligible.is_empty(){return result;}
+        let selected=if !explicit_channel.is_empty(){
+            if let Some(business)=eligible.get(explicit_channel).filter(|business|
+                explicit_business.is_empty()||**business==explicit_business){
+                Some(("MANUAL",explicit_channel,*business))
+            }else{
+                result["status"]=json!("INVALID_SELECTION");return result;
+            }
+        }else if eligible.len()==1{
+            eligible.iter().next().map(|(id,business)|("AUTO",*id,*business))
+        }else{None};
+        if let Some((status,id,business))=selected{
+            result["status"]=json!(status);
+            result["salesChannelId"]=json!(id);
+            result["businessId"]=json!(business);
+        }
+        return result;
+    }
     let mut used=BTreeSet::new();
     let mut incomplete=false;
     for recipient in rows(field(order,"recipients")){

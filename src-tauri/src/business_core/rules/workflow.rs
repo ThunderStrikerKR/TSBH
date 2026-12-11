@@ -149,7 +149,7 @@ pub(super) use super::sales_channel_decision::reception_sales_channel_decision;
 /// the existing first-stage validation owns the final confirmation gate.
 pub fn resolve_reception_sales_channel(state:&Value,order:&mut Value,client:&Value)->Result<Value,String>{
     let decision=reception_sales_channel_decision(state,order,client);
-    if !matches!(str_field(order,"orderType"),"AGENCY"|"DEALER")||has_value(field(order,"confirmedAt"))
+    if (!super::direct_shipment_policy::enabled(order)&&!matches!(str_field(order,"orderType"),"AGENCY"|"DEALER"))||has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Ok(decision);}
     if str_field(order,"salesChannelSelection")=="AUTO"{
         let fields=order.as_object_mut().ok_or("주문 형식 오류")?;
