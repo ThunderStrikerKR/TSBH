@@ -144,6 +144,13 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
     if !valid{
         return Err("상품이 속할 활성 최하위 카테고리를 선택하세요.".into())
     }
+    // Restore the official-import boundary independently of general links.
+    if items(imported,"variants").iter().any(|variant|{
+        let link=field(variant,"url");
+        !link.is_empty()&&!official_product_url_ok(link)
+    }){
+        return Err("공식 상품 링크는 확인된 공식 상세페이지 URL을 입력하세요.".into());
+    }
     let mut product=imported.clone();
     product["categories"]=json!(selected_path.iter().map(|c|field(c,"id")).collect::<Vec<_>>());
     product["category"]=json!(selected_path.iter().map(|c|field(c,"name"))

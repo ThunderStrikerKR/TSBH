@@ -575,3 +575,8 @@
 - 사용자 승인: 신규 독립 출고지에서 구형 수취인 actualFreight가 실제 출고 운임으로 잘못 집계될 수 있는 조건부 결함을 최소 수정한다. 배송 조회 및 저장은 기존 FACTORY/STORE에만 구형 수취인 운임 fallback을 적용하나 결산 freight는 단일 출고지 전체에 허용하고 있었음. 판매 경로 없는 기존 작업본의 수동 출고지 변경 분기에 수취인 actualFreight가 남을 가능성 확인; 실제 운영 데이터 및 해당 조합의 종단 실행 재현 미확인.
 - settlement.rs의 freight 함수 기존 fallback 조건 한 곳에 FACTORY/STORE 제한 추가. 기존 단일 출고지 조건, 명시적 null 및 0원, 출고지별 직접 저장 운임, 복수 출고지 계산, 안전 정수 검사, 청구 운임·부가세·입금 배분 및 과거 주문/원장 저장 불변. 신규 출고지의 운임 미기록은 미확정 유지. 신규 함수/엔진/의존성 없음.
 - REG-05 PATCH / STATIC. 기준 MAIN 91f162d1b7319ba2c022740a3cab035061f442c1. 소스 1개와 본 추적표만 단일 [ci defer] 반영. REG-01 조건부 보류, REG-02 운영 경로 제외, REG-03/04 기존 PATCH 상태와 REM 등 병렬 업무 보존. 신규 검증, 기존 검사 반복, 추가 빌드, 수동 CI, DB 변경 및 Work 없음. 최신 실행 증거 미확인으로 CLOSED 및 전체 결산 PASS 판정 금지.
+
+#### 283차 — REM-01-R1 공식 신규 상품 등록 검증 복원 (사용자 승인)
+
+- 91f162d1의 일반 HTTPS 상품 링크 범용화로 공식 신규 등록의 imported.variants[].url이 일반 검증만 받던 경계를 복원. 신규 상품 분기에서 비어 있지 않은 각 URL에 기존 official_product_url_ok 적용 후 원래 validate_product 및 저장 경로 유지. 기존 공란 허용, sourceUrl 공식 검증, 기존 상품 가격 갱신 분기, 일반 상품 링크 허용, URL 직접 수집 보안/원본 및 상품 식별/중복 방지, 기존 확정 주문과 저장 계약 불변. 신규 함수/검사/네트워크 요청/의존성 없음.
+- 기준 MAIN 540e4c9adbae23a9dca6b88f48757bdfd3ddb046. 284차 REG-05 및 기존 추적표 보존. official_import.rs 1개와 본 추적표만 단일 [ci checkpoint] 반영. PATCH/STATIC, 실제 컴파일/자동 CI/Windows/운영 검증 및 배포 승인 미확인. 추가 빌드, 신규 검사, 수동 CI, Work 없음.
