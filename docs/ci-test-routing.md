@@ -1268,3 +1268,23 @@ AUD-08: 기존 Workbook composite 첫 native_workbooks integration 실패가 후
 기존 9680d5c6 자동 CI run48715827164/job149754256217 증거 재사용: production compile success, 상품관리 하위 탭 렌더링 관련 mandatory shared design 검사 failure, 후속 DA 업무 검사7 skipped, brand deletion 및 Workbook/SQLite/freight/client/backup success, 전체 compile Job failure. 최초 실패 은폐 없음. 단 이 사례는 AUD-07 복합 컴파일 실패 또는 AUD-08 Workbook 첫 검사 실패의 실제 분기 실증이 아니다. skipped를 PASS로 취급하지 않으며 UI 실패 원인/담당 차수는 미확정. 전체 운영 무결함 또는 배포 승인으로 확대 금지.
 
 AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 실제 실패 분기 미실증), MC-01-E 및 다른 미종결/종결 책임 불변. 추가 실패 관리 시스템/신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 금지. 새 구체적 문제 근거와 사용자 승인 없이 구조 개선하지 않는다. 공식 추적표 단일 파일 [skip ci] 갱신, 운영 소스 및 CI 설정 변경0.
+
+### 283차 — CI 최적화 유지관리 단계 전환 (2026-12-11)
+
+사용자 승인: CI 최적화의 적극적 추가 구현 단계를 종료하고 유지관리 단계로 전환한다. 기존 업무별 최신 CLOSED/PATCH/PARTIAL/BLOCKED/DEFERRED 및 DESIGN DONE 판정과 모든 기존 검사/보안/배포 승인 의무를 그대로 유지한다. 본 절은 관리 정책이며 미종결 업무의 강제 CLOSED 또는 성능 목표 변경/달성을 의미하지 않는다. 283차 공식 추적표 전체 상태 기록 검토 결과 즉시 추가 구현할 CI 최적화 후보 0건(최신 워크플로 전체 재감사/재실행 또는 모든 신규 CI 결과 재수집을 수행한 것은 아님).
+
+| 관리 대상 | 유지관리 방침 |
+| --- | --- |
+| CT-01-E | 기존 AGENTS.md의 업무 단위 MAIN defer/checkpoint 및 문서-only skip 규율 지속 적용. 보안/승인/Release exact-SHA 예외 유지. 별도 강제 시스템 추가 금지. |
+| CI-01/02/04, D05 | 기존 검사 책임, 정밀 분리 및 PR/dispatch/무관 혼합 경계 유지. 실제 개발 중 새 적격 자동 증거 발생 시에만 회수. |
+| CT-02-E, AUD-03/06 | 비교 가능한 새 자동 CI 비용/완료 증거만 회수. 기존 성공 로그 반복 분석 및 실험용 commit 금지. |
+| AUD-04-B/C | 기존 PATCH/PARTIAL 유지. 실제 동일 egui bin 확정 실패 분기 발생 시에만 기존 차단 및 독립 검사 보존 확인. 인위적 실패 유도 금지. |
+| CI-05, MC-01-E | PARTIAL 유지. 추가 캐시/엔진/CI 구조 개선 중단. 기존 성능 목표 및 Warning0 조건 유지. |
+| CI-06 | PARTIAL 유지. 다른 미종결 책임 및 기존 성공 기준에 종속. |
+| MC-01-C | 기존 PATCH 유지. 제한 종결은 별도 승인 대상이며 이번 정책 반영에서 상태 변경하지 않음. |
+| D06-C, AUD-02-C2 | 기존 BLOCKED 유지. 보안 도구 설치/전체 LTO off 확대 금지. |
+| D03-E, D04-E, D05-E, AUD-07/08 | 기존 보류/DEFERRED 유지. 구체적 문제 증거와 별도 승인 없이는 재개하지 않음. |
+
+기존 관측 증거만 재사용: Windows 통합 대상 Job 합계1799.242→802.677s(-55.39%), 독립 DA full warm213→45.47s(-78.65%), 개선 대상 합산2971.024→1640.707s(-44.77%). 서로 다른 SHA/runner/cache 조건의 로그 구간 또는 Cargo 기록이며 전체 CI wall clock/청구/통제된 인과 절감률이 아니다. 기존 일반 warm211.28s, 관련 혼합570.36s, 9680d5c6 full Windows interaction 로그683.784s 기록으로 180/300s 목표 미달 유지. 목표 미달만으로 추가 구조 개편하지 않는다. 기존 상품관리 하위 탭 렌더링 실패와 미실행 검사, Warning0 및 exact-SHA 보안/배포 계약은 해결/승인으로 간주하지 않으며 별도 책임 유지.
+
+유지관리에서는 실제 업무 변경의 기존 자동 CI를 사용하고 새 적격 증거 또는 구체적인 결함/병목이 확인된 경우에만 해당 범위를 선별 검토한다. 재개/구조 변경은 별도 사용자 승인 필요. 종결 업무 반복, 신규 계측/검사, 실험용 commit, 추가 빌드, 수동 CI, 기존 검사 재실행, Work 금지. 공식 추적표 단일 파일 [skip ci] 갱신; 운영 소스 및 CI 설정 변경0.
