@@ -1256,3 +1256,15 @@ CLOSED는 승인 구현/정적 대조 및 다섯 변경이 포함된 SHA의 기�
 | LTO off 전체 확대 | 기존 AUD-02-C2 BLOCKED 유지 |
 
 추가 엔진 구조 변경, 전역 캐시, 신규 계측/벤치마크, 이미 종결한 구현 및 성공 검사 반복 금지. 향후 실제 업무 지연 또는 기존 자동 CI에서 새로운 구체적 병목/결함 근거가 확인될 때에만 해당 범위를 선별 재검토하며 별도 사용자 승인 없이 구현하지 않는다. 최신 전체 소스 전수 재감사나 신규 실험을 수행한 것은 아니며 미발견 병목 부재를 보장하지 않는다. MC-01-E 전체 180/300s 목표, Error/Warning0, 전체 통합 검사 및 독립 경계 미종결 유지. 기존 UI 검사 실패 원인/담당 차수 미확정 및 다른 차수 책임 유지. AUD-07/08 등 나머지 CI 업무 판정 불변. 공식 추적표 한 파일만 [skip ci] 갱신, 운영 소스/CI 설정 변경0, 신규 검사/추가 빌드/수동 CI/Work 없음.
+
+### 283차 AUD-07/08 — 실패 전파 현행 유지 및 추가 개선 보류 (2026-12-11)
+
+사용자 승인: AUD-07/08 현행 유지 및 추가 구조 개선 보류. 기존 281차 승인 설계와 현재 MAIN .github/workflows/egui-compile-gate.yml (blob 8cef747558f1aa94c05ef9c24c79c2d7f4c17d90), .github/actions/native-workbook-checks/action.yml (blob 5d22bef2cb32836cbffa924ff4a587a77104ca2b)를 정적 대조한 결과를 기록한다. 이전 OPEN 기록은 당시 이력으로 보존하고 본 절을 최신 판정으로 사용한다.
+
+AUD-07: 기존 CI_EGUI_BIN_COMPILE_FAILED=true는 확정된 동일 egui test bin 컴파일 실패 차단용이며, 독립 DA 후속 검사 조건 !cancelled() && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true')는 DA 자체 실패 이후에도 실행을 허용할 수 있다. egui와 DA의 복합 컴파일 실패 시 동일 DA 컴파일 재시도 가능성은 있으나 실제 발생 및 반복 비용 증거 미확보. 최초 실패를 PASS로 바꾸는 조건은 확인되지 않음. DA 전용 실패 플래그/진단 분류 추가 및 첫 DA 실패 후 무조건 전체 차단은 현재 채택하지 않는다. 기존 독립 검사 책임과 실패 판정 유지. AUD-07 DEFERRED(현행 유지, 구체적 발생/비용 증거 있을 때만 재검토).
+
+AUD-08: 기존 Workbook composite 첫 native_workbooks integration 실패가 후속 DA 및 egui 검사를 생략시킬 수 있는 순차 실패 조건은 통합 이전의 기존 계약을 유지한 결과. 독립 검사 추가 결과를 확보할 여지는 있지만 실패 은폐/거짓 PASS/검사 의무 삭제 증거 없음. 새 실패 전파 구조나 단계별 실행 상태 관리 도입 없이 현행 유지. AUD-08 DEFERRED(실제 문제 근거 있을 때만 재검토).
+
+기존 9680d5c6 자동 CI run48715827164/job149754256217 증거 재사용: production compile success, 상품관리 하위 탭 렌더링 관련 mandatory shared design 검사 failure, 후속 DA 업무 검사7 skipped, brand deletion 및 Workbook/SQLite/freight/client/backup success, 전체 compile Job failure. 최초 실패 은폐 없음. 단 이 사례는 AUD-07 복합 컴파일 실패 또는 AUD-08 Workbook 첫 검사 실패의 실제 분기 실증이 아니다. skipped를 PASS로 취급하지 않으며 UI 실패 원인/담당 차수는 미확정. 전체 운영 무결함 또는 배포 승인으로 확대 금지.
+
+AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 실제 실패 분기 미실증), MC-01-E 및 다른 미종결/종결 책임 불변. 추가 실패 관리 시스템/신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 금지. 새 구체적 문제 근거와 사용자 승인 없이 구조 개선하지 않는다. 공식 추적표 단일 파일 [skip ci] 갱신, 운영 소스 및 CI 설정 변경0.
