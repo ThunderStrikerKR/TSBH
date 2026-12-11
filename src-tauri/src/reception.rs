@@ -123,7 +123,7 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
         let mut draft=order.clone();
         draft["confirmedAt"]=Value::Null;
         draft["pricesLocked"]=Value::Bool(false);
-        let decision=bando_data_access::native_rules::resolve_reception_sales_channel(next,&mut draft,client)?;
+        let decision=bando_data_access::native_rules::reception_sales_channel_decision(next,&draft,client);
         if !matches!(decision["status"].as_str(),Some("AUTO"|"MANUAL"))||
             order["businessId"]!=decision["businessId"]||order["salesChannelId"]!=decision["salesChannelId"]{
             return Err("최초 확정 주문의 B2B 판매 경로와 사업자 정보를 확인하세요.".into());
