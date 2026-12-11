@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합 기존570.36s·신규 완료793.34s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -987,3 +987,22 @@ docs/ci-test-routing.md CT-01-E 설명1행 및 본 절만 갱신, 기존 이력 
 조회 시 edfe652c 전체13 success3/failure5/cancelled5/미완료0; b4642026 전체12 success4/failure6/in_progress1/pending1(운임48677959608, interaction48677959617); 이전74143b4d 전체9 success7/failure1/in_progress1(48676428952). b4642026 신규 실패 release48677959267, unused48677959208, compile48677959252, XLSX48677959262, dispatcher48677959188, dependency48677959227; 원인 원본 미회수, 타 차수 상세 감사 및 수정 제외. 최신 보안 전체 PASS 및 full 성공 증거 없음, exact-SHA 승인 승계 없음. 신규 적격 일반/관련 성능 성공 원본 없음, D05 무관 혼합 비적격 및 full/PR/dispatch 신규 없음. 기존 일반211.28s/관련793.34s/DA45.04s 등 유지. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음.
 
 문서 CT-01-E 설명1행 및 본 절만 갱신, 원자적 commit/expected_sha CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 변경 및 Work 없음.
+
+### 279차 후속 — UI-16H 보완 신규 완료 혼합 프로파일 (2026-12-11)
+
+74143b4de51c51ebfb3af055d232c766f8a5d2eb interaction48676428952 00:09:21Z SUCCESS 신규 완료. Windows149617398524 SUCCESS 원본 최초 회수, Linux149617399218 SUCCESS metadata(sender diagnostic skipped). learning=true related-or-unknown, boundary_full=false, opt1/debug1, DA 독립 opt0, 동일 cache exact hit 약346MB, compile행3. 결과125행/합산517 pass/0 fail/0 ignored(고유 검사 수 아님), 핵심 학습19/0/0. 실제 Worker start62 orders/2 contexts/prior20, finish pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. 첫 로그23:55:35.4752401Z~마지막00:09:19.7348191Z=824.259579s(정식 Job duration 아님).
+
+| 관련 혼합 | 이전89666687 | 신규74143b4d | 관측 차이 |
+|---|---:|---:|---:|
+| egui/DA 의존성 Cargo Finished | 412s | 415s | +3s |
+| DA 독립 Cargo Finished | 45.04s | 45.77s | +0.73s |
+| 주요 컴파일 합 | 457.04s | 460.77s | +3.73s |
+| 핵심 학습19 | 207.64s | 232.09s | +24.45s |
+| 기타 미분리 | 128.66s | 131.40s | +2.74s |
+| 로그 구간 | 793.34s | 824.26s | +30.92s |
+
+관측 +3.90%, 관련300s 목표 +524.26s. 기존 혼합691.18/570.36/793.34s 및 DA40.06/31.67/45.04s 보존. 동일 cache/profile이나 다른 SHA/runner/source/작업량으로 인과 및 최적화 퇴행 단정 금지. egui test27/DA lib test8/DA lib2 warnings 및 Node20 deprecation 유지. MC-01-D CLOSED(기존177→40.06s), MC-01-E PARTIAL(일반211.28s 유지, 3/5분/full/Error·Warning0 미충족).
+
+74143b4d 전체9 success8/failure1 완료. b4642026 조회 시 전체12 success4/failure6/in_progress2(운임48677959608, interaction48677959617). 문서 CAS 준비 중 새 운영 MAIN19ac9a4ad520f0824b6726619babab794d5b5b4c(UI-16J,9파일) 확인, c3d474a4와 비교해 추적표 변경 없음. 해당 SHA 신규 자동13 success1/failure2/in_progress8/pending2, dispatcher48679258959 및 release48679259388 failure metadata만 확인. rules 변경으로 D05 무관 혼합 비적격. 신규 정식 full/PR/dispatch 증거 없음. 실패 상세 원인 및 타 차수 수정 제외. CT-01-E 기존 취소15/1468 runner-seconds 유지, 순절감 신규 근거 없음. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음, exact-SHA 보안/배포 승인 승계 없음.
+
+최신 MAIN 기반 문서 MC-01-E 설명1행 및 본 절만 갱신, 원자적 commit/expected_sha CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 변경 및 Work 없음.
