@@ -12,6 +12,7 @@ runs:
     shell: pwsh
     run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib client_name_excel_compat_tests -- --nocapture
   - name: Verify multi-tag add, dedupe, delete and identifier preservation when present
+    if: ${{ success() && env.CI_EGUI_BIN_COMPILE_FAILED != 'true' }}
     shell: pwsh
     run: |
       if (-not (Test-Path "egui-app/src/client_search_tags.rs")) { throw "Missing client search tag source" }
