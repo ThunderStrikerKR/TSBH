@@ -317,3 +317,9 @@
 - 신규 성공 Run: Windows 컴파일 48684224040, 미사용 코드 48684224016, 셀 탐색 48684224061, 접수/SQLite 48684224090, 출력/Dispatcher 48684223988, Release 성능/Projection 48684223914, 운임 SQLite 48684224069, 거래처/공장 XLSX 48684224064, 의존성 보안 48684224101, 조건부 레이아웃 48684223989, Git 이력 보안 48684224311.
 - 실행 중: Native egui interaction, management and workflow regression 48684223993. 최종 CI 종결 보류. Workflow 결론만 회수했으며 개별 테스트 수나 Windows 실제 사용 성공으로 확대 해석하지 않음.
 - 신규 실패 없음으로 실패 로그 회수/소스 수정 불필요. 이력만 [skip ci] 갱신. 신규 검사/빌드/수동 CI/Work 없음. 다음 회수는 미완료 Run 48684223993만 대상으로 함. UI-16L 승인 대기 및 후속 범위 유지.
+
+#### 48684223993 최종 회수 및 잔여 학습 fixture 수습 (280차)
+
+- d50033f6의 마지막 기존 자동 CI Run 48684223993 완료 실패. recognition-core Job 149642658136 성공(기존 성공 로그 재조회 없음), manual-classification Job 149642657820 실패 원본 회수. 기존 pattern-isolated learning ledger/lifecycle 검사 19 성공/1 실패, 87.32초. 실패: preview_store::pattern_learning_lifecycle_tests::requested_type_learning_uses_native_assignment_and_audit (preview_store.rs:3272), B2B 판매 경로 미등록으로 최초 확정 차단.
+- 동일 기존 fixture의 상품 두 개에 동일 활성 B2B 경로 연결, worker_state 설정에 합성 사업자/판매 경로 등록, 최초 확정 직전 동일 설정 사용 및 기존 resolve_reception_sales_channel 호출. 실제 업무 규칙, 학습 자료/원문/분할/감사/학습 원장/승인 검사와 기존 assertions 변경 없음. 기존 성공 검사 재실행 요청 없음.
+- d50033f6 전체 Workflow 최종 12 성공/1 실패. 수정 후 기존 자동 CI 결과 미확인으로 280차 CI 수습 PARTIAL 유지. 기존 실패 원인 외 소스 변경/신규 검사/추가 빌드/수동 CI/Work 없음. UI-16L 별도 승인 대기 유지.

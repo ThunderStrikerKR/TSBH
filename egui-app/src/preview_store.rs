@@ -3043,16 +3043,21 @@ mod pattern_learning_lifecycle_tests{
         second_client["phone"]=json!("02-2345-6789");
         let catalog=json!({"revision":1,"products":[
             {"id":"p709","code":"709","name":"709 / 타공 상판","category":"보면대","origin":"FACTORY",
-             "active":true,"defaultColor":"Black","variants":[{"id":"v709","color":"Black","wholesale":30000}]},
+             "active":true,"salesChannelIds":["channel:learning-fixture"],"defaultColor":"Black","variants":[{"id":"v709","color":"Black","wholesale":30000}]},
             {"id":"p709-1","code":"709-1","name":"709-1 / 비타공 상판","category":"보면대","origin":"FACTORY",
-             "active":true,"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
+             "active":true,"salesChannelIds":["channel:learning-fixture"],"defaultColor":"Black","variants":[{"id":"v709-1","color":"Black","wholesale":30000}]}
         ],"aliases":[],"clients":[client,second_client]});
         // Use the worker's real catalog projection at original analysis time.
         // Keep the complete business catalog for the manual rules.
         let mut worker_state=catalog.clone();
         for field in ["orders","queue","exports"]{worker_state[field]=json!([]);}
         worker_state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
-        worker_state["settings"]=json!({});
+        // The actual B2B first-confirmation gate also applies to this
+        // isolated learning fixture. Keep its catalog and worker authority aligned.
+        worker_state["settings"]=json!({
+            "businessProfiles":[{"id":"business:learning-fixture","name":"가상 학습 사업자","active":true}],
+            "salesChannels":[{"id":"channel:learning-fixture","name":"가상 B2B 접수","platform":"B2B 접수","businessId":"business:learning-fixture","active":true}]
+        });
         worker_state["workflow"]=json!({"groups":[],"shipments":[],"events":[]});
         let analysis_catalog=crate::gateway::learning_catalog_for_test(&worker_state).unwrap();
         // Use the production reception analysis and its original manual
@@ -3264,7 +3269,10 @@ mod pattern_learning_lifecycle_tests{
             let mut state=catalog.clone();
             state["orders"]=json!([]);
             state["shipping"]=json!({"epoch":1,"productRules":{"p709":{"version":"v1","fees":{"1":3000},"maxBundle":4,"maxConfirmed":true}}});
-            state["settings"]=json!({});
+            state["settings"]=worker_state["settings"].clone();
+            let selected_client=catalog["clients"].as_array().unwrap().iter()
+                .find(|client|client["id"].as_str()==Some(client_id)).unwrap();
+            rules::resolve_reception_sales_channel(&state,&mut applied,selected_client).unwrap();
             let prepared=rules::execute("reconcile_workflow",json!({"state":state,"draft":applied,"now":now,
                 "eventIds":(0..256).map(|i|format!("requested-reconcile-{index}-{i}")).collect::<Vec<_>>()})).unwrap();
             let confirmed=rules::execute("apply_workflow_action",json!({"state":prepared["state"],"action":"advance_group",
