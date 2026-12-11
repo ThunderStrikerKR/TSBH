@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 일반 warm211.28s 및 관련 혼합570.36/793.34/824.26s PASS; 281차 MAIN 전체20 cold927.891s/warm673.482s PASS(DAopt0/debug1), 이전 full warm993.368s 대비32.2% 관측 감소; LTO off/송하인/regex 단독 효과, Warning0, 3/5분 목표 및 별도 PR/dispatch 미확정 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 일반 warm211.28s 및 관련 혼합570.36/793.34/824.26s PASS; 281차 MAIN 전체20 cold927.891s/warm673.482s PASS(DAopt0/debug1), 이전 full warm993.368s 대비32.2% 관측 감소; 283차 9680d5c6 인식364/0 및 학습20/0, 89.80s, 최적화5개 제한 CLOSED(본 문서 최신 283차 절); 개별 시간/전체 통합 PASS, Warning0, 3/5분 목표 및 별도 PR/dispatch 미확정 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -1221,3 +1221,23 @@ MC-01-E PARTIAL/Catalog PATCH, SourceGeometry/BASELINE sender/regex PATCH 유지
 기존 일반 인식/실험 4곳 및 학습 collect_order/probability_order_current 2곳의 &state/&reception 읽기 참조 및 기존 타입 deref 사용, 호출부 변경 없음. 필터 이전 원본에 대한 SHA-256 catalog_input_digest, revision/confirmedTitleCounts 제외 계약, FrozenCatalogs 지문 검증, inline legacy, 정정 이력, 학습/보정/검증 분리, 승인 독립성/holdout/Worker, 기존 SourceGeometry 및 Arc Catalog, sender BASELINE/regex8, recommendationTextEvidence 및 별도 상품 매칭 경로 유지. 신규 캐시/필터 엔진/의존성/테스트 없음. 해당 함수 외 recognition 소스 원문 일치; 다른 차수 변경 및 기존 검사 계약 보존.
 
 정적 비용: 호출마다 기존 전체 JSON clone 1회, 등록 상품만 있는 입력은 clone 0회와 membership 1회 순회; 제외 대상이 있는 입력은 기존 clone1+retain 및 추가 사전 all의 첫 불일치까지 순회. 실제 동결 자료의 적격 비율/Worker 호출 수/성능 개선 미측정. 제외 대상 입력의 복제 자체 제거, 여러 주문 간 state 공유, 지문/동결 캐시 재설계는 보류. 이번 변경은 실제 실행 검증 전 PATCH; MC-01-E PARTIAL 및 기존 SourceGeometry/Catalog/sender/regex PATCH, 281차 CI 종결 범위 및 다른 차수 CI 오류의 기존 책임 유지. 단일 정상 [ci checkpoint] 원자적 반영, 기존 자동 CI만 발동. 신규 검사/추가 빌드/수동 CI/기존 검사 반복/Work 없음.
+
+### 283차 MC-01-E — 인식 최적화 5개 실제 증거 및 제한 종결 (2026-12-11)
+
+사용자 승인: 279/281차 인식 최적화 다섯 항목의 기존 자동 CI 증거만 공식 추적표에 반영하고 구현/회귀 검증 책임을 제한 종결한다. 기존 PATCH 기록은 당시 역사로 보존하며 본 절을 해당 다섯 항목의 최신 판정으로 사용한다. 증거 SHA 9680d5c613cd8e282dbb41ed90b32e9e92b7206e; 문서 반영 SHA와 구별한다.
+
+기존 interaction run 48715827297: Linux recognition-core job 149754154549 SUCCESS, 실제 회귀 364 passed/0 failed/3 ignored/3 filtered out, 47.45s. 고정 기준 독립 필드 정답 비교 addressAnchor20/20, contacts20/20, itemCount20/20, name20/20, quantity22/22, quantityConfirmed22/22, recipientCount18/18, sku19/19 유지, sourceLinks17→18/18. 합계178→179/179, 이 표본에서 기존 정답 퇴행 미발견; sourceLinks 개선의 개별 변경 인과 미확정. 기존 baseline/linear/reciprocal/exponential 각 179/179, 송하인 방향 grid 보존, 승인 false 및 fullAddressTruth/independentPatternTruth false 유지. 전체 운영 정확도 또는 가중치 승인으로 확대 금지.
+
+같은 run Windows manual-classification job149754154428 SUCCESS, opt1/debug1 기존 cache hit, 실제 학습20/0/0 89.80s. 기존 공식 full20 기록85.78s/113.09s 대비 각각 +4.02s(+4.69%)/-23.29s(-20.59%); 서로 다른 SHA/runner/환경이며 개별 또는 합산 최적화의 통제된 인과/안정 절감률 미확정. Job 첫/마지막 로그 timestamp 구간 683.784s(정식 runner duration 아님), 기존 full warm673.482s 대비 증가, 300s 목표 미달. 실제 Worker orders62/contexts2/prior_general_consumed20, pending0/general_prior20/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false. A1000_B30 A=1000 B=30 ledger_equal/source_equal/fit_equal=true, 기존 패턴 격리 및 승인 독립성 유지. 실제 운영 DB 또는 모든 입력의 완전 동일성을 입증한 것은 아님.
+
+같은 SHA release projection run48715827155 및 dispatcher48715827230 SUCCESS; dispatcher 인식 fallback은 skipped, 독립 recognition-core 실제 결과로만 인정. Windows compile run48715827164 job149754256217: 실제 Compile current Windows egui source success, mandatory shared design ownership and rendered control contracts failure. ui_regressions::general_screen_geometry_tests::actual_catalog_subtabs_render_populated_records_and_recover_from_errors (ui_regressions.rs:2016), 그룹41 passed/1 failed, 13.12s. 뒤따르는 mandatory business transition 등 일부 검사 skipped; workbook/SQLite/freight/client/backup 묶음 success. 전체 compile Job failure를 PASS로 승격하지 않음. 상품관리 하위 탭 렌더링 영역으로 확인했으나 원인/담당 차수 미확정, 이번 범위에서 수정하지 않음. 기존 경고 및 전체 Error/Warning0, exact-SHA 보안/배포 승인 조건 유지.
+
+| 기존 최적화 항목 | 최신 제한 판정 | 정적 비용 개선 근거 |
+| --- | --- | --- |
+| BASELINE sender 준비 재사용 | CLOSED | 기존 동일 조건 중복 판정 제거 |
+| 고정 regex8 | CLOSED | 패턴별 최초 컴파일 후 재사용 |
+| SourceGeometry | CLOSED | 정상 격리 경로7→2, 원문/투영 독립 |
+| Catalog | CLOSED | sender prepass 및 수취인 분석2→1, 추가 sender trial 재사용 |
+| Frozen reception_state | CLOSED | 적격 입력 전체 JSON clone1→0, 제외 대상은 기존 clone/retain 및 추가 사전 순회 |
+
+CLOSED는 승인 구현/정적 대조 및 다섯 변경이 포함된 SHA의 기존 인식/학습 회귀 검사 통과 책임만 해당. 생성/복제 수치는 정적 경로 계산이고 실행 계측이 아니며 다섯 항목 개별 시간 및 순수 인식 성능 절감량은 미확정. 실제 학습20은 기존 검증 범위만 유지. MC-01-E PARTIAL 유지(전체 시간목표, Warning0, 전체 통합 성공 및 기존 독립 경계 미충족); 다른 CI/보안/승인 업무 기존 상태 유지. 추가 구조 개편이나 새 계측을 강제하지 않는다. 공식 추적표 단일 파일 [skip ci] 반영, 운영 소스/CI 설정 변경0, 신규 검사/기존 검사 재실행/추가 빌드/수동 CI/Work 없음.
