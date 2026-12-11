@@ -1480,6 +1480,7 @@ impl BandoEgui {
                     if let Some(metadata)=metadata{
                         self.business_directory=serde_json::json!({});
                         self.business_directory["settings"]=metadata.business_directory;
+                        let tier_settings=serde_json::json!({"priceTiers":metadata.price_tiers});
                         if let Some(locations)=metadata.dispatch_locations{
                             crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
                         }
@@ -1505,7 +1506,7 @@ impl BandoEgui {
                                 if client.get("deletedAt").is_some_and(|v|!v.is_null()){continue;}
                                 let id=client["id"].as_str().unwrap_or("");
                                 if id.is_empty(){continue;}
-                                let summary=crate::composite_client::ClientDisplaySummary::from_client(&client);
+                                let summary=crate::composite_client::ClientDisplaySummary::from_client_with_settings(&client,&tier_settings);
                                 if client["active"]!=serde_json::Value::Bool(false) && !summary.name.is_empty(){
                                     names.insert(id.to_owned(),summary.name.clone());
                                     if let Some(business)=client["defaultBusinessId"].as_str().filter(|id|!id.is_empty()){

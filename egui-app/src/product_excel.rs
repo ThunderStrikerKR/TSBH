@@ -12,7 +12,9 @@ use std::path::Path;
 
 pub const MAX_BYTES:u64=20*1024*1024;
 const MAX_ROWS:u32=20_000;
-const FORMAT:&str="BANDO-HUB-PRODUCTS-UNIFIED-V2";
+const FORMAT:&str="BANDO-HUB-PRODUCTS-UNIFIED-V3";
+#[cfg(any(windows,test))]
+const PREVIOUS_FORMAT:&str="BANDO-HUB-PRODUCTS-UNIFIED-V2";
 #[cfg(any(windows,test))]
 const OLD_FORMAT:&str="BANDO-HUB-PRODUCTS-UNIFIED-V1";
 const HEADERS:[&str;20]=[
@@ -28,13 +30,13 @@ const WIDTHS:[f64;20]=[
 ];
 const GUIDE:[(&str,&str);12]=[
     ("항목","작성 규칙"),
-    ("작업 방법","독립 상품 1개가 한 행입니다. 상품명, 설명, 색상, 세 종류의 가격을 같은 행에서 수정하세요."),
+    ("작업 방법","독립 상품 1개가 한 행입니다. 상품명, 설명, 색상, 등록된 가격 단계의 가격을 같은 행에서 수정하세요."),
     ("기존 상품","__상품ID 및 __가격기록ID, 출고구분과 상품군을 변경하지 마세요."),
     ("신규 상품","__상품ID와 __가격기록ID는 비우고 신규등록키, 상품명, 상품군, 색상을 입력하세요."),
     ("색상 구분 없음","색상 칸에 '단일'로 입력하세요. 다른 색상이나 구성은 별도의 상품 행으로 등록하세요."),
     ("상품명과 설명","상품명은 거래처, 매장, 공장 공통 표시입니다. 가방 포함 여부와 바퀴 구성 등은 미포함도 생략하지 말고 명시하세요. 설명은 매장 내부 참고입니다."),
     ("상품 식별","상품명에 모델명, 색상 및 판매 구성을 기재하고 내부 상품 ID는 변경하지 않습니다."),
-    ("가격","도매가, 가격3, 소매가는 각기 다른 독립 상품에 직접 입력합니다. 공란은 기존 값 유지, [비우기]는 값 제거입니다."),
+    ("가격","등록된 가격 단계별로 독립 상품에 직접 입력합니다. 공란은 기존 값 유지, [비우기]는 값 제거입니다."),
     ("읽기 전용","__상품ID, __가격기록ID, 공식 원본 구성, __가격 원본, __공식 사이트 옵션 ID, __보관 상태는 수정하지 마세요."),
     ("누락 행","Excel에서 누락된 기존 상품은 삭제하거나 중지하지 않습니다."),
     ("검증","수식, 병합 셀, 중복 ID, 미확인 신규등록키, 오래된 DB 버전과 잘못된 참조는 거부합니다."),
@@ -88,23 +90,29 @@ pub fn export(state:&Value)->Result<Vec<u8>,String>{
     let header=Format::new().set_bold().set_font_color(Color::White)
         .set_background_color(Color::RGB(0x303030));
     let numbers=Format::new().set_num_format("#,##0");
+    let tiers=bando_data_access::price_tiers::registered(&state["settings"]);
+    let mut headers=HEADERS.to_vec();
+    headers.splice(5..8,tiers.iter().map(|(_,name)|*name));
+    let mut widths=WIDTHS.to_vec();
+    widths.splice(5..8,std::iter::repeat_n(17.,tiers.len()));
     {
         let sheet=book.add_worksheet();
         sheet.set_name("상품 목록").map_err(|e|e.to_string())?;
-        for (i,title) in HEADERS.iter().enumerate(){
+        for (i,title) in headers.iter().enumerate(){
             sheet.write_with_format(0,i as u16,*title,&header)
                 .map_err(|e|e.to_string())?;
-            sheet.set_column_width(i as u16,WIDTHS[i])
+            sheet.set_column_width(i as u16,widths[i])
                 .map_err(|e|e.to_string())?;
         }
         for (i,product) in list(state,"products").iter().enumerate(){
             if i>=MAX_ROWS as usize{
                 return Err("상품 Excel은 20,000행까지 지원합니다.".into());
             }
-            let cells=exported_row(product)?;
+            let mut cells=exported_row(product)?;
+            cells.splice(5..8,tiers.iter().map(|(id,_)|maybe_string(&product["variants"][0][*id])));
             for (j,value) in cells.iter().enumerate(){
                 if value.is_empty(){continue;}
-                if (5..=7).contains(&j) {
+                if (5..5+tiers.len()).contains(&j) {
                     if let Ok(amount)=value.parse::<f64>(){
                         sheet.write_number_with_format((i+1) as u32,j as u16,amount,&numbers)
                             .map_err(|e|e.to_string())?;
@@ -116,7 +124,7 @@ pub fn export(state:&Value)->Result<Vec<u8>,String>{
             }
         }
         sheet.set_freeze_panes(1,0).map_err(|e|e.to_string())?;
-        sheet.autofilter(0,0,0,19).map_err(|e|e.to_string())?;
+        sheet.autofilter(0,0,0,(headers.len()-1) as u16).map_err(|e|e.to_string())?;
     }
     {
         let sheet=book.add_worksheet();
@@ -158,6 +166,8 @@ pub fn export(state:&Value)->Result<Vec<u8>,String>{
         sheet.write_string(1,0,"DB버전").map_err(|e|e.to_string())?;
         sheet.write_number(1,1,state["revision"].as_u64().unwrap_or(0) as f64)
             .map_err(|e|e.to_string())?;
+        sheet.write_string(2,0,"가격 단계").map_err(|e|e.to_string())?;
+        sheet.write_string(2,1,serde_json::to_string(&tiers).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         sheet.set_very_hidden(true);
     }
     book.save_to_buffer().map_err(|e|e.to_string())
@@ -199,11 +209,12 @@ pub fn read(path:&Path)->Result<Value,String>{
     }
     crate::native_workbooks::guard_sheet(&mut book,"__반도허브_관리정보")?;
     crate::native_workbooks::guard_sheet(&mut book,"상품 목록")?;
+    crate::native_workbooks::safe_sheet(&mut book,"__반도허브_관리정보")?;
     let meta=book.worksheet_range("__반도허브_관리정보")
         .map_err(|_|"상품 Excel 관리정보를 확인할 수 없습니다.".to_owned())?;
     let fmt=meta.get_value((0,1))
         .map(cell_value).transpose()?.unwrap_or_default();
-    if fmt!=FORMAT&&fmt!=OLD_FORMAT{
+    if fmt!=FORMAT&&fmt!=PREVIOUS_FORMAT&&fmt!=OLD_FORMAT{
         return Err("상품 Excel 형식이 다릅니다. 통합 상품 목록을 새로 다운로드하여 사용하세요.".into());
     }
     let revision_text=meta.get_value((1,1))
@@ -213,6 +224,18 @@ pub fn read(path:&Path)->Result<Value,String>{
     if revision>9_007_199_254_740_991{
         return Err("상품 Excel DB 버전이 잘못되었습니다.".into());
     }
+    let tiers:Vec<(String,String)>=if fmt==FORMAT{
+        let raw=meta.get_value((2,1)).map(cell_value).transpose()?.unwrap_or_default();
+        let tiers:Vec<(String,String)>=serde_json::from_str(&raw).map_err(|_|"상품 Excel 가격 단계 관리정보 오류")?;
+        let ids=tiers.iter().map(|(id,_)|id.as_str()).collect::<Vec<_>>();
+        let allowed=bando_data_access::price_tiers::IDS;
+        if !(3..=5).contains(&ids.len())||ids[..3]!=allowed[..3]||
+            ids!=allowed.into_iter().filter(|id|ids.contains(id)).collect::<Vec<_>>()||
+            tiers.iter().any(|(_,name)|name.trim()!=name||name.is_empty()||name.chars().count()>10){
+            return Err("상품 Excel 가격 단계 관리정보 오류".into());
+        }
+        tiers
+    }else{Vec::new()};
     if !book.merge_cells_by_sheet_name("상품 목록")
         .map_err(|_|"상품 Excel 병합 셀 검사에 실패했습니다.".to_owned())?.is_empty(){
         return Err("병합된 셀이나 수식은 허용되지 않습니다.".into());
@@ -226,10 +249,11 @@ pub fn read(path:&Path)->Result<Value,String>{
         .map_err(|_|"상품 Excel 상품 목록을 읽지 못했습니다.".to_owned())?;
     let mut headers=HEADERS.iter().map(|v|v.to_string()).collect::<Vec<_>>();
     if fmt==OLD_FORMAT{headers.insert(8,"신규 모델코드".to_owned());}
+    else if fmt==FORMAT{headers.splice(5..8,tiers.iter().map(|(_,name)|name.clone()));}
     for (index,header) in headers.iter().enumerate(){
         let found=sheet.get_value((0,index as u32))
             .map(cell_value).transpose()?.unwrap_or_default();
-        if &found!=header && !(index==6 && found=="반도매가"){
+        if &found!=header && !(fmt!=FORMAT && index==6 && found=="반도매가"){
             return Err(format!("상품 Excel 열 이름 또는 순서가 다릅니다: {header}"));
         }
     }
@@ -243,30 +267,39 @@ pub fn read(path:&Path)->Result<Value,String>{
         let mut values=Vec::with_capacity(headers.len());
         for col in 0..headers.len(){
             let value=sheet.get_value((sheet_row,col as u32)).unwrap_or(&Data::Empty);
-            let identity=col==0||col==1||col==if fmt==FORMAT{16}else{17};
+            let identity=col==0||col==1||col==if fmt==FORMAT{16+tiers.len()-3}else if fmt==PREVIOUS_FORMAT{16}else{17};
             if identity&&matches!(value,Data::Int(_)|Data::Float(_)){
                 return Err(format!("{}행의 ID는 텍스트로 입력해야 합니다.",sheet_row+1));
             }
             values.push(cell_value(value)?);
         }
         if values.iter().all(|s|s.is_empty()){continue;}
+        let mut extra=serde_json::Map::new();
         let v=if fmt==FORMAT{
-            let mut copy=values.clone();
-            copy.insert(8,String::new());
-            copy
+            let mut copy=values[..5].to_vec();
+            for id in ["wholesale","semi","retail"]{
+                let index=tiers.iter().position(|(key,_)|key==id).ok_or("기본 가격 단계 누락")?;
+                copy.push(values[5+index].clone());
+            }
+            for (index,(id,_)) in tiers.iter().enumerate().skip(3){extra.insert(id.clone(),json!(values[5+index]));}
+            copy.push(String::new());
+            copy.extend_from_slice(&values[5+tiers.len()..]);copy
+        }else if fmt==PREVIOUS_FORMAT{
+            let mut copy=values;
+            copy.insert(8,String::new());copy
         }else{values};
         let a=vec![0,1,2,3,8,9,10,11,12,13,14,4,15,16]
             .into_iter().map(|i|v[i].clone()).collect::<Vec<_>>();
         let b=vec![0,1,17,4,18,5,6,7,19,20]
             .into_iter().map(|i|v[i].clone()).collect::<Vec<_>>();
         products.push(json!({"row":sheet_row+1,"cells":a}));
-        options.push(json!({"row":sheet_row+1,"cells":b}));
+        let mut option=json!({"row":sheet_row+1,"cells":b});
+        if fmt==FORMAT{option["extraPrices"]=Value::Object(extra);}
+        options.push(option);
     }
-    Ok(json!({
-        "revision":revision,
-        "products":products,
-        "options":options,
-    }))
+    let mut result=json!({"revision":revision,"products":products,"options":options});
+    if fmt==FORMAT{result["priceTiers"]=json!(tiers);}
+    Ok(result)
 }
 
 #[cfg(test)]

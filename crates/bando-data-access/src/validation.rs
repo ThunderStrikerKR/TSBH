@@ -90,7 +90,7 @@ pub fn validate_clients(before: &Value, next: &Value) -> Result<(), String> {
         if client["name"].as_str().unwrap_or("").trim().is_empty() {
             return Err("거래처명을 입력하세요.".into());
         }
-        if !["wholesale", "semi", "retail", "special"].contains(&client["tier"].as_str().unwrap_or("")) {
+        if client["tier"]!="special" && !crate::price_tiers::active(&next["settings"],client["tier"].as_str().unwrap_or("")) {
             return Err("거래처 가격 등급을 선택하세요.".into());
         }
         if client["address"].as_str().unwrap_or("").trim().is_empty() {

@@ -362,6 +362,7 @@ pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
             let brand=field(payload,"brand");
             let query=no_whitespace(field(payload,"query"));
             let missing=payload.get("missing")==Some(&Value::Bool(true));
+            let tiers=if missing{super::price_tiers::registered(&state["settings"])}else{Vec::new()};
             let channel=payload["salesChannelFilter"].as_str();
             let permitted=classified(state,category,"",brand).into_iter()
                 .map(|p|field(p,"id").to_owned()).collect::<HashSet<_>>();
@@ -373,7 +374,7 @@ pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
                 no_whitespace(&format!("{} {}",field(p,"name"),field(p,"subtitle")))
                     .contains(&query) &&
                 (!missing || items(p,"variants").iter().any(|v|
-                    ["wholesale","semi","retail"].iter().any(|k|
+                    tiers.iter().any(|(k,_)|
                         v.get(*k).is_none_or(|price|price.is_null() ||
                             price.as_i64()==Some(0)))))
             }))

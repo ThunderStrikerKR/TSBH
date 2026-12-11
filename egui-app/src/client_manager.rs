@@ -82,14 +82,13 @@ fn label_edit(ui:&mut Ui,draft:&mut Value,key:&str,label:&str) {
     });
     if response.changed(){draft[key]=json!(input);}
 }
-fn client_tier_edit(ui:&mut Ui,draft:&mut Value){
+fn client_tier_edit(ui:&mut Ui,draft:&mut Value,settings:&Value){
     client_form_row(ui,"가격 등급",|value|{
         let mut tier=field(draft,"tier").to_owned();
         let width=value.available_width();
         crate::dropdown::management_dropdown(
-            value,crate::composite_client::client_tier_label(&tier),width,true,|menu|{
-                for (key,label) in [("wholesale","도매"),("semi","가격3"),
-                    ("retail","소매"),("special","특수")]{
+            value,crate::composite_client::client_tier_label(settings,&tier),width,true,|menu|{
+                for (key,label) in bando_data_access::price_tiers::registered(settings).into_iter().chain([("special","특수")]){
                     crate::dropdown::management_dropdown_option(menu,&mut tier,key.to_owned(),label);
                 }
             });
@@ -131,7 +130,7 @@ type AsyncState=Receiver<Result<Value,String>>;
 
 pub struct ClientManager {
     state:Value,
-    list_cache:crate::screen_refresh::ViewProjectionCache<(String,Option<(usize,bool)>),([usize;5],Vec<usize>)>,
+    list_cache:crate::screen_refresh::ViewProjectionCache<(String,Option<(usize,bool)>),([usize;7],Vec<usize>)>,
     ready:bool,
     loading:crate::screen_refresh::ReadRefresh<Value>,
     saving:Option<AsyncState>,
@@ -158,7 +157,7 @@ pub struct ClientManager {
     excel:crate::product_excel_ui::ProductExcelUi,
 }
 
-fn client_tier_kpi_values(available:bool,counts:[usize;5])->[String;5]{
+fn client_tier_kpi_values<const N:usize>(available:bool,counts:[usize;N])->[String;N]{
     if available{
         counts.map(|count|count.to_string())
     }else{
@@ -405,14 +404,12 @@ impl ClientManager {
         let projection=self.list_cache.get((self.search.clone(),self.sort),||{
             let clients=self.state.get("clients").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let matches:std::collections::HashSet<&str>=self.matches.iter().map(String::as_str).collect();
-            let mut tier_counts=[0usize;5];
+            let mut tier_counts=[0usize;7];
             let mut rows=Vec::new();
             for (i,client) in clients.iter().enumerate().filter(|(_,row)|field(row,"deletedAt").is_empty()){
                 tier_counts[0]+=1;
-                match field(client,"tier"){
-                    "wholesale"=>tier_counts[1]+=1,"semi"=>tier_counts[2]+=1,
-                    "retail"=>tier_counts[3]+=1,"special"=>tier_counts[4]+=1,_=>{},
-                }
+                if field(client,"tier")=="special"{tier_counts[6]+=1;}
+                else if let Some(i)=bando_data_access::price_tiers::IDS.iter().position(|id|*id==field(client,"tier")){tier_counts[i+1]+=1;}
                 if self.search.trim().is_empty()||matches.contains(field(client,"id")){rows.push(i);}
             }
             if let Some((column,descending))=self.sort{
@@ -420,7 +417,7 @@ impl ClientManager {
                     let client=&clients[i];
                     let value=match column{
                         0=>field(client,"name"),1=>field(client,"address"),2=>displayed_phone(client),
-                        _=>crate::composite_client::client_tier_label(field(client,"tier")),
+                        _=>crate::composite_client::client_tier_label(&self.state["settings"],field(client,"tier")),
                     };
                     let key=(value.to_lowercase(),field(client,"id").to_owned());
                     if descending{(None,Some(std::cmp::Reverse(key)))}else{(Some(key),None)}
@@ -479,9 +476,10 @@ impl ClientManager {
             top.horizontal_wrapped(|strip|{
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                 let values=client_tier_kpi_values(self.state.is_object(),tier_counts);
-                for (label,value) in [
-                    "전체","도매","가격3","소매","특수"
-                ].into_iter().zip(values.iter()){
+                let settings=&self.state["settings"];
+                let tiers=bando_data_access::price_tiers::IDS.into_iter().enumerate().filter_map(|(i,id)|
+                    bando_data_access::price_tiers::active(settings,id).then_some((crate::composite_client::client_tier_label(settings,id),&values[i+1])));
+                for (label,value) in std::iter::once(("전체",&values[0])).chain(tiers).chain([("특수",&values[6])]){
                     crate::card::management_summary_card_with_state(strip,label,value,theme::TextState::query(self.state.is_object()));
                 }
             });
@@ -559,7 +557,7 @@ impl ClientManager {
                                             (name,description),
                                             (address,""),
                                             (shown_phone,extra_mobile),
-                                            (crate::composite_client::client_tier_label(&display.tier),conditions)
+                                            (crate::composite_client::client_tier_label(&self.state["settings"],&display.tier),conditions)
                                         ],field(client,"tier"),index,Some(&tags)
                                     ).clicked() && !self.search_job.required(){
                                         chosen=Some(client.clone());
@@ -645,7 +643,7 @@ impl ClientManager {
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
         crate::ui_primitives::section_divider(ui);
         ui.label(typography::section_heading("거래 조건"));
-        client_form_pair(ui,draft,client_tier_edit,client_payment_edit);
+        client_form_pair(ui,draft,|ui,draft|client_tier_edit(ui,draft,&self.state["settings"]),client_payment_edit);
         let accounts=self.state.pointer("/settings/accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
         let choices=client_account_choices(&accounts);

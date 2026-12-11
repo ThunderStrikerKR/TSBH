@@ -177,7 +177,7 @@ fn apply_settings_changes_with_working_refs(
         "receptionVerticalRatio","operatorName","uiScale","accounts",
         "defaultAccountId","senderName","senderAddress","senderPhone",
         "senderMobile","rounding","brandAccounts","specialPolicy",
-        "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations",
+        "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers",
     ];
     for (field,updated) in changes{
         if !allowed.contains(&field.as_str()) || !expected.contains_key(field){

@@ -52,14 +52,18 @@ fn flag(raw:&str,before:bool)->Result<bool,String>{
     if ["아니오","N","FALSE","false","0","미적용","거래중지"].contains(&raw){return Ok(false)}
     Err("예 또는 아니오로 입력하세요.".into())
 }
-fn tier(raw:&str,before:&str)->Result<String,String>{
+fn tier(raw:&str,before:&str,settings:&Value,current_names:bool,archived:bool)->Result<String,String>{
     if raw.is_empty(){return Ok(before.to_owned())}
-    if raw=="반도매"||raw=="반도매가"{return Ok("semi".into())}
-    for (key,text) in [("wholesale","도매"),("semi","가격3"),
-        ("retail","소매"),("special","특수")] {
-        if raw==key || raw==text{return Ok(key.into())}
+    if archived&&raw==bando_data_access::price_tiers::name(settings,before){return Ok(before.to_owned());}
+    if raw=="특수"||raw=="special"{return Ok("special".into());}
+    if current_names{
+        if let Some((id,_))=bando_data_access::price_tiers::registered(settings).into_iter().find(|(_,name)|*name==raw){return Ok(id.into());}
     }
-    Err("가격등급은 도매, 가격3, 소매, 특수 중 선택하세요.".into())
+    if raw=="반도매"||raw=="반도매가"{return Ok("semi".into())}
+    for (i,key) in bando_data_access::price_tiers::IDS.into_iter().enumerate(){
+        if bando_data_access::price_tiers::active(settings,key)&&(raw==key||raw==bando_data_access::price_tiers::DEFAULT_NAMES[i]){return Ok(key.into());}
+    }
+    Err("등록된 가격 등급을 입력하세요.".into())
 }
 fn payment(raw:&str,before:&str)->Result<String,String>{
     match raw {
@@ -76,7 +80,7 @@ fn new_client(id:&str)->Value{
     "shippingFeeExcluded":false,"defaultApplyVat":false,
     "active":true,"overrides":{}})
 }
-fn candidate(original:Option<&Value>,cells:&[&str],id:&str)->Result<Value,String>{
+fn candidate(original:Option<&Value>,cells:&[&str],id:&str,settings:&Value,current_names:bool)->Result<Value,String>{
     let is_new=original.is_none();
     let mut next=original.cloned().unwrap_or_else(||new_client(id));
     let map=next.as_object_mut().ok_or("거래처 데이터 형식 오류")?;
@@ -92,7 +96,7 @@ fn candidate(original:Option<&Value>,cells:&[&str],id:&str)->Result<Value,String
         map.insert((*key).into(),json!(value));
     }
     let before_tier=map.get("tier").and_then(Value::as_str).unwrap_or("wholesale");
-    let new_tier=tier(at(cells,8),before_tier)?;
+    let new_tier=tier(at(cells,8),before_tier,settings,current_names,original.is_some_and(is_deleted))?;
     map.insert("tier".into(),json!(new_tier));
     let before_pay=map.get("payment").and_then(Value::as_str).unwrap_or("PREPAID");
     let new_pay=payment(at(cells,9),before_pay)?;
@@ -162,6 +166,11 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
     if revision!=source_revision {
         return Err("Excel을 내려받은 이후 데이터가 바뀌었습니다. 현재 거래처 목록을 다시 내려받아 주세요.".into())
     }
+    let settings=&state["settings"];
+    let current_names=payload.get("priceTiers").is_some_and(|v|!v.is_null());
+    if current_names&&payload["priceTiers"]!=json!(bando_data_access::price_tiers::registered(settings)){
+        return Err("거래처 Excel 가격 단계 설정이 변경되었습니다. 다시 내려받으세요.".into());
+    }
     let input=arr(payload,"input");
     if input.len()>MAX_ROWS {return Err("한 번에 처리할 거래처는 최대 20,000행입니다.".into())}
     let existing=arr(state,"clients");
@@ -192,7 +201,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
                     .filter(|s| !s.is_empty())
                     .ok_or("신규 거래처 ID가 없습니다.")?
             }else{id};
-            let next=candidate(original,&cells,allocated)?;
+            let next=candidate(original,&cells,allocated,settings,current_names)?;
             changes=if let Some(before)=original{changed(before,&next)}
                 else {vec!["신규 거래처 등록".into()]};
             result=Some(next.clone());

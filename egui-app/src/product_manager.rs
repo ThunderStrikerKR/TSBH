@@ -116,12 +116,10 @@ fn price(value: &Value) -> String {
     value.as_i64().map(crate::display_format::display_won)
         .unwrap_or_else(|| "—".to_owned())
 }
-fn price_history_row(entry:&Value)->Vec<String>{
+fn price_history_row(entry:&Value,settings:&Value)->Vec<String>{
     let raw_field=field(entry,"field");
-    let tier=match raw_field.rsplit('.').next().unwrap_or(raw_field){
-        "wholesale"=>"도매가","semi"=>"가격3","retail"=>"소매가",
-        other=>other,
-    };
+    let id=raw_field.rsplit('.').next().unwrap_or(raw_field);
+    let tier=if bando_data_access::price_tiers::IDS.contains(&id){product_tier_label(settings,id)}else{id.to_owned()};
     let raw_at=field(entry,"at");
     let at=chrono::DateTime::parse_from_rfc3339(raw_at)
         .map(|date|date.with_timezone(&chrono::Local).format("%Y.%m.%d %H:%M").to_string())
@@ -175,20 +173,21 @@ fn category_choices(catalog: &Value) -> Vec<(String,String)> {
 // A presentation-only three-step sort; the Rust ManagementProducts command
 // still owns the filtered membership and the default result order.
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum ProductSortColumn { Name, Option, Wholesale, Semi, Retail }
+enum ProductSortColumn { Name, Option, Wholesale, Semi, Retail, Price4, Price5 }
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum ProductSortDirection { Ascending, Descending }
 #[derive(Clone,Copy,PartialEq,Eq)]
 struct ProductSort { column:ProductSortColumn, direction:ProductSortDirection }
 impl ProductSort {
-    fn column_at(index:usize)->Option<ProductSortColumn>{
+    fn column_at(index:usize,tiers:&[(&str,String)])->Option<ProductSortColumn>{
         match index{
             0=>Some(ProductSortColumn::Name),
             1=>Some(ProductSortColumn::Option),
-            2=>Some(ProductSortColumn::Wholesale),
-            3=>Some(ProductSortColumn::Semi),
-            4=>Some(ProductSortColumn::Retail),
-            _=>None
+            _=>match tiers.get(index-2)?.0{
+                "wholesale"=>Some(ProductSortColumn::Wholesale),"retail"=>Some(ProductSortColumn::Retail),
+                "semi"=>Some(ProductSortColumn::Semi),"price4"=>Some(ProductSortColumn::Price4),
+                "price5"=>Some(ProductSortColumn::Price5),_=>None,
+            },
         }
     }
     fn next(current:Option<Self>,column:ProductSortColumn)->Option<Self>{
@@ -202,6 +201,12 @@ impl ProductSort {
     }
 }
 /// The product table uses one column geometry in browse and price-edit mode.
+fn product_tier_label(settings:&Value,id:&str)->String{
+    bando_data_access::price_tiers::name(settings,id).to_owned()
+}
+fn product_tiers(settings:&Value)->Vec<(&'static str,String)>{
+    bando_data_access::price_tiers::registered(settings).into_iter().map(|(id,_)|(id,product_tier_label(settings,id))).collect()
+}
 fn product_table_base_widths()->[f32;6]{
     [theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
      theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_PRICE_WIDTH,
@@ -216,10 +221,9 @@ fn product_table_column_widths(data_width:f32)->[f32;6]{
 
 /// Fit the read-only picker to the actual viewport, without changing the
 /// management table's established browse/edit geometry.
-fn product_picker_column_widths(data_width:f32)->[f32;6]{
-    let mut base=product_table_base_widths();
-    base[5]=theme::PRODUCT_PICKER_LINK_WIDTH;
-    let available=(data_width-5.0*theme::SPACE_8).max(0.0);
+fn product_picker_column_widths<const N:usize>(data_width:f32,mut base:[f32;N])->[f32;N]{
+    base[N-1]=theme::PRODUCT_PICKER_LINK_WIDTH;
+    let available=(data_width-(N-1) as f32*theme::SPACE_8).max(0.0);
     let total=base.iter().sum::<f32>();
     if available>=total{
         return theme::management_single_stretch_columns(base,data_width,theme::SPACE_8,0);
@@ -240,6 +244,41 @@ fn product_picker_column_widths(data_width:f32)->[f32;6]{
         for width in &mut base[2..]{*width*=ratio;}
     }
     base
+}
+
+fn product_grid_base(count:usize)->Vec<f32>{
+    let mut widths=product_table_base_widths().to_vec();
+    for _ in 3..count{widths.insert(widths.len()-1,theme::PRODUCT_TABLE_PRICE_WIDTH);}
+    widths
+}
+fn product_grid_widths(base:&[f32],data_width:f32,selecting:bool)->Vec<f32>{
+    fn columns<const N:usize>(base:[f32;N],width:f32,selecting:bool)->Vec<f32>{
+        if selecting{product_picker_column_widths(width,base).to_vec()}
+        else{theme::management_single_stretch_columns(base,width,theme::SPACE_8,0).to_vec()}
+    }
+    match base.len(){
+        6 if !selecting=>product_table_column_widths(data_width).to_vec(),
+        6=>columns::<6>(base.try_into().expect("six columns"),data_width,selecting),
+        7=>columns::<7>(base.try_into().expect("seven columns"),data_width,selecting),
+        8=>columns::<8>(base.try_into().expect("eight columns"),data_width,selecting),
+        _=>unreachable!("registered price slot count"),
+    }
+}
+fn product_grid_row(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,widths:&[f32],draw:impl FnOnce(&mut Ui,&[Rect])){
+    match widths.len(){
+        6=>crate::table::fixed_row(ui,id,rect,index,<&[f32;6]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
+        7=>crate::table::fixed_row(ui,id,rect,index,<&[f32;7]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
+        8=>crate::table::fixed_row(ui,id,rect,index,<&[f32;8]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
+        _=>unreachable!("registered price slot count"),
+    }
+}
+fn product_grid_header(origin:egui::Pos2,widths:&[f32],height:f32)->Vec<Rect>{
+    match widths.len(){
+        6=>crate::table::management_table_cells(origin,<&[f32;6]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
+        7=>crate::table::management_table_cells(origin,<&[f32;7]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
+        8=>crate::table::management_table_cells(origin,<&[f32;8]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
+        _=>unreachable!("registered price slot count"),
+    }
 }
 
 /// A 116pt price column must hold the shared 112pt money field with a 2pt
@@ -295,6 +334,8 @@ fn product_sort_order(
                         ProductSortColumn::Wholesale=>"wholesale",
                         ProductSortColumn::Semi=>"semi",
                         ProductSortColumn::Retail=>"retail",
+                        ProductSortColumn::Price4=>"price4",
+                        ProductSortColumn::Price5=>"price5",
                         _=>unreachable!(),
                     };
                     let left=displayed_variant(a,selected).and_then(|v|v[tier].as_i64());
@@ -376,7 +417,7 @@ impl PriceUpdate {
         let product_id=data.get("productId")?.as_str()?.to_owned();
         let variant_id=data.get("variantId")?.as_str()?.to_owned();
         let tier=data.get("tier")?.as_str()?;
-        if !["wholesale","semi","retail"].contains(&tier){return None;}
+        if !bando_data_access::price_tiers::IDS.contains(&tier){return None;}
         let value=match data.get("price")?{
             Value::Null=>None,
             Value::Number(number)=>Some(number.as_i64()?),
@@ -413,7 +454,7 @@ impl QueuedPriceWrite {
             return Err("가격 셀 식별자를 확인할 수 없습니다.".into());
         };
         if product_id.is_empty()||variant_id.is_empty()
-            ||!["wholesale","semi","retail"].contains(&tier){
+            ||!bando_data_access::price_tiers::IDS.contains(&tier){
             return Err("가격 셀 식별자를 확인할 수 없습니다.".into());
         }
         let value=draft.parse()?;
@@ -1126,7 +1167,7 @@ impl ProductManager {
         }
         self.detail_prices.clear();
         if let Some(variant)=rows(&product["variants"]).first() {
-            for tier in ["wholesale","semi","retail"] {
+            for (tier,_) in product_tiers(self.catalog.as_ref().map(|c|&c["settings"]).unwrap_or(&Value::Null)) {
                 self.detail_prices.insert(tier.to_owned(),
                     variant[tier].as_i64().map(|v|v.to_string())
                     .unwrap_or_default());
@@ -1560,8 +1601,16 @@ impl ProductManager {
             let original_spacing=crate::table::management_table_container_style(panel);
             // Fixed six-column geometry: editing changes only a cell's
             // contents, never its width, column origin or scroll range.
-            let base=product_table_base_widths();
-            let min_width=base.iter().sum::<f32>()+5.0*theme::SPACE_8;
+            let tiers=product_tiers(self.catalog.as_ref().map(|c|&c["settings"]).unwrap_or(&Value::Null));
+            if self.sort.is_some_and(|s|match s.column{
+                ProductSortColumn::Price4=>!tiers.iter().any(|(id,_)|*id=="price4"),
+                ProductSortColumn::Price5=>!tiers.iter().any(|(id,_)|*id=="price5"),
+                _=>false,
+            }){self.sort=None;self.order_cache.invalidate();}
+            let base=product_grid_base(tiers.len());
+            let min_width=if !selecting&&self.bulk_mode{
+                product_table_base_widths().iter().sum::<f32>()+5.0*theme::SPACE_8
+            }else{base.iter().sum::<f32>()+(base.len()-1) as f32*theme::SPACE_8};
             let min_table_width=if selecting{1.0}else{theme::PRODUCT_TABLE_MIN_WIDTH.max(min_width)};
             crate::table::show(panel,crate::table::Header::Sticky(min_table_width),|panel,layout|{
             let table_width=layout.table_width;
@@ -1570,13 +1619,12 @@ impl ProductManager {
                 [44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
                  3.0*theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH],
                 table_width,theme::SPACE_8,3);
-            let widths=if selecting{product_picker_column_widths(table_width)}
-                else{product_table_column_widths(table_width)};
-            let headings=[
-                crate::table::ManagementTableColumnLabel::ProductName.text(),
-                "색상/옵션","도매가",
-                "가격3","소매가",if selecting{"링크"}else{"판매 상태"}];
+            let widths=product_grid_widths(&base,table_width,selecting);
+            let mut headings=vec![crate::table::ManagementTableColumnLabel::ProductName.text(),"색상/옵션"];
+            headings.extend(tiers.iter().map(|(_,name)|name.as_str()));
+            headings.push(if selecting{"링크"}else{"판매 상태"});
             let headings=if bulk{&["","상품명","색상/옵션","판매 경로","판매 상태"][..]}else{&headings[..]};
+            let action_column=tiers.len()+2;
             let bulk_ready=bulk&&can_edit&&!saving&&!self.result.pending()&&self.next_query.is_none();
             let selection_locked=self.has_pending_prices();
             let selection_ready=selecting && self.next_query.is_none()
@@ -1602,11 +1650,11 @@ impl ProductManager {
                     .or_else(||variants.first().map(|variant|
                         field(variant,"id").to_owned()));
                 if let Some(variant_id)=selected_id{
-                    for (column,tier) in ["wholesale","semi","retail"].iter().copied().enumerate(){
+                    for (column,(tier,_)) in tiers.iter().enumerate(){
                         let key=format!("{}:{}:{}",product_id,variant_id,tier);
                         price_order.push(CellNavigationCell{
                             id:key.clone(),row:row_index,column,
-                            order:row_index*3+column,
+                            order:row_index*tiers.len()+column,
                             enabled:!self.result.required() && !other_price_write_busy &&
                                 !self.price_mode_exit_requested &&
                                 !self.price_cell_busy(&key),
@@ -1671,8 +1719,8 @@ impl ProductManager {
                             });
                             continue;
                         }
-                        crate::table::fixed_row(table,("product-table-fixed-row",product_id),row_rect,row_index,
-                            &widths,theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|{
+                        product_grid_row(table,("product-table-fixed-row",product_id),row_rect,row_index,
+                            &widths,|row,cells|{
                         let row_clip=row.clip_rect();
                                 let variants=rows(&product["variants"]);
                                 let link=if selecting && selection_ready
@@ -1786,8 +1834,7 @@ impl ProductManager {
                                 let selected_variant=variants.iter().find(|v|
                                     field(v,"id")==selected_id.as_str()
                                 );
-                                for (offset,tier) in ["wholesale","semi","retail"]
-                                    .iter().enumerate(){
+                                for (offset,(tier,_)) in tiers.iter().enumerate(){
                                     let (price_rect,price_paint_clip)=
                                         product_price_editor_rects(cells[offset+2],row_clip);
                                     if let Some(variant)=selected_variant{
@@ -1965,8 +2012,8 @@ impl ProductManager {
                                     }
                                     if let Some(url)=link{
                                         let action_rect=Rect::from_center_size(
-                                            cells[5].center(),Vec2::new(
-                                                (cells[5].width()-theme::SPACE_8).max(1.0),
+                                            cells[action_column].center(),Vec2::new(
+                                                (cells[action_column].width()-theme::SPACE_8).max(1.0),
                                                 theme::ACTION_STANDARD_HEIGHT
                                             )
                                         );
@@ -1984,7 +2031,7 @@ impl ProductManager {
                                 }else{
                                     let status=displayed_sale_status(product);
                                     crate::table::paint_management_status_cell(
-                                        row,cells[5].shrink2(Vec2::new(theme::SPACE_8,0.0)),
+                                        row,cells[action_column].shrink2(Vec2::new(theme::SPACE_8,0.0)),
                                         status,sale_status_color(status),egui::Align2::CENTER_CENTER,
                                         ("product-table-text",(product_id,5))
                                     );
@@ -2004,7 +2051,7 @@ impl ProductManager {
             let header_cells=if bulk{
                 crate::table::management_table_cells(header_origin,&bulk_widths,header_rect.height(),theme::SPACE_8).to_vec()
             }else{
-                crate::table::management_table_cells(header_origin,&widths,header_rect.height(),theme::SPACE_8).to_vec()
+                product_grid_header(header_origin,&widths,header_rect.height())
             };
             // Master header owns the same 34pt text area and inset 2pt
             // bottom rule as Freight Assignment; no clipped 1pt edge stroke.
@@ -2023,8 +2070,8 @@ impl ProductManager {
                     }
                     continue;
                 }
-                let column=if bulk{match index{1=>ProductSort::column_at(0),2=>ProductSort::column_at(1),_=>None}}
-                    else{ProductSort::column_at(index)};
+                let column=if bulk{match index{1=>ProductSort::column_at(0,&tiers),2=>ProductSort::column_at(1,&tiers),_=>None}}
+                    else{ProductSort::column_at(index,&tiers)};
                 let title_galley=typography::management_table_header_galley(panel,title);
                 let arrow=column.map(|column|{
                     let (text,color)=match self.sort
@@ -2038,8 +2085,8 @@ impl ProductManager {
                 let alignment=if bulk{
                     if index==4{crate::table::HeadingAlign::Center{min_left:None}}
                     else{crate::table::HeadingAlign::Left(theme::SPACE_8)}
-                }else if matches!(index,2|3|4){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
-                    else if index==5{crate::table::HeadingAlign::Center{min_left:None}}
+                }else if (2..action_column).contains(&index){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
+                    else if index==action_column{crate::table::HeadingAlign::Center{min_left:None}}
                     else{crate::table::HeadingAlign::Left(theme::SPACE_8)};
                 crate::table::heading(panel,header_cells[index],header_text_rect,rect,alignment,title_galley,arrow);
                 if let Some(column)=column{
@@ -2118,9 +2165,9 @@ impl ProductManager {
         let variant=next["variants"].as_array_mut()
             .and_then(|rows|rows.first_mut())
             .ok_or("상품의 단일 판매 구성을 확인할 수 없습니다.")?;
-        for tier in ["wholesale","semi","retail"]{
-            let raw=inputs.get(tier).ok_or("상품 가격 입력이 없습니다.")?;
-            variant[tier]=json!(parse_product_price(raw,"가격",false)?);
+        for tier in bando_data_access::price_tiers::IDS{
+            if let Some(raw)=inputs.get(tier){variant[tier]=json!(parse_product_price(raw,"가격",false)?);}
+            else if matches!(tier,"wholesale"|"semi"|"retail"){return Err("상품 가격 입력이 없습니다.".into());}
         }
         Ok(next)
     }
@@ -2270,7 +2317,7 @@ impl ProductManager {
     }
     fn detail_price_column(
         ui:&mut Ui,draft:&mut Value,
-        prices:&mut HashMap<String,String>,channels:&[Value],editable:bool,busy:bool
+        prices:&mut HashMap<String,String>,channels:&[Value],tiers:&[(&str,String)],editable:bool,busy:bool
     ){
         let price_width=crate::popup::modal_labeled_row(ui,"판매 상태",|line|{
             let width=(line.available_width()*0.5).max(1.0);
@@ -2330,12 +2377,10 @@ impl ProductManager {
         });
         let mut navigation=cell_navigation::WorksheetFocus::new(
             ui.make_persistent_id("product-detail-price-cells"),
-            cell_navigation::vertical_worksheet_cells(["wholesale","semi","retail"],editable&&!busy)
+            cell_navigation::vertical_worksheet_cells(tiers.iter().map(|(id,_)|*id),editable&&!busy)
         );
-        for (label,tier) in [
-            ("도매가","wholesale"),("가격3","semi"),
-            ("소매가","retail")
-        ]{
+        for (tier,label) in tiers{
+            let tier=*tier;
             crate::popup::modal_labeled_row(ui,label,|line|{
                 let value=prices.entry(tier.to_owned())
                     .or_insert_with(String::new);
@@ -2352,7 +2397,7 @@ impl ProductManager {
     fn detail_information_column(
         ui:&mut Ui,draft:&mut Value,prices:&mut HashMap<String,String>,
         brands:&[Value],categories:&[(String,String)],
-        category_nodes:&[category_dropdown::CategoryNode],channels:&[Value],editable:bool,busy:bool
+        category_nodes:&[category_dropdown::CategoryNode],channels:&[Value],tiers:&[(&str,String)],editable:bool,busy:bool
     ){
         // The shared divider owns its full 12pt on each side; group scopes
         // own only their internal 8pt row gaps, not the structural gap.
@@ -2364,7 +2409,7 @@ impl ProductManager {
         crate::ui_primitives::section_divider(ui);
         ui.scope(|group|{
             crate::popup::modal_form_row_spacing(group);
-            Self::detail_price_column(group,draft,prices,channels,editable,busy);
+            Self::detail_price_column(group,draft,prices,channels,tiers,editable,busy);
         });
     }
     pub fn show_detail(&mut self,ctx:&Context,work_area:egui::Rect){
@@ -2435,6 +2480,8 @@ impl ProductManager {
                 .cloned().collect::<Vec<_>>()).unwrap_or_default();
         let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
         let channels=rows(&origin_settings["salesChannels"]).to_vec();
+        let tiers=product_tiers(origin_settings);
+        let tier_settings=json!({"priceTiers":origin_settings["priceTiers"]});
         let store_label=crate::display_format::dispatch_location_label(origin_settings,"STORE");
         let factory_label=crate::display_format::dispatch_location_label(origin_settings,"FACTORY");
         let origin_options=origin_settings["dispatchLocations"].as_array().into_iter().flatten()
@@ -2487,7 +2534,7 @@ impl ProductManager {
                                     }else{
                                         Self::detail_information_column(
                                             content,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,&channels,editable,busy
+                                            &category_nodes,&channels,&tiers,editable,busy
                                         );
                                     }
                                 }
@@ -2507,7 +2554,7 @@ impl ProductManager {
                                     stack,"상품 개요",|fields|{
                                         Self::detail_information_column(
                                             fields,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,&channels,editable,busy
+                                            &category_nodes,&channels,&tiers,editable,busy
                                         );
                                     }
                                 );
@@ -2601,7 +2648,7 @@ impl ProductManager {
                                         crate::ui_primitives::management_body_state_inline(advanced,"가격 변경 이력이 없습니다.");
                                     }else{
                                         let entries=history.iter().rev()
-                                            .map(price_history_row).collect::<Vec<_>>();
+                                            .map(|entry|price_history_row(entry,&tier_settings)).collect::<Vec<_>>();
                                         let height=entries.len().min(5) as f32*
                                             theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
                                         crate::table::management_readonly_table(
@@ -2754,7 +2801,7 @@ mod tests {
     fn price_history_uses_korean_tier_and_won_without_internal_id(){
         let entry=json!({"at":"2026-11-26T01:00:00+09:00","field":"v1.semi",
             "before":null,"after":15000});
-        let row=price_history_row(&entry);
+        let row=price_history_row(&entry,&Value::Null);
         assert_eq!(&row[1..4],["가격3","미등록","15,000원"]);
         assert!(row.iter().all(|value|!value.contains("v1")));
     }
@@ -3304,12 +3351,11 @@ mod tests {
     fn rendered_price_grid_commits_typed_amount_and_moves_to_adjacent_cell(){
         let (mut manager,ctx,requests)=price_test_manager();
         let wholesale="p1:v1:wholesale";
-        let semi="p1:v1:semi";
         render_price_grid_frame(&mut manager,&ctx,vec![]);
         manager.price_focus_target=Some(wholesale.into());
         render_price_grid_frame(&mut manager,&ctx,vec![]);
         let editor=rendered_price_editor_id(&ctx,wholesale);
-        let next_editor=rendered_price_editor_id(&ctx,semi);
+        let next_editor=rendered_price_editor_id(&ctx,"p1:v1:retail");
         assert_ne!(editor,next_editor);
         assert!(ctx.memory(|m|m.has_focus(editor)));
         render_price_grid_frame(&mut manager,&ctx,vec![egui::Event::Text("15000".into())]);
@@ -3474,7 +3520,7 @@ mod tests {
         assert!((cards[0].top()-cards[1].top()).abs()<=1.0,
             "card tops must align: {cards:?}");
         // Independent card heights: no sibling-imposed blank tail.
-        for label in ["상품명","상품 옵션","카테고리","브랜드","판매 상태","도매가","가격3","소매가"]{
+        for label in ["상품명","상품 옵션","카테고리","브랜드","판매 상태","도매","가격3","소매"]{
             assert!(text.iter().any(|(s,rect)|s==label&&cards[1].contains(rect.center())),
                 "field {label} must stay inside the compact overview");
         }
@@ -3811,7 +3857,7 @@ mod tests {
             .map(|(_,rect)|*rect).collect::<Vec<_>>();
         suffixes.sort_by(|a,b|a.left().total_cmp(&b.left()));
         assert_eq!(suffixes.len(),3,"one non-editable won unit per price cell");
-        for (i,(header,amount)) in [("도매가","15,000"),("가격3","19,000"),("소매가","26,000")]
+        for (i,(header,amount)) in [("도매","15,000"),("소매","26,000"),("가격3","19,000")]
             .into_iter().enumerate(){
             let normal=find(&browse,&format!("{amount}원"));
             let number=find(&edit,amount);
@@ -3966,8 +4012,8 @@ mod tests {
             }
         }
         let source=include_str!("product_manager.rs");
-        let table=source.split("let base=product_table_base_widths();")
-            .nth(1).unwrap().split("let headings=[").next().unwrap();
+        let table=source.split("let base=product_grid_base(tiers.len());")
+            .nth(1).unwrap().split("let mut headings=vec!").next().unwrap();
         assert!(!table.contains("self.price_mode"));
         // Stop at the test module, not an earlier test-only import or helper.
         let production=source.split_once(concat!("mod ", "tests {")).expect("product tests module boundary").0;

@@ -2,6 +2,8 @@
 //! XLSX byte parsing and React editor drafts remain UI concerns. A validated
 //! state transition is returned to the existing revision-checked SQLite saver.
 use serde_json::{json, Value};
+#[path = "catalog_clients/price_tiers.rs"]
+pub mod price_tiers;
 #[path = "catalog_clients/title_clients.rs"]
 mod title_clients;
 #[path = "catalog_clients/client_search.rs"]
@@ -138,7 +140,8 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
             !["DEMO", "MANUAL", "OFFICIAL"].contains(&field(variant, "source")) ||
             !variant.get("url").is_some_and(Value::is_string) ||
             !["wholesale", "semi", "retail"].iter().all(|key|
-                variant.get(*key).is_some_and(valid_money))
+                variant.get(*key).is_some_and(valid_money)) ||
+            !price_tiers::IDS[3..].iter().all(|key|variant.get(*key).is_none_or(valid_money))
         {
             return Err("가격 기록의 필수 정보 또는 금액이 올바르지 않습니다.".into());
         }

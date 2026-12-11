@@ -130,6 +130,13 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
     match key{
         "uiScale"=>json!(value.and_then(Value::as_u64).unwrap_or(100)),
         "senderOfficialAddress"=>value.filter(|v|v.is_object()).cloned().unwrap_or(Value::Null),
+        "priceTiers"=>{
+            let mut slots=value.cloned().unwrap_or_else(||bando_data_access::price_tiers::slots(&Value::Null));
+            for row in slots.as_array_mut().into_iter().flatten(){
+                if let Some(name)=row["name"].as_str().map(|name|name.trim().to_owned()){row["name"]=json!(name);}
+            }
+            slots
+        },
         "dispatchLocations"=>value.filter(|v|v.is_array()).cloned().unwrap_or_else(||json!([
             {"id":"STORE","name":"매장","mode":"DIRECT","active":true},
             {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true}
@@ -145,11 +152,11 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;19]=[
+const EDIT_KEYS:[&str;20]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId","brandAccounts",
     "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
-    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers"
 ];
 fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
     let mut changes=Map::new();
@@ -707,6 +714,36 @@ impl SettingsView{
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         self.show_work_settings(ui,editable,gateway);
+        ui.add_space(theme::SPACE_12);
+        self.show_price_tiers(ui,editable&&self.source["mode"]=="business");
+    }
+    fn show_price_tiers(&mut self,ui:&mut Ui,editable:bool){
+        let mut slots=bando_data_access::price_tiers::slots(&self.draft);
+        let mut changed=false;
+        card(ui,"가격 단계 관리",|form|{
+            form.add_enabled_ui(editable,|form|{
+                let rows=slots.as_array_mut().expect("fixed price slots");
+                for (index,row) in rows.iter_mut().enumerate(){
+                    if row["active"]!=true{continue;}
+                    form.push_id(("price-tier",index),|line|{
+                        line.horizontal(|line|{
+                            let mut name=field(row,"name");
+                            if crate::input::flexible_text_field(line,&mut name,theme::SETTINGS_OPERATOR_FIELD_WIDTH,"").changed(){
+                                row["name"]=json!(name);changed=true;
+                            }
+                            if index>=3&&crate::button::action(line,"삭제",ButtonRole::Quiet,true).clicked(){
+                                row["name"]=json!(bando_data_access::price_tiers::name(settings(&self.source),bando_data_access::price_tiers::IDS[index]));
+                                row["active"]=json!(false);changed=true;
+                            }
+                        });
+                    });
+                }
+                if let Some(row)=rows.iter_mut().find(|row|row["active"]==false){
+                    if crate::button::action(form,"가격 단계 추가",ButtonRole::Standard,true).clicked(){row["active"]=json!(true);changed=true;}
+                }
+            });
+        });
+        if changed{self.draft["priceTiers"]=slots;}
     }
     fn show_legacy_import(&mut self,ui:&mut Ui,editable:bool){
         let (_,business)=legacy_directory_import_flags(&self.draft);

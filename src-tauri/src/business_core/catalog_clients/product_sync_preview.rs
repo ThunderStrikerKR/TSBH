@@ -284,6 +284,12 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
     if source.get("revision").and_then(Value::as_i64)!=Some(revision){
         return Err("Excel 다운로드 후 상품 데이터가 변경되었습니다. 다시 내려받으세요.".into())
     }
+    let tier_spec=source.get("priceTiers").filter(|v|!v.is_null());
+    let registered=super::price_tiers::registered(&state["settings"]);
+    if tier_spec.is_some_and(|spec|spec!=&json!(registered)){
+        return Err("상품 Excel 가격 단계 설정이 변경되었습니다. 다시 내려받으세요.".into());
+    }
+    let extra_ids=if tier_spec.is_some(){registered.iter().skip(3).map(|(id,_)|*id).collect::<Vec<_>>()}else{Vec::new()};
     let sources=items(source,"products");let option_sources=items(source,"options");
     if sources.len()>MAX_ROWS||option_sources.len()>MAX_ROWS{
         return Err("Excel은 시트당 20,000행까지 지원합니다.".into())
@@ -366,10 +372,21 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
             let index=next.iter().position(|p|field(p,"id")==product_id)
                 .ok_or("상품 ID가 존재하지 않습니다.")?;
             let product=&mut next[index];
+            let extra=entry.get("extraPrices");
+            if tier_spec.is_some(){
+                let values=extra.and_then(Value::as_object).ok_or("추가 가격 열 누락")?;
+                if values.len()!=extra_ids.len()||extra_ids.iter().any(|id|!values.get(*id).is_some_and(Value::is_string)){
+                    return Err("등록된 추가 가격 열과 관리정보가 일치하지 않습니다.".into());
+                }
+            }else if extra.is_some(){return Err("추가 가격 열 관리정보 누락".into());}
             if archived(product){
                 let archived_option=initial.iter().find(|p|field(p,"id")==product_id)
                     .and_then(|p|items(p,"variants").iter().find(|v|field(v,"id")==option_id));
-                if archived_option.is_none_or(|v|!same_exported_row(&variant_row(product,v),&cells)){
+                if archived_option.is_none_or(|v|!same_exported_row(&variant_row(product,v),&cells)||
+                    extra_ids.iter().any(|id|{
+                        let raw=extra.and_then(|x|x.get(*id)).and_then(Value::as_str).unwrap_or("");
+                        parse_price(raw,&v[*id]).map_or(true,|amount|amount!=v[*id])
+                    })){
                     return Err("보관된 상품과 옵션은 Excel에서 수정할 수 없습니다.".into())
                 }
                 let candidate=archived_option.unwrap();
@@ -399,10 +416,25 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
             if old.is_none()&&!items(product,"variants").is_empty(){
                 return Err("기존 상품에 두 번째 가격 구성은 추가할 수 없습니다. 별도 상품을 등록하세요.".into())
             }
-            let candidate=if let Some(old)=old{edit_variant(old,&cells,product,now)?}
+            let mut candidate=if let Some(old)=old{edit_variant(old,&cells,product,now)?}
                 else{new_variant(&cells,
                     option_ids.get(index).and_then(Value::as_str)
                     .filter(|s|!s.is_empty()).ok_or("신규 가격 기록 ID가 없습니다.")?)?};
+            for id in &extra_ids{
+                let raw=extra.and_then(|x|x.get(*id)).and_then(Value::as_str).unwrap_or("");
+                let previous=candidate[*id].clone();
+                let amount=parse_price(raw,&previous)?;
+                if previous!=amount{
+                    if old.is_some(){
+                        if product.get("priceHistory").is_none(){product["priceHistory"]=json!([]);}
+                        product["priceHistory"].as_array_mut().ok_or("가격 변경 이력 형식 오류")?.push(json!({
+                            "at":now,"field":format!("{}.{id}",field(&candidate,"id")),
+                            "before":previous,"after":amount,"source":"MANUAL_EXCEL"
+                        }));
+                    }
+                    candidate[*id]=amount;
+                }
+            }
             let price_index=items(product,"variants").iter().position(|v|
                 field(v,"id")==field(&candidate,"id"));
             if let Some(i)=price_index{

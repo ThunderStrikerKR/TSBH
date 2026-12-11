@@ -67,15 +67,12 @@ pub fn management_chooser_row(
 /// rows and the compact Reception card; never modifies billing or matching.
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct ClientDisplaySummary{
-    pub name:String,pub tier:String,pub address:String,
+    pub name:String,pub tier:String,pub tier_name:String,pub address:String,
     pub phone:String,pub mobile:String,pub conditions:String,
 }
 
-pub fn client_tier_label(tier:&str)->&'static str{
-    match tier{
-        "wholesale"=>"도매","semi"=>"가격3",
-        "retail"=>"소매","special"=>"특수",_=>"미지정"
-    }
+pub fn client_tier_label<'a>(settings:&'a serde_json::Value,tier:&str)->&'a str{
+    bando_data_access::price_tiers::name(settings,tier)
 }
 
 pub fn client_exception_terms(client:&serde_json::Value)->String{
@@ -95,13 +92,17 @@ pub fn client_exception_terms(client:&serde_json::Value)->String{
 
 impl ClientDisplaySummary{
     pub fn from_client(client:&serde_json::Value)->Self{
+        Self::from_client_with_settings(client,&serde_json::Value::Null)
+    }
+    pub fn from_client_with_settings(client:&serde_json::Value,settings:&serde_json::Value)->Self{
         let field=|key:&str|client.get(key)
             .and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
         let name=client.get("name").and_then(serde_json::Value::as_str)
             .filter(|s|!s.trim().is_empty())
             .or_else(||client.get("displayName").and_then(serde_json::Value::as_str))
             .unwrap_or("").to_owned();
-        Self{name,tier:field("tier"),address:field("address"),
+        let tier=field("tier");
+        Self{name,tier_name:client_tier_label(settings,&tier).to_owned(),tier,address:field("address"),
             phone:field("phone"),mobile:field("mobile"),
             conditions:client_exception_terms(client)}
     }
@@ -189,7 +190,7 @@ pub fn reception_client_summary_card_editable(
         let mut x=row.left();
         if let Some(data)=summary.filter(|c|!c.tier.is_empty()){
             let badge=paint_client_tier_badge(
-                ui,row,client_tier_label(&data.tier),&data.tier
+                ui,row,&data.tier_name,&data.tier
             );
             x=badge.right()+theme::SPACE_8;
         }
@@ -392,7 +393,7 @@ mod client_display_summary_tests{
             "shippingFeeExcluded":false,"active":true,
             "phone":"02-1111-2222","mobile":"010-1111-2222"});
         let summary=ClientDisplaySummary::from_client(&data);
-        assert_eq!(client_tier_label(&summary.tier),"가격3");
+        assert_eq!(summary.tier_name,"가격3");
         assert_eq!(summary.conditions,"");
         assert_eq!(summary.primary_phone(),"02-1111-2222");
         assert_eq!(summary.secondary_mobile(),"010-1111-2222");

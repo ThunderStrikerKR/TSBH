@@ -31,7 +31,7 @@ fn record_price_changes(
         for variant in new{
             let Some(id)=variant["id"].as_str().filter(|id|!id.is_empty()) else{continue};
             let Some(prior)=old.iter().find(|v|v["id"].as_str()==Some(id)) else{continue};
-            for tier in ["wholesale","semi","retail"]{
+            for tier in ["wholesale","semi","retail","price4","price5"]{
                 let previous=prior.get(tier).unwrap_or(&Value::Null);
                 let current=variant.get(tier).unwrap_or(&Value::Null);
                 if previous!=current{
@@ -64,7 +64,7 @@ pub fn apply_product_price(
     state:&mut Value,product_id:&str,variant_id:&str,tier:&str,
     price:Option<i64>,expected:Option<i64>,
 )->Result<(),String>{
-    if !["wholesale","semi","retail"].contains(&tier){
+    if !crate::price_tiers::active(&state["settings"],tier){
         return Err("가격 등급 오류".into());
     }
     if price.is_some_and(|amount|amount<0){
@@ -504,6 +504,13 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
             }
             if let Some(prior)=before["products"].as_array().into_iter().flatten()
                 .find(|p|p["id"]==product["id"]){
+                for variant in product["variants"].as_array_mut().into_iter().flatten(){
+                    if let Some(old)=prior["variants"].as_array().into_iter().flatten().find(|v|v["id"]==variant["id"]){
+                        for id in &crate::price_tiers::IDS[3..]{
+                            if variant.get(*id).is_none(){if let Some(price)=old.get(*id){variant[*id]=price.clone();}}
+                        }
+                    }
+                }
                 record_price_changes(prior,&mut product,&at,"MANUAL")?;
             }
             let result=catalog_clients::execute("upsert_product_from_editor",

@@ -14,13 +14,13 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH},path::PathBuf};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;22]=[
+const EDIT_FIELDS:[&str;23]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId",
     "brandAccounts","excelDirectory","factoryReplyDirectory",
     "orderImageInboxDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
-    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations",
+    "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers",
 ];
 fn local_defaults()->Value {
     json!({
@@ -127,6 +127,8 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
             if !matches!(value.as_u64(),Some(90|100|110|125)){
                 return Err("UI 배율은 90/100/110/125%만 선택할 수 있습니다.".into());
             }
+        }else if key=="priceTiers"{
+            if !value.is_array(){return Err("가격 단계 설정 형식 오류".into());}
         }else if matches!(key.as_str(),"accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"|"dispatchLocations"){
             if !value.is_array(){return Err("입금 계좌는 목록이어야 합니다.".into());}
         }else if key=="senderOfficialAddress"{
@@ -330,6 +332,9 @@ fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<Stri
 pub fn patch(mut changes:Value,expected:Value)->Result<Value,String>{
     // Model groups belong to the operating catalog/settings, never to the
     // isolated egui account/preferences SQLite domain.
+    if changes.get("priceTiers").is_some() && !using_business(){
+        return Err("가격 단계는 운영 상품 DB에서만 저장할 수 있습니다.".into());
+    }
     if changes.get("colorGuidanceGroups").is_some() && !using_business(){
         return Err("모델군은 운영 상품 DB에서만 저장할 수 있습니다.".into());
     }

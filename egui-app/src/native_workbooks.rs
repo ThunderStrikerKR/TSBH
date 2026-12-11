@@ -293,7 +293,7 @@ mod xlsx_resource_tests{
 }
 
 #[cfg(any(windows,test))]
-fn safe_sheet(book:&mut Xlsx<Cursor<&[u8]>>,name:&str)->Result<(),String>{
+pub(crate) fn safe_sheet(book:&mut Xlsx<Cursor<&[u8]>>,name:&str)->Result<(),String>{
     if !book.merge_cells_by_sheet_name(name).map_err(|e|e.to_string())?.is_empty(){
         return Err("병합된 셀은 허용되지 않습니다.".into());
     }
@@ -303,11 +303,10 @@ fn safe_sheet(book:&mut Xlsx<Cursor<&[u8]>>,name:&str)->Result<(),String>{
     }
     Ok(())
 }
-fn row(c:&Value)->Result<Vec<String>,String>{
-    let tier=match field(c,"tier"){
-        "wholesale"=>"도매","semi"=>"가격3","retail"=>"소매","special"=>"특수",
-        _=>return Err("거래처 가격등급이 올바르지 않습니다.".into())
-    };
+fn row(c:&Value,settings:&Value)->Result<Vec<String>,String>{
+    let id=field(c,"tier");
+    if id!="special"&&!bando_data_access::price_tiers::IDS.contains(&id){return Err("거래처 가격등급이 올바르지 않습니다.".into());}
+    let tier=bando_data_access::price_tiers::name(settings,id);
     let payment=match field(c,"payment"){
         "PREPAID"=>"선입금","POSTPAID"=>"후불",
         _=>return Err("거래처 결제방식이 올바르지 않습니다.".into())
@@ -337,7 +336,7 @@ pub fn export_clients(state:&Value)->Result<Vec<u8>,String>{
                 .map_err(|e|e.to_string())?;
         }
         for (i,c) in clients.iter().enumerate(){
-            for (j,v) in row(c)?.iter().enumerate(){
+            for (j,v) in row(c,&state["settings"])?.iter().enumerate(){
                 if !v.is_empty(){sheet.write_string((i+1) as u32,j as u16,v).map_err(|e|e.to_string())?;}
             }
         }
@@ -394,6 +393,8 @@ pub fn export_clients(state:&Value)->Result<Vec<u8>,String>{
         sheet.write_string(0,1,CLIENT_FORMAT).map_err(|e|e.to_string())?;
         sheet.write_string(1,0,"DB버전").map_err(|e|e.to_string())?;
         sheet.write_number(1,1,revision as f64).map_err(|e|e.to_string())?;
+        sheet.write_string(2,0,"가격 단계").map_err(|e|e.to_string())?;
+        sheet.write_string(2,1,serde_json::to_string(&bando_data_access::price_tiers::registered(&state["settings"])).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
         sheet.set_very_hidden(true);
     }
     book.save_to_buffer().map_err(|e|e.to_string())
@@ -434,7 +435,10 @@ pub fn read_clients(bytes:&[u8])->Result<Value,String>{
         if values.iter().any(|v|!v.is_empty()){input.push(json!({"row":r+1,"cells":values}));}
     }
     // Preserve 18-column V1 source; existing Rust client_preview owns conversion.
-    Ok(json!({"sourceRevision":revision,"input":input}))
+    let raw=text(meta.get_value((2,1)).unwrap_or(&Data::Empty))?;
+    let mut result=json!({"sourceRevision":revision,"input":input});
+    if !raw.is_empty(){result["priceTiers"]=serde_json::from_str::<Value>(&raw).map_err(|_|"거래처 Excel 가격 단계 관리정보 오류")?;}
+    Ok(result)
 }
 
 #[cfg(test)]

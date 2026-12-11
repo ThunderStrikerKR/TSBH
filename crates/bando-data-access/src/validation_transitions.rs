@@ -45,7 +45,7 @@ pub(super) fn price(before:&Value,next:&Value)->CheckResult{
         let prior=find(&before["products"],text(p,"id"));
         for v in list(&p["variants"]){
             let old=prior.and_then(|p|find(&p["variants"],text(v,"id")));
-            for field in ["wholesale","semi","retail","officialRetail"]{
+            for field in crate::price_tiers::IDS.into_iter().chain(["officialRetail"]){
                 if old.is_some_and(|o|o[field]==v[field]){continue;}
                 if !catalog::valid_money(&v[field]){return Err("상품 가격은 0 이상의 안전한 원 단위 정수여야 합니다.".into());}
             }
@@ -77,7 +77,7 @@ pub(super) fn price_history(before:&Value,next:&Value)->CheckResult{
         let mut expected=BTreeMap::new();
         for v in list(&p["variants"]){
             let Some(prior)=find(&old["variants"],text(v,"id"))else{continue;};
-            for tier in ["wholesale","semi","retail"]{
+            for tier in crate::price_tiers::IDS{
                 if prior[tier]!=v[tier]{
                     expected.insert(format!("{}.{tier}",text(v,"id")),(&prior[tier],&v[tier]));
                 }

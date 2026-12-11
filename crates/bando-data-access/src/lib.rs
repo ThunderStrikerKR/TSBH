@@ -114,6 +114,7 @@ pub use storage::{write_v2_snapshot,update_v2_snapshot,update_v2_snapshot_if_cha
 pub use client_commands::{mutate_client_v2,mutate_client_checked_v2,preview_client_workbook,commit_client_workbook_v2,preview_client_address_review,commit_client_address_review_v2};
 /// Shared catalog membership, independent of sale eligibility.
 pub use rules::catalog_membership::{archived_product,active_catalog_record,registered_product,selectable_product,recommendable_product};
+pub use product_commands::catalog_clients::price_tiers;
 pub use product_commands::{patch_product_v2,patch_model_groups_v2,apply_product_price,
     preview_unified_product_workbook,management_scope_token};
 pub use storage::{update_v2_entity_if_changed,write_v2_export_with_aggregate,is_factory_reply_revision_conflict};

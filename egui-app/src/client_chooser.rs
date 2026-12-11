@@ -21,9 +21,10 @@ pub struct ClientChooser {
     pub order_id: String,
     query: String,
     clients: Vec<Value>,
+    tier_settings:Value,
     results: Vec<String>,
     loaded: bool,
-    loading: crate::screen_refresh::ReadRefresh<Vec<Value>>,
+    loading: crate::screen_refresh::ReadRefresh<(Vec<Value>,Value)>,
     search_result: crate::screen_refresh::ReadRefresh<Vec<String>>,
     error: Option<String>,
     focus_search: bool,
@@ -60,7 +61,7 @@ fn enrich_display_fields(index:&mut [Value],master:&Value){
         }
     }
 }
-fn sort_value<'a>(client:&'a Value,column:usize)->&'a str{
+fn sort_value<'a>(client:&'a Value,column:usize,settings:&'a Value)->&'a str{
     match column{
         0=>text(client,"name"),
         1=>text(client,"address"),
@@ -68,14 +69,14 @@ fn sort_value<'a>(client:&'a Value,column:usize)->&'a str{
             let phone=text(client,"phone");
             if phone.trim().is_empty(){text(client,"mobile")}else{phone}
         },
-        _=>crate::composite_client::client_tier_label(text(client,"tier"))
+        _=>crate::composite_client::client_tier_label(settings,text(client,"tier"))
     }
 }
 /// Unsorted search results retain native Rust relevance order. Explicit
 /// sorting is a presentation-only operation, not a matcher/pricing decision.
 fn visible_clients<'a>(
     clients:&'a [Value],results:&[String],query:&str,
-    searching:bool,sort:Option<(usize,bool)>
+    searching:bool,sort:Option<(usize,bool)>,settings:&Value
 )->Vec<&'a Value>{
     if searching{return Vec::new();}
     let mut visible:Vec<&Value>=if query.trim().is_empty(){
@@ -89,8 +90,8 @@ fn visible_clients<'a>(
     };
     if let Some((column,descending))=sort{
         visible.sort_by(|left,right|{
-            let a=sort_value(left,column);
-            let b=sort_value(right,column);
+            let a=sort_value(left,column,settings);
+            let b=sort_value(right,column,settings);
             let cmp=a.to_lowercase().cmp(&b.to_lowercase())
                 .then_with(||text(left,"id").cmp(text(right,"id")));
             if descending{cmp.reverse()}else{cmp}
@@ -119,16 +120,18 @@ impl ClientChooser {
                 // The name-only matcher index intentionally omits pricing
                 // tiers. Load read-only display metadata on the worker, not
                 // every UI frame; retain matcher fields when unavailable.
+                let mut tier_settings=state["settings"]["priceTiers"].clone();
                 if let Ok(master)=gateway.load_client_master(){
                     enrich_display_fields(&mut clients,&master);
                     clients.retain(active);
+                    tier_settings=master["settings"]["priceTiers"].clone();
                 }
-                Ok(clients)
+                Ok((clients,serde_json::json!({"priceTiers":tier_settings})))
             })
         });
         Self {
             order_id, query:String::new(),
-            clients:Vec::new(),results:Vec::new(),loaded:false,
+            clients:Vec::new(),tier_settings:Value::Null,results:Vec::new(),loaded:false,
             loading,search_result:Default::default(),error:None,
             focus_search:true,sort:None,
         }
@@ -164,8 +167,9 @@ impl ClientChooser {
 
     fn poll(&mut self,gateway:Arc<dyn BandoGateway>,ctx:&Context){
         match self.loading.poll(){
-            Some(Ok(clients))=>{
+            Some(Ok((clients,settings)))=>{
                 self.clients=clients;
+                self.tier_settings=settings;
                 self.loaded=true;
                 self.loading.verified();
                 if !self.query.trim().is_empty(){self.search(gateway,ctx.clone());}
@@ -238,7 +242,7 @@ impl ClientChooser {
                             );
                              let clients=visible_clients(
                                 &self.clients,&self.results,&self.query,
-                                self.search_result.pending(),self.sort
+                                self.search_result.pending(),self.sort,&self.tier_settings
                             );
                             let loading=!self.loaded||self.search_result.pending();
                             let count_label=if loading{
@@ -284,7 +288,7 @@ impl ClientChooser {
                                                             (&data.name,""),
                                                             (&data.address,""),
                                                             (shown_phone,data.secondary_mobile()),
-                                                            (crate::composite_client::client_tier_label(&data.tier),
+                                                            (crate::composite_client::client_tier_label(&self.tier_settings,&data.tier),
                                                                 &data.conditions),
                                                         ],&data.tier,(index,selected)
                                                     );
@@ -387,10 +391,10 @@ mod client_chooser_display_tests{
             json!({"id":"c","name":"삭제","active":false})
         ];
         let ids=vec!["b".to_owned(),"a".to_owned(),"c".to_owned()];
-        let native=visible_clients(&rows,&ids,"가",false,None);
+        let native=visible_clients(&rows,&ids,"가",false,None,&Value::Null);
         assert_eq!(native.iter().map(|row|text(row,"id"))
             .collect::<Vec<_>>(),vec!["b","a"]);
-        let sorted=visible_clients(&rows,&ids,"가",false,Some((0,false)));
+        let sorted=visible_clients(&rows,&ids,"가",false,Some((0,false)),&Value::Null);
         assert_eq!(sorted.iter().map(|row|text(row,"id"))
             .collect::<Vec<_>>(),vec!["a","b"]);
     }
