@@ -55,7 +55,7 @@ pub(super) fn make(payload:&Value)->Result<Value,String>{
     let name=if str_field(product,"name").is_empty(){
         str_field(product,"code")
     }else{str_field(product,"name")};
-    let name=name.strip_prefix("반도스탠드").unwrap_or(name).trim();
+    let name=name.trim();
     let visible=if variants.iter().any(|v|str_field(v,"source")=="DEMO") &&
         !name.starts_with("[가상] "){
         format!("[가상] {name}")
@@ -96,7 +96,7 @@ mod tests{
         let result=make(&json!({"product":product,
             "client":{"id":"c1","tier":"wholesale"},"newItemId":"i1",
             "variantId":"v1","quantity":2})).unwrap();
-        assert_eq!(result["item"]["name"],"BD 709");
+        assert_eq!(result["item"]["name"],"반도스탠드 BD 709");
         assert_eq!(result["item"]["color"],"Black");
         assert_eq!(result["item"]["quantity"],2);
         assert_eq!(result["item"]["unitPrice"],30000);

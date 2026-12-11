@@ -209,7 +209,7 @@ fn selected_item(product:&Value,client:&Value,chosen_color:&str,quantity:&Value,
     }else{None};
     let name=str_field(product,"name");
     let basic=if name.is_empty(){str_field(product,"code")}else{name};
-    let basic=basic.strip_prefix("반도스탠드").unwrap_or(basic).trim();
+    let basic=basic.trim();
     let mut visible=basic.to_string();
     if variants.iter().any(|v|str_field(v,"source")=="DEMO")&&!visible.starts_with("[가상] "){
         visible=format!("[가상] {visible}");

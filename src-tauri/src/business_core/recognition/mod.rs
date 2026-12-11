@@ -5309,7 +5309,7 @@ fn apply_registered_item(
     let chosen=if color_conflict{None}else{model::single_sale_variant(p,Some(&color))};
     let mut name=p.get("name").and_then(Value::as_str)
         .or_else(||p.get("code").and_then(Value::as_str)).unwrap_or("")
-        .trim_start_matches("반도스탠드").trim().to_owned();
+        .trim().to_owned();
     if variants.map_or(false,|v|v.len()>1) {
         if let Some(option)=chosen.and_then(|v|v.get("option")).and_then(Value::as_str)
             .filter(|s|!s.trim().is_empty()){
