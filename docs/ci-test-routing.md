@@ -37,12 +37,12 @@
 | ID | 범위 | 상태 |
 |---|---|---|
 | CI-00 | 기존 로그 및 병목 분석 | CLOSED (기존 증거) |
-| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 기존 전체20/Linux quick·deep PASS, 일반18 opt0/debug1 cold·warm 및 관련19 opt1/debug1·혼합 PASS; 최신 정식 전체 경계 증거 잔여 |
+| CI-01 | 가중치 전수 실험·연구용 보고서 실행 분리 | PARTIAL: 기존 일반18/관련19 및 Linux quick·deep PASS, 281차 MAIN 전체20 및 실제 Worker/A1000_B30 PASS 추가; 기존 PR/명시 full 및 연구 경계 미확인 범위 유지 |
 | CI-02 | 기존 검사 목적 분류·XLSX 대규모 실험 분리 | PARTIAL: 기존 관련/full 정상8+정밀2 PASS, D05 무관 혼합 정상8 PASS+정밀2 제외 증거 잔여 |
 | CI-03 | 동일 소스 중복 컴파일·중복 실행 조사 및 제거 | CLOSED: 독립 출력31·통합581·독립 rules55·fallback 인식 전체 PASS; owner 실행 조건은 기존 CI-04에서 보존 |
-| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 기존 CI-only 경로 수정 및 일반18/관련19 실행 실증, MAIN push dispatcher owner handoff(quick) 양쪽 PASS; 최신 정식 full·D05 무관 혼합 증거 잔여 |
-| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 기존 cold/warm 및 일반 opt0/debug1 warm211.28s, 관련 opt1/debug1·혼합 PASS, MC-01-D CLOSED; 전체 시간목표 및 최신 full·Error/Warning0 잔여 |
-| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 일반/관련 warm 및 혼합 실행 실증, 전체3/5분 목표 미달; D05·최신 full·Error/Warning0·CT-01-E 미종결 유지 |
+| CI-04 | 전체 변경 영향 범위 검토 | PATCH: 기존 일반18/관련19 및 dispatcher owner handoff(quick) PASS, 281차 MAIN 전체 checkpoint PASS; 기존 PR/명시 full 및 D05 무관 혼합 증거 잔여 |
+| CI-05 | 캐시·실행 구조 개선 | PARTIAL: 기존 cold/warm 및 MC-01-D CLOSED, 281차 Windows/Linux 통합 및 전체 checkpoint DAopt0/debug1 cold·warm PASS; 개선 대상 Job 합산 로그 시간 2971.024→1640.707s 관측, 전체 시간목표·Warning0 및 미실증 범위 잔여 |
+| CI-06 | 기존 자동 결과 및 전체 종결 | PARTIAL: 281차 MAIN 전체 checkpoint 10 workflow 성공 및 개선 대상 합산 로그 44.8% 관측 감소; 전체3/5분 목표 미달, D05·Warning0·CT-01-E·전체 CI 비용/완료 시간·미실증 PR/dispatch 유지 |
 
 - migration-output의 4개 기존 recipient 기본 검사(독립 필드 정답 보고서 포함)는 매번 실행한다. baseline_weight_experiment_report, sender_direction_weight_grid_report, sender_direction_failure_audit_report만 명시적으로 분리한다. 인식 엔진·standalone fixture·seed·catalog_membership/postcode/address_relation·공통 설정 또는 불명확한 변경과 명시적 전체 실행은 세 실험도 모두 실행한다. 기존 18건/가중치 정책·보호 검사를 수정하지 않는다.
 - native-workbook-boundary의 실제 XLSX/SQLite/백업·복구·5000행 등 기존 기능 검사는 유지한다. 10k/100k 벤치마크 2개만 관련 변경과 명시적 전체 실행에서 수행한다. 거래처 전용 UI 세 경로만 확실한 비관련 변경으로 분류하며 공통 DB·업무 규칙·gateway 등은 정밀 검사 유지. 실제 의존 파일 및 lockfile 변경도 기존 workflow를 실행시킨다.
@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 관련 MAIN Windows test LTO off 및 기준 송하인 중복 분석 제거 및 고정 regex 8개 재사용 PATCH(순절감 미실측); 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 일반 warm211.28s 및 관련 혼합570.36/793.34/824.26s PASS; 281차 MAIN 전체20 cold927.891s/warm673.482s PASS(DAopt0/debug1), 이전 full warm993.368s 대비32.2% 관측 감소; LTO off/송하인/regex 단독 효과, Warning0, 3/5분 목표 및 별도 PR/dispatch 미확정 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -720,8 +720,8 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 | CT-01-A 36 workflow/trigger/실제 책임 분류 | DESIGN DONE |
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
 | CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
-| CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | PATCH / 281차 B안: 단일 명시 defer push는 heavy Job 보류, checkpoint/일반 MAIN은 자동 전체 검사; 실제 효과·완료 증거 미확보 |
-| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / UI-16H 8/705s, UI-16I 7/763s, UI-16J 5/702s 취소 관측(누적20/2170s), 순절감 비교 근거 없음 |
+| CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | CLOSED (승인된 MAIN routing 책임 한정): 실제 defer 0e743beb heavy workflow 7 skipped 및 compile job skipped, checkpoint c70069b9 14/14, 1dcd84a9 10/10 workflow 성공; CT-01-E 전체 주기 비용 및 특수 승인/보호 설정 별도 |
+| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / 기존 취소 누적20/2170s 유지; 281차 실제 defer 및 checkpoint 성공, 통합 대상 Job 합산 로그44.8% 관측 감소. 업무 단위 push 빈도/취소 순효과 및 전체 CI 비용 미확정 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
 
@@ -1145,3 +1145,51 @@ Packager의 기존 exact-SHA history + RustSec 3 + Python + xlsx-resource 6 Job 
 **검증 비용 및 판정:** 기존 자동 CI만 회수, 이미 회수한 동일 성공 로그/완료 업무 반복 금지. 신규 검사/추가 빌드/수동 CI/수동 재실행은 별도 명시 승인 없이는 금지. 실패, 취소, skipped, pending을 PASS로 취급하지 않는다. 실제 정적/단위/CI/Windows/배포 증거를 분리한다. 다른 세션이 규율을 자동 준수하게 하는 강제 장치는 추가하지 않음; 모든 세션이 최신 AGENTS.md를 읽고 적용해야 한다. branch protection 실제 설정 조회403 및 기존 CI의 전역 적용 한계 유지.
 
 기존 실증: c70069b9 전체14 workflow 성공, 0e743beb defer는 무거운 7 workflow skipped 및 compile job skipped(정적 job 성공), 0f033318의 Dispatcher48700671802 실제 receipt step success. 위 증거 재사용, 기존 실행 결과 재조회하지 않음. AUD-01 및 AUD-05 정책 확정(DESIGN DONE / DOC), 전체 차수 준수 및 특수 승인 실효성은 미실증. CT-01-D PATCH / CT-02-B,C,D,F PATCH / CT-02-E,CT-01-E,MC-01-E PARTIAL, AUD-02-B/C1 PATCH, C2 BLOCKED, AUD-04-B PATCH/C PARTIAL 및 기존 CLOSED 유지. 이번 변경은 실제 CI 설정/승인 입력을 바꾸지 않는 순수 문서 2개, 원자적 [skip ci]. 추가 빌드/수동 CI/기존 검사 반복/신규 검증/Work 없음.
+
+### 281차 최종 실측 및 제한 종결 — 기존 자동 CI 증거 회수 (2026-12-11)
+
+사용자 승인: 앞서 회수한 실제 CI 성과와 제한만 공식 추적표에 기록하고 종결 가능한 구현 책임만 종결. 문서 반영 기준 MAIN a25fe20aa12e03a788c29c1f151c98de2ead1357; 증거 SHA는 아래 실제 실행과 독립. 추가 실행/성공 로그 반복 회수/신규 검사/빌드/수동 CI/운영 코드 변경/Work 없음. 기존 역사적 PATCH/PARTIAL 행은 당시 기록으로 보존하고 본 절 및 상위 현황을 최신 판정으로 사용한다.
+
+**동일 전체 MAIN checkpoint의 비교:** 기준 c70069b904d4f11dabd6c2eecc564259139a59de(14 workflow SUCCESS), 후속 783ce8bed08b3e5b03016740ba697135ac4b05c7(10 SUCCESS), 1dcd84a9aceab31f96ab705ec0ccf6251a11a88e(10 SUCCESS, 최종 조회에서 interaction48704123870도 완료 SUCCESS). 1412ac40은 8 success/2 cancelled 이력 보존, 이전 취소를 PASS로 변경하지 않음. 기존 defer 0e743beb heavy workflow7 skipped, compile job skipped 및 정적 성공 증거 재사용.
+
+| 대상 | 이전 Job ID / 로그 초 / Compiling 행 | 이후 Job ID / 로그 초 / Compiling 행 |
+| --- | --- | --- |
+| Windows compile | 149686532203 / 336.651 / 7 | 통합 149712345350 / 802.677 / 10 |
+| Workbook | 149686530812 / 413.035 / 4 | 통합에 포함 |
+| Freight | 149686531428 / 359.440 / 5 | 통합에 포함 |
+| Client | 149686531141 / 374.555 / 5 | 통합에 포함 |
+| Backup | 149686532059 / 94.065 / 1 | 통합에 포함 |
+| Windows SQLite | 149686532300 / 221.496 / 2 | 통합에 포함 |
+| Windows 대상 합계 | 1799.242 / 24 | 802.677 / 10 |
+| Linux dispatcher | 149686531226 / 170.437 / 102 | 149710829409 / 164.548 / 119 (receipt 포함) |
+| Linux receipt | 149686531809 / 7.977 / 6 | 통합에 포함 |
+| Linux 대상 합계 | 178.414 / 108 | 164.548 / 119 |
+| Windows Interaction 전체20 | 149686531069 / 993.368 / 3 | 149716529500 / 673.482 / 3 |
+| 위 3개 대상 합산 | 2971.024 | 1640.707 |
+
+Windows 대상6→1 Job의 로그 시간 합계 996.565s(16m36.565s), 55.39% 관측 감소; Compiling 행24→10(58.33% 감소). 최신 48704123862/149712345350 성공: 기존 production, Packager/CMD, security/Portable OCR, mandatory UI/DA, Workbook, Tauri SQLite, Freight, Client, Backup 실행 묶음 success. 783ce8be/48702545861/149706592206도 success, 로그804.269s, compile행10. 두 실행 동일 cache key windows-native-checkpoint-roots-v1, 약1212MB exact hit 및 복원 성공. 이전 6 Job 모두 각 cache hit. 단일 통합 Job 로그 구간802.677s는 이전 병렬 6개 Job 최장413.035s보다 길며 대기 포함 전체 push wall clock/병렬 스케줄 비용 아님. 독립 compile/check/test/release/manifest/feature fingerprint 유지. Linux 대상2→1 Job 13.866s(7.77%) 관측 감소이나 compile행108→119 증가; cache key/용량도 달라 Linux 컴파일 자체 감소로 단정 금지. 0f033318/48700671802 receipt step 성공 증거 재사용. 최신 dispatcher48704123868 success. Linux recognition/reference opt1 및 독립 Release/lint/security는 비교 대상 밖.
+
+Windows Interaction 전체20 동일 범위 비교: 이전 149686531069 full/opt1, debug 기본, DA override 없음, exact cache 약442MB, 주요 Cargo Finished535+213s, 학습85.78s, 로그993.368s. 783ce8be/48702545949/149709906985 full/opt1/debug1/DA opt0, 최초 cache miss, Compiling283행, 주요 Cargo Finished639+74s, 학습20/0/0 83.71s, 로그927.891s. 1dcd84a9/48704123870/149716529500 full/opt1/debug1/DA opt0, exact cache hit 약344MB, Compiling3행, 주요 Cargo Finished397+45.47s, 학습20/0/0 113.09s, 로그673.482s. 신규 두 실행 실제 Worker62 orders/2 contexts/prior20, pending0/general_new0/preserved_diagnostic=true/client_reserved0/matched62/revision2/approval=false 및 A1000_B30 A=1000 B=30 ledger_equal/source_equal/fit_equal=true 확인. 기존 600s Worker 계약 및 전체20 유지. Warm 전후 주요 egui 준비/컴파일535→397s(-25.79%), DA213→45.47s(-78.65%), 전체993.368→673.482s(-319.886s, -32.20%). cold→warm 관측 -254.409s. 학습 실행 자체85.78→113.09s 증가. LTO off 전체 확대 없음. 기존 MC-01-D 177→40.06s는 별도 과거 혼합 근거로 보존.
+
+개선 대상 합산 로그 시간2971.024→1640.707s, 관측 감소1330.317s(22m10.317s)/44.77%. 이는 각 Job 첫/마지막 로그 timestamp 차이 합계이며 실제 Runner 배정 start/end, 청구, rustc CPU, 전체 CI 총비용/완료 시간 아님. API job 시작·종료 필드 미제공으로 정식 runner-seconds 계산하지 않음. 서로 다른 SHA/runner/소스/캐시 조건이며 단일 변경 인과·통제된 벤치마크/고정 절감률 아님. 전체3/5분 목표 미달, 주요 회수 Job compiler errors0이나 egui bin9/test29, DA lib2/test8, Tauri lib test77 및 기타 Linux warning 잔존; 중복 warning 합산 금지. 이전 LTO/송하인/regex 개별 효과 귀속 금지.
+
+1dcd84a9 exact-SHA 기존 security workflow48704123864 Rust3+Python+xlsx-resource 및 history48704131397 6 Job metadata success 확인(기존 감사 증거 재사용). 해당 SHA의 실제 성공 기록이며 Packager의 전체 승인/독립 OCR/runtime/배포 가능 상태를 새로 판정하거나 이후 문서 skip/다른 소스 SHA로 승계하지 않음. branch protection 권한403 제한 유지. 기존 skipped retired path는 실행 성공 아님.
+
+| ID | 최신 판정 및 종결 범위 |
+| --- | --- |
+| CT-01-D | CLOSED: 승인 MAIN defer/checkpoint routing 정상 작동 실증; 강제 준수/특수 승인/전체 비용은 별도 |
+| CT-02-A | DESIGN DONE 유지 |
+| CT-02-B/C/F | CLOSED: 승인된 MAIN Windows 통합 책임, 정상 실행/cache 적중/기존 검사 묶음 성공 실증; 별도 PR/dispatch 및 보호 설정 실증으로 확대하지 않음 |
+| CT-02-D | CLOSED: 승인된 MAIN Linux receipt 이관 실행 성공; Linux 컴파일 절감 보장 아님 |
+| AUD-01/05 | CLOSED (공통 문서 정책 확정 책임만): 기존 AGENTS.md/추적표; 강제 준수 및 특수 승인 실제 실행 미실증 |
+| AUD-02-A | DESIGN DONE |
+| AUD-02-B/C1 | CLOSED: 승인된 MAIN DAopt0/debug1 full20 cold/warm 실제 성공 및 cache/관측 개선 확인 |
+| AUD-02-C2 | BLOCKED: LTO off 전체 확대 근거 부족, 기존 관련 개발 설정 유지 |
+| AUD-02-D | CLOSED (이번 full 프로파일 관측 회수 책임만); MC-01-E 전체 시간목표/별도 경계는 PARTIAL |
+| AUD-04-B/C | PARTIAL: PATCH 및 정상 경로 성공, 동일 bin 확정 실패 flag/Composite 차단 실제 실패 분기 미실증 |
+| AUD-07/08 | 후속 후보/OPEN: 실패 flag가 DA 후속 실패에도 계속 실행시키는 조건 및 기존 Workbook 통합 첫 실패가 독립 DA를 막는 한계; 거짓 PASS/실제 발생 증거 없음, 추가 구조개편 보류 |
+| CT-02-E / AUD-03 / AUD-06 | PARTIAL: 위 개선 대상 실측 확보, 전체 CI 비용/완료 시간/독립 PR·dispatch 및 미실증 경계 남음 |
+| CT-01-E | PARTIAL: 전체 차수 준수, 비교 가능한 승인 업무별 push 횟수/취소 비용/순효과 미확정 |
+| CI-01/02/05/06, D05, MC-01-E | 기존 PARTIAL 유지; CI-04 PATCH 유지, 기존 D01~04/MC-01-D/CT-01-C CLOSED 유지 |
+
+추가 CI 구조 개편 중단. 과거 완료 범위 재개방이나 미실증 항목 강제 종결 금지. 남은 실제 자동 결과 또는 사용자 별도 승인 범위에서만 이어간다. 이번 변경은 추적표 단일 파일 [skip ci] 원자적 commit/CAS, 기존 업무/CI/보안 설정 변경 없음.
