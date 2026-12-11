@@ -382,7 +382,7 @@ jobs:
           echo "CARGO_PROFILE_TEST_OPT_LEVEL=$level" >> "$GITHUB_ENV"
           echo "Windows test optimization level: $level"
           debug_cache_suffix=
-          if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main && "$BOUNDARY_FULL" == false ]]; then
+          if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main ]]; then
             echo "CARGO_PROFILE_TEST_DEBUG=1" >> "$GITHUB_ENV"
             debug_cache_suffix=-debug1
             echo "Windows test debug information: 1"
