@@ -356,3 +356,9 @@
 - 실패 Job rust-reception 149656686184 원본: E0433 reception.rs:126 독립 bando-reception-boundary-tests의 self alias bando_data_access에 native_rules 미존재. 운영 Windows/SQLite는 성공했으며 새 판단을 실행하기 전 독립 컴파일에서 실패.
 - 기존 B2B 순수 판단 함수와 기존 플랫폼 정규화 함수를 독립 소스 모듈로 이동. workflow와 SQLite 접수 경계 및 기존 독립 receipt harness가 동일 판단 소스 사용; 기존 resolve의 적용 동작은 유지, 검사용 복제 주문에 대한 순수 판단 직접 호출로 변경. 공통 판단 정책/상태/상품 및 플랫폼 조건 그대로, 테스트 모의 판단/우회/추가 Cargo 의존성/신규 검사 없음. 기존 설정 사용/확정 불변 보호 및 기존 테스트 assertion 변경 없음. 기준 MAIN 17c408e6의 279차 별도 변경 보존.
 - 수정 후 자동 CI 미확인. UI-16L PARTIAL, 기존 280차 CI 수습 CLOSED 유지. 실제 실패 외 변경/추가 빌드/수동 CI/기존 검사 반복/신규 검증/Work 없음.
+
+#### c8d86a39 기존 자동 CI 1차 회수 — 독립 접수 경계 E0433 해소
+
+- 수정 커밋 c8d86a391e4e12032e35089ad82af0813b54d8b0 기존 push 자동 CI 11개 중 신규 완료 성공 8개, 실패/취소 0, 실행 중 3개. 성공 Run: 접수/SQLite 48692467343, 출력/Dispatcher 48692467241, Release 성능/Projection 48692467248, 운임 SQLite 48692467221, 미사용 코드 48692467247, 의존성 보안 48692467242, Git 이력 보안 48692467219, UI 용어 48692467390. 이번 커밋에 미발생한 기존 조건부 레이아웃 성공 증거는 cf8b4f08의 48688267936 유지.
+- 접수/SQLite Run 48692467343: 이전 실패 단계 Rust receipt boundary unit tests (no Tauri GUI libraries) 성공, rust-reception Job 149671105080 성공. E0433 해소 확인. backup/restore 149671105437 및 Windows SQLite 149671105488 성공. Workflow/Job/step 결론 회수이며 개별 테스트 수는 미확인. 기존 성공 CI 로그 재조회 없음.
+- 미완료: Windows 컴파일 48692467270, egui 상호작용/관리/업무 회귀 48692467327, 거래처/공장 XLSX 48692467235. 실제 잔여 실패 없음으로 소스 수정 없음. UI-16L PARTIAL, 기존 280차 CI 수습 CLOSED 유지. 실제 사용자 검수 미확인. [skip ci] 문서만 갱신. 신규 검증/기존 검사 재실행/추가 빌드/수동 CI/Work 없음. 다음 회수는 미완료 3개만 대상으로 함.
