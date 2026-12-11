@@ -42,11 +42,7 @@ mod freight_tests{
 
 // Display names are separate from the existing dispatch execution codes.
 pub(crate) fn dispatch_location_label(settings:&serde_json::Value,id:&str)->String{
-    settings["dispatchLocations"].as_array().into_iter().flatten()
-        .find(|row|row["id"].as_str()==Some(id))
-        .and_then(|row|row["name"].as_str()).map(str::trim)
-        .filter(|name|!name.is_empty()).map(str::to_owned)
-        .unwrap_or_else(||match id{"STORE"=>"매장","FACTORY"=>"공장",_=>id}.to_owned())
+    bando_data_access::dispatch_location_label(settings,id)
 }
 pub(crate) fn publish_dispatch_labels(ctx:&eframe::egui::Context,settings:&serde_json::Value){
     let labels=[dispatch_location_label(settings,"STORE"),dispatch_location_label(settings,"FACTORY")];

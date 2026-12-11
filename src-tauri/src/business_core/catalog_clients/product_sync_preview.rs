@@ -45,24 +45,19 @@ fn yes_no(raw:&str,previous:bool)->Result<bool,String>{
         _=>Err("상태는 사용 또는 중지로 입력하세요.".into())
     }
 }
-fn catalog(raw:&str)->Result<&'static str,String>{
-    match raw{
-        "반도스탠드"|"BANDOSTAND"=>Ok("BANDOSTAND"),
-        "반도몰"|"BANDOMALL"=>Ok("BANDOMALL"),
-        _=>Err("상품군은 반도스탠드 또는 반도몰이어야 합니다.".into())
-    }
+fn group_display<'a>(state:&'a Value,product:&'a Value)->&'a str{
+    bando_data_access::catalog_group_name(state,bando_data_access::product_catalog_key(product))
 }
-fn group_display(product:&Value)->&'static str{
-    if field(product,"catalog")=="BANDOMALL"{"반도몰"}else{"반도스탠드"}
+fn origin_display(state:&Value,product:&Value)->String{
+    let origin=field(product,"origin");
+    if origin.is_empty(){"판매 경로 기본 출고지".into()}
+    else{bando_data_access::dispatch_location_label(&state["settings"],origin)}
 }
-fn origin_display(product:&Value)->&'static str{
-    if field(product,"origin")=="STORE"{"매장"}else{"공장"}
-}
-fn product_row(p:&Value)->Vec<String>{
+fn product_row(state:&Value,p:&Value)->Vec<String>{
     vec![
         field(p,"id").into(),"".into(),field(p,"name").into(),
-        field(p,"subtitle").into(),"".into(),group_display(p).into(),
-        origin_display(p).into(),
+        field(p,"subtitle").into(),"".into(),group_display(state,p).into(),
+        origin_display(state,p),
         items(p,"categories").iter().filter_map(Value::as_str)
             .collect::<Vec<_>>().join(" / "),
         field(p,"brandId").into(),field(p,"specification").into(),
@@ -87,26 +82,27 @@ fn category_edit(state:&Value,p:&mut Value,raw:&str)->Result<(),String>{
     if unchanged_text(raw,&current){return Ok(())}
     let ids=raw.split('/').map(str::trim).filter(|s|!s.is_empty())
         .collect::<Vec<_>>();
-    let cats=items(state,"categories");
-    let selected=ids.iter().map(|id|cats.iter().find(|c|field(c,"id")==*id))
-        .collect::<Vec<_>>();
-    if ids.is_empty()||selected.iter().any(|c|c.is_none()||
-        c.is_some_and(|c|c.get("active")==Some(&Value::Bool(false)))){
+    let cats=bando_data_access::catalog_categories(state);
+    if ids.is_empty()||ids.iter().any(|id|!cats.iter().any(|c|field(c,"id")==*id)){
         return Err("등록되지 않은 카테고리 ID입니다.".into())
     }
-    for i in 1..ids.len(){
-        if selected[i].unwrap().get("parentId").and_then(Value::as_str)!=Some(ids[i-1]){
-            return Err("카테고리 계층이 일치하지 않습니다.".into())
-        }
-    }
-    let last=ids[ids.len()-1];
-    if cats.iter().any(|c|field(c,"parentId")==last &&
-        c.get("active")!=Some(&Value::Bool(false))){
-        return Err("최하위 카테고리를 선택하세요.".into())
+    if ids.iter().any(|id|!items(p,"categories").iter().any(|old|old.as_str()==Some(*id))
+        &&bando_data_access::catalog_group_for_category(state,id).is_some_and(|key|key!=bando_data_access::product_catalog_key(p))){
+        return Err("상품군과 카테고리가 일치하지 않습니다.".into());
     }
     p["categories"]=json!(ids);
-    p["category"]=json!(selected.iter().map(|c|field(c.unwrap(),"name"))
-        .collect::<Vec<_>>().join(" > "));
+    bando_data_access::validate_product_assignment(state,p)?;
+    let last=ids[ids.len()-1];
+    let mut chain=Vec::new();
+    let mut cursor=last;
+    let mut seen=HashSet::new();
+    while !cursor.is_empty()&&seen.insert(cursor){
+        let cat=cats.iter().find(|c|field(c,"id")==cursor).ok_or("카테고리 경로 오류")?;
+        chain.push(field(cat,"name"));
+        cursor=field(cat,"parentId");
+    }
+    chain.reverse();
+    p["category"]=json!(chain.join(" > "));
     Ok(())
 }
 fn brand_edit(state:&Value,p:&mut Value,raw:&str)->Result<(),String>{
@@ -122,7 +118,7 @@ fn brand_edit(state:&Value,p:&mut Value,raw:&str)->Result<(),String>{
 fn update_product(state:&Value,current:&Value,cells:&[String])->Result<Value,String>{
     let mut p=current.clone();
     if archived(&p){
-        if !same_exported_row(&product_row(&p),cells){
+        if !same_exported_row(&product_row(state,&p),cells){
             return Err("보관된 상품은 Excel에서 변경할 수 없습니다.".into())
         }
         return Ok(p)
@@ -133,10 +129,12 @@ fn update_product(state:&Value,current:&Value,cells:&[String])->Result<Value,Str
     if !cell(cells,4).is_empty()&&cell(cells,4)!=EMPTY{
         return Err("신규 모델코드는 기존 상품에 사용할 수 없습니다.".into())
     }
-    if !cell(cells,5).is_empty()&&cell(cells,5)!=group_display(&p){
+    if !cell(cells,5).is_empty()&&cell(cells,5)!=group_display(state,&p)&&cell(cells,5)!=field(&p,"catalog")
+        &&!matches!((field(&p,"catalog"),cell(cells,5)),("BANDOSTAND","반도스탠드")|("BANDOMALL","반도몰")){
         return Err("기존 상품군 변경은 지원하지 않습니다.".into())
     }
-    if !cell(cells,6).is_empty()&&cell(cells,6)!=origin_display(&p){
+    if !cell(cells,6).is_empty()&&cell(cells,6)!=origin_display(state,&p)&&cell(cells,6)!=field(&p,"origin")
+        &&!matches!((field(&p,"origin"),cell(cells,6)),("STORE","매장")|("FACTORY","공장")){
         return Err("기존 상품의 출고구분은 Excel에서 변경하지 않습니다.".into())
     }
     if !cell(cells,13).is_empty()&&cell(cells,13)!="정상"{
@@ -161,8 +159,8 @@ fn update_product(state:&Value,current:&Value,cells:&[String])->Result<Value,Str
     Ok(p)
 }
 fn new_product(state:&Value,cells:&[String],id:&str,now:&str)->Result<Value,String>{
-    let group=catalog(cell(cells,5))?;
-    let origin=if group=="BANDOMALL"{"STORE"}else{"FACTORY"};
+    let group=bando_data_access::resolve_catalog_group(state,cell(cells,5))?;
+    let origin=bando_data_access::resolve_product_dispatch_location(state,cell(cells,6))?;
     let mut p=json!({
         "id":id,"name":cell(cells,2),"code":id,"catalog":group,
         "origin":origin,"category":"","defaultColor":normalized_color(&optional(cell(cells,11),"")),
@@ -172,9 +170,6 @@ fn new_product(state:&Value,cells:&[String],id:&str,now:&str)->Result<Value,Stri
     });
     if field(&p,"name").trim().is_empty(){return Err("신규 상품명을 입력하세요.".into())}
     p["colorStatus"]=json!(if field(&p,"defaultColor").is_empty(){"NOT_REQUIRED"}else{"KNOWN"});
-    if !cell(cells,6).is_empty()&&cell(cells,6)!=origin_display(&p){
-        return Err("상품군과 출고구분이 일치하지 않습니다.".into())
-    }
     p["subtitle"]=json!(optional(cell(cells,3),""));
     p["specification"]=json!(optional(cell(cells,9),""));
     p["sellingUnit"]=json!(optional(cell(cells,10),""));
@@ -562,7 +557,7 @@ mod workbook_exact_delta_tests{
             let p=&state["products"][*i];
             let trimmed=|cells:Vec<String>|cells.into_iter().map(|s|s.trim().to_owned())
                 .collect::<Vec<_>>();
-            products.push(json!({"row":index+2,"cells":trimmed(product_row(p))}));
+            products.push(json!({"row":index+2,"cells":trimmed(product_row(state,p))}));
             options.push(json!({"row":index+2,"cells":trimmed(variant_row(p,&p["variants"][0]))}));
         }
         json!({"revision":7,"products":products,"options":options})

@@ -57,7 +57,7 @@ fn maybe_string(value:&Value)->String{
         _=>String::new(),
     }
 }
-fn exported_row(product:&Value)->Result<Vec<String>,String>{
+fn exported_row(state:&Value,product:&Value)->Result<Vec<String>,String>{
     let variants=list(product,"variants");
     if variants.len()!=1 {
         return Err(format!("독립 상품 규칙 위반: {}의 가격 기록이 하나가 아닙니다.",field(product,"name")));
@@ -73,8 +73,9 @@ fn exported_row(product:&Value)->Result<Vec<String>,String>{
         field(product,"id").to_owned(),String::new(),field(product,"name").to_owned(),
         field(product,"subtitle").to_owned(),field(v,"color").to_owned(),
         maybe_string(&v["wholesale"]),maybe_string(&v["semi"]),maybe_string(&v["retail"]),
-        if field(product,"catalog")=="BANDOMALL"{"반도몰"}else{"반도스탠드"}.into(),
-        if field(product,"origin")=="STORE"{"매장"}else{"공장"}.into(),
+        bando_data_access::catalog_group_name(state,bando_data_access::product_catalog_key(product)).into(),
+        if field(product,"origin").is_empty(){"판매 경로 기본 출고지".into()}
+        else{bando_data_access::dispatch_location_label(&state["settings"],field(product,"origin"))},
         category,field(product,"brandId").to_owned(),field(product,"specification").to_owned(),
         field(product,"sellingUnit").to_owned(),
         if product["active"]==Value::Bool(false){"중지"}else{"사용"}.into(),
@@ -108,7 +109,7 @@ pub fn export(state:&Value)->Result<Vec<u8>,String>{
             if i>=MAX_ROWS as usize{
                 return Err("상품 Excel은 20,000행까지 지원합니다.".into());
             }
-            let mut cells=exported_row(product)?;
+            let mut cells=exported_row(state,product)?;
             cells.splice(5..8,tiers.iter().map(|(id,_)|maybe_string(&product["variants"][0][*id])));
             for (j,value) in cells.iter().enumerate(){
                 if value.is_empty(){continue;}
@@ -133,9 +134,22 @@ pub fn export(state:&Value)->Result<Vec<u8>,String>{
             sheet.write_string(0,j as u16,*title).map_err(|e|e.to_string())?;
         }
         let mut row=1;
-        for cat in list(state,"categories"){
+        for cat in &bando_data_access::catalog_categories(state){
             for (j,val) in ["카테고리",field(cat,"id"),field(cat,"name"),field(cat,"parentId")]
                 .iter().enumerate(){
+                sheet.write_string(row,j as u16,*val).map_err(|e|e.to_string())?;
+            }
+            row+=1;
+        }
+        for (id,name) in bando_data_access::registered_catalog_groups(state){
+            for (j,val) in ["상품군",id.as_str(),name.as_str(),""].iter().enumerate(){
+                sheet.write_string(row,j as u16,*val).map_err(|e|e.to_string())?;
+            }
+            row+=1;
+        }
+        for origin in list(&state["settings"],"dispatchLocations"){
+            if origin["active"]==false{continue;}
+            for (j,val) in ["출고지",field(origin,"id"),field(origin,"name"),""].iter().enumerate(){
                 sheet.write_string(row,j as u16,*val).map_err(|e|e.to_string())?;
             }
             row+=1;

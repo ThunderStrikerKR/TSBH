@@ -247,6 +247,24 @@ pub fn directory_account<'a>(
     Some(chosen.and_then(|id|find_by_id(accounts,id)))
 }
 
+/// Legacy account fallback is only for legacy or unclassified old work,
+/// never an explicitly identified product of a newly registered group.
+pub fn legacy_catalog_account_key(state:&Value,order:&Value)->Option<&'static str>{
+    let mut has_items=false;
+    let mut only_mall=true;
+    for item in order["recipients"].as_array().into_iter().flatten()
+        .flat_map(|r|r["items"].as_array().into_iter().flatten()){
+        has_items=true;
+        let key=item["catalog"].as_str().filter(|key|!key.is_empty())
+            .or_else(||item["productId"].as_str().filter(|id|!id.is_empty()).and_then(|id|
+                state["products"].as_array().into_iter().flatten()
+                    .find(|p|p["id"].as_str()==Some(id)).and_then(|p|p["catalog"].as_str())))
+            .unwrap_or("");
+        if !key.is_empty()&&!matches!(key,"BANDOSTAND"|"BANDOMALL"){return None;}
+        only_mall&=key=="BANDOMALL";
+    }
+    Some(if has_items&&only_mall{"BANDOMALL"}else{"BANDOSTAND"})
+}
 pub(super) fn account_for<'a>(state: &'a Value,group:&Value,order:&Value,client:&Value) -> Option<&'a Value> {
     let settings=field(state,"settings");
     let accounts=field(settings,"accounts");
@@ -260,14 +278,8 @@ pub(super) fn account_for<'a>(state: &'a Value,group:&Value,order:&Value,client:
         let preferred=str_field(client,"preferredAccountId");
         if let Some(a)=find_by_id(accounts,preferred) {return Some(a);}
     }
-    let all_items:Vec<&Value>=rows(field(order,"recipients")).iter()
-        .flat_map(|r|rows(field(r,"items")).iter()).collect();
-    let only_mall=!all_items.is_empty() && all_items.iter().all(|i| {
-        if !str_field(i,"catalog").is_empty() {return str_field(i,"catalog")=="BANDOMALL";}
-        let product=find_by_id(field(state,"products"),str_field(i,"productId"));
-        product.is_some_and(|p|str_field(p,"catalog")=="BANDOMALL")
-    });
-    let id=super::settings_accounts::legacy_account_id(settings,if only_mall{"BANDOMALL"}else{"BANDOSTAND"},true);
+    let key=legacy_catalog_account_key(state,order)?;
+    let id=super::settings_accounts::legacy_account_id(settings,key,true);
     find_by_id(accounts,id)
 }
 /// A freight configuration can change without changing the actual approved

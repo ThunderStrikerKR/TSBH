@@ -8,14 +8,7 @@ use super::registration::{registry_key,existing_matches};
 
 fn strval<'a>(v:&'a Value,k:&str)->&'a str{field(v,k)}
 fn categories(state:&Value)->Vec<Value>{
-    let mut cats=items(state,"categories").to_vec();
-    for (id,name) in [("catalog-root:BANDOSTAND","반도스탠드"),
-        ("catalog-root:BANDOMALL","반도몰")]{
-        if !cats.iter().any(|c|field(c,"id")==id){
-            cats.push(json!({"id":id,"name":name,"parentId":null}));
-        }
-    }
-    cats
+    bando_data_access::catalog_categories(state)
 }
 fn category_path(all:&[Value],id:&str)->Result<Vec<Value>,String>{
     let mut output=vec![];
@@ -41,8 +34,7 @@ fn matching_category(state:&Value,requested:&str,catalog:&str)->Result<Option<Ve
         let path=category_path(&all,id)?;
         let names=path.iter().map(|c|field(c,"name")).collect::<Vec<_>>().join(" / ");
         let root=path.first().map(|c|field(c,"id")).unwrap_or("");
-        let expected=if catalog=="BANDOMALL"{"catalog-root:BANDOMALL"}
-            else{"catalog-root:BANDOSTAND"};
+        let expected=bando_data_access::category_root_id(catalog);
         if root==expected && names==requested{found.push(path);}
     }
     Ok(if found.len()==1{found.pop()}else{None})
@@ -98,11 +90,11 @@ fn brands(state:&Value,brand:&str)->Vec<Value>{
     }).cloned().collect()
 }
 fn product_record(values:&Value,id:&str,variant_id:&str,at:&str,
-    catalog:&str,path:&[Value],brands:&[Value],color:&str,
+    catalog:&str,origin:&str,path:&[Value],brands:&[Value],color:&str,
     prices:&[Value],identity:&str)->Value{
     let mut p=json!({
         "id":id,"code":id,"name":strval(values,"최종 등록명"),"catalog":catalog,
-        "origin":if catalog=="BANDOSTAND"{"FACTORY"}else{"STORE"},
+        "origin":origin,
         "category":path.iter().map(|c|field(c,"name")).collect::<Vec<_>>().join(" > "),
         "categories":path.iter().map(|c|field(c,"id")).collect::<Vec<_>>(),
         "sellingUnit":strval(values,"판매 단위"),
@@ -147,11 +139,13 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
         if strval(values,"판매 단위").is_empty(){
             errors.push("판매 단위를 입력하세요.".into())
         }
-        let catalog=match strval(values,"상품군"){
-            "반도스탠드"=>Some("BANDOSTAND"),"반도몰"=>Some("BANDOMALL"),_=>None
+        let catalog=match bando_data_access::resolve_catalog_group(state,strval(values,"상품군")){
+            Ok(group)=>Some(group),Err(error)=>{errors.push(error);None}
         };
-        if catalog.is_none(){errors.push("상품군을 반도스탠드 또는 반도몰로 지정하세요.".into())}
-        let path=if let Some(c)=catalog{
+        let origin=match bando_data_access::resolve_product_dispatch_location(state,strval(values,"출고구분")){
+            Ok(id)=>id,Err(error)=>{errors.push(error);String::new()}
+        };
+        let path=if let Some(c)=catalog.as_deref(){
             matching_category(state,strval(values,"카테고리 경로"),c)?
         }else{None};
         if path.is_none(){holds.push("카테고리 맵의 최하위 분류 경로를 확인하세요.".into())}
@@ -175,7 +169,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
             errors.push("반도스탠드 / 반도몰 공식 상품 링크만 허용됩니다.".into())
         }
         let color=normalized_color(strval(values,"색상"));
-        let identifier=identity(values,catalog.unwrap_or("UNKNOWN"),&color);
+        let identifier=identity(values,catalog.as_deref().unwrap_or("UNKNOWN"),&color);
         let ids=generated.get(index).ok_or("상품 등록 ID가 누락됐습니다.")?;
         let at=field(ids,"at");
         let product_id=field(ids,"productId");
@@ -184,7 +178,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
             return Err("신규 상품 UUID 또는 생성 시간이 누락됐습니다.".into())
         }
         let product=if !name.is_empty() && catalog.is_some() && path.is_some() && errors.is_empty(){
-            Some(product_record(values,product_id,variant_id,at,catalog.unwrap(),
+            Some(product_record(values,product_id,variant_id,at,catalog.as_deref().unwrap(),&origin,
                 path.as_ref().unwrap(),&matched_brands,&color,&prices,&identifier))
         }else{None};
         let mut duplicate_ids=vec![];

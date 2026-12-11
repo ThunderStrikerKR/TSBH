@@ -1,12 +1,19 @@
 {
   "schemaVersion": 1,
   "id": "business-management-276",
-  "screen": "설정 사업자 관리",
+  "screen": "설정 사업자 관리 / 상품군·카테고리 관리",
   "files": [
     "egui-app/src/settings_view.rs",
-    "egui-app/src/main.rs"
+    "egui-app/src/main.rs",
+    "egui-app/src/category_dropdown.rs",
+    "egui-app/src/category_manager.rs",
+    "egui-app/src/display_format.rs",
+    "egui-app/src/gateway.rs",
+    "egui-app/src/product_excel.rs",
+    "egui-app/src/product_manager.rs",
+    "egui-app/src/settings_store.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "고정 목록·편집 팝업·주소 및 계좌 선택·삭제/중지 보호·등록번호 검증·스크롤과 하단 버튼 Windows 1920×1080 및 1500px 이하 화면 미확인.",
+  "reason": "고정 목록·편집 팝업·주소 및 계좌 선택·삭제/중지 보호·등록번호 검증·스크롤과 하단 버튼 Windows 1920×1080 및 1500px 이하 화면 미확인. 282차 ORG-01~06 사업자 연결, 상품군 선택, 카테고리 루트 및 이동, 상품/Excel 연계 화면의 Windows 실제 실행 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

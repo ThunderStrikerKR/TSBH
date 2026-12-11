@@ -176,7 +176,11 @@ pub fn management_scope_token(state:&Value,domain:&str)->String{
         }
         Value::Object(row)
     }).collect::<Vec<_>>();
-    let input=json!({"domain":domain,"data":state[domain],"products":products});
+    let mut input=json!({"domain":domain,"data":state[domain],"products":products});
+    if domain=="categories"{
+        input["businessGroups"]=json!(state["settings"]["businessProfiles"].as_array().into_iter().flatten()
+            .map(|r|json!([r["id"],r["name"],r["active"],r["legacyCatalogKey"]])).collect::<Vec<_>>());
+    }
     format!("{:x}",Sha256::digest(input.to_string().as_bytes()))
 }
 
@@ -272,12 +276,10 @@ fn move_category_path(state:&Value,id:&str)->Result<Vec<(String,String)>,String>
             path.push((cursor.to_owned(),required(cat,"name")?.to_owned()));
             cursor=cat["parentId"].as_str().unwrap_or("");
         }else{
-            let name=match cursor{
-                "catalog-root:BANDOSTAND"=>"반도스탠드",
-                "catalog-root:BANDOMALL"=>"반도몰",
-                _=>return Err("카테고리가 존재하지 않습니다.".into()),
-            };
-            path.push((cursor.to_owned(),name.to_owned()));
+            let roots=crate::catalog_roots(state);
+            let root=roots.iter().find(|r|r["id"].as_str()==Some(cursor))
+                .ok_or("카테고리가 존재하지 않습니다.")?;
+            path.push((cursor.to_owned(),required(root,"name")?.to_owned()));
             break;
         }
     }
@@ -298,13 +300,12 @@ fn moved_product(before:&Value,actual:&Value,source:&str,target:&str,at:&str)->R
         return Err("최상위 상품 구분이 다른 카테고리로 이동할 수 없습니다.".into());
     }
     if let Some((root,_))=target_path.first(){
-        let expected=match root.as_str(){
-            "catalog-root:BANDOSTAND"=>Some("BANDOSTAND"),
-            "catalog-root:BANDOMALL"=>Some("BANDOMALL"),
-            _=>None,
-        };
+        let expected=crate::catalog_group_for_category(before,root);
         if let Some(expected)=expected{
-            if actual["catalog"].as_str().is_some_and(|v|!v.is_empty()&&v!="DEMO"&&v!=expected){
+            if before["settings"].get("businessProfiles").is_some()&&!crate::registered_catalog_groups(before).iter().any(|(key,_)|key==&expected){
+                return Err("사용 중인 사업자의 분류를 선택하세요.".into());
+            }
+            if actual["catalog"].as_str().is_some_and(|v|!v.is_empty()&&v!="DEMO"&&v!=expected.as_str()){
                 return Err("상품의 최상위 구분과 이동 대상이 일치하지 않습니다.".into());
             }
         }
@@ -441,12 +442,25 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
             let at=chrono::Utc::now().to_rfc3339();
             for product in candidate["products"].as_array_mut().ok_or("상품 목록 오류")?{
                 if let Some(prior)=product["id"].as_str().and_then(|id|old_by_id.get(id)){
+                    if prior.get("catalog")!=product.get("catalog")||prior.get("origin")!=product.get("origin"){
+                        return Err("상품 Excel에서 기존 상품군과 출고지를 변경할 수 없습니다.".into());
+                    }
                     if prior.get("salesChannelIds")!=product.get("salesChannelIds"){
                         return Err("상품 Excel에서 판매 경로 연결을 변경할 수 없습니다.".into());
                     }
                     record_price_changes(prior,product,&at,"MANUAL_EXCEL")?;
-                }else if product.get("salesChannelIds").is_some(){
-                    return Err("상품 Excel에서 판매 경로를 신규 연결할 수 없습니다.".into());
+                }else{
+                    if product.get("salesChannelIds").is_some(){
+                        return Err("상품 Excel에서 판매 경로를 신규 연결할 수 없습니다.".into());
+                    }
+                    let group=required(product,"catalog")?;
+                    if crate::resolve_catalog_group(before,group)?!=group{
+                        return Err("등록된 상품군 식별자를 확인하세요.".into());
+                    }
+                    let origin=product["origin"].as_str().unwrap_or("");
+                    if crate::resolve_product_dispatch_location(before,origin)?!=origin{
+                        return Err("등록된 출고지 식별자를 확인하세요.".into());
+                    }
                 }
             }
             candidate
@@ -583,16 +597,8 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
             // state. The same roots must be present before native validation,
             // while retaining every existing category and product ID.
             let mut state=before.clone();
-            let cats=state["categories"].as_array_mut()
-                .ok_or("운영 카테고리 목록을 확인할 수 없습니다.")?;
-            for (id,name) in [
-                ("catalog-root:BANDOSTAND","반도스탠드"),
-                ("catalog-root:BANDOMALL","반도몰"),
-            ]{
-                if !cats.iter().any(|c|c["id"].as_str()==Some(id)){
-                    cats.push(json!({"id":id,"name":name,"parentId":null}));
-                }
-            }
+            if !state["categories"].is_array(){return Err("운영 카테고리 목록을 확인할 수 없습니다.".into());}
+            state["categories"]=json!(crate::catalog_categories(before));
             let payload=if action=="change_category" {
                 let category_id=data["categoryId"].as_str().unwrap_or("");
                 let id=if category_id.is_empty(){
@@ -619,8 +625,31 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
                 })
             };
             let result=catalog_clients::execute(action,payload)?;
-            result.get("state").filter(|v|v.is_object()).cloned()
-                .ok_or("Rust 카테고리 처리 결과 형식 오류")?
+            let mut candidate=result.get("state").filter(|v|v.is_object()).cloned()
+                .ok_or("Rust 카테고리 처리 결과 형식 오류")?;
+            // Virtual roots are not independent organization records.
+            let required_roots=crate::catalog_roots(&candidate);
+            let used:std::collections::HashSet<String>=candidate["categories"].as_array().into_iter().flatten()
+                .filter_map(|c|c["parentId"].as_str().map(str::to_owned))
+                .chain(candidate["products"].as_array().into_iter().flatten().flat_map(|p|
+                    p["categories"].as_array().into_iter().flatten().filter_map(|v|v.as_str().map(str::to_owned))))
+                .collect();
+            if let Some(cats)=candidate["categories"].as_array_mut(){
+                cats.retain(|c|{
+                    let id=c["id"].as_str().unwrap_or("");
+                    !required_roots.iter().any(|r|r["id"]==c["id"])||used.contains(id)
+                        ||(matches!(id,"catalog-root:BANDOSTAND"|"catalog-root:BANDOMALL")
+                            &&before["categories"].as_array().into_iter().flatten().any(|old|old["id"]==c["id"]))
+                });
+                for cat in cats.iter_mut().filter(|c|required_roots.iter().any(|r|r["id"]==c["id"])){
+                    // Display-name changes are owned by the business registry,
+                    // not by an unrelated category write.
+                    if let Some(old)=before["categories"].as_array().into_iter().flatten().find(|old|old["id"]==cat["id"]){
+                        cat["name"]=old["name"].clone();
+                    }
+                }
+            }
+            candidate
         }
         "archive_product"=>{
             let product_id=required(data,"productId")?;

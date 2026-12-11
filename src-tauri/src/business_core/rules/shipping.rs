@@ -209,6 +209,30 @@ pub fn queue_dispatch_mode(entry:&Value)->Option<&str>{
             .filter(|mode|matches!(*mode,"DIRECT"|"REQUEST")),
     }
 }
+/// Display names are independent of the frozen dispatch execution codes.
+pub fn dispatch_location_label(settings:&Value,id:&str)->String{
+    settings["dispatchLocations"].as_array().into_iter().flatten()
+        .find(|row|row["id"].as_str()==Some(id))
+        .and_then(|row|row["name"].as_str()).map(str::trim)
+        .filter(|name|!name.is_empty()).map(str::to_owned)
+        .unwrap_or_else(||match id{"STORE"=>"매장","FACTORY"=>"공장",_=>id}.to_owned())
+}
+pub fn resolve_product_dispatch_location(state:&Value,raw:&str)->Result<String,String>{
+    let raw=raw.trim();
+    if raw.is_empty()||raw=="판매 경로 기본 출고지"{return Ok(String::new());}
+    let settings=&state["settings"];
+    let mut ids=vec!["STORE".to_owned(),"FACTORY".to_owned()];
+    for row in rows(field(settings,"dispatchLocations")){
+        let id=str_field(row,"id");
+        if !id.is_empty()&&!ids.iter().any(|old|old==id){ids.push(id.to_owned());}
+    }
+    let candidates=ids.into_iter().filter(|id|
+        active_dispatch_location(state,id)&&(id==raw||dispatch_location_label(settings,id)==raw
+            ||(id=="STORE"&&raw=="매장")||(id=="FACTORY"&&raw=="공장")))
+        .collect::<Vec<_>>();
+    if candidates.len()!=1{return Err("등록된 사용 중인 출고지를 확인하세요.".into());}
+    Ok(candidates[0].clone())
+}
 pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
     if matches!(id,"STORE"|"FACTORY"){return true;}
     !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|

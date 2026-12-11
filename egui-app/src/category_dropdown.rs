@@ -33,8 +33,7 @@ pub(crate) struct ExplorerState {
 }
 
 pub fn nodes_from_catalog(catalog:&Value)->Vec<CategoryNode>{
-    let mut nodes=catalog.get("categories").and_then(Value::as_array)
-        .into_iter().flatten().filter_map(|row|{
+    let nodes=bando_data_access::catalog_categories(catalog).iter().filter_map(|row|{
             let id=row.get("id").and_then(Value::as_str)?.trim();
             if id.is_empty() || row.get("deletedAt")
                 .is_some_and(|value|!value.is_null() && value.as_str()!=Some("")){
@@ -48,13 +47,6 @@ pub fn nodes_from_catalog(catalog:&Value)->Vec<CategoryNode>{
                     .unwrap_or("").to_owned(),
             })
         }).collect::<Vec<_>>();
-    for (id,name) in ROOTS {
-        if !nodes.iter().any(|row|row.id==id){
-            nodes.push(CategoryNode{
-                id:id.to_owned(),name:name.to_owned(),parent:String::new()
-            });
-        }
-    }
     nodes
 }
 pub(crate) fn tree_index(nodes:&[CategoryNode])->HashMap<&str,&CategoryNode>{
@@ -468,7 +460,7 @@ pub(crate) fn explorer_body(menu:&mut Ui,nodes:&[CategoryNode],index:&HashMap<&s
                                 name,summary:&summary,depth,ancestor_guides:&[],is_last:last,
                                 root:depth==0&&open,has_children,open,selected:path==visual_path,
                             },id,parent,enabled&&!busy&&!hide,
-                                move_enabled&&folder_allowed.is_some_and(|a|a.contains(id))&&!ROOTS.iter().any(|(root,_)|*root==id))
+                                move_enabled&&folder_allowed.is_some_and(|a|a.contains(id))&&!id.starts_with("catalog-root:"))
                         }else{category_option_row(row,name,depth,last,has_children,open,path==visual_path)}
                     }).inner;
                     if let Some(target)=path.last(){
@@ -715,7 +707,7 @@ mod tests{
     fn deepest_visible_suffix_and_root_order(){
         assert_eq!(omitted_count(200.0,&[40.0,60.0],50.0,36.0,12.0),0);
         assert_eq!(omitted_count(120.0,&[40.0,60.0],50.0,36.0,12.0),2);
-        let nodes=nodes_from_catalog(&serde_json::json!({}));
+        let nodes=nodes_from_catalog(&serde_json::json!({"categories":[{"id":ROOTS[0].0,"name":ROOTS[0].1},{"id":ROOTS[1].0,"name":ROOTS[1].1}]}));
         let index=tree_index(&nodes);
         let roots=direct_children(&nodes,&index,"");
         assert_eq!(roots.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),ROOTS.iter().map(|r|r.0).collect::<Vec<_>>());

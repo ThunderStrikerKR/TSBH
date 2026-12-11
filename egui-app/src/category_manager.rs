@@ -65,6 +65,7 @@ fn folder_confirmation(cats:&[Category],catalog:&Value,request:category_tree::Fo
     let source=cats.iter().find(|c|c.id==request.id)?;
     let target=cats.iter().find(|c|c.id==request.target)?;
     if is_root(&source.id)||!source.active||source.parent!=request.parent||source.parent==target.id
+        ||!can_move_folder(cats,catalog,&source.id,&target.id)
         ||source.id==target.id||under(cats,&target.id,&source.id)
         ||path(cats,&target.id).iter().any(|c|!c.active)
         ||cats.iter().any(|c|c.id!=source.id&&c.parent==target.id&&c.name==source.name){
@@ -140,8 +141,8 @@ pub struct CategoryManager {
 impl Default for CategoryManager {
     fn default()->Self{
         Self{
-            selected:ROOTS[0].0.into(),
-            expanded:ROOTS.iter().map(|(id,_)|(*id).to_owned()).collect(),
+            selected:String::new(),
+            expanded:HashSet::new(),
             query:String::new(),focused:false,focus:Default::default(),crumbs:Default::default(),
             tree_motion:None,nav_motion:None,mode_motion:None,map_cache:None,node_cache:Default::default(),scroll_epoch:0,scroll_to:None,
             product_request:None,product_move:None,drag_hover:Default::default(),product_selection:Default::default(),folder_drop:None,folder_confirmation:None,
@@ -161,21 +162,41 @@ fn items<'a>(value:&'a Value,key:&str)->&'a [Value]{
         .map(Vec::as_slice).unwrap_or(&[])
 }
 fn categories(catalog:&Value)->Vec<Category>{
-    let mut result=items(catalog,"categories").iter().map(|row|Category{
+    bando_data_access::catalog_categories(catalog).iter().map(|row|Category{
         id:field(row,"id").to_owned(),
         name:field(row,"name").to_owned(),
         parent:field(row,"parentId").to_owned(),
         active:row["active"]!=false,
-    }).collect::<Vec<_>>();
-    for (id,name) in ROOTS{
-        if !result.iter().any(|row|row.id==id){
-            result.push(Category{id:id.to_owned(),name:name.into(),
-                parent:String::new(),active:true});
-        }
-    }
-    result
+    }).collect()
 }
-fn is_root(id:&str)->bool{ROOTS.iter().any(|(root,_)|*root==id)}
+fn is_root(id:&str)->bool{id.starts_with("catalog-root:")}
+fn first_root(cats:&[Category])->String{
+    cats.iter().find(|c|is_root(&c.id)&&c.parent.is_empty()).map(|c|c.id.clone()).unwrap_or_default()
+}
+fn category_depth(cats:&[Category],id:&str)->usize{
+    let chain=path(cats,id);
+    chain.len().saturating_sub(usize::from(chain.first().is_some_and(|c|is_root(&c.id))))
+}
+fn can_add_child(cats:&[Category],catalog:&Value,id:&str)->bool{
+    category_depth(cats,id)<bando_data_access::MAX_CATEGORY_DEPTH
+        &&path(cats,id).iter().all(|c|c.active)
+        &&(catalog["settings"].get("businessProfiles").is_none()
+            ||bando_data_access::catalog_group_for_category(catalog,id).is_some_and(|key|
+                bando_data_access::registered_catalog_groups(catalog).iter().any(|(group,_)|group==&key)))
+}
+fn can_move_folder(cats:&[Category],catalog:&Value,source:&str,target:&str)->bool{
+    if !can_add_child(cats,catalog,target){return false;}
+    let source_depth=category_depth(cats,source);
+    let target_depth=category_depth(cats,target);
+    let destination=bando_data_access::catalog_group_for_category(catalog,target);
+    let origin=bando_data_access::catalog_group_for_category(catalog,source);
+    if origin.is_some()&&destination.is_some()&&origin!=destination{return false;}
+    cats.iter().filter(|c|c.id==source||under(cats,&c.id,source)).all(|c|{
+        let old=category_depth(cats,&c.id);
+        let next=target_depth+1+old.saturating_sub(source_depth);
+        next<=bando_data_access::MAX_CATEGORY_DEPTH||next<old
+    })
+}
 fn path(cats:&[Category],id:&str)->Vec<Category>{
     let mut result=Vec::new();
     let mut current=id;
@@ -380,7 +401,7 @@ impl CategoryManager {
             Some(Operation::Add)=>!self.new_name.trim().is_empty(),
             Some(Operation::Move)=>!self.target.is_empty()
                 && self.target!=if current.parent.is_empty(){
-                    ROOTS[0].0
+                    ""
                 }else{current.parent.as_str()},
             _=>false,
         }
@@ -448,6 +469,7 @@ impl CategoryManager {
     fn begin_operation(&mut self,cats:&[Category],catalog:&Value,op:Operation){
         let Some(current)=self.current(cats)else{return};
         if op!=Operation::Add && is_root(&current.id){return}
+        if op==Operation::Add&&!can_add_child(cats,catalog,&current.id){return;}
         if op==Operation::Delete &&
             (direct_link_count(catalog,&current.id)>0||!children(cats,&current.id).is_empty()){
             self.error=Some("연결 상품이나 하위 분류가 있는 경우 먼저 소속을 정리하세요.".into());
@@ -458,14 +480,12 @@ impl CategoryManager {
         }
         self.operation=Some(op);
         if op==Operation::Delete {
-            self.delete_parent=Some(if current.parent.is_empty(){ROOTS[0].0.to_owned()}
+            self.delete_parent=Some(if current.parent.is_empty(){first_root(cats)}
                 else{current.parent.clone()});
         }
         self.new_name.clear();
         self.transfer=false;
-        self.target=if current.parent.is_empty(){
-            ROOTS[0].0.into()
-        }else{current.parent};
+        self.target=current.parent;
         self.error=None;
     }
     fn request_close_editor(&mut self,cats:&[Category]){
@@ -483,6 +503,7 @@ impl CategoryManager {
         let current=self.current(cats).ok_or("분류가 선택되지 않았습니다.")?;
         let mut request:CategoryWrite=match self.operation {
             Some(Operation::Add)=>{
+                if !can_add_child(cats,catalog,&current.id){return Err("카테고리는 최대 4단계까지 등록할 수 있습니다.".into());}
                 if self.new_name.trim().is_empty() ||
                    (direct_placement_count(cats,catalog,&current.id)>0 && !self.transfer){
                     return Err("분류 이름과 상품 이전 확인을 완료해 주세요.".into());
@@ -498,6 +519,7 @@ impl CategoryManager {
             }
             Some(Operation::Move)=>{
                 if self.target.is_empty(){return Err("이동할 상위 분류를 선택하세요.".into());}
+                if !can_move_folder(cats,catalog,&current.id,&self.target){return Err("이동할 분류의 소속 또는 최대 4단계 제한을 확인하세요.".into());}
                 let mut request=category_move_write(&current.id,&current.name,&self.target);
                 if direct_placement_count(cats,catalog,&self.target)>0{
                     if !valid_product_category_name(cats,&self.target,&current.name,&self.new_name){
@@ -545,7 +567,7 @@ impl CategoryManager {
         let cats=categories(catalog);
         if kind=="delete_category"{
             self.selected=self.delete_parent.take()
-                .unwrap_or_else(||ROOTS[0].0.to_owned());
+                .unwrap_or_else(||first_root(&cats));
             self.editor=false;
         } else if self.operation.is_none() {
             self.editor=false;
@@ -596,8 +618,8 @@ impl CategoryManager {
         self.product_selection.clear();
         self.drag_hover=Default::default();
         let epoch=self.scroll_epoch.wrapping_add(1);
-        self.selected=ROOTS[0].0.to_owned();
-        self.expanded=ROOTS.iter().map(|(id,_)|(*id).to_owned()).collect();
+        self.selected.clear();
+        self.expanded.clear();
         self.query.clear();self.focused=false;self.focus=Default::default();self.crumbs=Default::default();
         self.scroll_epoch=epoch;self.focus.scroll_epoch=epoch;self.tree_motion=None;self.nav_motion=None;self.mode_motion=None;self.scroll_to=None;
         self.invalidate_map_cache();
@@ -743,7 +765,7 @@ impl CategoryManager {
     ){
         if crate::button::action(actions,"+ 하위 분류 추가",
             theme::ButtonRole::Primary,editable&&!busy &&
-                self.current(cats).is_some()).clicked(){
+                self.current(cats).is_some_and(|c|can_add_child(cats,catalog,&c.id))).clicked(){
             self.begin_operation(cats,catalog,Operation::Add);
         }
         if crate::button::action(actions,"선택 분류 편집",
@@ -792,7 +814,7 @@ impl CategoryManager {
             }
             if let Some(motion)=self.mode_motion.as_mut(){motion.duration=0.0;}
         }
-        if !self.selected.is_empty()&&!cats.iter().any(|c|c.id==self.selected){self.selected=ROOTS[0].0.to_owned();}
+        if !self.selected.is_empty()&&!cats.iter().any(|c|c.id==self.selected){self.selected=first_root(cats);}
         if let Some(m)=&self.tree_motion{
             if ui.input(|i|i.time)>=m.started+m.duration{self.tree_motion=None;}
             else{ui.ctx().request_repaint();}
@@ -914,7 +936,7 @@ impl CategoryManager {
                         self.select_map(&cats,"",tree.input(|i|i.time),ui_effects::full_motion(tree.ctx()));tree.ctx().request_repaint();
                     }
                     if self.scroll_to.as_deref()==Some(""){root.scroll_to_me(Some(Align::Min));self.scroll_to=None;}
-                    let roots=ROOTS.iter().filter_map(|(id,_)|cats.iter().find(|c|c.id==*id))
+                    let roots=cats.iter().filter(|c|is_root(&c.id)&&c.parent.is_empty())
                         .filter(|c|index.shows(&c.id)).collect::<Vec<_>>();
                     for (i,current) in roots.iter().enumerate(){
                         self.node(tree,&cats,&index,current,1,&[],i+1==roots.len(),&mut HashSet::new(),!busy,editable);
@@ -1101,7 +1123,7 @@ impl CategoryManager {
                                     });
                                     let legacy_notice=(!is_root(&current.id)
                                         &&current.parent.is_empty()).then_some(
-                                        "현재 최상위로 남아 있는 기존 분류입니다. 반도스탠드 또는 반도몰에 직접 소속을 지정하면 기존 분류 ID와 상품 연결은 유지됩니다."
+                                        "현재 최상위로 남아 있는 기존 분류입니다. 등록 사업자에 소속을 지정하면 기존 분류 ID와 상품 연결은 유지됩니다."
                                     );
                                     let notice_width=body.available_width();
                                     crate::ui_layout::fixed_status_slot(
@@ -1225,6 +1247,7 @@ impl CategoryManager {
                                             row.active && row.id!=current.id
                                             && !under(&cats,&row.id,&current.id)
                                             && path(&cats,&row.id).iter().all(|c|c.active)
+                                            && can_move_folder(&cats,catalog,&current.id,&row.id)
                                         }).collect::<Vec<_>>();
                                         // A move can only target active categories
                                         // outside the current subtree. Reuse the
@@ -1268,11 +1291,12 @@ impl CategoryManager {
                                 theme::ButtonRole::Primary,
                                 editable&&!busy && match operation{
                                     Operation::Add=>!self.new_name.trim().is_empty()
-                                        && (self.current(&cats).is_some_and(|cur|
-                                            direct_placement_count(&cats,catalog,&cur.id)==0)||self.transfer),
+                                        &&self.current(&cats).is_some_and(|cur|can_add_child(&cats,catalog,&cur.id)
+                                            &&(direct_placement_count(&cats,catalog,&cur.id)==0||self.transfer)),
                                     Operation::Move=>!self.target.is_empty()&&self.current(&cats).is_some_and(|cur|
+                                        can_move_folder(&cats,catalog,&cur.id,&self.target)&&(
                                         direct_placement_count(&cats,catalog,&self.target)==0||
-                                        valid_product_category_name(&cats,&self.target,&cur.name,&self.new_name)),
+                                        valid_product_category_name(&cats,&self.target,&cur.name,&self.new_name))),
                                     Operation::Delete=>false,
                                 }
                             ).clicked();

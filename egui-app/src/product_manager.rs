@@ -4,7 +4,7 @@
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::{
-    category_manager::{CategoryManager,ROOTS},
+    category_manager::CategoryManager,
     category_dropdown,
     cell_navigation::{self, CellNavigationCell},
     alias_manager::AliasManager,
@@ -139,12 +139,7 @@ use crate::product_option_display::variant_label as option_text;
 fn category_choices(catalog: &Value) -> Vec<(String,String)> {
     // These two virtual roots are also supplied by the original native
     // category query; they are choices, not catalog writes or new products.
-    let mut categories = rows(&catalog["categories"]).to_vec();
-    for (id,name) in ROOTS {
-        if !categories.iter().any(|row|field(row,"id")==id) {
-            categories.push(json!({"id":id,"name":name,"parentId":null}));
-        }
-    }
+    let categories=bando_data_access::catalog_categories(catalog);
     let by_id:HashMap<String,&Value> = categories.iter()
         .filter_map(|row|{
             let id=field(row,"id");
@@ -1180,10 +1175,18 @@ impl ProductManager {
     }
     fn new_product(&mut self){
         let at=chrono::Utc::now().to_rfc3339();
+        let catalog=self.catalog.as_ref().unwrap_or(&Value::Null);
+        let groups=bando_data_access::registered_catalog_groups(catalog);
+        if groups.is_empty(){
+            self.error=Some("상품을 등록하기 전에 사용 중인 사업자를 등록하세요.".into());return;
+        }
+        let group=bando_data_access::catalog_group_for_category(catalog,&self.category)
+            .filter(|key|groups.iter().any(|(group,_)|group==key))
+            .or_else(||(groups.len()==1).then(||groups[0].0.clone())).unwrap_or_default();
         self.begin_edit(json!({
             "id":"","code":"","name":"","subtitle":"",
-            "category":"","categories":[],"catalog":"BANDOSTAND",
-            "origin":"FACTORY","defaultColor":"",
+            "category":"","categories":[],"catalog":group,
+            "origin":"","defaultColor":"",
             "active":true,"saleStatus":"판매중","saleUnit":true,"colorStatus":"NOT_REQUIRED",
             "variants":[{
                 "id":"","color":"","option":"",
@@ -2248,10 +2251,18 @@ impl ProductManager {
             }
         });
     }
-    fn assign_product_category(draft:&mut Value,id:&str,choices:&[(String,String)]){
-        draft["categories"]=if id.is_empty(){json!([])}else{json!([id])};
-        draft["category"]=json!(choices.iter().find(|(key,_)|key==id)
+    fn assign_product_category(draft:&mut Value,id:&str,choices:&[(String,String)],nodes:&[category_dropdown::CategoryNode]){
+        let index=category_dropdown::tree_index(nodes);
+        let assigned=rows(&draft["categories"]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
+        let mut leaves=assigned.iter().filter(|old|!assigned.iter().any(|other|
+            other!=*old&&category_dropdown::chain(&index,other).iter().any(|ancestor|ancestor==*old)))
+            .cloned().collect::<Vec<_>>();
+        leaves.pop();
+        if !id.is_empty()&&!leaves.iter().any(|old|old==id){leaves.push(id.to_owned());}
+        let primary=leaves.last().map(String::as_str).unwrap_or("");
+        draft["category"]=json!(choices.iter().find(|(key,_)|key==primary)
             .map(|(_,name)|name.as_str()).unwrap_or(""));
+        draft["categories"]=json!(leaves);
     }
 
     fn category_move_candidate(catalog:&Value,request:&crate::category_tree::ProductMove)->Option<Value>{
@@ -2271,13 +2282,33 @@ impl ProductManager {
     fn detail_overview_column(
         ui:&mut Ui,draft:&mut Value,
         brands:&[Value],categories:&[(String,String)],
-        category_nodes:&[category_dropdown::CategoryNode],
+        category_nodes:&[category_dropdown::CategoryNode],groups:&[(String,String)],
         editable:bool,busy:bool
     ){
         Self::detail_wide_text(ui,draft,"name","상품명",editable&&!busy);
         Self::detail_wide_text(
             ui,draft,"subtitle","상품 옵션",editable&&!busy
         );
+        if field(draft,"id").is_empty(){
+            crate::popup::modal_labeled_row(ui,"상품군",|row|{
+                let before=field(draft,"catalog").to_owned();
+                let mut selected=before.clone();
+                let label=groups.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.as_str()).unwrap_or("상품군 선택");
+                row.add_enabled_ui(editable&&!busy,|input|{
+                    let width=input.available_width().max(1.0);
+                    crate::dropdown::management_dropdown(input,label,width,true,|options|{
+                        for (key,name) in groups{
+                            crate::dropdown::management_dropdown_option(options,&mut selected,key.clone(),name);
+                        }
+                    });
+                });
+                if selected!=before{
+                    draft["catalog"]=json!(selected);
+                    draft["categories"]=json!([]);
+                    draft["category"]=json!("");
+                }
+            });
+        }
         crate::popup::modal_labeled_row(ui,"카테고리",|row|{
             let before=draft["categories"].as_array()
                 .and_then(|ids|ids.last())
@@ -2291,7 +2322,16 @@ impl ProductManager {
                 );
             });
             if category_id!=before{
-                Self::assign_product_category(draft,&category_id,categories);
+                let index=category_dropdown::tree_index(category_nodes);
+                let chain=category_dropdown::chain(&index,&category_id);
+                if !category_id.starts_with("catalog-root:"){
+                    if field(draft,"id").is_empty(){
+                        if let Some(key)=chain.first().and_then(|root|root.strip_prefix("catalog-root:")){
+                            if groups.iter().any(|(group,_)|group==key){draft["catalog"]=json!(key);}
+                        }
+                    }
+                    Self::assign_product_category(draft,&category_id,categories,category_nodes);
+                }
             }
         });
         crate::popup::modal_labeled_row(ui,"브랜드",|row|{
@@ -2397,14 +2437,14 @@ impl ProductManager {
     fn detail_information_column(
         ui:&mut Ui,draft:&mut Value,prices:&mut HashMap<String,String>,
         brands:&[Value],categories:&[(String,String)],
-        category_nodes:&[category_dropdown::CategoryNode],channels:&[Value],tiers:&[(&str,String)],editable:bool,busy:bool
+        category_nodes:&[category_dropdown::CategoryNode],catalog_groups:&[(String,String)],channels:&[Value],tiers:&[(&str,String)],editable:bool,busy:bool
     ){
         // The shared divider owns its full 12pt on each side; group scopes
         // own only their internal 8pt row gaps, not the structural gap.
         crate::popup::modal_master_controlled_spacing(ui);
         ui.scope(|group|{
             crate::popup::modal_form_row_spacing(group);
-            Self::detail_overview_column(group,draft,brands,categories,category_nodes,editable,busy);
+            Self::detail_overview_column(group,draft,brands,categories,category_nodes,catalog_groups,editable,busy);
         });
         crate::ui_primitives::section_divider(ui);
         ui.scope(|group|{
@@ -2479,6 +2519,7 @@ impl ProductManager {
                 .filter(|g|g.get("deletedAt").is_none_or(Value::is_null))
                 .cloned().collect::<Vec<_>>()).unwrap_or_default();
         let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
+        let catalog_groups=bando_data_access::registered_catalog_groups(self.catalog.as_ref().unwrap_or(&Value::Null));
         let channels=rows(&origin_settings["salesChannels"]).to_vec();
         let tiers=product_tiers(origin_settings);
         let tier_settings=json!({"priceTiers":origin_settings["priceTiers"]});
@@ -2534,7 +2575,7 @@ impl ProductManager {
                                     }else{
                                         Self::detail_information_column(
                                             content,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,&channels,&tiers,editable,busy
+                                            &category_nodes,&catalog_groups,&channels,&tiers,editable,busy
                                         );
                                     }
                                 }
@@ -2554,7 +2595,7 @@ impl ProductManager {
                                     stack,"상품 개요",|fields|{
                                         Self::detail_information_column(
                                             fields,&mut draft,&mut prices,&brands,&categories,
-                                            &category_nodes,&channels,&tiers,editable,busy
+                                            &category_nodes,&catalog_groups,&channels,&tiers,editable,busy
                                         );
                                     }
                                 );

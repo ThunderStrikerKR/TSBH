@@ -108,6 +108,21 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             }
         }
     }
+    let mut groups=std::collections::HashSet::new();
+    for row in settings["businessProfiles"].as_array().into_iter().flatten(){
+        let id=dispatch_text(row,"id");
+        if matches!(id,"BANDOSTAND"|"BANDOMALL"|"DEMO")||id.contains('|')||id.trim()!=id{
+            return Err("사업자 상품군 식별자 형식 오류".into());
+        }
+        if let Some(key)=row.get("legacyCatalogKey"){
+            if !matches!(key.as_str(),Some("BANDOSTAND"|"BANDOMALL")){
+                return Err("기존 상품군 연결 형식 오류".into());
+            }
+        }
+        if !groups.insert(crate::business_catalog_key(row)){
+            return Err("기존 상품군을 여러 사업자에게 연결할 수 없습니다.".into());
+        }
+    }
     let check=|row:&Value,key:&str,registry:&str,label:&str|->Result<(),String>{
         let Some(value)=row.get(key) else{return Ok(());};
         let id=value.as_str().ok_or_else(||format!("{label} 연결 형식 오류"))?;
@@ -656,6 +671,13 @@ fn working_directory_reference_count(state:&Value,working_refs:&[Value],key:&str
 }
 // Current configuration, working orders and immutable history are deliberately
 // separate: closing a business must not erase its historical identity.
+fn catalog_reference_count(state:&Value,key:&str)->usize{
+    let root=crate::category_root_id(key);
+    dispatch_list(&state["products"]).iter().filter(|p|
+        crate::product_catalog_key(p)==key||
+        p["categories"].as_array().into_iter().flatten().any(|id|id.as_str()==Some(root.as_str()))).count()
+        +dispatch_list(&state["categories"]).iter().filter(|c|c["parentId"].as_str()==Some(root.as_str())).count()
+}
 fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;6]{
     let id=dispatch_text(row,"id");
     let settings=&state["settings"];
@@ -668,7 +690,8 @@ fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;
         clients.iter().filter(|c|c["deletedAt"].is_null()&&business_record_reference(c,id)).count(),
         orders.iter().filter(|o|o["businessId"].as_str()==Some(id)&&o["confirmedAt"].as_str().is_none_or(str::is_empty)&&o["deletedAt"].is_null()).count()
             +working_directory_reference_count(state,working_refs,"businessId",id),
-        orders.iter().filter(|o|business_record_reference(o,id)).count()
+        catalog_reference_count(state,crate::business_catalog_key(row))
+            +orders.iter().filter(|o|business_record_reference(o,id)).count()
             +channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]==false).count()
             +clients.iter().filter(|c|!c["deletedAt"].is_null()&&business_record_reference(c,id)).count()
             +["queue","exports","workflow","factoryReplies","sourceLinks"].iter().filter(|key|business_record_reference(&state[**key],id)).count(),
@@ -686,6 +709,19 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
         let number=business_registration_key(row);
         let id=dispatch_text(row,"id");
         let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if let Some(previous)=prior{
+            if previous.get("legacyCatalogKey").is_some()&&previous.get("legacyCatalogKey")!=row.get("legacyCatalogKey"){
+                return Err("확정된 기존 상품군 연결은 변경할 수 없습니다.".into());
+            }
+            if crate::business_catalog_key(previous)!=crate::business_catalog_key(row)
+                &&catalog_reference_count(state,crate::business_catalog_key(previous))>0{
+                return Err("이미 상품이나 분류가 등록된 사업자의 상품군은 변경할 수 없습니다.".into());
+            }
+        }
+        if row.get("legacyCatalogKey").is_some()&&prior.is_none_or(|r|r.get("legacyCatalogKey")!=row.get("legacyCatalogKey"))
+            &&!crate::catalog_roots(state).iter().any(|r|r["id"].as_str()==Some(crate::category_root_id(crate::business_catalog_key(row)).as_str())){
+            return Err("연결할 기존 상품군이 존재하지 않습니다.".into());
+        }
         if !number.is_empty()&&prior.is_none_or(|r|business_registration_key(r)!=number)&&
             rows.iter().any(|r|dispatch_text(r,"id")!=id&&business_registration_key(r)==number){
             return Err("동일한 사업자등록번호가 등록되어 있습니다.".into());

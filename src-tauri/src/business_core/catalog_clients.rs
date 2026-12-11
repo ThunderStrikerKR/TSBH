@@ -119,7 +119,7 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
     if !product.get("category").is_some_and(Value::is_string) {
         return Err("상품 카테고리 정보가 올바르지 않습니다.".into());
     }
-    if !bando_data_access::registered_dispatch_location(state,field(product,"origin")) {
+    if !field(product,"origin").is_empty()&&!bando_data_access::registered_dispatch_location(state,field(product,"origin")) {
         return Err("상품의 등록 출고지를 확인하세요.".into());
     }
     if let Some(group)=items(&state["shipping"],"groups").iter().find(|g|
@@ -154,7 +154,7 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
         if existing.iter().any(|other| {
             field(other, "id") != field(product, "id")
                 && bando_data_access::active_catalog_record(other)
-                && other.get("catalog") == product.get("catalog")
+                && bando_data_access::product_catalog_key(other)==bando_data_access::product_catalog_key(product)
                 && normalized_name(field(other, "name")) == name
         }) {
             return Err("같은 상품명이 이미 있습니다. 판매 구성을 구별할 수 있게 이름을 수정하세요.".into());
@@ -222,11 +222,7 @@ fn archive_client(state: &Value, id: &str, at: &str) -> Result<Value, String> {
 /// Original productKey uses a compact upper-case model code and a stable
 /// single-sale-variant ID. Deletion must not relink a later catalog import.
 pub(crate) fn product_key(product: &Value) -> String {
-    let catalog = product.get("catalog").and_then(Value::as_str).unwrap_or_else(|| {
-        if items(product, "variants").iter().any(|v| field(v, "source") == "DEMO") {
-            "DEMO"
-        } else { "BANDOSTAND" }
-    });
+    let catalog=bando_data_access::product_catalog_key(product);
     let code: String = field(product, "code").trim().chars()
         .flat_map(char::to_uppercase).filter(|c| !c.is_whitespace()).collect();
     let suffix = if product.get("saleUnit") == Some(&Value::Bool(true)) {

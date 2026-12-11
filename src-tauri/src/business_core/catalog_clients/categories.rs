@@ -112,12 +112,30 @@ fn change(input:&Value,id:&str,name:&str,parent:Option<&str>,transfer:bool,
     let original_cats=items(input,"categories");
     let original=original_cats.iter().find(|cat|field(cat,"id")==id);
     let moving=original.is_some_and(|cat|parent_id(cat)!=parent);
+    if original.is_some()&&bando_data_access::catalog_roots(input).iter().any(|r|field(r,"id")==id){
+        return Err("사업자 최상위 분류는 사업자 관리에서 변경하세요.".into());
+    }
+    if original.is_none()||moving{
+        let group=parent.and_then(|id|bando_data_access::catalog_group_for_category(input,id));
+        if input["settings"].get("businessProfiles").is_some()&&group.is_none(){
+            return Err("등록된 사업자의 분류를 선택하세요.".into());
+        }
+        if let Some(group)=group{
+            if input["settings"].get("businessProfiles").is_some()&&
+                !bando_data_access::registered_catalog_groups(input).iter().any(|(key,_)|key==&group){
+                return Err("사용 중인 사업자의 분류를 선택하세요.".into());
+            }
+            if moving&&bando_data_access::catalog_group_for_category(input,id).is_some_and(|key|key!=group){
+                return Err("다른 사업자의 상품군으로 분류를 이동할 수 없습니다.".into());
+            }
+        }
+    }
     if moving{
         let target=parent.ok_or("이동할 상위 분류가 없습니다.")?;
         if !direct_product_ids(input,target)?.is_empty(){
             return Err("이동할 분류에 기존 상품이 있습니다. 상품을 배정할 새 하위 분류를 먼저 지정하세요.".into());
         }
-        if matches!(id,"catalog-root:BANDOSTAND"|"catalog-root:BANDOMALL")||
+        if bando_data_access::catalog_roots(input).iter().any(|root|field(root,"id")==id)||
             original.is_some_and(|cat|cat["active"]==false)||
             !original_cats.iter().any(|cat|field(cat,"id")==target)||
             descendants(original_cats,id)?.contains(target)||
@@ -131,13 +149,7 @@ fn change(input:&Value,id:&str,name:&str,parent:Option<&str>,transfer:bool,
     // catalogFromCategory() + categoryProducts() in the original UI.
     if guard_catalog_move||moving {
         let cats=items(input,"categories");
-        let target_path=category_path(cats,parent.unwrap_or(""))?;
-        let destination_catalog=target_path.first().and_then(|root|
-            match field(root,"id"){
-                "catalog-root:BANDOSTAND"=>Some("BANDOSTAND"),
-                "catalog-root:BANDOMALL"=>Some("BANDOMALL"),
-                _=>None,
-            });
+        let destination_catalog=bando_data_access::catalog_group_for_category(input,parent.unwrap_or(""));
         if let Some(catalog)=destination_catalog {
             let linked=descendants(cats,id)?;
             let mismatch=items(input,"products").iter().any(|p|{
@@ -228,6 +240,9 @@ fn change_with_product_category(input:&Value,id:&str,name:&str,parent:Option<&st
     change(staged,id,name,parent,false,guard,message)
 }
 fn delete(input:&Value,id:&str,destination:&str)->Result<Value,String>{
+    if bando_data_access::catalog_roots(input).iter().any(|r|field(r,"id")==id){
+        return Err("사업자 최상위 분류는 삭제할 수 없습니다.".into());
+    }
     let mut next=input.clone();
     let cats=items(input,"categories");
     if cats.iter().any(|cat|parent_id(cat)==Some(id)){
@@ -293,6 +308,9 @@ fn legacy_add(input:&Value,id:&str,name:&str,parent:Option<&str>)->Result<Value,
     Ok(json!({"state":next}))
 }
 fn legacy_rename(input:&Value,id:&str,name:&str)->Result<Value,String>{
+    if bando_data_access::catalog_roots(input).iter().any(|r|field(r,"id")==id){
+        return Err("사업자 최상위 분류는 사업자 관리에서 변경하세요.".into());
+    }
     let mut next=input.clone();
     let trimmed=name.trim();
     if trimmed.is_empty(){return Err("분류 이름을 입력하세요.".into())}

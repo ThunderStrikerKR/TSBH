@@ -193,7 +193,7 @@ mod remote_delivery;
 pub use remote_delivery::official_remote_locality;
 pub(crate) mod workflow;
 pub mod sales_channel_decision;
-pub use workflow::{directory_account, directory_business_name,
+pub use workflow::{directory_account, directory_business_name, legacy_catalog_account_key,
     resolve_reception_sales_channel, party as workflow_party};
 mod workflow_stages;
 mod workflow_issues;

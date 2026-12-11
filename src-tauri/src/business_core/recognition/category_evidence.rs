@@ -43,7 +43,9 @@ impl CategoryEvidence{
             names.extend(rows(b,"aliases").iter().filter_map(Value::as_str).map(key));
             names
         }).filter(|s|!s.is_empty()).collect::<Vec<_>>();
-        brands.extend(nodes.iter().filter(|(id,_)|id.starts_with("catalog-root:")).map(|(_,c)|c.label.clone()));
+        for (id,name) in [("catalog-root:BANDOSTAND","반도스탠드"),("catalog-root:BANDOMALL","반도몰")]{
+            if nodes.contains_key(id){brands.push(key(name));}
+        }
         for brand in brands.clone(){
             if let Some(short)=brand.strip_suffix("스탠드"){if !short.is_empty(){brands.push(short.to_owned());}}
         }

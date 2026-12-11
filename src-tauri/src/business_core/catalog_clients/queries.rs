@@ -31,14 +31,7 @@ fn client_search(state:&Value,payload:&Value)->Value{
     super::client_search::search(state,payload)
 }
 fn cats_with_roots(state:&Value)->Vec<Value>{
-    let mut cats=items(state,"categories").to_vec();
-    for (id,name) in [("catalog-root:BANDOSTAND","반도스탠드"),
-                      ("catalog-root:BANDOMALL","반도몰")]{
-        if !cats.iter().any(|c|field(c,"id")==id){
-            cats.push(json!({"id":id,"name":name,"parentId":null}))
-        }
-    }
-    cats
+    bando_data_access::catalog_categories(state)
 }
 fn parent_id(c:&Value)->&str{field(c,"parentId")}
 fn category_path<'a>(cats:&'a[Value],id:&str)->Vec<&'a Value>{
@@ -364,7 +357,11 @@ pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
             let missing=payload.get("missing")==Some(&Value::Bool(true));
             let tiers=if missing{bando_data_access::price_tiers::registered(&state["settings"])}else{Vec::new()};
             let channel=payload["salesChannelFilter"].as_str();
-            let permitted=classified(state,category,"",brand).into_iter()
+            let root_group=bando_data_access::catalog_roots(state).iter()
+                .find(|r|field(r,"id")==category).and_then(|r|field(r,"id").strip_prefix("catalog-root:"))
+                .map(str::to_owned);
+            let permitted=classified(state,if root_group.is_some(){""}else{category},"",brand).into_iter()
+                .filter(|p|root_group.as_ref().is_none_or(|key|bando_data_access::product_catalog_key(p)==key.as_str()))
                 .map(|p|field(p,"id").to_owned()).collect::<HashSet<_>>();
             ids(items(state,"products").iter().filter(|p|{
                 registered_product(p) &&

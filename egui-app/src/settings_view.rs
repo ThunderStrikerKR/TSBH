@@ -1084,7 +1084,7 @@ impl SettingsView{
                         if channel||c[1]>0{reasons.push("판매 경로에서 사용 중".into());}
                         if c[2]>0{reasons.push(format!("거래처 {}개에서 사용 중",c[2]));}
                         if c[3]>0{reasons.push(format!("미확정 주문 {}건에서 사용 중",c[3]));}
-                        if c[4]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
+                        if c[4]>0{reasons.push("상품군 또는 기존 업무 기록에서 사용 중".into());}
                         if legacy||c[5]>0{reasons.push("기존 추천 계좌에서 사용 중".into());}
                         reasons.join("\n")
                     }else{"사업자 연결 정보 확인 중 또는 조회 실패".to_owned()};
@@ -1138,6 +1138,11 @@ impl SettingsView{
         }
         let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
         let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let legacy_catalogs=self.dispatch_usage["legacyCatalogs"].as_array().into_iter().flatten()
+            .filter(|item|!rows.iter().any(|r|r["id"]!=modal.row["id"]&&r["legacyCatalogKey"]==item["id"]))
+            .cloned().collect::<Vec<_>>();
+        let catalog_locked=settings(&self.source)["businessProfiles"].as_array().into_iter().flatten()
+            .any(|r|r["id"]==modal.row["id"]&&r.get("legacyCatalogKey").is_some());
         let title=if field(&modal.row,"id").is_empty(){"사업자 등록"}else{"사업자 수정"};
         let busy=modal.pending.is_some();let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
@@ -1190,6 +1195,14 @@ impl SettingsView{
                                 });
                                 section(form,"기본 업무 설정",|ui|{
                                     directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true);
+                                    if !legacy_catalogs.is_empty(){
+                                        ui.add_enabled_ui(!catalog_locked,|row|{
+                                            directory_picker(row,&mut modal.row,"legacyCatalogKey","기존 상품군",&legacy_catalogs,false);
+                                        });
+                                        if field(&modal.row,"legacyCatalogKey").is_empty(){
+                                            if let Some(fields)=modal.row.as_object_mut(){fields.remove("legacyCatalogKey");}
+                                        }
+                                    }
                                 });
                             });
                             let validation=bando_data_access::business_registration_error(&rows,&modal.row);

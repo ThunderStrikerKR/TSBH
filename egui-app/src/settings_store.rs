@@ -462,6 +462,10 @@ pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
     let mut usage=bando_data_access::dispatch_location_usage(&state,revision)?;
     let working_refs=working_directory_refs(PreviewStore::load_initialized_source()?);
     usage["businesses"]=bando_data_access::business_profile_usage_with_working_refs(&state,&working_refs);
+    usage["legacyCatalogs"]=json!(bando_data_access::catalog_roots(&state).into_iter().filter_map(|root|{
+        let key=root["id"].as_str()?.strip_prefix("catalog-root:")?;
+        matches!(key,"BANDOSTAND"|"BANDOMALL").then(||json!({"id":key,"name":root["name"]}))
+    }).collect::<Vec<_>>());
     usage["channels"]=bando_data_access::sales_channel_usage_with_working_refs(&state,&working_refs);
     Ok(usage)
 }

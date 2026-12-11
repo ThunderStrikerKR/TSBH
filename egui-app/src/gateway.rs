@@ -368,6 +368,11 @@ fn product_catalog_projection(full:&Value)->Result<Value,String>{
     let mut catalog=management_catalog_projection(full)?;
     catalog["settings"]["priceTiers"]=full["settings"]["priceTiers"].clone();
     catalog["settings"]["salesChannels"]=directory_metadata(&full["settings"])["salesChannels"].clone();
+    catalog["settings"]["businessProfiles"]=serde_json::json!(full["settings"]["businessProfiles"].as_array().into_iter().flatten().map(|r|{
+        let mut row=serde_json::json!({"id":r["id"],"name":r["name"],"active":r["active"]});
+        if let Some(key)=r.get("legacyCatalogKey"){row["legacyCatalogKey"]=key.clone();}
+        row
+    }).collect::<Vec<_>>());
     Ok(catalog)
 }
 

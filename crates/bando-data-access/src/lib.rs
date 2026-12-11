@@ -21,7 +21,7 @@ pub mod validation_gate;
 mod validation_transitions;
 mod validation_policy;
 mod category_assignment;
-pub use category_assignment::{validate_product_assignment,validate_category_transition};
+pub use category_assignment::{validate_product_assignment,validate_category_transition,MAX_CATEGORY_DEPTH,business_catalog_key,product_catalog_key,category_root_id,catalog_roots,catalog_categories,catalog_group_for_category,catalog_group_name,registered_catalog_groups,resolve_catalog_group};
 mod relational_write;
 mod storage;
 pub mod notification_store;
@@ -36,7 +36,7 @@ mod settings_commands;
 #[path = "../../../src-tauri/src/business_core/rules/mod.rs"]
 mod rules;
 pub use rules::terminology;
-pub use rules::shipping::{INITIAL_BASIS_STARTED_AT,registered_dispatch_location,dispatch_tariff_matches};
+pub use rules::shipping::{INITIAL_BASIS_STARTED_AT,registered_dispatch_location,dispatch_tariff_matches,dispatch_location_label,resolve_product_dispatch_location};
 pub use rules::{dispatch_mode,queue_dispatch_mode};
 #[path = "../../../src-tauri/src/business_core/recognition/mod.rs"]
 mod recognition;

@@ -48,15 +48,8 @@ fn account_for<'a>(state:&'a Value,view:&Value,client:&Value)->Option<&'a Value>
                 .and_then(Value::as_str)).unwrap_or("");
         if let Some(a)=by_id(accounts,preferred){return Some(a);}
     }
-    let items=rows(view,"recipients").iter()
-        .flat_map(|r|rows(r,"items")).collect::<Vec<_>>();
-    let mall=!items.is_empty()&&items.iter().all(|i|{
-        let catalog=i.get("catalog").and_then(Value::as_str).unwrap_or("");
-        if !catalog.is_empty(){return catalog=="BANDOMALL";}
-        by_id(rows(state,"products"),string(i,"productId"))
-            .is_some_and(|p|string(p,"catalog")=="BANDOMALL")
-    });
-    let chosen=rules::legacy_account_id(settings,if mall{"BANDOMALL"}else{"BANDOSTAND"},false);
+    let key=rules::legacy_catalog_account_key(state,view)?;
+    let chosen=rules::legacy_account_id(settings,key,false);
     by_id(accounts,chosen)
 }
 fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64),String>{
