@@ -2,35 +2,6 @@ name: Windows egui compile gate
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/egui-compile-gate.yml
-      - scripts/check-egui-layout-placement.py
-      - scripts/check-egui-drag-drop.py
-      - scripts/check-category-assignment-gate.py
-      - '**/*.rs'
-      - scripts/audit-egui-design-api.py
-      - 'scripts/egui-design-api-contract*.json'
-      - scripts/egui-design-constant-access.json
-      - egui-app/**
-      - PACKAGE_WINDOWS_EGUI.cmd
-      - src-tauri/src/business_core/rules/history.rs
-      - src-tauri/src/business_core/rules/manual_draft.rs
-      - src-tauri/src/workflow_sqlite_integration_tests.rs
-      - src-tauri/src/business_core/rules/pricing.rs
-      - src-tauri/src/business_core/catalog_clients/brands.rs
-      - src-tauri/src/business_core/catalog_clients/aliases.rs
-      - src-tauri/src/business_core/catalog_clients/model_groups.rs
-      - crates/bando-data-access/**
-      - src-tauri/src/business_core/catalog_clients/categories.rs
-      - src-tauri/src/egui_shipping_bridge.rs
-      - src-tauri/src/main.rs
-      - src-tauri/src/lib.rs
-      - src-tauri/src/backup_manager.rs
-      - src-tauri/src/relational_store.rs
-      - src-tauri/src/sale_unit_migration.rs
-      - src-tauri/src/business_core/rules/reception_merge.rs
-      - src-tauri/resources/legacy-state-seed-303.json
-      - src-tauri/src/**
   pull_request:
     branches: [main]
     paths:
@@ -51,7 +22,7 @@ permissions:
   contents: read
 concurrency:
   # A newer source revision supersedes only this short compile check.
-  group: egui-compile-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: egui-compile-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   integration-release-build:
@@ -119,6 +90,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: python scripts/check-egui-drag-drop.py
   compile:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

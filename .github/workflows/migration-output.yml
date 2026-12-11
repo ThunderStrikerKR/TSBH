@@ -2,17 +2,6 @@ name: Native Rust output and dispatcher regression
 on:
   push:
     branches: [main]
-    paths:
-      - 'src-tauri/src/business_core/**'
-      - 'src-tauri/resources/state-seed.json'
-      - 'crates/bando-data-access/**'
-      - 'tests/rust-migration/**'
-      - '.github/workflows/migration-output.yml'
-      - 'scripts/ci-precision-scope.sh'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   pull_request:
     branches: [main]
     paths:
@@ -30,10 +19,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-rust-output-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: native-rust-output-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   rust-core-batch:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     name: Native Rust output and integrated dispatcher (shared target)
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -49,6 +39,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh recognition "$BASE_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       # Preserve compiled Rust dependencies in the actual shared Cargo target.

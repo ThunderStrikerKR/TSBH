@@ -720,7 +720,7 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 | CT-01-A 36 workflow/trigger/실제 책임 분류 | DESIGN DONE |
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
 | CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
-| CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
+| CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | PATCH / 281차 B안: 단일 명시 defer push는 heavy Job 보류, checkpoint/일반 MAIN은 자동 전체 검사; 실제 효과·완료 증거 미확보 |
 | CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / UI-16H 8/705s, UI-16I 7/763s, UI-16J 5/702s 취소 관측(누적20/2170s), 순절감 비교 근거 없음 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
@@ -1046,3 +1046,13 @@ MC-01-E PARTIAL/송하인 개선 PATCH: 실제 결과 동일성, 전체 시간 �
 8개 변경 블록 역변환 시 Rust 파일 전체 원문 일치. 기존 sender BASELINE 재사용, 원문 UTF-16 좌표·판정·정답·원장·Worker·기존 검사/CI/profile/cache 정책 불변. 정적 소스 대조이며 실제 실행 결과 동일성·순절감 미확정. 232.09s는 기존 학습19개 그룹 전체 시간, regex 단독 시간 아님. 각 패턴 최초 접근 시 한 번 컴파일 후 재사용(별도 프로세스/Worker는 독립 초기화); clone 비용 및 상주 메모리와 동시 검색 영향 가능. 기존 자동 CI에서 LTO/송하인/regex 변경 합산 효과만 판정 가능, 개별 인과 절감량 미확정. 원문 좌표·상품 인덱스·동결 자료 변환 및 기타 보류 후보 미구현.
 
 MC-01-E PARTIAL/regex PATCH, 기존 LTO·송하인 PATCH 유지. D01~04/MC-01-D/CT-01-C CLOSED, D05/CI-01/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 유지. 기존 180/300s 목표와 최신 full/Error·Warning0, exact-SHA 보안 의무 유지. 운영 소스 및 공식 추적표 두 파일만 단일 정상 commit, 기존 자동 CI만 발동. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.
+
+### 281차 CT-01-D — MAIN 직접 반영과 자동 checkpoint 분리 (2026-12-11)
+
+사용자 B안 승인: MAIN 직접 반영 유지. 중간 단일 commit push에 [ci defer] 표시, 완료 [ci checkpoint] 또는 무표시 MAIN push는 안전 기본값 전체 검사. 기존 14개 자동 개발/보안 workflow와 ci-precision-scope.sh, 본 추적표만 변경. 기준 MAIN eece2cbdd66f9b0c7c1873f77916595630682568, 병렬 문서 반영 009c81df462276315829e39385d939354a249a1c 보존. 별도 branch/queue/ledger/신규 workflow/신규 검사/추가 빌드/수동 CI/Work 없음.
+
+MAIN push의 기존 path filter를 제거하여 최종 push의 파일만으로 앞선 변경의 검사 의무가 사라지지 않게 함. PR path filter/dispatch/기존 job·step·실제 검사 명령/fixture·DB 격리/기존 퇴역 경계 유지. [ci defer]는 MAIN 단일 commit push(첫 commit ID=HEAD, 두 번째 commit 없음), force push 아님, checkpoint 표시 없음일 때만 보류. 불확실한 payload, 다중 commit, 무표시 및 checkpoint 우선은 전체 실행. 기존 문서-only [skip ci] 유지, 운영/CI 변경에는 금지. 중간 push는 compile, interaction, unused, dispatcher, reception/SQLite, projection, workbook, freight, cell, client, dependency security 총 16개 job 정의를 보류(매트릭스 포함 실제 job 수와 다름). Git history, UI terminology, conditional layout, category assignment, design ownership 기존 정적 job 유지. 기존 별도 연구/승인/운영 schedule workflow는 범위 밖.
+
+기존 concurrency 그룹에서 defer push는 SHA별로 분리해 실행 중 또는 pending checkpoint를 취소하지 못함. checkpoint 간에는 기존 취소 정책 유지; 이전 취소/실패를 PASS로 처리하지 않고 동일 checkpoint SHA의 필수 job 성공이 종결 조건. 기존 경로별 자동 trigger를 제거한 checkpoint는 분류기의 직전 diff 대신 full=true/boundary_full=true를 사용. recognition-core가 같은 SHA에서 별도로 반드시 실행되는 MAIN checkpoint에서 기존 recognition_owner=true를 재사용해 dispatcher의 중복 인식 fallback을 제거; PR/dispatch 및 기존 classifier의 비-checkpoint 동작 유지. 학습 full 및 연구 경계 기존 검사 그대로, 기존 opt0/debug1/관련 opt1/LTO off/DA 명령 override 코드는 제거하지 않으나 MAIN checkpoint에서는 기존 full 프로파일 선택에 따라 개발용 경량 분기가 활성화되지 않음. 이는 승인된 전체 checkpoint 정책의 비용 tradeoff이며 순절감 미확정.
+
+Packager security.rs source_ci의 exact SHA 및 같은 attempt의 history+RustSec3+Python+xlsx-resource 6개 실제 성공 계약 유지. 중간 push의 skipped Job/전체 workflow success 표시만으로 배포 승인 또는 업무 종결 금지. 최초 적용 커밋은 정상 [ci checkpoint] 자동 CI 대상; 이후 다른 차수도 명시 defer 규율을 채택해야 발동 횟수 감소. 무표시 커밋은 기존보다 더 많은 workflow를 실행할 수 있음. 신규 검사/수동 CI/성공 검사 반복 회수 없이 실제 후속 자동 defer 및 checkpoint 증거만 판정. CT-01-D PATCH, CT-01-E PARTIAL, MC-01-E PARTIAL, 기존 CLOSED/보안/기타 담당 상태 유지. 기존 경고·시간목표·exact-SHA 승인 승계 없음.

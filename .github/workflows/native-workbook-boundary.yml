@@ -1,36 +1,8 @@
-# For checkpoint verification, use Run workflow on main; existing push filters remain scoped.
+# MAIN checkpoints run automatically; existing PR path filters remain scoped.
 name: Native client and factory XLSX boundary
 on:
   push:
     branches: [main]
-    paths:
-      - 'egui-app/src/excel_aggregate.rs'
-      - 'egui-app/src/native_workbooks.rs'
-      - 'egui-app/src/factory_reply_inbox.rs'
-      - 'egui-app/src/excel_manager.rs'
-      - 'src-tauri/src/business_core/rules/mod.rs'
-      - 'egui-app/tests/native_workbooks.rs'
-      - 'egui-app/Cargo.toml'
-      - 'egui-app/src/client_master.rs'
-      - 'egui-app/src/client_manager.rs'
-      - 'egui-app/src/product_excel_ui.rs'
-      - 'egui-app/src/gateway.rs'
-      - 'crates/bando-data-access/**'
-      - 'src-tauri/src/business_core/catalog_clients/**'
-      - 'src-tauri/src/business_core/rules/factory_reply.rs'
-      - '.github/workflows/native-workbook-boundary.yml'
-      - 'scripts/ci-precision-scope.sh'
-      - 'egui-app/src/excel_service.rs'
-      - 'egui-app/src/business_state.rs'
-      - 'egui-app/src/settings_store.rs'
-      - 'egui-app/src/product_excel.rs'
-      - 'egui-app/Cargo.lock'
-      - 'src-tauri/src/export_file.rs'
-      - 'src-tauri/src/business_core/output/**'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   pull_request:
     paths:
       - 'egui-app/src/excel_aggregate.rs'
@@ -65,6 +37,7 @@ permissions:
   contents: read
 jobs:
   native-xlsx:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
@@ -79,6 +52,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh workbook "$BASE_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

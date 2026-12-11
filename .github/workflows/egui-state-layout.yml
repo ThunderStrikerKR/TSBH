@@ -2,11 +2,6 @@ name: egui conditional layout allocation gate
 on:
   push:
     branches: [main]
-    paths:
-      - 'egui-app/src/**'
-      - 'scripts/check-egui-state-layout.mjs'
-      - 'scripts/check-egui-shared-ui.mjs'
-      - '.github/workflows/egui-state-layout.yml'
   pull_request:
     paths:
       - 'egui-app/src/**'

@@ -2,47 +2,16 @@ name: Native Rust release performance and projection regression
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/workflow-performance.yml
-      - src-tauri/src/business_core/**
-      - egui-app/src/main.rs
-      - egui-app/src/kakao_context.rs
-      - egui-app/src/kakao_dock.rs
-      - egui-app/src/clipboard_intake.rs
-      - egui-app/src/gateway.rs
-      - 'egui-app/src/**'
-      - egui-app/src/reception_jobs.rs
-      - egui-app/src/review_panel.rs
-      - egui-app/src/source_highlight.rs
-      - egui-app/src/manual_source_view.rs
-      - egui-app/src/workflow_board_ui.rs
-      - egui-app/src/cell_navigation.rs
-      - egui-app/src/reception_service.rs
-      - egui-app/src/workflow_board.rs
-      - egui-app/src/manual_workspace.rs
-      - crates/bando-data-access/**
-      # The release harness imports business_core, not egui rendering.
-      # Keep existing workflow/reception entrypoints and unknown UI changes.
-      - '!egui-app/src/theme.rs'
-      - '!egui-app/src/typography.rs'
-      - '!egui-app/src/layout.rs'
-      - '!egui-app/src/ui_primitives.rs'
-      # Direct harness inputs and shared compiler settings must trigger it.
-      - 'tests/rust-migration/output/**'
-      - 'src-tauri/resources/state-seed.json'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   # The newer automatic run repeats the entire fixed projection suite.
-  group: native-projection-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: native-projection-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   native-projection:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

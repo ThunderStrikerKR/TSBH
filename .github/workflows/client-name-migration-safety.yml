@@ -1,16 +1,9 @@
-# For checkpoint verification, use Run workflow on main; existing push filters remain scoped.
+# MAIN checkpoints run automatically; existing PR path filters remain scoped.
 name: Client-name migration and searchable-tag safety
 on:
   push:
     branches:
       - main
-    paths:
-      - .github/workflows/client-name-migration-safety.yml
-      - crates/bando-data-access/src/client_names.rs
-      - crates/bando-data-access/src/backup_service.rs
-      - src-tauri/src/business_core/catalog_clients/client_preview.rs
-      - egui-app/src/client_manager.rs
-      - egui-app/src/client_search_tags.rs
   pull_request:
     paths:
       - .github/workflows/client-name-migration-safety.yml
@@ -21,11 +14,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: client-name-safety-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: client-name-safety-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
 
   client-name-safety:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target

@@ -1,24 +1,9 @@
-# For checkpoint verification, use Run workflow on main; existing push filters remain scoped.
+# MAIN checkpoints run automatically; existing PR path filters remain scoped.
 # Scoped Rust-only integration check: never connects to Bando's actual operational DB.
 name: Isolated freight SQLite verification
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/freight-sqlite-verify.yml
-      - src-tauri/src/egui_shipping_bridge.rs
-      - src-tauri/src/workflow_sqlite_integration_tests.rs
-      - crates/bando-data-access/**
-      - egui-app/src/gateway.rs
-      - egui-app/src/business_state.rs
-      - src-tauri/src/main.rs
-      - src-tauri/src/business_core/rules/shipping.rs
-      - src-tauri/src/business_core/rules/pricing.rs
-      - src-tauri/src/business_core/rules/workflow.rs
-      - src-tauri/src/business_core/rules/workflow_preview.rs
-      - src-tauri/src/business_core/rules/reconciliation.rs
-      - src-tauri/src/relational_store.rs
-      - src-tauri/src/lib.rs
   pull_request:
     branches: [main]
     paths:
@@ -29,10 +14,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: isolated-freight-sqlite-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: isolated-freight-sqlite-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: false
 jobs:
   isolated-freight-sqlite:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target

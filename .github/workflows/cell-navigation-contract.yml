@@ -2,14 +2,6 @@ name: Cell navigation contract
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/cell-navigation-contract.yml
-      - egui-app/src/cell_navigation.rs
-      - egui-app/src/main.rs
-      - egui-app/src/product_manager.rs
-      - egui-app/src/manual_workspace.rs
-      - egui-app/src/freight_manager.rs
-      - egui-app/src/overlay.rs
   pull_request:
     branches: [main]
     paths:
@@ -24,10 +16,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: cell-navigation-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: cell-navigation-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   egui-contract:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

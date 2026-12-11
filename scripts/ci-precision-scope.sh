@@ -15,6 +15,13 @@ emit() {
 }
 case "$mode" in recognition|workbook|learning) ;; *) emit true unknown-mode ;; esac
 case "${GITHUB_EVENT_NAME:-}" in push|pull_request) ;; *) emit true explicit-full ;; esac
+# MAIN checkpoint jobs are selected without a path filter. Their final
+# tree includes deferred commits; the last push diff cannot prove scope.
+# The independently scheduled recognition-core job owns the full suite.
+if [[ "${CI_MAIN_CHECKPOINT:-}" == true && "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main ]]; then
+  if [[ "$mode" == recognition ]]; then recognition_owner=true; fi
+  emit true main-checkpoint
+fi
 [[ "$base" =~ ^[0-9a-fA-F]{40}$ && "$base" != 0000000000000000000000000000000000000000 ]] || emit true missing-base
 if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
   git fetch --no-tags --depth=1 origin "$base" || emit true unavailable-base

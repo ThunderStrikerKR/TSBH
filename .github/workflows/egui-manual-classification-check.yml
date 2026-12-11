@@ -2,38 +2,6 @@ name: Native egui interaction, management and workflow regression
 on:
   push:
     branches: [main]
-    paths:
-      - .github/workflows/egui-manual-classification-check.yml
-      - scripts/check-recognition-architecture.py
-      - scripts/ci-precision-scope.sh
-      - scripts/recognition-stage.txt
-      - 'src-tauri/resources/state-seed.json'
-      - 'egui-app/resources/**'
-      - 'egui-app/build.rs'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'tests/rust-migration/recognition/**'
-      - egui-app/Cargo.toml
-      - egui-app/Cargo.lock
-      - egui-app/packaging/Cargo.toml
-      - egui-app/packaging/Cargo.lock
-      - egui-app/src/manual_workspace.rs
-      - egui-app/src/manual_product_search.rs
-      - egui-app/src/product_manager.rs
-      - egui-app/src/item_editor.rs
-      - egui-app/src/pricing_basis.rs
-      - 'src-tauri/src/business_core/**'
-      - 'crates/bando-data-access/**'
-      - '.github/workflows/workflow-performance.yml'
-      - egui-app/src/manual_source_view.rs
-      - egui-app/src/source_highlight.rs
-      - egui-app/src/one_touch.rs
-      - 'egui-app/src/**'
-      - egui-app/src/main.rs
-      - egui-app/src/theme.rs
-      - egui-app/src/typography.rs
   pull_request:
     branches: [main]
     paths:
@@ -77,10 +45,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: egui-manual-classification-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: egui-manual-classification-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main') }}
 jobs:
   recognition-core:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: ubuntu-latest
     env:
       # Optimize test execution, not the production release profile. Keep
@@ -99,6 +68,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh recognition "$BASE_SHA"
       - name: Select recognition validation scope
         shell: bash
@@ -379,6 +349,7 @@ jobs:
           fi
           exit "$result"
   manual-classification:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
@@ -397,6 +368,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh learning "$BASE_SHA"
       - name: Select existing Windows test profile
         shell: bash

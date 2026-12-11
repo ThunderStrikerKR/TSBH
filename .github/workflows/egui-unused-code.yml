@@ -2,21 +2,6 @@ name: egui unused code gate
 on:
   push:
     branches: [main]
-    paths:
-      - 'egui-app/**'
-      # Separate packager has its own manifest/lock and security checks.
-      - '!egui-app/packaging/**'
-      - 'src-tauri/icons/icon.ico'
-      - 'src-tauri/icons/icon.png'
-      - 'src-tauri/resources/**'
-      - '.cargo/**'
-      - 'rust-toolchain*'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/bando-data-access/**'
-      - 'src-tauri/src/**'
-      - 'scripts/check-egui-unused.py'
-      - '.github/workflows/egui-unused-code.yml'
   pull_request:
     branches: [main]
     paths:
@@ -38,10 +23,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: egui-unused-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: egui-unused-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   unused-code:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     strategy:
       fail-fast: false
       matrix:

@@ -2,11 +2,6 @@ name: Native reception and SQLite regression
 on:
   push:
     branches: [main]
-    paths:
-      - 'src-tauri/src/**'
-      - 'crates/bando-data-access/**'
-      - 'tests/reception-rust/**'
-      - '.github/workflows/verify-tauri.yml'
   pull_request:
     branches: [main]
     paths:
@@ -18,10 +13,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-reception-sqlite-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+  group: native-reception-sqlite-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   rust-reception:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -33,6 +29,7 @@ jobs:
         run: cargo test --manifest-path tests/reception-rust/Cargo.toml
 
   shared-native-backup:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     name: Shared Rust SQLite backup and restore safety
     runs-on: windows-latest
     timeout-minutes: 25
@@ -83,6 +80,7 @@ jobs:
           Write-Output ("JOURNAL_BENCH_SUMMARY " + (ConvertTo-Json -InputObject $records -Compress -Depth 5))
 
   windows-native-sqlite:
+    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     name: Windows SQLite persistence and Rust tests
     runs-on: windows-latest
     timeout-minutes: 35
