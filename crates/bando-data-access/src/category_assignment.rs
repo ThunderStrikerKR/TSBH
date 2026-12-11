@@ -218,12 +218,12 @@ pub fn validate_category_transition(before:&Value,next:&Value)->Result<(),String
     let old_graph=CategoryGraph::new(before);
     let new_graph=CategoryGraph::new(next);
     // The topology rule includes empty branches, not only assigned products.
-    // Compare actual depths, allowing retained legacy violations to shrink.
+    // Every category change must leave the resulting hierarchy within four levels.
     if topology_changed{
         for cat in rows(next,"categories"){
             let id=field(cat,"id");
             if let Ok(depth)=new_graph.depth(id){
-                if depth>MAX_CATEGORY_DEPTH&&old_graph.depth(id).ok().is_none_or(|old|depth>old){
+                if depth>MAX_CATEGORY_DEPTH{
                     return Err(format!("카테고리는 최대 4단계까지 등록할 수 있습니다: {}",field(cat,"name")));
                 }
             }

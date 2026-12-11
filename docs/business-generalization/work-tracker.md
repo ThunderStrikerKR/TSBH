@@ -251,7 +251,7 @@
 | UI-16L | 연결·삭제·확정 및 회계 귀속 보호 | 개발/기존 자동 CI CLOSED(c8d86a39, 11/11 및 이전 layout 증거); 실제 사용자 검수 미확인 |
 | GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | A~E PATCH / F STATIC; 원본 자동 CI 4 성공/5 실패/2 취소, 확인된 3개 원인 일괄 수정, 후속 checkpoint 및 사용자 검수 미확인 |
 | ORG-01 | 기존 사업자와 상품군 연결 | PATCH / STATIC; 기존 사업자 재사용, 선택적 legacyCatalogKey 호환 연결; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 4단계 및 기존 초과 데이터 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 엄격한 4단계(축소 이동 예외 제거), 초기 분류 최대 2단계; 최신 자동 CI/실사용 미확인 |
 | ORG-03 | 상품 등록 및 소속/분류 독립화 | PATCH / STATIC; 기존 상품군 및 식별값 보호, 명시적 복수 판매 경로 유지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
 | ORG-04 | 상품 Excel 범용화 및 호환 | PATCH / STATIC; V1~V3 읽기 유지, 등록 상품군/출고지 및 독립 분류 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
 | ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | PATCH / STATIC; 기존 업무 엔진 및 구형 호환 경계 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
@@ -475,3 +475,10 @@
 - F1: lib.rs의 production native_rules 공개 목록에 기존 legacy_catalog_account_key 연결. 테스트용 rules 및 기존 계좌 판단 함수 유지. F2: categories.rs의 교차 상품군 이동 차단 유지 및 기존 guard_message/default 오류 반환 계약 복원. F3: 기존 4종 판매 상태 검사에 명시적으로 등록된 활성 사업자/legacyCatalogKey fixture만 제공, 판매 상태/가격/과거 주문의 기존 assertion 유지. F4: 기존 드래그 확인 검사의 정상 대상은 동일 사업자 내 중복 없는 분류로 정합화, 하위 분류/상품 집계 및 경로, 순환/동일 위치/중복/비활성/오래된 출발 정보/루트/다른 사업자 이동 거부와 이탈 확인 의무 유지. 신규 테스트 함수 없음.
 - F5: category_manager show_page 기존 공유 fixed_row에 기존 트리 scroll_area를 배치; viewport 크기는 패널 가용 영역 기준, scroll_epoch/id/track_native/트리 배치 보존. F6: show_overlays 기존 body_region 및 fixed_result_viewport 재사용, 기존 body 높이 예산과 고정 폼의 공통 높이/간격 토큰으로 제한, 폼 간격 및 header/footer/단일 scroll 유지. 실제 Windows 크기/클리핑 미확인. layout gate/기존 검사 기준 변경이나 예외 등록 없음.
 - F1~F6 수정만 승인된 이번 변경에 포함. 신규 검사 실행, 기존 검사 반복 실행, 추가 빌드, 수동 CI, Work, DB 변경, 신규 컴포넌트/의존성/검사 완화 없음. 기존 4단계 초과 계층 축소 이동 잔여 사항 별도 유지. ORG-01~06 PARTIAL(PATCH/STATIC, 최신 자동 CI 및 Windows/운영 DB/Excel 실사용 미확인); GEN-01/CAFE24 보류, GEN-03 PARTIAL 등 기존 업무 상태 유지. 기존 CI 운영 규율에 따른 단일 최종 [ci checkpoint], 다른 차수 변경 보존.
+
+#### 282차 — ORG-02 최대 4단계 단일 규칙 정리 (사용자 승인)
+
+- 사용자 정정: 4단계 제한은 사업자 루트를 제외한 실제 카테고리 계층의 엄격한 최대값이다. 앞선 ORG-02-R1~R2 단계적 축소 허용 제안 및 구현 잔여 사항 철회. 변경 후에도 5단계 이상인 이동을 허용하지 않는다. 이 확정 기록이 앞선 단계적 축소/초과 악화 금지 전용 예외 설계보다 우선한다.
+- 초기 자료 조사 기준 MAIN 9680d5c6, src-tauri/resources/state-seed.json blob 5eacd4be0f2d5614d99969caf5f6753cd317fb62: 상품 360개, 카테고리 32개(사업자 루트 2, 실제 1단계 7, 2단계 23), 최대 2단계, 4단계 초과 0개, 중복 ID/누락 상위/순환 0건. 실제 운영 DB의 최대 깊이는 미확인; 발견 시 별도 사용자 결정, 강제 데이터 변경/이관 금지.
+- category_manager.rs can_move_folder에서 next<old 예외만 제거; 기존 목적지의 신규 하위 분류 제한, 활성/사업자 소속, 하위 가지 전체 판정 유지. category_assignment.rs validate_category_transition에서 이전 깊이 비교 예외만 제거, 카테고리 변경 후 모든 분류 최대 4단계 강제(빈 폴더 포함). 기존 상품 배정/순환/참조/최하위/원자적 저장 및 카테고리 변경과 무관한 가격·주문 편집 보호 유지. 신규 엔진/저장 필드/이관/테스트 없음.
+- ORG-02 초과 축소 이동 별도 후속 제안 철회/소스 정리 PATCH, ORG-01~06 전체 PARTIAL 유지. 9680d5c6의 기존 보안 및 Windows/UI 자동 CI가 진행 중이므로 해당 실행을 방해하지 않는 누적 ORG 수습 [ci defer]로 반영; 다음 실제 통합 checkpoint의 최신 적격 증거 회수 필요. 이전 SHA의 성공을 새 SHA의 PASS로 간주하지 않음. 신규 검사/반복 검사/추가 빌드/수동 CI/Work/DB 변경 없음. 다른 차수 및 GEN-03/GEN-01/CAFE24 기존 상태 보존.

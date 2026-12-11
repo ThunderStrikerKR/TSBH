@@ -194,7 +194,7 @@ fn can_move_folder(cats:&[Category],catalog:&Value,source:&str,target:&str)->boo
     cats.iter().filter(|c|c.id==source||under(cats,&c.id,source)).all(|c|{
         let old=category_depth(cats,&c.id);
         let next=target_depth+1+old.saturating_sub(source_depth);
-        next<=bando_data_access::MAX_CATEGORY_DEPTH||next<old
+        next<=bando_data_access::MAX_CATEGORY_DEPTH
     })
 }
 fn path(cats:&[Category],id:&str)->Vec<Category>{
