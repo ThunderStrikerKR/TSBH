@@ -1088,3 +1088,13 @@ MAIN DA 독립 manifest의 CARGO_TARGET_DIR을 egui-app/target으로 통일; fre
 MAIN compile concurrency cancel-in-progress=false로 이관한 freight의 실행 중 취소 방지 유지; defer SHA 분리, PR cancel true, dispatch false 유지. pending 대체 가능성 및 취소/미실행은 PASS 아님. MAIN timeout 상한 기존 70+135=205분, 실제 runtime 아님. 단일 Runner의 디스크·장애·순차 wall clock/대기 증가 가능성 기록. branch protection 조회403 기존 제한 유지, 사용자 설정 변경 없음. 대상 Windows MAIN Job 2→1(CT-02-B/C/F 합산6→1, 전체 CI나 컴파일 절감률 아님). 기존 자동 CI의 실제 실행 및 순효과 확인 전 종결 금지.
 
 CT-02-A DESIGN DONE / CT-02-B,C,F PATCH / CT-02-D Linux 후속 / CT-02-E PARTIAL. CT-01-D PATCH, CT-01-E/MC-01-E PARTIAL 및 기존 종결/미종결 상태 유지. 이번 승인 단위 정상 [ci checkpoint] 커밋, 기존 자동 CI만 발동. 신규 검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음.
+
+### 281차 CT-02-D — Linux receipt boundary MAIN 컴파일 소유권 통합 (2026-12-11)
+
+사용자 승인: Linux 접수 경계 검사만 기존 migration-output.yml rust-core-batch MAIN checkpoint에 이관. 기준 MAIN 0e743beb2f925c0bcbe7050892737f4edc336349. 기존 workflow 2개 및 공식 추적표만 변경. reception-rust 기존 Cargo 명령 그대로, 기존 .cargo-target과 rust-cache shared-key 재사용, cache workspace에 reception manifest 경로 추가. 새로운 action/workflow/검사/캐시 시스템/운영 Rust/DB 변경 없음.
+
+MAIN dispatcher의 기존 출력/integration/rules/recognition_owner 계약 및 PR/dispatch fallback 그대로. receipt 실행은 MAIN push, !cancelled(), 기존 Rust toolchain 설치 실제 성공 조건으로 앞선 독립 업무 검사 실패에도 시도; 기존 실패를 성공으로 덮지 않음. verify-tauri는 모든 Windows Job이 이미 PR/dispatch 전용이므로 MAIN push trigger 제거, 기존 receipt/backup/SQLite PR/dispatch Job 이름·명령·독립 target·cache·timeout 보존. 기존 PR path filters 유지. 이관된 receipt의 MAIN 실행 중 취소 방지를 위해 dispatcher cancel-in-progress는 PR만 true, MAIN/dispatch false. 기존 defer SHA 그룹 유지; pending 대체 가능, 취소/미실행 PASS 금지. MAIN timeout 상한 기존35+8=43분, PR/dispatch35분 그대로. 공통 cache workspace 추가는 PR/dispatch cache 구성에도 적용되며 검사 실행은 MAIN만 추가.
+
+Linux recognition opt1 및 pinned reference engine, Release projection, egui cell navigation 및 force-warn lint, security exact-SHA 6 Job 독립 유지. 출력/integration/rules의 기존 동일 target 통합 재작성 금지. reception manifest 의존성 serde_json만 확인, 각 독립 Cargo.lock은 저장소에서 조회되지 않아 실제 해석 버전·feature·fingerprint 일치 미확정. 개별 receipt harness는 계속 컴파일. 대상 Linux MAIN Runner 2→1이며 순수 컴파일 절감률 아님. 순차 실행, cache miss/정리 효과, 실제 비용 및 완료 시간 미확정. branch protection 조회403 기존 제한 유지, 설정 변경 없음.
+
+CT-02-A DESIGN DONE / CT-02-B,C,D,F PATCH / CT-02-E PARTIAL. CT-01-D PATCH, CT-01-E/MC-01-E PARTIAL 및 기존 종결/미종결 상태 유지. 기존 자동 CI 결과로만 실행·순절감·무결성 판정. 이번 승인 단위 정상 [ci checkpoint] 커밋, 추가 빌드/수동 CI/신규 검증/기존 검사 반복/Work 없음.

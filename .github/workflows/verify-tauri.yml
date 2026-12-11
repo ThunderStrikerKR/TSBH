@@ -1,7 +1,5 @@
 name: Native reception and SQLite regression
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
     paths:
@@ -14,12 +12,10 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-reception-sqlite-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
-  # Preserve the existing freight MAIN checkpoint from cancellation by newer pushes.
+  group: native-reception-sqlite-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   rust-reception:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:

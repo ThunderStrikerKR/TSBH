@@ -20,13 +20,15 @@ permissions:
   contents: read
 concurrency:
   group: native-rust-output-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  # Preserve the receipt job's existing protection against newer MAIN pushes.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   rust-core-batch:
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     name: Native Rust output and integrated dispatcher (shared target)
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    # MAIN includes the existing eight-minute receipt boundary job.
+    timeout-minutes: ${{ github.event_name == 'push' && 43 || 35 }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
     steps:
@@ -42,6 +44,7 @@ jobs:
           CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh recognition "$BASE_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        id: rust_toolchain
       # Preserve compiled Rust dependencies in the actual shared Cargo target.
       # The previous registry-only cache still recompiled dependencies each run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -52,6 +55,7 @@ jobs:
             tests/rust-migration/integration -> ../../../.cargo-target
             tests/rust-migration/recognition -> ../../../.cargo-target
             tests/rust-migration/rules -> ../../../.cargo-target
+            tests/reception-rust -> ../../.cargo-target
       - name: Compile and run independent Rust output tests
         # Keep standalone output fixtures and compilation. Shared production
         # module unit tests run once in the integrated library below.
@@ -91,3 +95,6 @@ jobs:
       # Pricing (9), shipping (10), factory reply (20) and history (7)
       # are already in the full integrated library suite. The independent
       # rules fixture suite above remains; no JSON adapter test harness build.
+      - name: Rust receipt boundary unit tests (no Tauri GUI libraries)
+        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.rust_toolchain.outcome == 'success' }}
+        run: cargo test --manifest-path tests/reception-rust/Cargo.toml
