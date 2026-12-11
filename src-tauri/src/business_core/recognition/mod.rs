@@ -889,7 +889,7 @@ struct ProductSearch<'a,'s>{
     state:&'s Value,
     client:&'s str,
     probes:HashMap<&'a str,ProductProbe<'s>>,
-    catalog:model::Catalog<'s>,
+    catalog:Arc<model::Catalog<'s>>,
     quantity_cache:HashMap<&'a str,Vec<quantity::Quantity>>,
     source:Option<&'a str>,
     official_addresses:Vec<DocumentSpan>,
@@ -902,8 +902,12 @@ struct ProductSearch<'a,'s>{
     profile:weights::Profile,
 }
 impl<'a,'s> ProductSearch<'a,'s>{
+    #[cfg(test)]
     fn new(state:&'s Value,client:&'s str)->Self{
-        Self{state,client,probes:HashMap::new(),catalog:model::Catalog::new(state),
+        Self::with_catalog(state,client,Arc::new(model::Catalog::new(state)))
+    }
+    fn with_catalog(state:&'s Value,client:&'s str,catalog:Arc<model::Catalog<'s>>)->Self{
+        Self{state,client,probes:HashMap::new(),catalog,
             quantity_cache:HashMap::new(),source:None,official_addresses:Vec::new(),source_ranges:BTreeSet::new(),truncated:false,trace:false,profile:weights::BASELINE}
     }
     fn quantities(&mut self,text:&'a str)->Vec<quantity::Quantity>{
@@ -5562,15 +5566,15 @@ struct SenderPreparation{
     context:Option<Value>,
     audit:Vec<Value>,
 }
-fn prepare_sender(geometry:&SourceGeometry<'_>,state:&Value,client:Option<&Value>,include_trace:bool,
-    profile:weights::Profile,official_addresses:&[DocumentSpan])->SenderPreparation{
+fn prepare_sender<'s>(geometry:&SourceGeometry<'_>,state:&'s Value,client:Option<&Value>,include_trace:bool,
+    profile:weights::Profile,official_addresses:&[DocumentSpan],catalog:&Arc<model::Catalog<'s>>)->SenderPreparation{
     let raw=geometry.raw;
     let has_dealer=client.is_some_and(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER"))&&
         c["id"].as_str().is_some_and(|id|!id.is_empty()));
     if !has_dealer&&!raw.contains("송하인")&&!raw.contains("보내는"){
         return SenderPreparation{groups:Vec::new(),spans:Vec::new(),headings:Vec::new(),fields:json!({}),context:None,audit:Vec::new()};
     }
-    let mut search=ProductSearch::new(state,client_id(client));
+    let mut search=ProductSearch::with_catalog(state,client_id(client),Arc::clone(catalog));
     search.profile=profile;
     search.official_addresses=official_addresses.to_vec();
     let document=collect_document_view(geometry,&phone_regex(),&recipient_label(),&mut search,true);
@@ -5685,7 +5689,9 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
     let original_geometry=SourceGeometry::new(raw);
     let official=official_address_spans(&original_geometry,official_evidence)?;
-    let mut prepared=prepare_sender(&original_geometry,state,client,include_trace,profile,&official);
+    // The catalog belongs to this state, not to either source coordinate space.
+    let catalog=Arc::new(model::Catalog::new(state));
+    let mut prepared=prepare_sender(&original_geometry,state,client,include_trace,profile,&official,&catalog);
     let spans=sender_spans_json(&original_geometry,&prepared.spans);
     let review_client_id=client.and_then(|c|c["id"].as_str()).unwrap_or("");
     let mode=client.and_then(|c|c["orderType"].as_str()).unwrap_or("");
@@ -5722,7 +5728,7 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     let source=projection.text();
     let phone=phone_regex();
     let person_label=recipient_label();
-    let mut search=ProductSearch::new(state,client_id(client));
+    let mut search=ProductSearch::with_catalog(state,client_id(client),catalog);
     search.trace=include_trace;
     search.profile=profile;
     search.official_addresses=projection.project_spans(&official);
@@ -6703,10 +6709,11 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
     let official=if official_evidence.is_some(){
         official_address_spans(&original_geometry,official_evidence)?
     }else{Vec::new()};
-    let prepared=prepare_sender(&original_geometry,state,client,false,weights::BASELINE,&official);
+    let catalog=Arc::new(model::Catalog::new(state));
+    let prepared=prepare_sender(&original_geometry,state,client,false,weights::BASELINE,&official,&catalog);
     let projection=recipient_projection::Projection::new(&original_geometry,&prepared.spans)?;
     let source=projection.text();
-    let mut search=ProductSearch::new(state,client_id(client));
+    let mut search=ProductSearch::with_catalog(state,client_id(client),Arc::clone(&catalog));
     search.trace=include_trace;
     search.official_addresses=projection.project_spans(&official);
     let projected_geometry=(!prepared.spans.is_empty()).then(||SourceGeometry::new(source));
@@ -6733,7 +6740,7 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
             let prior=current.filter(|(index,_,_)|*index==i);
             // The stored approval is a baseline-weight type policy. It
             // consumes the same frozen sender projection, not new source analysis.
-            let sender=if prior.is_some()||(!include_trace&&profile==weights::BASELINE){None}else{Some(prepare_sender(&original_geometry,state,client,include_trace,profile,&official))};
+            let sender=if prior.is_some()||(!include_trace&&profile==weights::BASELINE){None}else{Some(prepare_sender(&original_geometry,state,client,include_trace,profile,&official,&catalog))};
             if sender.as_ref().is_some_and(|s|s.spans!=prepared.spans){
                 return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());
             }
