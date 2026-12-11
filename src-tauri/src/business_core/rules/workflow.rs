@@ -143,10 +143,9 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
     let client=party(state,order).ok_or_else(||"거래처 정보를 확인하세요.".to_string())?;
     pricing::shipment_amounts(order,row,billable_fee_total(ship,row,order,client))
 }
-/// Keep directory-backed orders independent of legacy catalog account policy.
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
-pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
+fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
     if str_field(order,"orderType")!="AGENCY" || has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Value::Null;}
     use std::collections::{BTreeMap,BTreeSet,HashMap};
@@ -205,6 +204,10 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
             decision["status"]=json!("MANUAL");
             decision["salesChannelId"]=json!(explicit_channel);
             decision["businessId"]=json!(eligible[explicit_channel]);
+            // Resolved decisions have one canonical candidate even when
+            // the first pass narrowed by an explicit business only.
+            decision["candidates"]=json!([{"salesChannelId":explicit_channel,
+                "businessId":eligible[explicit_channel]}]);
         }else{decision["status"]=json!("INVALID_SELECTION");}
         return decision;
     }
@@ -247,6 +250,7 @@ pub fn resolve_reception_sales_channel(state:&Value,order:&mut Value,client:&Val
     Ok(decision)
 }
 
+/// Keep directory-backed orders independent of legacy catalog account policy.
 pub(crate) fn directory_context<'a>(
     state:&'a Value,order:&Value,client:&Value
 )->Option<(Option<&'a Value>,Option<&'a Value>)>{

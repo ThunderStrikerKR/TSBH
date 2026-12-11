@@ -58,7 +58,7 @@ pub mod native_rules {
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
         legacy_account_id, reception_dispatch_basis, resolve_reception_dispatch,
-        reception_sales_channel_decision, resolve_reception_sales_channel,
+        resolve_reception_sales_channel,
     };
     pub use super::rules::factory_reply::factory_reply_matches_shipment;
 }

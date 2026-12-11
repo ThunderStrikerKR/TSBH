@@ -30,14 +30,22 @@ fn rule_inputs(rule:&Value)->Value{
 pub fn order_inputs(order:&Value)->Value{
     json!({"recipients":list(order,"recipients").iter().map(|row|json!({
         "dispatchOrigin":value(row,"dispatchOrigin"),"dispatchOriginSource":value(row,"dispatchOriginSource"),
-        "items":list(row,"items").iter().map(|item|json!({
-            "productId":value(item,"productId"),
-            "variantId":value(item,"variantId"),
-            "name":if text(item,"productId").is_empty(){value(item,"name")}else{&Value::Null},
-            "manualUnitPrice":value(item,"manualUnitPrice"),
-            "origin":value(item,"origin"),
-            "quantity":value(item,"quantity")
-        })).collect::<Vec<_>>()
+        "items":list(row,"items").iter().map(|item|{
+            let mut input=json!({
+                "productId":value(item,"productId"),
+                "variantId":value(item,"variantId"),
+                "manualUnitPrice":value(item,"manualUnitPrice"),
+                "origin":value(item,"origin"),
+                "quantity":value(item,"quantity")
+            });
+            // Preserve the existing price-input shape for resolved items
+            // and unused worksheet slots. Only unresolved named items need
+            // the presence of a name for the attribution recheck.
+            if text(item,"productId").is_empty()&&!text(item,"name").trim().is_empty(){
+                input["name"]=value(item,"name").clone();
+            }
+            input
+        }).collect::<Vec<_>>()
     })).collect::<Vec<_>>()})
 }
 /// Catalog dependency projection for the selected dealer, actual line variants
