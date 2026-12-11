@@ -1769,7 +1769,8 @@ impl BandoEgui {
         let gateway=Arc::clone(&self.gateway);
         let old_quote=quote.clone();
         let selected_id=client_id.clone();
-        let retail=row.order_type=="RETAIL";
+        let order_type=row.order_type.clone();
+        let retail=order_type=="RETAIL";
         let mut directory=serde_json::json!({});row.attach_directory(&mut directory);
         let mut read=screen_refresh::ReadRefresh::default();
         read.submit(ctx.clone(),move||->Result<bool,String>{
@@ -1780,7 +1781,7 @@ impl BandoEgui {
                         client["id"].as_str()==Some(selected_id.as_str())))
                     .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
                 let mut order=directory;
-                order["orderType"]=serde_json::json!(if retail{"RETAIL"}else{"AGENCY"});
+                order["orderType"]=serde_json::json!(order_type);
                 order["recipients"]=serde_json::json!(rows);
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
@@ -6984,9 +6985,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             .and_then(|id|self.client_business_defaults.get(id))});
         gateway::rules::directory_business_name(state,&order,&client).map(str::to_owned)
     }
-    fn reception_directory_selectors(&mut self,ui:&mut Ui){
+    fn retail_directory_selectors(&mut self,ui:&mut Ui){
         let Some(id)=self.active_id.as_deref()else{return;};
         let Some(row)=self.drafts.iter_mut().find(|r|r.id==id)else{return;};
+        if row.order_type!="RETAIL"{return;}
         let businesses=self.business_directory["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let channels=self.business_directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         if businesses.is_empty()&&row.business_id.is_none(){return;}
@@ -7316,7 +7318,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // Only the source-body layout owns spacing; the section header
             // and neighboring message pane keep their established tokens.
             crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::DocumentBody);
-            if !ocr_processing{self.reception_directory_selectors(ui);}
+            if !ocr_processing&&self.order_type==OrderType::Retail{
+                self.retail_directory_selectors(ui);
+            }
             let business_name=self.draft_business_name();
             if ocr_processing {
                 // Match the React/Electron source-document blocking state:

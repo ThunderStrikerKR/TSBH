@@ -146,7 +146,7 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
 pub(super) fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
-    if str_field(order,"orderType")!="AGENCY" || has_value(field(order,"confirmedAt"))
+    if !matches!(str_field(order,"orderType"),"AGENCY"|"DEALER") || has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Value::Null;}
     use std::collections::{BTreeMap,BTreeSet,HashMap};
     let settings=field(state,"settings");
@@ -237,7 +237,7 @@ pub(super) fn reception_sales_channel_decision(state:&Value,order:&Value,client:
 /// the existing first-stage validation owns the final confirmation gate.
 pub fn resolve_reception_sales_channel(state:&Value,order:&mut Value,client:&Value)->Result<Value,String>{
     let decision=reception_sales_channel_decision(state,order,client);
-    if str_field(order,"orderType")!="AGENCY"||has_value(field(order,"confirmedAt"))
+    if !matches!(str_field(order,"orderType"),"AGENCY"|"DEALER")||has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Ok(decision);}
     if str_field(order,"salesChannelSelection")=="AUTO"{
         let fields=order.as_object_mut().ok_or("주문 형식 오류")?;
