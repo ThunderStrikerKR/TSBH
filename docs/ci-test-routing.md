@@ -1098,3 +1098,11 @@ MAIN dispatcher의 기존 출력/integration/rules/recognition_owner 계약 및 
 Linux recognition opt1 및 pinned reference engine, Release projection, egui cell navigation 및 force-warn lint, security exact-SHA 6 Job 독립 유지. 출력/integration/rules의 기존 동일 target 통합 재작성 금지. reception manifest 의존성 serde_json만 확인, 각 독립 Cargo.lock은 저장소에서 조회되지 않아 실제 해석 버전·feature·fingerprint 일치 미확정. 개별 receipt harness는 계속 컴파일. 대상 Linux MAIN Runner 2→1이며 순수 컴파일 절감률 아님. 순차 실행, cache miss/정리 효과, 실제 비용 및 완료 시간 미확정. branch protection 조회403 기존 제한 유지, 설정 변경 없음.
 
 CT-02-A DESIGN DONE / CT-02-B,C,D,F PATCH / CT-02-E PARTIAL. CT-01-D PATCH, CT-01-E/MC-01-E PARTIAL 및 기존 종결/미종결 상태 유지. 기존 자동 CI 결과로만 실행·순절감·무결성 판정. 이번 승인 단위 정상 [ci checkpoint] 커밋, 추가 빌드/수동 CI/신규 검증/기존 검사 반복/Work 없음.
+
+### 281차 AUD-02-B — MAIN 전체 검사와 독립 DA 컴파일 프로파일 분리 (2026-12-11)
+
+사용자 승인: 전체 검사 범위 유지, 기존 MC-01-D 독립 DA opt0를 MAIN checkpoint에 재사용. 기준 MAIN 6d05b91f38f51b17ccc15b4792fbe0dd9802027f. 기존 egui-manual-classification-check.yml 프로파일 선택부 및 본 공식 추적표만 변경. ci-precision-scope.sh의 full/boundary_full/recognition_owner, 전체 학습 20개 및 실제 Worker/대량 A1000_B30/원장·감사 계약, egui opt1, debug assertions/overflow checks=true, 기존 DA 명령 및 PR/dispatch full 프로파일 유지. 운영 Rust/DB 변경 없음.
+
+기존 관련 개발 Debug1/LTO off 조건과 기존 DA 명령별 --config profile.test.package.bando-data-access.opt-level=0 선택을 분리. MAIN push opt1/full boundary에서 동일 DA override 활성화, 기존 관련 개발 opt1 조건 유지. 일반 opt0는 기존대로 별도 override 없음. DA 단독 호출에만 기존 DA_TEST_PROFILE_ARGS 사용; egui 및 일반 의존성 전역 package override 없음. 전체 MAIN checkpoint는 기존 test-opt1-single-root-v2 키에 -daopt0 suffix 추가, 기존 관련 개발 -debug1-ltooff 및 PR/dispatch 키 유지. 기존 target/캐시 시스템 유지. 기존 Cargo 명령 정적 대조 동일. AUD-02-C Debug1/LTO off 전체 확대 및 egui opt0는 이번 승인 범위 밖.
+
+MC-01-D 이전 관련 혼합 개발 관측 177s→40.06s는 재사용 근거이며 전체 checkpoint의 실제 절감량 아님. full에서 cache miss/compile/link/실행 시간, 실제 20개 학습 및 DA 성공, 기존 Error·Warning0/180·300s 목표, exact-SHA security 증거 미확정. AUD-02-A DESIGN DONE / AUD-02-B PATCH / AUD-02-C 설계 대기 / AUD-02-D PARTIAL. CT-01-D 및 CT-02-B/C/D/F PATCH, CT-02-E/CT-01-E/MC-01-E PARTIAL 및 기존 CLOSED 상태 유지. 직전 push diff로 검사 범위 완화 없음. 원자적 단일 정상 [ci checkpoint] 커밋, 기존 자동 CI만 발동; 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.

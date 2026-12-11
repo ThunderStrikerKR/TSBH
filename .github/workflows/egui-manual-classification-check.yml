@@ -387,15 +387,21 @@ jobs:
             debug_cache_suffix=-debug1
             echo "Windows test debug information: 1"
           fi
-          # Only the independent DA harness needs the package opt-level
-          # override; retain opt1 for egui and its ordinary dependencies.
-          da_test_profile_args=
           if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main && "$BOUNDARY_FULL" == false && "$LEARNING_SCOPE" == true && "$level" == 1 ]]; then
             # Disable local LTO only for the related development test profile.
             echo "CARGO_PROFILE_TEST_LTO=off" >> "$GITHUB_ENV"
             debug_cache_suffix=-debug1-ltooff
             echo "Windows test LTO: off"
+          fi
+          # Independent DA correctness checks do not select the learning
+          # profile. Keep the full checkpoint suite and egui opt1 unchanged.
+          da_test_profile_args=
+          if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main && "$level" == 1 ]] &&
+             [[ "$BOUNDARY_FULL" == true || ( "$BOUNDARY_FULL" == false && "$LEARNING_SCOPE" == true ) ]]; then
             da_test_profile_args='--config profile.test.package.bando-data-access.opt-level=0'
+            if [[ "$BOUNDARY_FULL" == true ]]; then
+              debug_cache_suffix="${debug_cache_suffix}-daopt0"
+            fi
             echo "Independent Data Access test package optimization level: 0"
           fi
           echo "TEST_DEBUG_CACHE_SUFFIX=$debug_cache_suffix" >> "$GITHUB_ENV"
