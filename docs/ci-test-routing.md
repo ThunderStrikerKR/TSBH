@@ -1213,3 +1213,11 @@ model.rs, Catalog::new/with_membership/collect_prepared/alias_entries, 카테고
 정적 생성 수: 정상 일반 발주(sender 생략) 1→1, sender prepass 수행 후 수취인 분석 2→1, replay sender prepass 수행 시 준비2+추가 실제 sender 재판정 K회→1; sender 불필요한 replay는 기존에도1회. 조기 오류/격리 검토 불일치에서 기존보다 Catalog가 앞서 생성될 가능성 및 일반 경로 Arc 할당/참조 카운트 비용 존재. 위 수치는 호출 단위 Catalog 생성 횟수이며 발주 전체/Worker 전체/순수 인식 시간 감소율 아님. 별도 추천/단독 상품 매칭/다른 주문/동결 자료 반복 변환 범위 제외. 실제 Rust lifetime/coercion 컴파일 및 동일 결과/순절감은 기존 자동 CI로만 판정.
 
 MC-01-E PARTIAL/Catalog PATCH, SourceGeometry/BASELINE sender/regex PATCH 유지, 기존 CI 종결 및 미실증 경계/LTO 확대 BLOCKED 유지. 기존 시간목표/Warning0/exact-SHA 보안 유지. 독립 승인 단일 정상 [ci checkpoint] commit, 기존 자동 CI만 발동. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.
+
+### 281차 / 279차 인식 성능 후속 — 동결 state 불필요 복제 제거 (2026-12-11)
+
+사용자 승인: 기존 reception_state 상품 제외 조건/원본 지문/학습 무결성 유지, Cow 기반 최소 재사용. 기준 MAIN a206e69d6009897389dac11cb6f51d23bcb76507. recognition/mod.rs의 reception_state 단일 함수 및 본 추적표만 변경. 기존 products 배열 유효성 확인 후 모든 상품이 기존 catalog_membership::registered_product를 만족하면 std::borrow::Cow::Borrowed(state), 하나라도 제외 대상이면 기존 전체 state.clone 및 동일 retain 조건으로 Cow::Owned 반환. 배열 누락/비배열은 기존 오류 문자열로 반환, 유효하지 않은 입력의 복제 이전 검증(비객체 입력의 기존 mutable indexing panic 가능성도 오류 반환으로 제한). 빈 상품 배열은 기존 결과와 동일한 원본 참조. 등록 여부와 active/sale eligibility 구분, 삭제/대체/DEMO/DEMO variant 제외 및 상품 순서 유지. 원본 state 변경/데이터 삭제 없음.
+
+기존 일반 인식/실험 4곳 및 학습 collect_order/probability_order_current 2곳의 &state/&reception 읽기 참조 및 기존 타입 deref 사용, 호출부 변경 없음. 필터 이전 원본에 대한 SHA-256 catalog_input_digest, revision/confirmedTitleCounts 제외 계약, FrozenCatalogs 지문 검증, inline legacy, 정정 이력, 학습/보정/검증 분리, 승인 독립성/holdout/Worker, 기존 SourceGeometry 및 Arc Catalog, sender BASELINE/regex8, recommendationTextEvidence 및 별도 상품 매칭 경로 유지. 신규 캐시/필터 엔진/의존성/테스트 없음. 해당 함수 외 recognition 소스 원문 일치; 다른 차수 변경 및 기존 검사 계약 보존.
+
+정적 비용: 호출마다 기존 전체 JSON clone 1회, 등록 상품만 있는 입력은 clone 0회와 membership 1회 순회; 제외 대상이 있는 입력은 기존 clone1+retain 및 추가 사전 all의 첫 불일치까지 순회. 실제 동결 자료의 적격 비율/Worker 호출 수/성능 개선 미측정. 제외 대상 입력의 복제 자체 제거, 여러 주문 간 state 공유, 지문/동결 캐시 재설계는 보류. 이번 변경은 실제 실행 검증 전 PATCH; MC-01-E PARTIAL 및 기존 SourceGeometry/Catalog/sender/regex PATCH, 281차 CI 종결 범위 및 다른 차수 CI 오류의 기존 책임 유지. 단일 정상 [ci checkpoint] 원자적 반영, 기존 자동 CI만 발동. 신규 검사/추가 빌드/수동 CI/기존 검사 반복/Work 없음.

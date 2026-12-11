@@ -345,11 +345,16 @@ fn attach_recommendation_text_evidence(result:&mut Value,state:&Value,payload:&V
     result["recommendationTextEvidence"]=Value::Object(prepared);
 }
 
-fn reception_state(state:&Value)->Result<Value,String>{
+fn reception_state(state:&Value)->Result<std::borrow::Cow<'_,Value>,String>{
+    let products=state["products"].as_array().ok_or("state products must be an array")?;
+    // Borrow the original snapshot when membership requires no removal.
+    if products.iter().all(catalog_membership::registered_product){
+        return Ok(std::borrow::Cow::Borrowed(state));
+    }
     let mut reception=state.clone();
     reception["products"].as_array_mut().ok_or("state products must be an array")?
         .retain(catalog_membership::registered_product);
-    Ok(reception)
+    Ok(std::borrow::Cow::Owned(reception))
 }
 fn required_string<'a>(obj: &'a Value, key: &str) -> Result<&'a str, String> {
     obj.get(key).and_then(Value::as_str)
