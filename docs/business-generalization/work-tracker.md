@@ -1,6 +1,6 @@
 # 전체 사업 범용화 업무추적표
 
-최종 상태 정리: 2026-12-11 (282차). 최초 기준일: 2026-12-10. 이 문서는 반도 전용 업무 프로그램을 독립 사업자가 사용할 수 있는 프로그램으로 전환하는 범용화 작업의 단일 추적표다. 인식·학습 추적표와 별개이며, 범용화의 상위 목표와 잔여 업무를 차수 간 유지한다.
+최종 상태 정리: 2026-12-11 (283차 REM-03 / 284차 ORG). 최초 기준일: 2026-12-10. 이 문서는 반도 전용 업무 프로그램을 독립 사업자가 사용할 수 있는 프로그램으로 전환하는 범용화 작업의 단일 추적표다. 인식·학습 추적표와 별개이며, 범용화의 상위 목표와 잔여 업무를 차수 간 유지한다.
 
 ## 운영 규칙
 
@@ -498,3 +498,10 @@
 - 85984b290f9e0613851c796518c852f661a79c1f 기존 자동 push CI 최종 9 성공/1 실패/0 취소/0 진행 중. 이전 7개 성공 증거 승계. Windows 48726422830 성공: compile job 149784913199의 실제 Windows 컴파일, Mandatory shared design ownership and rendered control contracts 및 이전 실패로 생략된 mandatory business transition/legacy defect/validation execution/dependency coverage/field analysis/category assignment/drag replay 단계 모두 success. category-assignment-contract/design-ownership 성공, integration-release-build는 skipped로 별도 구분. egui 48726422730 success, manual-classification 149784912976 및 recognition-core 149784913485 success. 기존 카테고리 렌더링 실패 해소의 관련 단계 성공 증거 확보(개별 테스트 수 미회수).
 - 의존성 보안 48726422788 failure: XLSX resource 149784913211 및 Rust 3 job 149784913661/149784913680/149784913730 success; Python 149784913702 failure. Audit using hash-locked Python scanner에서 pypi.org HTTPS read timeout=15, SSL handshake timeout, pip_audit nonzero exit. 취약점 발견 판정이 아닌 외부 통신으로 검사 미완료; PASS 아님. 해당 실패를 ORG 소스 결함으로 귀속하지 않음. 사용자 승인에 따라 공통 Python 보안 확인은 REM 구현 후 예정된 적격 자동 CI에서 회수하며 배포 전 필수 통과 유지. 검사 우회/완화/수동 재실행/타임아웃 변경 없음.
 - ORG-01~06 승인 범위 개발 및 관련 기존 회귀 수습 CLOSED. 전체 보안 CI PASS, 배포 승인, Windows 실제 사용자 검수, 운영 DB/Excel 실사용 완료로 확대 금지. 기존 GEN-03/GEN-05/GEN-01/CAFE24 등 별도 업무 상태 보존. 다음 작업 REM 기존 설계 이어받기. 문서만 [skip ci] 갱신; 소스/DB/CI 설정 변경, 신규 검사, 반복 검사 실행, 추가 빌드, 수동 CI, Work 없음.
+
+#### 283차 — REM-03 판매 경로별 인사말 (사용자 승인)
+
+- 기존 자동 메시지 편집의 상황별 공통 안내/잠정 상품 선택 안내 및 두 복사 버튼 유지. 인사말 탭 1개 추가, 공통 인사말 편집 항목 이동, 기존 판매 경로 ID 기반 선택 및 공통 편집기/미리보기/고정 레이아웃/dirty 이동 확인/저장 전 백업/CAS 재사용. 신규 테이블, 별도 메시지 엔진, 전체 템플릿 경로별 분리 없음.
+- 기존 settings.salesChannels의 선택적 greeting 및 automaticMessageTemplates.paymentGreeting 재사용. 공란은 개별 필드 제거(기본값 복원); 다른 경로 설정 및 미변경 공통 템플릿 보존. 기존 판매 경로/사업자 관계 및 주문 확정 정보 유지, 기존 설정 검증 경계에서 일반 인사말의 평문/길이 계약 재사용.
+- Rust 단일 결정: 확정 또는 현재 유효한 판매 경로의 전용 문구, 직접 등록한 공통 문구, 기존 사업자 상호, 일반 기본값 순서. 사용자 등록 문구 강제 상호 치환 및 반도스탠드 자동 fallback 제거. 접수 작업본과 처리 중 주문의 복사용 인사말, 입금 안내 전문 생성이 동일 결정 사용. 기존 문의/상품/가격/운임/부가세/계좌 본문, 링크, 잠정 상품 안내, 배송 및 주문 귀속 불변. 기존 과거 복사 기록·청구 원장·서명 그대로 보존. 인사말 변경은 청구 금액/계좌 변경 사유가 아니나 기존 전문 exact-signature 비교에 의해 최신 메시지 재복사 확인이 필요할 수 있음; 기존 보안 및 업무 승인 조건 완화 금지.
+- 기준 MAIN 4cace3ef29c834d6ffc3557e8c7147199455d3d2. 기존 284차 ORG 개발 종결 및 Python 보안 통신 오류 보류 기록 보존; 적격 기존 자동 CI에서 회수할 보안 조건 유지. 소스 6개, 기존 UI 감사 JSON 및 본 추적표를 단일 [ci checkpoint] 반영 후보로 구성. REM-03 PATCH, 정적 소스 대조, 실제 컴파일/CI/Windows 실화면/운영 DB 저장 및 복사 실행 미확인. 기존 UI 실화면 FAIL 보존. 신규 검사/추가 빌드/수동 CI/Work 없음. 다른 REM 및 ORG 업무 변경 없음.

@@ -5,7 +5,7 @@ mod export_history;
 mod messages;
 mod automatic_request;
 mod automatic_full;
-pub(crate) use automatic_full::AutomaticPreviewCache;
+pub(crate) use automatic_full::{AutomaticPreviewCache,resolve_automatic_greeting};
 mod settlement;
 #[path="../business_scope.rs"]
 mod business_scope;

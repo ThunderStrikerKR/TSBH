@@ -8076,9 +8076,21 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let result=(||->Result<String,String>{
                 let text=draft_message.as_ref().and_then(|r|r.as_ref().ok())
                     .ok_or("복사할 문의 메시지가 없습니다.")?;
+                let greeting=if include_greeting{
+                    let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))
+                        .ok_or("현재 접수 주문을 확인하세요.")?;
+                    let mut order=serde_json::json!({});
+                    row.attach_effective_directory(&mut order);
+                    let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
+                        .and_then(|id|self.client_business_defaults.get(id))});
+                    // Use current persisted templates, not a stale display-only directory projection.
+                    let settings=self.gateway.load_settings()?;
+                    if !settings["settings"].is_object(){return Err("자동 메시지 설정을 확인할 수 없습니다.".into());}
+                    Some(gateway::resolve_automatic_greeting(&settings,&order,&client))
+                }else{None};
                 let rendered=self.gateway.execute(gateway::ReadOperation::DecorateAutomaticCopy,
                     serde_json::json!({"text":text,"includeGreeting":include_greeting,
-                        "greeting":self.draft_business_name().map(|name|format!("안녕하세요 {name}입니다."))}))?;
+                        "greeting":greeting}))?;
                 rendered["text"].as_str().filter(|s|!s.trim().is_empty())
                     .map(str::to_owned).ok_or_else(||"복사할 메시지가 없습니다.".into())
             })();

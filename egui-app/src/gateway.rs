@@ -45,6 +45,7 @@ pub(crate) use bando_data_access::native_rules as rules;
 pub(crate) mod rules;
 #[path = "../../src-tauri/src/business_core/output/mod.rs"]
 pub(crate) mod output;
+pub(crate) use output::resolve_automatic_greeting;
 #[path = "../../src-tauri/src/business_core/catalog_clients/title_clients.rs"]
 mod native_title_clients;
 

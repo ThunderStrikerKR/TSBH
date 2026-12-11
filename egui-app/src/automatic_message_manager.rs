@@ -129,7 +129,7 @@ const TEMPLATES:&[TemplateDef]=&[
 ];
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub enum Section { General, Provisional }
+pub enum Section { General, Provisional, Greeting }
 #[derive(Clone)]
 enum Destination {
     ClientList,
@@ -137,14 +137,16 @@ enum Destination {
     Subtab(Section),
     Template(usize),
     Product(String),
+    Greeting(String),
 }
 type Saved=Receiver<Result<Value,String>>;
 
 pub struct AutomaticMessageManager {
     pub section:Section,
-    tab_snapshots:crate::view_state::NavigationSnapshots<2>,
+    tab_snapshots:crate::view_state::NavigationSnapshots<3>,
     selected:usize,
     selected_product:String,
+    selected_channel:String,
     product_search:String,
     settings:Value,
     products:Vec<Value>,
@@ -156,6 +158,7 @@ pub struct AutomaticMessageManager {
     draft_templates:Map<String,Value>,
     base_notices:Map<String,Value>,
     draft_notices:Map<String,Value>,
+    draft_channels:Value,
     pending:Option<Destination>,
     after_save:Option<Destination>,
     clients_approved:bool,
@@ -480,11 +483,11 @@ impl AutomaticMessageManager {
         Self{
             section:Section::General,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),selected:TEMPLATES.iter()
                 .position(|def|def.id=="colorDefault").unwrap_or(0),
-            selected_product:String::new(),product_search:String::new(),
+            selected_product:String::new(),selected_channel:String::new(),product_search:String::new(),
             settings:Value::Null,products:Vec::new(),product_cache:Default::default(),loading,
             saving:None,loaded:false,
             base_templates:Map::new(),draft_templates:Map::new(),
-            base_notices:Map::new(),draft_notices:Map::new(),
+            base_notices:Map::new(),draft_notices:Map::new(),draft_channels:Value::Null,
             pending:None,after_save:None,
             clients_approved:false,global_approved:false,
             error:None,notice:None
@@ -530,6 +533,9 @@ impl AutomaticMessageManager {
         self.draft_templates=self.base_templates.clone();
         self.base_notices=message_map(current,"provisionalProductNotices");
         {self.draft_notices=self.base_notices.clone();self.product_cache.invalidate();};
+        self.draft_channels=current.get("salesChannels").cloned().unwrap_or(Value::Null);
+        if !self.selected_channel.is_empty()&&!self.draft_channels.as_array().is_some_and(|rows|
+            rows.iter().any(|row|row["id"].as_str()==Some(self.selected_channel.as_str()))){self.selected_channel.clear();}
         self.settings=settings;
     }
     fn template_value(map:&Map<String,Value>,def:TemplateDef)->String{
@@ -542,21 +548,24 @@ impl AutomaticMessageManager {
         match self.section{
             Section::General=>self.selected=TEMPLATES.iter().position(|def|def.id=="colorDefault").unwrap_or(0),
             Section::Provisional=>{self.selected_product.clear();self.product_search.clear();}
+            Section::Greeting=>self.selected_channel.clear(),
         }
     }
     pub(crate) fn reset_navigation(&mut self){
         if self.dirty()||self.busy(){return;}
         self.section=Section::General;self.tab_snapshots=crate::view_state::NavigationSnapshots::new(0);
         self.selected=TEMPLATES.iter().position(|def|def.id=="colorDefault").unwrap_or(0);
-        self.selected_product.clear();self.product_search.clear();
+        self.selected_product.clear();self.product_search.clear();self.selected_channel.clear();
     }
     pub fn dirty(&self)->bool{
         if !self.loaded{return false;}
         match self.section{
-            Section::General=>TEMPLATES.iter().copied().any(|def|
+            Section::General=>TEMPLATES.iter().copied().filter(|def|def.id!="paymentGreeting").any(|def|
                 Self::template_value(&self.base_templates,def)
                     !=Self::template_value(&self.draft_templates,def)),
             Section::Provisional=>self.base_notices!=self.draft_notices,
+            Section::Greeting=>self.base_templates.get("paymentGreeting")!=self.draft_templates.get("paymentGreeting")
+                ||self.settings["settings"]["salesChannels"]!=self.draft_channels,
         }
     }
     pub fn busy(&self)->bool{self.saving.is_some() || self.loading.pending()}
@@ -577,6 +586,7 @@ impl AutomaticMessageManager {
             Destination::Subtab(tab)=>self.section=tab,
             Destination::Template(index)=>self.selected=index,
             Destination::Product(id)=>self.selected_product=id,
+            Destination::Greeting(id)=>self.selected_channel=id,
         }
         self.pending=None;self.error=None;
     }
@@ -601,58 +611,69 @@ impl AutomaticMessageManager {
         match self.section{
             Section::General=>self.draft_templates=self.base_templates.clone(),
             Section::Provisional=>{self.draft_notices=self.base_notices.clone();self.product_cache.invalidate();},
+            Section::Greeting=>{
+                self.draft_templates=self.base_templates.clone();
+                self.draft_channels=self.settings["settings"]["salesChannels"].clone();
+            },
         }
         self.error=None;
     }
     fn start_save(&mut self,gateway:Arc<dyn BandoGateway>,ctx:Context){
         if self.busy()||!self.dirty()||!self.writable(){return;}
-        let field=match self.section{
-            Section::General=>"automaticMessageTemplates",
-            Section::Provisional=>"provisionalProductNotices"
-        };
-        let draft=if self.section==Section::General{
-            let mut templates=self.draft_templates.clone();
-            for body in templates.values_mut(){
-                if let Some(value)=body.as_str(){
-                    *body=json!(value.replace("{수취인}님","{수취인}"));
+        let mut changes=Map::new();
+        match self.section{
+            Section::General=>{
+                let mut templates=self.draft_templates.clone();
+                for body in templates.values_mut(){
+                    if let Some(value)=body.as_str(){
+                        *body=json!(value.replace("{수취인}님","{수취인}"));
+                    }
+                }
+                changes.insert("automaticMessageTemplates".into(),Value::Object(templates));
+            },
+            Section::Provisional=>{
+                changes.insert("provisionalProductNotices".into(),Value::Object(self.draft_notices.clone()));
+            },
+            Section::Greeting=>{
+                if self.base_templates.get("paymentGreeting")!=self.draft_templates.get("paymentGreeting"){
+                    changes.insert("automaticMessageTemplates".into(),Value::Object(self.draft_templates.clone()));
+                }
+                if self.settings["settings"]["salesChannels"]!=self.draft_channels{
+                    changes.insert("salesChannels".into(),self.draft_channels.clone());
                 }
             }
-            Value::Object(templates)
-        }else{Value::Object(self.draft_notices.clone())};
-        let original=self.settings["settings"].get(field)
-            .cloned().unwrap_or(Value::Null);
+        }
+        let expected:Map<String,Value>=changes.keys().map(|key|
+            (key.clone(),self.settings["settings"].get(key).cloned().unwrap_or(Value::Null))
+        ).collect();
         let business=self.settings["mode"]==Value::String("business".into());
-        let keys=if self.section==Section::General{
-            TEMPLATES.iter().filter(|def|
-                self.draft_templates.contains_key(def.id)
-            ).map(|def|def.id).collect::<Vec<_>>()
-        }else{Vec::new()};
+        let keys=TEMPLATES.iter().filter(|def|self.draft_templates.contains_key(def.id))
+            .map(|def|def.id).collect::<Vec<_>>();
         crate::floating_notice::dispatch_pointer(&ctx,"clients.automatic.message");
         let (tx,rx)=mpsc::channel();
         self.saving=Some(rx);self.error=None;self.notice=None;
         thread::spawn(move||{
             let result=(||{
-                if field=="automaticMessageTemplates"{
+                if let Some(draft)=changes.get("automaticMessageTemplates"){
                     gateway.execute(ReadOperation::ValidateAutomaticTemplates,json!({
                         "edits":draft,"orderedKeys":keys
                     }))?;
-                }else{
+                }
+                if let Some(draft)=changes.get("provisionalProductNotices"){
                     let catalog=gateway.load_catalog()?;
                     gateway.execute(ReadOperation::ValidateProvisionalProductNotices,json!({
                         "state":{"products":catalog["products"],
                             "settings":{"provisionalProductNotices":draft}},
-                        "before":{"settings":{"provisionalProductNotices":original}}
+                        "before":{"settings":{"provisionalProductNotices":expected.get("provisionalProductNotices")}}
                     }))?;
                 }
                 // The original React editor backs up BEFORE a real settings
                 // transaction. Isolated preview settings never touch that DB.
                 if business{gateway.settings_data("backup",None)?;}
-                let mut changes=Map::new();changes.insert(field.into(),draft.clone());
-                let mut expected=Map::new();expected.insert(field.into(),original);
                 let saved=gateway.patch_settings(
-                    Value::Object(changes),Value::Object(expected)
+                    Value::Object(changes.clone()),Value::Object(expected)
                 )?;
-                if saved["settings"].get(field)!=Some(&draft){
+                if changes.iter().any(|(field,draft)|saved["settings"].get(field)!=Some(draft)){
                     return Err("저장 후 자동 메시지 설정이 입력 내용과 다릅니다.".into());
                 }
                 Ok(saved)
@@ -704,7 +725,7 @@ impl AutomaticMessageManager {
                     list.label(typography::subsection_heading(category));
                     list.add_space(theme::SPACE_4);
                     for (index,def) in TEMPLATES.iter().enumerate()
-                        .filter(|(_,def)|def.category==category){
+                        .filter(|(_,def)|def.category==category&&def.id!="paymentGreeting"){
                         if crate::composite_client::management_chooser_row(
                             list,def.label,"",index==self.selected
                         ).clicked(){
@@ -900,6 +921,101 @@ impl AutomaticMessageManager {
             ));
         }
     }
+    fn greeting_list(&mut self,ui:&mut Ui,target:&mut Option<Destination>,height:f32){
+        ui.label(typography::section_heading("판매 경로별 인사말"));
+        crate::ui_primitives::section_divider(ui);
+        crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+        let list_height=crate::scrollbar::management_single_list_scroll_height(ui,height,0.0);
+        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt("automatic-greetings")
+            .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .max_height(list_height).auto_shrink([false,false])
+            .show(ui,|list|{
+                crate::ui_layout::apply_spacing_role(list,crate::ui_layout::SpacingRole::ExplicitVertical);
+                if crate::composite_client::management_chooser_row(
+                    list,"공통 인사말","",self.selected_channel.is_empty()
+                ).clicked(){*target=Some(Destination::Greeting(String::new()));}
+                for row in self.draft_channels.as_array().into_iter().flatten(){
+                    let Some(id)=row["id"].as_str().filter(|id|!id.is_empty())else{continue;};
+                    let name=row["name"].as_str().unwrap_or(id);
+                    let caption=if row["active"]==false{"사용 중지"}
+                        else if row["greeting"].as_str().is_some_and(|v|!v.trim().is_empty()){"개별 설정"}
+                        else{"기본 인사말 사용"};
+                    if crate::composite_client::management_chooser_row(list,name,caption,self.selected_channel==id).clicked(){
+                        *target=Some(Destination::Greeting(id.to_owned()));
+                    }
+                }
+            });
+    }
+    fn greeting_editor(&mut self,ui:&mut Ui){
+        let id=self.selected_channel.clone();
+        let common=id.is_empty();
+        let row=self.draft_channels.as_array().and_then(|rows|
+            rows.iter().find(|row|row["id"].as_str()==Some(id.as_str()))).cloned();
+        if !common&&row.is_none(){
+            crate::ui_primitives::management_body_state_inline(ui,"판매 경로를 선택하세요.");
+            return;
+        }
+        let mut content=if common{
+            self.draft_templates.get("paymentGreeting").and_then(Value::as_str).unwrap_or("").to_owned()
+        }else{
+            row.as_ref().and_then(|r|r["greeting"].as_str()).unwrap_or("").to_owned()
+        };
+        let title=if common{"공통 인사말"}else{row.as_ref().and_then(|r|r["name"].as_str()).unwrap_or(id.as_str())};
+        let writable=self.writable()&&!self.busy();
+        let width=ui.available_width();
+        let mut restore=false;
+        crate::ui_layout::fixed_row(ui,egui::vec2(width,theme::SECTION_HEADER_HEIGHT),
+            Layout::right_to_left(Align::Center),|heading|{
+                restore=crate::button::action(heading,"기본 문구 복원",ButtonRole::Standard,
+                    writable&&!content.is_empty()).clicked();
+                heading.with_layout(Layout::left_to_right(Align::Center),|left|{
+                    left.add(crate::ui_primitives::truncated_label(typography::section_heading(title)));
+                });
+            });
+        message_metadata_row(ui,Some(if common{"판매 경로에 전용 인사말이 없을 때 사용"}
+            else{"선택한 판매 경로에서 사용할 인사말"}),true);
+        crate::ui_primitives::section_divider(ui);
+        ui.label(typography::subsection_heading("인사말 편집"));
+        if restore{content.clear();}
+        let editor_id=if common{"common-greeting"}else{id.as_str()};
+        let changed=edit_plain_message(ui,&mut content,writable,width,editor_id,Some("비워두면 기본 인사말 사용"));
+        if restore||changed{
+            let empty=content.trim().is_empty();
+            if common{
+                if empty{self.draft_templates.remove("paymentGreeting");}
+                else{self.draft_templates.insert("paymentGreeting".into(),json!(content));}
+            }else if let Some(row)=self.draft_channels.as_array_mut().and_then(|rows|
+                rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str()))).and_then(Value::as_object_mut){
+                if empty{row.remove("greeting");}
+                else{row.insert("greeting".into(),json!(content));}
+            }
+            self.error=None;
+        }
+        message_metadata_row(ui,Some("자동 표시 항목: 없음"),true);
+        message_metadata_row(ui,None,false);
+        crate::ui_primitives::section_divider(ui);
+        ui.label(typography::subsection_heading("메시지 미리보기"));
+        let state=json!({"settings":{
+            "automaticMessageTemplates":self.draft_templates,
+            "salesChannels":self.draft_channels,
+            "businessProfiles":self.settings["settings"]["businessProfiles"]
+        }});
+        let order=if common{json!({})}else{json!({"salesChannelId":id,
+            "businessId":row.as_ref().map(|r|&r["businessId"])})};
+        // Disabled channels retain their editable text; they are not selected
+        // for new orders. Show their configured text without changing status.
+        let preview=if !common&&row.as_ref().is_some_and(|r|r["active"]==false)&&!content.trim().is_empty(){
+            content.clone()
+        }else{crate::gateway::resolve_automatic_greeting(&state,&order,&Value::Null)};
+        let frame=crate::card::preview_surface_frame();
+        let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
+        frame.show(ui,|surface|{
+            surface.apply_shared_width(CardWidthPolicy::Fixed,inner);
+            message_content_slot(surface,MESSAGE_CONTENT_INNER_HEIGHT,("greeting-preview",editor_id),|body|{
+                body.label(typography::body(&preview));
+            });
+        });
+    }
     pub fn show(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>,_page_origin_y:f32){
         self.poll();
         self.sync_tab_navigation();
@@ -929,11 +1045,12 @@ impl AutomaticMessageManager {
                     let tab=crate::button::management_subtabs(body,&[
                         ("상황별 공통 안내",self.section==Section::General,true),
                         ("잠정 상품 선택 안내",self.section==Section::Provisional,true),
+                        ("인사말",self.section==Section::Greeting,true),
                     ]);
                     crate::ui_primitives::section_divider(body);
                     if !self.loaded{return;}
                     target=tab.map(|index|Destination::Subtab(
-                        if index==0{Section::General}else{Section::Provisional}
+                        match index{0=>Section::General,1=>Section::Provisional,_=>Section::Greeting}
                     ));
                     let height=(card_min_height-(body.cursor().top()-body.min_rect().top())).max(1.0);
                     let width=body.available_width().max(1.0);
@@ -947,9 +1064,11 @@ impl AutomaticMessageManager {
                         crate::ui_layout::workspace_pane(panes,left_width,height,true,|list|{
                             let (pane_rect,_)=crate::ui_layout::fixed_row(list,egui::vec2(left_width,height),
                                 Layout::top_down(Align::Min),|list|{
-                                    if self.section==Section::General{
-                                        self.general_list(list,&mut target,height);
-                                    }else{self.provisional_list(list,&mut target,height);}
+                                    match self.section{
+                                        Section::General=>self.general_list(list,&mut target,height),
+                                        Section::Provisional=>self.provisional_list(list,&mut target,height),
+                                        Section::Greeting=>self.greeting_list(list,&mut target,height),
+                                    }
                                 });
                             #[cfg(test)]
                             crate::ui_test_support::record("message list pane",pane_rect);
@@ -969,14 +1088,16 @@ impl AutomaticMessageManager {
                                         Layout::top_down(Align::Min),|fields_host|{
                                             crate::scrollbar::apply_management_scroll_role(fields_host,crate::scrollbar::ManagementScrollRole::Standard);
                                             crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                                .id_salt(("automatic-message-editor-fields",self.selected,self.selected_product.as_str()))
+                                                .id_salt(("automatic-message-editor-fields",self.selected,self.selected_product.as_str(),self.selected_channel.as_str()))
                                                 .max_height(viewport).auto_shrink([false,false])
                                                 .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
                                                 .show(fields_host,|fields|{
                                                     crate::ui_layout::apply_spacing_role(fields,crate::ui_layout::SpacingRole::WorkflowDetail);
-                                                    if self.section==Section::General{
-                                                        self.general_editor(fields);
-                                                    }else{self.provisional_editor(fields);}
+                                                    match self.section{
+                                                        Section::General=>self.general_editor(fields),
+                                                        Section::Provisional=>self.provisional_editor(fields),
+                                                        Section::Greeting=>self.greeting_editor(fields),
+                                                    }
                                                 });
                                         });
                                     #[cfg(test)]
@@ -1009,6 +1130,7 @@ impl AutomaticMessageManager {
                 Destination::Subtab(tab)=>self.section==*tab,
                 Destination::Template(index)=>self.selected==*index,
                 Destination::Product(id)=>self.selected_product==*id,
+                Destination::Greeting(id)=>self.selected_channel==*id,
                 _=>false
             };
             if !same{self.request(destination);}

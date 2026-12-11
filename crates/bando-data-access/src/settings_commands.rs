@@ -155,6 +155,15 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             check(row,"accountId","accounts","입금 계좌")?;
             check(row,"senderId","senderProfiles","송하인")?;
             if key=="salesChannels"{
+                if let Some(greeting)=row.get("greeting"){
+                    if greeting.as_str().is_none_or(|text|text.encode_utf16().count()>2000){
+                        return Err("판매 경로 인사말은 1자 이상, 2000자 이하로 입력하세요.".into());
+                    }
+                    // Same plain-text contract as the existing common greeting.
+                    crate::validate_message_templates(&serde_json::json!({"settings":{
+                        "automaticMessageTemplates":{"paymentGreeting":greeting}
+                    }}))?;
+                }
                 check(row,"businessId","businessProfiles","사업자")?;
                 if let Some(value)=row.get("defaultDispatchLocationId"){
                     let id=value.as_str().ok_or("기본 출고지 연결 형식 오류")?;
