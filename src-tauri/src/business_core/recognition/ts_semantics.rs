@@ -10,7 +10,7 @@ pub(super) fn person(value: &str) -> bool {
     }
     if { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
         r"^(?:주소|배송지|배송주소|받는곳|보내는곳|연락처|전화번호|사무실|행정실|",
-        r"반도|반도스탠드|민판|무타공|비타공|한개|두개|세개|납품장소|",
+        r"민판|무타공|비타공|한개|두개|세개|납품장소|",
         r"택배|배송비|운임|발송|배송|출고|주문|모델명|상품명|품목|수량)$"
     )).expect("excluded role")) }.is_match(text) { return false; }
     !{ static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(concat!(
