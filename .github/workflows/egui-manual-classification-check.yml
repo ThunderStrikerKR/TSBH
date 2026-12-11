@@ -415,14 +415,18 @@ jobs:
             debug_cache_suffix=-debug1
             echo "Windows test debug information: 1"
           fi
-          echo "TEST_DEBUG_CACHE_SUFFIX=$debug_cache_suffix" >> "$GITHUB_ENV"
-          # Only the independent DA harness needs this override; keep egui and
-          # external dependencies on their existing test profile.
+          # Only the independent DA harness needs the package opt-level
+          # override; retain opt1 for egui and its ordinary dependencies.
           da_test_profile_args=
           if [[ "${GITHUB_EVENT_NAME:-}" == push && "${GITHUB_REF_NAME:-}" == main && "$BOUNDARY_FULL" == false && "$LEARNING_SCOPE" == true && "$level" == 1 ]]; then
+            # Disable local LTO only for the related development test profile.
+            echo "CARGO_PROFILE_TEST_LTO=off" >> "$GITHUB_ENV"
+            debug_cache_suffix=-debug1-ltooff
+            echo "Windows test LTO: off"
             da_test_profile_args='--config profile.test.package.bando-data-access.opt-level=0'
             echo "Independent Data Access test package optimization level: 0"
           fi
+          echo "TEST_DEBUG_CACHE_SUFFIX=$debug_cache_suffix" >> "$GITHUB_ENV"
           echo "DA_TEST_PROFILE_ARGS=$da_test_profile_args" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 관련 MAIN Windows test LTO off PATCH(순절감 미실측); 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -1022,3 +1022,11 @@ runner 배정 및 cancelled 결론, 실제 start~completed 기준. 위 workflow�
 조회 시 b4642026 전체12 success4/failure8/미완료0(신규 interaction48677959617 및 freight48677959608 FAILURE); 19ac9a4a 전체13 success3/failure6/cancelled2/in_progress2; b9435622 전체11 success3/failure4/in_progress3/pending1. 최신 dispatcher48679597768, release48679597802, compile48679597738, XLSX48679597688 failure metadata만 확인. 원인 원본 미회수, 타 차수 상세 감사 및 수정 제외. rules 변경으로 D05 무관 혼합 비적격. 신규 적격 일반/관련 성능 성공 원본 및 정식 full/PR/dispatch 없음. 기존 일반211.28s/관련824.26s/DA45.77s 유지. 최신 full/Error·Warning0 미충족, exact-SHA 승인 승계 없음. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음.
 
 문서 CT-01-E 설명1행 및 본 절만 갱신, 원자적 commit/expected_sha CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 변경 및 Work 없음.
+
+### 279차 MC-01-E — 승인된 관련 Windows test LTO 최소 개선 (2026-12-11)
+
+사용자 승인: 기존 Windows 관련 검사 분기에서만 LTO off 및 cache 접미사 구분. 기준 MAIN eaa8f6ddaaf6d95e05d3be045ab4e6937a88ee0f, 기존 workflow blob 4e0bc55995a57e1edafb4ce8a3cd5f33fa47383f. 일반 warm211.28s(87+29.89+5.09+89.30), 관련 최신 warm824.26s(415+45.77+232.09+131.40), DA177→40.06s 종결 및 취소20/2170s 기존 증거 재사용. Cargo Finished 구간은 명령 준비/컴파일/링크를 포함하며 LTO 단계 자체 비용은 미계측. Cargo test 기본 lto=false는 opt1/복수 codegen unit에서 local Thin LTO 가능, off는 비활성화. 최적화 수준1을 유지하고 LTO 비용만 줄이는 후보이며 실제 순절감과 Worker 성능 미확정.
+
+기존 Select existing Windows test profile의 DA 혼합 분기(일반 MAIN push AND boundary_full=false AND learning scope=true AND level1)에 CARGO_PROFILE_TEST_LTO=off를 GITHUB_ENV로 추가하고 debug_cache_suffix=-debug1-ltooff 및 명시 출력 추가. TEST_DEBUG_CACHE_SUFFIX 기록 위치만 해당 분기 뒤로 이동. 일반 opt0/debug1 기존 key, 관련 opt1/debug1-ltooff 별도 key, PR/명시/full/stage/release/unknown 기존 key 및 profile 유지. LTO는 패키지별 override가 아닌 해당 Job의 test profile 전체에 적용(egui 및 의존성, DA 독립 호출도 해당; DA package opt0 유지). 기존 cache action/target/workspace, Cargo fingerprint 및 fallback 정책 유지. 새 key 최초 miss/fallback과 후속 hit 구분; 새 외부 의존성 재컴파일 비용 가능. Linux recognition 및 독립 compile/security/workbook 등 다른 Job/Workflow, manifest/release profile, 운영 소스, debug assertions/overflow, 기존 일반18/관련19/전체20 및 모든 Cargo 명령/필터/발견/실패/순서/fixtures/Worker current_exe 및 600s 완료 계약 불변. scope classifier 및 trigger/concurrency/timeout 불변. 기존 selector 블록만 역변환 시 workflow 전체 원문 일치. 별도 실행·신규 검사 없음.
+
+MC-01-E PARTIAL/LTO PATCH: 관련 개발 test LTO off 소스 반영, 최초 적격 관련 자동 CI와 후속 warm의 실제 profile/cache/기존 검사/학습 Worker/컴파일+전체 시간 및 오류·경고 증거만 회수하여 순절감과 무결성 판정. CI-only 구현 커밋 자체는 기존 classifier상 일반 opt0 경로이며 관련 LTO off 실증 아님. 기존 목표 관련300s 대비 최신824.26s, egui 구간415s 전부 제거 가정에도 나머지409.26s로 LTO 단독 목표 충족 보장 없음. 순절감 없거나 검사/Worker 악영향 확인 시 기존 설정 원복 검토. D01~04/MC-01-D/CT-01-C CLOSED, D05/CI-01/CT-01-E/CI-06 PARTIAL, CI-04 PATCH, 보류 구조 개선 유지. 기존 exact-SHA 보안/배포 승인 승계 없음. 두 파일만 단일 정상 commit, 기존 자동 CI만 발동. 추가 빌드/수동 CI/신규 검증/기존 검사 반복/운영 소스 변경/Work 없음.
