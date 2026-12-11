@@ -537,14 +537,16 @@ fn intervening_lines(lines:&[PhysicalLine<'_>], earlier:usize, later:usize)->Int
     result
 }
 fn phone_regex() -> Regex {
-    Regex::new(r"(?i)(0(?:50\d|1[016789]|2|[3-6]\d|70|80))[\s().-]*(\d{3,4})[\s().-]*(\d{4})")
-        .expect("phone")
+    static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    RE.get_or_init(||Regex::new(r"(?i)(0(?:50\d|1[016789]|2|[3-6]\d|70|80))[\s().-]*(\d{3,4})[\s().-]*(\d{4})")
+        .expect("phone")).clone()
 }
 fn address_begin(line: &str) -> Option<usize> {
     // A bare prefix is not enough: "배송지메모: 상호" is NOT an address.
     // Require a boundary (colon/space) after the complete address label.
-    let prefix = Regex::new(r"^\s*(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소)(?:\s*[:：]\s*|\s+)")
-        .expect("address prefix");
+    static PREFIX:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let prefix = PREFIX.get_or_init(||Regex::new(r"^\s*(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소)(?:\s*[:：]\s*|\s+)")
+        .expect("address prefix"));
     if let Some(m)=prefix.find(line) {
         // parseLegacy.ts detects the province after an optional five-digit
         // postal marker. An address label must not turn (11806) into the
@@ -554,8 +556,9 @@ fn address_begin(line: &str) -> Option<usize> {
         // documents carry six digits inside brackets; neither belongs in the
         // delivery-address value. Never consume the first five of six bare
         // digits or change parenthesized apartment/building details.
-        let marker=Regex::new(r"^(?:\[\d{5,6}\]|\(\d{5,6}\)|\d{5}(?:\s+|$))\s*")
-            .expect("postal marker");
+        static MARKER:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+        let marker=MARKER.get_or_init(||Regex::new(r"^(?:\[\d{5,6}\]|\(\d{5,6}\)|\d{5}(?:\s+|$))\s*")
+            .expect("postal marker"));
         let skipped=marker.find(&line[m.end()..]).map_or(0,|v|v.end());
         let begin=m.end()+skipped;
         // An address HEADING must not be promoted to an address value.
@@ -630,8 +633,9 @@ fn sender_heading(text:&str)->Option<SenderHeading>{
     Some(SenderHeading{span:(m.start(),m.end()),name:c.name("name").is_some()})
 }
 fn recipient_label()->Regex {
-    Regex::new(r"^\s*(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee))(?:(?:\s*[:：]\s*|\s+)|$)")
-        .expect("recipient field label")
+    static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    RE.get_or_init(||Regex::new(r"^\s*(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee))(?:(?:\s*[:：]\s*|\s+)|$)")
+        .expect("recipient field label")).clone()
 }
 // An explicit field is authoritative. Recognize the next actual field
 // boundary, never impose a character, length, surname, or title constraint.
@@ -693,8 +697,8 @@ fn non_recipient_field_prefix(text:&str)->bool{
         "민판"|"무타공"|"비타공"|"선불"|"착불"|"택배"|"반도"|"반도스탠드")
     || is_money_or_header(text)
     || recipient_label().is_match(text)
-    || Regex::new(&format!(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|발주처|수주처)(?:\s*[:：]|\s+|$)"))
-        .expect("other field label").is_match(text)
+    || { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(&format!(r"(?i)^(?:주소|배송지(?:\s*주소)?|배송주소|받는곳|수취인\s*주소|연락처|전화(?:번호)?|휴대(?:전화|폰)?|번호|TEL|배송\s*(?:메모|메시지|요청)|메모|비고|모델명|상품명|품목|수량|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|발주처|수주처)(?:\s*[:：]|\s+|$)"))
+        .expect("other field label")) }.is_match(text)
     || { static RE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new(); RE.get_or_init(||Regex::new(r"^(?:[■@*]+|택배\s*(?:선불|착불)|배송\s*(?:전|후)|(?:오늘|내일)\s*(?:발송|배송)|(?:빠른|당일|선)\s*(?:출고|발송))")
         .expect("document instruction prefix")) }.is_match(text)
 }
@@ -2332,14 +2336,17 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
     search.source=Some(geometry.raw);
     let sender=sender_label();
     let sender_name_pattern=sender_name_label();
-    let note_label=Regex::new(
+    static NOTE:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let note_label=NOTE.get_or_init(||Regex::new(
         r"^\s*\(?(?:배송\s*)?(?:메세지|메시지|요청(?:사항)?|메모)(?:\s*[:：]\s*|\s+)(.*)$"
-    ).expect("note");
-    let detail=Regex::new(r"\d+\s*(?:층|호)").expect("address detail");
+    ).expect("note"));
+    static DETAIL:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let detail=DETAIL.get_or_init(||Regex::new(r"\d+\s*(?:층|호)").expect("address detail"));
     let mut records=Vec::new();
     let mut seen=HashMap::new();
     let mut partitions=Vec::new();
-    let field_marker=Regex::new(&format!(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee)|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|공통(?:상품|품목)?)\s*[:：]")).expect("zone marker");
+    static FIELD_MARKER:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    let field_marker=FIELD_MARKER.get_or_init(||Regex::new(&format!(r"(?:수취인(?:명)?|수하인(?:명)?|수령자|받(?:는|으시는)\s*(?:분|사람)|성함|이름|(?i:recipient|consignee)|{SENDER_NAME_LABEL}|{SENDER_ADDRESS_LABEL}|공통(?:상품|품목)?)\s*[:：]")).expect("zone marker"));
     // Use one physical-line pass. Reuse each discovered quantity when a
     // bare product row is split; explicit recipient records are scanned
     // only within their original slices.

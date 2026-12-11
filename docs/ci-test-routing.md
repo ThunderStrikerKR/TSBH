@@ -621,7 +621,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
 | MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
-| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 관련 MAIN Windows test LTO off 및 기준 송하인 중복 분석 제거 PATCH(순절감 미실측); 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
+| MC-01-E 기존 자동 CI 실측 | PARTIAL / 일반 opt0/debug1 warm211.28s, 관련 혼합570.36/793.34/최신824.26s PASS; 관련 MAIN Windows test LTO off 및 기준 송하인 중복 분석 제거 및 고정 regex 8개 재사용 PATCH(순절감 미실측); 최신 full·Error/Warning0 및 3/5분 시간목표 미충족 |
 
 기존 273차 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 유지, CI-00~06 기존 상태 별도 유지. MC-01 신규 설계는 기존 종결률과 합산 금지. 승인 전 운영/CI 설정 구현0, 신규 엔진/검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. 공식 추적표만 [skip ci] 갱신, 해당 SHA exact-SHA 보안 PASS 부재 시 기존 배포 차단.
 
@@ -1038,3 +1038,11 @@ MC-01-E PARTIAL/LTO PATCH: 관련 개발 test LTO off 소스 반영, 최초 적�
 기존 sender=None 출력 분기 재사용: senderContext clone 및 원문 UTF-16 senderIsolationSpans 계산 동일, trace=false의 audit 빈 배열, 그룹/fields/headings는 기존 attach에서도 직접 출력하지 않음. 다른 profile 및 trace=true의 기존 독립 분석, 격리 범위 불일치 guard, 공통 후보/정책별 평가/좌표 복원/실패 후 pool 정리/observe, 기존 학습 정답·cohort·원장·승인·Worker/current_exe/600s 완료 계약 및 모든 검사 의무 유지. 기존 계측 참조 정적 대조에서 해당 중복 호출 수를 고정한 검사 계약 발견되지 않음(완전한 실행 증명 아님). 한 조건만 역변환하면 Rust 파일 전체 원문 일치. 신규 함수/캐시/엔진/테스트 없음. CI 설정 변경 없음. LTO off PATCH 유지; line-tables-only, Codegen Units32, 링커 변경, 직접 실행/교차 Step 목록 공유 보류. 주문 내역 중복 후보 별도 미승인, 기존 D03/D04 CLOSED 범위 변경 없음.
 
 MC-01-E PARTIAL/송하인 개선 PATCH: 실제 결과 동일성, 전체 시간 및 학습 구간 순절감 미실측. 기존 자동 CI만 발동; 이번 변경은 인식 엔진 관련 범위이며 LTO off와 송하인 개선이 함께 적용될 수 있으므로 관측 순효과를 두 변경의 개별 인과 효과로 귀속하지 않음. 최초 캐시 miss/fallback과 후속 hit 구분. 기존 180/300s 목표, 최신 full/Error·Warning0 및 exact-SHA 보안 계약 유지. D05/CI-01/CT-01-E/CI-06 PARTIAL, CI-04 PATCH, D01~04/MC-01-D/CT-01-C CLOSED 유지. 운영 소스 한 줄과 공식 추적표만 단일 정상 commit, 추가 빌드/수동 CI/신규 검증/기존 검사 반복/Work 없음.
+
+### 279차 MC-01-E — 승인된 고정 정규표현식 8개 반복 컴파일 제거 (2026-12-11)
+
+사용자 승인 범위: recognition/mod.rs 기존 고정 regex 8개만 OnceLock 재사용. 기준 MAIN c8d86a391e4e12032e35089ad82af0813b54d8b0, 기존 source blob 79316968c5a3f19cb84e5399636e271704c25563. phone_regex, recipient_label은 기존 Regex 반환 타입과 호출부를 유지하며 get_or_init 후 clone(컴파일된 읽기 전용 내부 상태 공유); address_begin의 prefix/postal marker, non_recipient_field_prefix의 other field label, collect_document_view의 note_label/detail/field_marker는 기존 함수 내 OnceLock 참조 사용. 총 8개 기존 컴파일 지점만 변경. format!의 송하인 라벨은 동일 상수이며 초기화는 기존 평가 위치에서 lazy 수행, 기존 단락 평가 순서/조건부 marker 접근 유지. 패턴 및 expect 문구 그대로; 동적 읍면동 패턴과 explicit_recipient_span/address_info 등 추가 후보 미변경. 프로세스 수명 동안 고정 compiled regex 보유, 주문/카탈로그/학습 데이터 보관 없음. 기존 OnceLock 관례 재사용, 신규 캐시 시스템/의존성/함수 없음.
+
+8개 변경 블록 역변환 시 Rust 파일 전체 원문 일치. 기존 sender BASELINE 재사용, 원문 UTF-16 좌표·판정·정답·원장·Worker·기존 검사/CI/profile/cache 정책 불변. 정적 소스 대조이며 실제 실행 결과 동일성·순절감 미확정. 232.09s는 기존 학습19개 그룹 전체 시간, regex 단독 시간 아님. 각 패턴 최초 접근 시 한 번 컴파일 후 재사용(별도 프로세스/Worker는 독립 초기화); clone 비용 및 상주 메모리와 동시 검색 영향 가능. 기존 자동 CI에서 LTO/송하인/regex 변경 합산 효과만 판정 가능, 개별 인과 절감량 미확정. 원문 좌표·상품 인덱스·동결 자료 변환 및 기타 보류 후보 미구현.
+
+MC-01-E PARTIAL/regex PATCH, 기존 LTO·송하인 PATCH 유지. D01~04/MC-01-D/CT-01-C CLOSED, D05/CI-01/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 유지. 기존 180/300s 목표와 최신 full/Error·Warning0, exact-SHA 보안 의무 유지. 운영 소스 및 공식 추적표 두 파일만 단일 정상 commit, 기존 자동 CI만 발동. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/Work 없음.
