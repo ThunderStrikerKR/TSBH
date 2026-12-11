@@ -352,8 +352,16 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             let mut result=issues::order_issues_with_actions(order);
             if let Some(state)=payload.get("state"){
                 result.extend(workflow_issues::sale_issues(state,order,""));
-                if let Some(issue)=workflow_issues::reception_directory_issue(state,order,
-                    &format!("group:{}",str_field(order,"id"))){result.push(issue);}
+                // A recognition-only catalog has no authoritative channel
+                // directory. Existing model/option review takes priority.
+                let product_pending=result.iter().any(|issue|
+                    str_field(issue,"severity")=="ACTION"&&matches!(str_field(issue,"kind"),
+                        "ITEM"|"MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|"CATEGORY_CONFLICT"|
+                        "OPTION"|"MODEL_CONFIRM"|"ANALYSIS_INCOMPLETE"|"DOCUMENT_UNASSIGNED"));
+                if !product_pending&&field(field(state,"settings"),"salesChannels").is_array(){
+                    if let Some(issue)=workflow_issues::reception_directory_issue(state,order,
+                        &format!("group:{}",str_field(order,"id"))){result.push(issue);}
+                }
             }
             Ok(json!({"issues":result}))
         },

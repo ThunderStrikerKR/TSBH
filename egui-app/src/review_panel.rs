@@ -207,7 +207,11 @@ impl ReviewPanel {
                     let mut request=json!({"order":&order});
                     // Sale status requires the live catalog; do not infer it
                     // from a previously recognized product label.
-                    request["state"]=gateway.load_reception_review_catalog(saved.client_id.as_deref())?;
+                    match gateway.load_reception_review_catalog(saved.client_id.as_deref()){
+                        Ok(catalog)=>request["state"]=catalog,
+                        Err(error) if gateway.workflow_write_enabled()=>return Err(error),
+                        Err(_)=>{} // Preserve isolated recognition-only review.
+                    }
                     let target_catalog=gateway.shipping_write_enabled()
                         .then(||notice::freight_target_catalog(&request["state"],&order));
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
@@ -220,9 +224,7 @@ impl ReviewPanel {
                         let settings=settings.get("settings").filter(|v|v.is_object())
                             .ok_or("자동 메시지 설정을 확인할 수 없습니다.")?;
                         let rendered=gateway.execute(ReadOperation::RenderAutomaticRequest,json!({
-                            "settings":settings,"order":&order,
-                            "issues":issues.iter().filter(|issue|text(issue,"kind")!="SALES_DIRECTORY").collect::<Vec<_>>(),
-                            "step":0
+                            "settings":settings,"order":&order,"issues":&issues,"step":0
                         }))?;
                         rendered["requestText"].as_str().map(str::to_owned)
                             .ok_or_else(||"문의 메시지 생성 결과를 확인할 수 없습니다.".into())
