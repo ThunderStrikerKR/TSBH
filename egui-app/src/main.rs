@@ -8031,10 +8031,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             && !self.analysis_pending && self.inline_editor.is_none(){
             self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))
                 .zip(self.analysis.as_ref()).and_then(|(source,analysis)|
-                    self.review_panel.draft_message(source,analysis)).cloned()
+                    self.review_panel.draft_message(source,analysis,self.reception_metadata_revision))
         }else{None};
-        let can_copy=draft_message.as_ref().and_then(|result|result.as_ref().ok())
-            .is_some_and(|text|!text.trim().is_empty());
+        let can_copy=draft_message.and_then(|result|result.as_ref().ok())
+            .is_some_and(|(text,_)|!text.trim().is_empty());
         let mut copy_with_greeting=None;
         Self::section_with_header(ui, "복사용 자동 메시지", height, |ui| {
             if !awaiting_order {
@@ -8062,8 +8062,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             );
             let _=crate::card::reception_document_viewport(ui,field_rect,
                 "pending-message-canvas","pending-message-scroll",|content|{
-                    match draft_message.as_ref(){
-                        Some(Ok(message))=>{one_touch::payment_message(content,message,"",false);},
+                    match draft_message{
+                        Some(Ok((message,_)))=>{one_touch::payment_message(content,message,"",false);},
                         Some(Err(_))=>{content.label(typography::body_with_state("문의 메시지를 생성하지 못했습니다. 자동 메시지 설정을 확인하세요.",theme::TextState::Error));},
                         None=>{}
                     }
@@ -8074,20 +8074,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if let Some(include_greeting)=copy_with_greeting{
             floating_notice::dispatch_pointer(ui.ctx(),"reception.automatic.copy");
             let result=(||->Result<String,String>{
-                let text=draft_message.as_ref().and_then(|r|r.as_ref().ok())
+                let (text,greeting)=draft_message.and_then(|r|r.as_ref().ok())
                     .ok_or("복사할 문의 메시지가 없습니다.")?;
-                let greeting=if include_greeting{
-                    let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))
-                        .ok_or("현재 접수 주문을 확인하세요.")?;
-                    let mut order=serde_json::json!({});
-                    row.attach_effective_directory(&mut order);
-                    let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
-                        .and_then(|id|self.client_business_defaults.get(id))});
-                    // Use current persisted templates, not a stale display-only directory projection.
-                    let settings=self.gateway.load_settings()?;
-                    if !settings["settings"].is_object(){return Err("자동 메시지 설정을 확인할 수 없습니다.".into());}
-                    Some(gateway::resolve_automatic_greeting(&settings,&order,&client))
-                }else{None};
+                // During re-entry or a failed metadata refresh do not use a
+                // previously observed business revision for a greeting copy.
+                if include_greeting&&self.reception_metadata_revision.is_some()&&!self.reception_metadata_ready{
+                    return Err("최신 자동 메시지 설정을 확인하세요.".into());
+                }
                 let rendered=self.gateway.execute(gateway::ReadOperation::DecorateAutomaticCopy,
                     serde_json::json!({"text":text,"includeGreeting":include_greeting,
                         "greeting":greeting}))?;

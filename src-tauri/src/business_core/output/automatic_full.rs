@@ -259,30 +259,29 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
 /// Resolve only the order's existing directory attribution, never infer a seller
 /// from a product, platform name or payment account. A confirmed order retains
 /// its directory identity even when a channel is subsequently disabled.
+pub(crate) fn format_automatic_greeting(channel:Option<&str>,common:Option<&str>,business_name:Option<&str>)->String{
+    channel.filter(|text|!text.trim().is_empty())
+        .or_else(||common.filter(|text|!text.trim().is_empty()))
+        .map(str::to_owned)
+        .or_else(||business_name.map(|name|format!("안녕하세요 {name}입니다.")))
+        .unwrap_or_else(||"안녕하세요.".to_owned())
+}
 pub(crate) fn resolve_automatic_greeting(state:&Value,view:&Value,client:&Value)->String{
     let settings=&state["settings"];
     let channel_id=string(view,"salesChannelId");
     let business_id=string(view,"businessId");
     let confirmed=view.get("confirmedAt").is_some_and(|v|!v.is_null());
-    if !channel_id.is_empty(){
-        if let Some(channel)=by_id(rows(settings,"salesChannels"),channel_id)
+    let channel=if channel_id.is_empty(){None}else{
+        by_id(rows(settings,"salesChannels"),channel_id)
             .filter(|c|!string(c,"businessId").is_empty()&&
                 (business_id.is_empty()||string(c,"businessId")==business_id)&&
                 (confirmed||c["active"]!=false)&&
                 (confirmed||by_id(rows(settings,"businessProfiles"),string(c,"businessId"))
-                    .is_some_and(|b|b["active"]!=false))){
-            if let Some(greeting)=channel["greeting"].as_str().filter(|v|!v.trim().is_empty()){
-                return greeting.to_owned();
-            }
-        }
-    }
-    if let Some(greeting)=settings["automaticMessageTemplates"]["paymentGreeting"]
-        .as_str().filter(|v|!v.trim().is_empty()){
-        return greeting.to_owned();
-    }
-    rules::directory_business_name(state,view,client)
-        .map(|name|format!("안녕하세요 {name}입니다."))
-        .unwrap_or_else(||"안녕하세요.".to_owned())
+                    .is_some_and(|b|b["active"]!=false)))
+            .and_then(|c|c["greeting"].as_str())
+    };
+    super::format_automatic_greeting(channel,settings["automaticMessageTemplates"]["paymentGreeting"].as_str(),
+        rules::directory_business_name(state,view,client))
 }
 fn business_message_settings(state:&Value,view:&Value,client:&Value)->Value{
     // Payment rendering consumes templates only, never the other settings.
@@ -345,8 +344,14 @@ pub(super) fn decorate_copy(payload:&Value)->Result<Value,String>{
     let include_greeting=is_true(payload,"includeGreeting");
     let greeting=payload.get("greeting").and_then(Value::as_str)
         .filter(|s|!s.trim().is_empty()).unwrap_or("안녕하세요.");
-    let decorated=if include_greeting &&
-        !original.trim_start().starts_with(greeting){
+    let prefix=greeting.trim();
+    let already_present=original.trim_start().strip_prefix(prefix).is_some_and(|rest|{
+        let after_spaces=rest.trim_start_matches(&[' ','\t'][..]);
+        rest.trim().is_empty()||after_spaces.starts_with('\n')||after_spaces.starts_with("\r\n")
+            ||(prefix.chars().last().is_some_and(|c|matches!(c,'.'|'!'|'?'|'。'|'！'|'？'))
+                &&rest.chars().next().is_some_and(char::is_whitespace))
+    });
+    let decorated=if include_greeting && !already_present{
         format!("{greeting}\n\n{original}")
     }else{original.to_string()};
     Ok(json!({"text":decorated}))

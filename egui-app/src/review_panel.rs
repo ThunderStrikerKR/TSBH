@@ -66,8 +66,8 @@ impl ReviewKey {
 #[derive(Default)]
 pub struct ReviewPanel {
     key:Option<ReviewKey>,
-    pending:crate::screen_refresh::ReadRefresh<(Vec<Value>,Result<String,String>)>,
-    draft_message:Option<Result<String,String>>,
+    pending:crate::screen_refresh::ReadRefresh<(Vec<Value>,Result<(String,String),String>)>,
+    draft_message:Option<Result<(String,String),String>>,
     issues:Vec<Value>,
     action_indices:Vec<usize>,
     fact_indices:Vec<usize>,
@@ -154,7 +154,7 @@ impl ReviewPanel {
             let recognition_context=analysis.recognition.get("recognitionContext").cloned();
             let matched_name=analysis.matched_client_name.clone();
             self.draft_message=None;
-            self.pending.submit_required(ctx.clone(),move||->Result<(Vec<Value>,Result<String,String>),String>{
+            self.pending.submit_required(ctx.clone(),move||->Result<(Vec<Value>,Result<(String,String),String>),String>{
                     let mut order=if direct{
                         manual_workspace::native_direct_order(gateway.as_ref(),&saved)?
                     }else{
@@ -214,21 +214,37 @@ impl ReviewPanel {
                     }
                     let target_catalog=gateway.shipping_write_enabled()
                         .then(||notice::freight_target_catalog(&request["state"],&order));
+                    let greeting_client=request["state"]["clients"].as_array().into_iter().flatten()
+                        .find(|client|saved.client_id.as_deref().is_some_and(|id|client["id"].as_str()==Some(id))
+                            &&client["active"]!=false&&client["deletedAt"].is_null())
+                        .map(|client|json!({"defaultBusinessId":client["defaultBusinessId"]}))
+                        .unwrap_or(Value::Null);
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
                     attach_product_recommendations(gateway.as_ref(),&order,&mut issues,
                         recommendation_evidence.as_ref(),recognition_context.as_ref());
-                    let message=if render_message{(||->Result<String,String>{
+                    let message=if render_message{(||->Result<(String,String),String>{
                         let settings=gateway.load_settings()?;
-                        let settings=settings.get("settings").filter(|v|v.is_object())
+                        // The greeting and body must belong to the same existing
+                        // review revision. A newer DB revision triggers refresh
+                        // through the existing metadata clock, not another copy-time read.
+                        if settings["mode"]=="business"&&key.business_revision.is_some_and(|revision|
+                            settings["revision"].as_u64()!=Some(revision)){
+                            return Err("자동 메시지 설정이 변경되었습니다. 최신 내용을 확인하세요.".into());
+                        }
+                        let fields=settings.get("settings").filter(|v|v.is_object())
                             .ok_or("자동 메시지 설정을 확인할 수 없습니다.")?;
                         let rendered=gateway.execute(ReadOperation::RenderAutomaticRequest,json!({
-                            "settings":settings,"order":&order,"issues":&issues,"step":0
+                            "settings":fields,"order":&order,"issues":&issues,"step":0
                         }))?;
-                        rendered["requestText"].as_str().map(str::to_owned)
-                            .ok_or_else(||"문의 메시지 생성 결과를 확인할 수 없습니다.".into())
-                    })()}else{Ok(String::new())};
+                        let body=rendered["requestText"].as_str().map(str::to_owned)
+                            .ok_or("문의 메시지 생성 결과를 확인할 수 없습니다.")?;
+                        let mut directory=json!({});
+                        saved.attach_effective_directory(&mut directory);
+                        let greeting=crate::gateway::resolve_automatic_greeting(&settings,&directory,&greeting_client);
+                        Ok((body,greeting))
+                    })()}else{Ok((String::new(),String::new()))};
                     if let Some(target_catalog)=target_catalog.as_ref(){
                         for issue in &mut issues{
                             if text(issue,"kind")!="FREIGHT"{continue;}
@@ -289,9 +305,10 @@ impl ReviewPanel {
                     .into_iter().flatten().any(|choice|
                         text(choice,"businessId")==business&&choice["salesChannelId"].as_str()==channel))
     }
-    pub fn draft_message(&self,source:&WorkingReception,analysis:&ReceptionAnalysis)
-        ->Option<&Result<String,String>>{
-        if !self.ready() || !self.key.as_ref().is_some_and(|key|key.matches(source,analysis)){return None;}
+    pub fn draft_message(&self,source:&WorkingReception,analysis:&ReceptionAnalysis,revision:Option<u64>)
+        ->Option<&Result<(String,String),String>>{
+        if !self.ready() || !self.key.as_ref().is_some_and(|key|
+            key.matches(source,analysis)&&key.business_revision==revision){return None;}
         self.draft_message.as_ref()
     }
     /// None means the exact current native projection is not ready.

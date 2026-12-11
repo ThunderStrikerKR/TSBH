@@ -949,8 +949,9 @@ impl AutomaticMessageManager {
     fn greeting_editor(&mut self,ui:&mut Ui){
         let id=self.selected_channel.clone();
         let common=id.is_empty();
-        let row=self.draft_channels.as_array().and_then(|rows|
-            rows.iter().find(|row|row["id"].as_str()==Some(id.as_str()))).cloned();
+        let row_index=self.draft_channels.as_array().and_then(|rows|
+            rows.iter().position(|row|row["id"].as_str()==Some(id.as_str())));
+        let row=row_index.and_then(|index|self.draft_channels.get(index));
         if !common&&row.is_none(){
             crate::ui_primitives::management_body_state_inline(ui,"판매 경로를 선택하세요.");
             return;
@@ -984,8 +985,8 @@ impl AutomaticMessageManager {
             if common{
                 if empty{self.draft_templates.remove("paymentGreeting");}
                 else{self.draft_templates.insert("paymentGreeting".into(),json!(content));}
-            }else if let Some(row)=self.draft_channels.as_array_mut().and_then(|rows|
-                rows.iter_mut().find(|row|row["id"].as_str()==Some(id.as_str()))).and_then(Value::as_object_mut){
+            }else if let Some(row)=row_index.and_then(|index|self.draft_channels.get_mut(index))
+                .and_then(Value::as_object_mut){
                 if empty{row.remove("greeting");}
                 else{row.insert("greeting".into(),json!(content));}
             }
@@ -995,18 +996,18 @@ impl AutomaticMessageManager {
         message_metadata_row(ui,None,false);
         crate::ui_primitives::section_divider(ui);
         ui.label(typography::subsection_heading("메시지 미리보기"));
-        let state=json!({"settings":{
-            "automaticMessageTemplates":self.draft_templates,
-            "salesChannels":self.draft_channels,
-            "businessProfiles":self.settings["settings"]["businessProfiles"]
-        }});
-        let order=if common{json!({})}else{json!({"salesChannelId":id,
-            "businessId":row.as_ref().map(|r|&r["businessId"])})};
-        // Disabled channels retain their editable text; they are not selected
-        // for new orders. Show their configured text without changing status.
-        let preview=if !common&&row.as_ref().is_some_and(|r|r["active"]==false)&&!content.trim().is_empty(){
-            content.clone()
-        }else{crate::gateway::resolve_automatic_greeting(&state,&order,&Value::Null)};
+        let row=row_index.and_then(|index|self.draft_channels.get(index));
+        let common_text=self.draft_templates.get("paymentGreeting").and_then(Value::as_str);
+        // Preview the selected registered channel, including retained disabled
+        // channel text. Borrow the existing registry and draft values.
+        let business=row.and_then(|channel|self.settings["settings"]["businessProfiles"].as_array()
+            .into_iter().flatten().find(|business|business["id"]==channel["businessId"]));
+        let channel_text=row.filter(|channel|channel["active"]==false||
+            business.is_some_and(|business|business["active"]!=false))
+            .and_then(|channel|channel["greeting"].as_str());
+        let business_name=business.and_then(|business|business["name"].as_str())
+            .map(str::trim).filter(|name|!name.is_empty());
+        let preview=crate::gateway::format_automatic_greeting(channel_text,common_text,business_name);
         let frame=crate::card::preview_surface_frame();
         let inner=(ui.available_width()-frame.total_margin().sum().x).max(1.0);
         frame.show(ui,|surface|{
