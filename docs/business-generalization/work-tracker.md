@@ -250,12 +250,12 @@
 | UI-16K | 기존 주문별 사업자·판매 경로 상시 선택 UI 제거 | PATCH/STATIC; 280차 기존 CI 실패 수습 CLOSED, 실제 사용자 검수 미확인 |
 | UI-16L | 연결·삭제·확정 및 회계 귀속 보호 | 개발/기존 자동 CI CLOSED(c8d86a39, 11/11 및 이전 layout 증거); 실제 사용자 검수 미확인 |
 | GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | A~E PATCH / F STATIC; 원본 자동 CI 4 성공/5 실패/2 취소, 확인된 3개 원인 일괄 수정, 후속 checkpoint 및 사용자 검수 미확인 |
-| ORG-01 | 기존 사업자와 상품군 연결 | PATCH / STATIC; 기존 사업자 재사용, 선택적 legacyCatalogKey 호환 연결; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | PATCH / STATIC; 사업자 루트 제외 엄격한 4단계 유지, 284차 동적 루트 초기 펼침 회귀 수습 85984b29; 최종 자동 CI/실사용 미확인 |
-| ORG-03 | 상품 등록 및 소속/분류 독립화 | PATCH / STATIC; 기존 상품군 및 식별값 보호, 명시적 복수 판매 경로 유지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-04 | 상품 Excel 범용화 및 호환 | PATCH / STATIC; V1~V3 읽기 유지, 등록 상품군/출고지 및 독립 분류 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | PATCH / STATIC; 기존 업무 엔진 및 구형 호환 경계 보호; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
-| ORG-06 | 기존 상품·인식·공식 원본 식별 보호 | PATCH / STATIC; 기존 식별값 보존 및 신규 사업자 명칭의 브랜드 자동 추론 금지; a209d0b1 CI 실패 F1~F6 수습 PATCH; 최신 자동 CI/실사용 미확인 |
+| ORG-01 | 기존 사업자와 상품군 연결 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
+| ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 엄격한 4단계 및 동적 루트 초기 펼침 복구 |
+| ORG-03 | 상품 등록 및 소속/분류 독립화 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
+| ORG-04 | 상품 Excel 범용화 및 호환 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
+| ORG-05 | 상품군 기반 계좌·출고지 강제 판단 제거 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
+| ORG-06 | 기존 상품·인식·공식 원본 식별 보호 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
 | CAFE24 | 운영 연동 및 원격 상품 매핑 | 사용자 보류; 기존 카페24 원본 전환 합의 보존, 동일 내부 상품의 B2B/카페24 복수 경로 공유 원칙 확정(282차 아래 기록) |
 
 기존 UI-16F 연결·삭제 보호/UI-16G 결산 귀속 보존의 후속 번호 제안은 위 표로 대체하고 해당 책임은 UI-16L에 통합 추적한다. 기존 GEN-05 및 271차 관련 CI 종결/실사용 보류 상태는 변경하지 않는다. 아래의 과거 차수별 미착수/승인 대기/CI 진행 표기는 당시 이력으로 보존하며 현재 할 일로 취급하지 않는다. F~K의 수습 종결은 기존 확인 실패의 해소를 뜻하며 각 UI의 독립 실행/실사용 전수 PASS를 새로 주장하지 않는다.
@@ -491,3 +491,10 @@
 - 정적 원인: catalog_roots는 기존 fixture의 부모 참조로 BANDOSTAND 루트를 정상 생성한다. 282차 category_manager Default에서 기존 루트 펼침 목록이 빈 HashSet으로 변경됐고, node의 하위 분류 렌더링은 expanded 상태에 의존한다. 초기 루트 자동 펼침 회귀로 판단. 기존 사업자 등록/가상 루트 생성/카테고리 깊이 정책은 정상 경계 유지.
 - 85984b290f9e0613851c796518c852f661a79c1f: category_manager.rs 단일 파일에서 초기 실제 루트가 나타날 때 한 번만 펼치고 reset_navigation에서 초기화 상태도 리셋. 최초 빈 조회에서는 초기화 완료로 처리하지 않으며 이후 수동 접기 상태는 유지. 기존 전체 선택, 실제 동적 루트, 4단계 판정, 저장·이동·검색·애니메이션, 검사용 fixture 및 assertion 변경 없음. 신규 DB/검증/캐시/의존성 없음. 사용자 수동 접기 유지 및 실제 Windows 실행은 후속 증거 확인 전 정적 판단.
 - 단일 [ci checkpoint]로 기존 자동 CI 책임 회수 경계 제공; 신규 검사 실행, 기존 검사 수동 반복, 추가 빌드, 수동 CI, Work 없음. 본 문서는 [skip ci] 갱신. ORG-01~06 PATCH/STATIC 및 PARTIAL 유지, 최종 자동 CI 및 실제 사용자 검수 전 CLOSED 금지. REM 구현 및 다른 차수 업무 변경 없음.
+
+
+#### 284차 — ORG 개발 공식 종결 및 공통 Python 보안 보류 분리 (사용자 승인)
+
+- 85984b290f9e0613851c796518c852f661a79c1f 기존 자동 push CI 최종 9 성공/1 실패/0 취소/0 진행 중. 이전 7개 성공 증거 승계. Windows 48726422830 성공: compile job 149784913199의 실제 Windows 컴파일, Mandatory shared design ownership and rendered control contracts 및 이전 실패로 생략된 mandatory business transition/legacy defect/validation execution/dependency coverage/field analysis/category assignment/drag replay 단계 모두 success. category-assignment-contract/design-ownership 성공, integration-release-build는 skipped로 별도 구분. egui 48726422730 success, manual-classification 149784912976 및 recognition-core 149784913485 success. 기존 카테고리 렌더링 실패 해소의 관련 단계 성공 증거 확보(개별 테스트 수 미회수).
+- 의존성 보안 48726422788 failure: XLSX resource 149784913211 및 Rust 3 job 149784913661/149784913680/149784913730 success; Python 149784913702 failure. Audit using hash-locked Python scanner에서 pypi.org HTTPS read timeout=15, SSL handshake timeout, pip_audit nonzero exit. 취약점 발견 판정이 아닌 외부 통신으로 검사 미완료; PASS 아님. 해당 실패를 ORG 소스 결함으로 귀속하지 않음. 사용자 승인에 따라 공통 Python 보안 확인은 REM 구현 후 예정된 적격 자동 CI에서 회수하며 배포 전 필수 통과 유지. 검사 우회/완화/수동 재실행/타임아웃 변경 없음.
+- ORG-01~06 승인 범위 개발 및 관련 기존 회귀 수습 CLOSED. 전체 보안 CI PASS, 배포 승인, Windows 실제 사용자 검수, 운영 DB/Excel 실사용 완료로 확대 금지. 기존 GEN-03/GEN-05/GEN-01/CAFE24 등 별도 업무 상태 보존. 다음 작업 REM 기존 설계 이어받기. 문서만 [skip ci] 갱신; 소스/DB/CI 설정 변경, 신규 검사, 반복 검사 실행, 추가 빌드, 수동 CI, Work 없음.
