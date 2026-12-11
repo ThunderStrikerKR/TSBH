@@ -85,7 +85,7 @@ fn freight(shipments: &HashMap<&str,&Value>, row: &Value) -> Result<(i64,bool), 
         let origins: HashSet<&str> = list(recipient,"items").iter().map(|item|s(item,"origin")).collect();
         for origin in &origins {
             let actual = ship.get("actualFreight").and_then(|a|a.get(*origin));
-            let cost = if actual.is_none() && origins.len() == 1 {
+            let cost = if actual.is_none() && origins.len() == 1 && matches!(*origin, "FACTORY" | "STORE") {
                 recipient.get("actualFreight")
             } else { actual };
             let Some(n) = cost.and_then(safe) else { complete = false; continue };

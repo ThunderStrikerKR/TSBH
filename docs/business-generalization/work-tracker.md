@@ -569,3 +569,9 @@
 - 공식 수집과 별개. 기존 product_url_ok의 공식 도메인 및 상세 경로 조건을 official_product_url_ok로 이름만 분리하고 official_import의 원래 호출에 유지. 공식 HTML 파서, official_links 보고서, validate_official_product_url 및 fetch_official_product_html(호스트/상품번호/인증정보·포트 제한/redirect 차단/15초/4MiB/HTML 유형/원본 식별 및 중복 방지) 본문 변경 없음. 일반 URL의 프로그램 직접 수집 권한 확대 없음.
 - 기존 검사 3개에서 변경 정책과 충돌하는 URL fixture/기대값만 정정: 상품 저장 거절 사례는 외부 HTTPS 대신 HTTP, 검색 외부 HTTPS 포함 및 HTTP 제외, 메시지 외부 HTTPS 포함. 기존 음수 가격/검색 순서/링크 변형 전문 서명/공식 수집 및 그 밖의 검사 유지. 신규 검사/삭제/수동 재실행 없음.
 - 기준 MAIN 478dfa81ca6e84dc2413af40c28fbb779ad6f5fa. 기존 공유 Rust 소스 8개 및 본 공식 추적표를 단일 [ci checkpoint] 후보로 작성. UI 배치/SQLite/Excel/공식 네트워크 코드/과거 확정 주문 및 감사 원장/REM-02~03 개발 중단/REM-05 보류 유지. PATCH/STATIC, 자동 CI/Windows/운영 검증 및 보안 배포 승인 미확인. 신규 의존성/추가 빌드/수동 CI/Work 없음. 다음 작업 실제 변경 코드의 제한된 무결성 감사 및 기존 적격 자동 CI에서 확인된 결함만 대응.
+
+### 284차 — REG-05 결산 운임 호환 경계 수정 (2026-12-11)
+
+- 사용자 승인: 신규 독립 출고지에서 구형 수취인 actualFreight가 실제 출고 운임으로 잘못 집계될 수 있는 조건부 결함을 최소 수정한다. 배송 조회 및 저장은 기존 FACTORY/STORE에만 구형 수취인 운임 fallback을 적용하나 결산 freight는 단일 출고지 전체에 허용하고 있었음. 판매 경로 없는 기존 작업본의 수동 출고지 변경 분기에 수취인 actualFreight가 남을 가능성 확인; 실제 운영 데이터 및 해당 조합의 종단 실행 재현 미확인.
+- settlement.rs의 freight 함수 기존 fallback 조건 한 곳에 FACTORY/STORE 제한 추가. 기존 단일 출고지 조건, 명시적 null 및 0원, 출고지별 직접 저장 운임, 복수 출고지 계산, 안전 정수 검사, 청구 운임·부가세·입금 배분 및 과거 주문/원장 저장 불변. 신규 출고지의 운임 미기록은 미확정 유지. 신규 함수/엔진/의존성 없음.
+- REG-05 PATCH / STATIC. 기준 MAIN 91f162d1b7319ba2c022740a3cab035061f442c1. 소스 1개와 본 추적표만 단일 [ci defer] 반영. REG-01 조건부 보류, REG-02 운영 경로 제외, REG-03/04 기존 PATCH 상태와 REM 등 병렬 업무 보존. 신규 검증, 기존 검사 반복, 추가 빌드, 수동 CI, DB 변경 및 Work 없음. 최신 실행 증거 미확인으로 CLOSED 및 전체 결산 PASS 판정 금지.
