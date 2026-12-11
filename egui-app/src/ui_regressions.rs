@@ -2663,7 +2663,7 @@ mod inline_labeled_form_contract_tests{
         }
         let settings=include_str!("settings_view.rs");
         for (start,end) in [("fn edit_input_width(","fn section("),
-            ("fn recommendation_picker(","fn settings_title_row("),
+            ("fn directory_picker(","fn settings_title_row("),
             ("fn scale_selector(","fn show_accounts(")]{
             let section=settings.split(start).nth(1).unwrap().split(end).next().unwrap();
             assert!(section.contains("modal_labeled_row"));

@@ -156,7 +156,7 @@ pub(super) fn reception_sales_channel_decision(state:&Value,order:&Value,client:
         .filter(|b|field(b,"active")!=false)
         .map(|b|str_field(b,"id")).collect::<BTreeSet<_>>();
     let channels=rows(field(settings,"salesChannels")).iter()
-        .filter(|c|bando_data_access::sales_channel_platform_key(c)=="b2b")
+        .filter(|c|super::settings_accounts::sales_channel_platform_key(c)=="b2b")
         .collect::<Vec<_>>();
     let eligible=channels.into_iter().filter(|c|field(c,"active")!=false
         &&!str_field(c,"id").is_empty()&&!str_field(c,"businessId").is_empty()
@@ -179,7 +179,7 @@ pub(super) fn reception_sales_channel_decision(state:&Value,order:&Value,client:
         }
     }
     let products=rows(field(state,"products")).iter()
-        .filter(|p|used.contains(str_field(p,"id"))&&bando_data_access::registered_product(p))
+        .filter(|p|used.contains(str_field(p,"id"))&&super::catalog_membership::registered_product(p))
         .map(|p|(str_field(p,"id"),p)).collect::<HashMap<_,_>>();
     let mut common=eligible.keys().copied().collect::<BTreeSet<_>>();
     let mut missing=Vec::new();

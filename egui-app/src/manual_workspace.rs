@@ -629,7 +629,7 @@ fn manual_view_quote(
     })).ok()?;
     let mut updated=preview.get("order")?.clone();
     let state=gateway.load_business_state().ok()?;
-    let company=crate::gateway::rules::is_direct_shipment(updated)
+    let company=crate::gateway::rules::is_direct_shipment(&updated)
         .then(||crate::gateway::rules::direct_shipment_party(&state));
     let client=if let Some(company)=company.as_ref(){company}
         else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};

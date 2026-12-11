@@ -1505,7 +1505,7 @@ impl ProductManager {
                                         field(channel,"id").to_owned(),&label);
                                 }
                             });
-                        actions.label(typography::field_label(&format!("{}개 선택",self.bulk_selected.len())));
+                        actions.label(typography::caption(&format!("{}개 선택",self.bulk_selected.len())));
                         return;
                     }
                     if crate::button::action(actions,"상품 추가",

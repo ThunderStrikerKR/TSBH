@@ -909,7 +909,7 @@ impl SettingsView{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
-                        let _=crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
+                        crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
                             body.add_enabled_ui(!busy,|form|{
                                 if let Some(transfer)=modal.transfer.as_mut(){
                                     section(form,"선택한 출고지",|ui|{
@@ -1107,7 +1107,7 @@ impl SettingsView{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
-                        let _=crate::ui_layout::fixed_result_viewport(host,"business-editor-body",height,|body|{
+                        crate::ui_layout::fixed_result_viewport(host,"business-editor-body",height,|body|{
                             body.add_enabled_ui(!busy,|form|{
                                 section(form,"사업자 정보",|ui|{
                                     edit_input_width(ui,&mut modal.row,"name","상호명",f32::INFINITY);
@@ -1255,7 +1255,7 @@ impl SettingsView{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
                     workspace.body_region(|host|{
-                        let _=crate::ui_layout::fixed_result_viewport(host,"channel-editor-body",height,|body|{
+                        crate::ui_layout::fixed_result_viewport(host,"channel-editor-body",height,|body|{
                             let before=modal.row.clone();
                             section(body,"판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");

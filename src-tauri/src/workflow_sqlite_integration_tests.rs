@@ -214,6 +214,11 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     initial["clients"].as_array_mut().unwrap().push(client.clone());
     initial["settings"]["accounts"]=json!([{"id":"account:lifecycle","bank":"가상은행","holder":"합성 계좌","number":"123-456"}]);
     initial["settings"]["defaultAccountId"]=json!("account:lifecycle");
+    // The approved B2B confirmation contract requires an explicitly linked
+    // active channel. Keep the original lifecycle and sender assertions.
+    initial["settings"]["businessProfiles"]=json!([{"id":"business:lifecycle","name":"합성 사업자","active":true,"accountId":"account:lifecycle"}]);
+    initial["settings"]["salesChannels"]=json!([{"id":"channel:lifecycle","name":"합성 B2B","platform":"B2B 접수","businessId":"business:lifecycle","active":true}]);
+    initial["products"][0]["salesChannelIds"]=json!(["channel:lifecycle"]);
     let saved=write_snapshot(&mut conn,initial,0,true)
         .expect("synthetic client and price fixture must persist");
 
@@ -221,6 +226,9 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     let raw="합성 상품 1개 수취인 김테스트";
     let draft=json!({
         "id":"order:unconfirmed-draft",
+        "businessId":"business:lifecycle",
+        "salesChannelId":"channel:lifecycle",
+        "salesChannelSelection":"AUTO",
         "receptionVersion":1,
         "clientId":client["id"],
         "orderType":"AGENCY",

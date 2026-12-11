@@ -1615,6 +1615,15 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
                 if name=="settings_view.rs"&&&hit[2]=="계좌 삭제"{continue;}
                 let position=hit.get(0).unwrap().start();
                 let prefix=&production[..position];
+                // Approved settings registries delete collection rows, not
+                // records in detail editors. Require the actual common
+                // registry action owner and the exact row action placement.
+                if name=="settings_view.rs" && &hit[1]=="actions" && &hit[2]=="삭제"{
+                    let row_owner=regex::Regex::new(r"crate\s*::\s*table\s*::\s*registry_actions\s*\(\s*(?:row|ui)\s*,\s*cells\s*\[\s*[34]\s*\]\s*,\s*\|actions\|\s*\{\s*let\s+response\s*=\s*$").unwrap();
+                    let registry=["show_dispatch_locations","show_business_registry","show_channel_registry","show_sender_registry"].into_iter()
+                        .any(|name|prefix.rsplit_once("fn ").is_some_and(|(_,body)|body.starts_with(&format!("{name}("))));
+                    if registry && row_owner.is_match(prefix){continue;}
+                }
                 let slot=leading.find_iter(prefix).last()
                     .unwrap_or_else(||panic!("{name}: delete action must be in common footer: {}",&hit[2]));
                 assert_eq!(&hit[1],"left","{name}: delete action must use left slot");
