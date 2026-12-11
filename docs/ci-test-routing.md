@@ -619,7 +619,7 @@ D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 보안 유지. 신규 적격 무관 혼
 |---|---|
 | MC-01-A 262차 전후 운영 소유권 및 기존 CI 대조 | DESIGN DONE |
 | MC-01-B 실제 test-only 중첩 및 opt1 비용/격리 계약 조사 | DESIGN DONE |
-| MC-01-C 기존 Windows test debug 정보 최소 개선 | PATCH / 소스 반영, 일반 cold·warm 및 관련 warm 실행 PASS; 전체 종결은 E에서 판단 |
+| MC-01-C 기존 Windows test debug 정보 최소 개선 | CLOSED (승인 구현 범위 한정) / debug1 적용 및 기존 일반·관련 cold/warm 실행 증거 확보; 전체 시간·Warning0·full/PR/dispatch 및 보안 조건은 E와 기존 상위 업무 유지 |
 | MC-01-D 테스트 소유권/DA profile 분리 | CLOSED / 승인된 DA 독립 호출 opt0 적용·정적 재감사·적격 혼합 실행 PASS, DA177s→40.06s 관측; 소유권 변경은 미시행·범위 외 |
 | MC-01-E 기존 자동 CI 실측 | PARTIAL / 기존 일반 warm211.28s 및 관련 혼합570.36/793.34/824.26s PASS; 281차 MAIN 전체20 cold927.891s/warm673.482s PASS(DAopt0/debug1), 이전 full warm993.368s 대비32.2% 관측 감소; 283차 9680d5c6 인식364/0 및 학습20/0, 89.80s, 최적화5개 제한 CLOSED(본 문서 최신 283차 절); 개별 시간/전체 통합 PASS, Warning0, 3/5분 목표 및 별도 PR/dispatch 미확정 |
 
@@ -1288,3 +1288,14 @@ AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 
 기존 관측 증거만 재사용: Windows 통합 대상 Job 합계1799.242→802.677s(-55.39%), 독립 DA full warm213→45.47s(-78.65%), 개선 대상 합산2971.024→1640.707s(-44.77%). 서로 다른 SHA/runner/cache 조건의 로그 구간 또는 Cargo 기록이며 전체 CI wall clock/청구/통제된 인과 절감률이 아니다. 기존 일반 warm211.28s, 관련 혼합570.36s, 9680d5c6 full Windows interaction 로그683.784s 기록으로 180/300s 목표 미달 유지. 목표 미달만으로 추가 구조 개편하지 않는다. 기존 상품관리 하위 탭 렌더링 실패와 미실행 검사, Warning0 및 exact-SHA 보안/배포 계약은 해결/승인으로 간주하지 않으며 별도 책임 유지.
 
 유지관리에서는 실제 업무 변경의 기존 자동 CI를 사용하고 새 적격 증거 또는 구체적인 결함/병목이 확인된 경우에만 해당 범위를 선별 검토한다. 재개/구조 변경은 별도 사용자 승인 필요. 종결 업무 반복, 신규 계측/검사, 실험용 commit, 추가 빌드, 수동 CI, 기존 검사 재실행, Work 금지. 공식 추적표 단일 파일 [skip ci] 갱신; 운영 소스 및 CI 설정 변경0.
+
+
+### 284차 — MC-01-C 제한 종결 및 유지관리 범위 확정 (2026-12-11)
+
+사용자 승인: MC-01-C를 입증된 구현 범위에서 공식 종결하고 D05-C, CI-04, AUD-04-B는 기존 유지관리 대상으로 존치한다. 283차 유지관리 정책 중 MC-01-C의 PATCH/별도 승인 대기 행은 본 최신 판정으로 대체하고 과거 기록은 이력으로 보존한다.
+
+- MC-01-C CLOSED(승인 구현 범위 한정). 기존 Windows 일반 opt0/debug1 cold 3c578935 job149461185457 및 warm baf7ca83 job149532867471, 일반 학습18/0 및 합산515 pass, 관련 cold/warm 및 실제 Worker 성공의 기존 공식 기록 재사용. 일반 로그 구간301.036→211.28s는 서로 다른 SHA/runner의 관측값이며 debug1 단독 절감률 또는 목표 달성 증거가 아니다. 기존 MC-01-D CLOSED와 중복 작업 없음.
+- MC-01-E PARTIAL, CI-05/06 PARTIAL 유지: 일반180s/관련300s 목표, 전체 Warning0, 별도 정식 full/PR/dispatch 미확인 경계 및 exact-SHA 보안/배포 의무 불변. 전체 CI 최적화 또는 최신 SHA 전체 PASS로 확대 금지.
+- D05-C PATCH / D05-D PARTIAL, CI-04 PATCH: 실제 적격 workbook 무관 혼합 및 PR/명시 full 등의 기존 미확보 책임만 향후 실제 자동 실행 증거 발생 시 회수. AUD-04-B PATCH / C PARTIAL: 동일 egui bin 확정 컴파일 실패 시 기존 flag/Composite 차단과 독립 검사 보존의 실제 증거만 회수. 인위적 실패/시험 커밋 금지. D01~04 상위 CLOSED 유지.
+- 본 사용자 지정 8개 구현 항목 중 5개 종결(상위 종결 승계 4, 제한 종결 1), 3개 PATCH 유지관리. 추가 구현 대상 없음(기존 기록 기준). 다른 상위 업무의 종결률과 합산하지 않는다. REM 기존 업무로 복귀하며 별도 CI 최적화 재착수 없음.
+- 공식 추적표만 [skip ci] 갱신. 운영 소스, CI 설정, DB 변경 없음. 신규 검증, 이전 성공 로그 재조회, 기존 검사 반복 실행, 추가 빌드, 수동 CI, Work 없음.
