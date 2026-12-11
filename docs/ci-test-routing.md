@@ -721,7 +721,7 @@ CT-01-D(보류): 실제 MAIN 중간 commit마다 quick check만 수행하고 hea
 | CT-01-B 컴파일·취소·exact-SHA 계약 대조 | DESIGN DONE |
 | CT-01-C 업무 단위 MAIN 반영 주기 합리화 | CLOSED / 사용자 승인·적용 규율 확정, workflow 변경0 |
 | CT-01-D 실제 MAIN의 heavy normal 회귀 이관 | BLOCKED / 기존 누적 책임 및 checkpoint 계약 부재 |
-| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / UI-16H 취소 Job8 705s 및 UI-16I 신규 취소 Job1 95s 관측, 순절감 비교 근거 없음 |
+| CT-01-E 기존 자동 CI 성능 효과 | PARTIAL / UI-16H 취소 Job8 705s 및 UI-16I 취소 Job7 763s 관측(누적15/1468s), 순절감 비교 근거 없음 |
 
 D01~04 CLOSED 4/5(80%), D05 PARTIAL, D06 기존 보안 유지, MC-01-E PARTIAL/MC-01-D 보류 별도 유지. 운영·CI 설정 구현0, 검사 삭제/의무 완화0, 신규 검증/빌드/수동 CI/기존 검사 재실행/Work 없음. 추적표만 [skip ci] 기록. 사용자 승인 전 Git 작업 규율 및 trigger 변경 금지.
 
@@ -970,3 +970,20 @@ docs/ci-test-routing.md CT-01-E 설명1행 및 본 절만 갱신, 기존 이력 
 **나머지:** 신규 두 SHA 모두 공유 DA/rules 변경이 있어 D05 무관 혼합 비적격, XLSX 미완료. edfe652c dispatcher48677703011 및 release projection48677702906 FAILURE metadata만 확인, 원인 감사/수정은 타 차수 범위. 신규 성능 성공 원본 및 정식 full/PR/dispatch 없음. 기존 일반211.28s/관련793.34s 및 이전570.36s/DA 기존40.06s·최신45.04s 재사용. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음. exact-SHA 보안/배포 승인 승계 없음.
 
 문서 CT-01-E 설명1행 및 본 절만 갱신, 원자적 commit/expected_sha CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 설정 변경, Work 없음.
+
+### 279차 후속 — UI-16I 추가 완료 취소 Job 증거 (2026-12-11)
+
+직전58392400 이후 운영 SHA 추가 없음. edfe652c7e0fb30d0f87a404da6edc813fb0c9e1의 신규 완료 취소 workflow3개 jobs metadata 최초 회수. 기존 compile149620006674(95s) 및 interaction jobs[] 재회수/중복 합산 없음.
+
+| Workflow / run | 신규 취소 Job | Runner 경과초 |
+|---|---|---:|
+| unused / 48677702817 | 149620005771 | 106 |
+| reception / 48677702849 | 149620006298 | 106 |
+| dependency / 48677703115 | 149620006218,149620006583,149620006677,149620006710 | 117+117+105+117 |
+| 신규 합계 | 6개 | 668 |
+
+모두 runner 배정 및 cancelled 결론, 실제 start~completed 기준. 추가로 위 workflow의 성공 Job3(80+9+18=107s), 실패 Job1(52s)은 취소 비용 제외. UI-16I 총 취소 Job7/763s(95+668), UI-16H 기존 Job8/705s와 누적15/1468 runner-seconds. 과금/CPU/회피 가능 시간 아님. 원자적 업무 단위 반영의 순절감 비교 및 취소 원인 미입증, CT-01-E PARTIAL, CT-01-C CLOSED/D BLOCKED 유지.
+
+조회 시 edfe652c 전체13 success3/failure5/cancelled5/미완료0; b4642026 전체12 success4/failure6/in_progress1/pending1(운임48677959608, interaction48677959617); 이전74143b4d 전체9 success7/failure1/in_progress1(48676428952). b4642026 신규 실패 release48677959267, unused48677959208, compile48677959252, XLSX48677959262, dispatcher48677959188, dependency48677959227; 원인 원본 미회수, 타 차수 상세 감사 및 수정 제외. 최신 보안 전체 PASS 및 full 성공 증거 없음, exact-SHA 승인 승계 없음. 신규 적격 일반/관련 성능 성공 원본 없음, D05 무관 혼합 비적격 및 full/PR/dispatch 신규 없음. 기존 일반211.28s/관련793.34s/DA45.04s 등 유지. D05/CI-01/MC-01-E/CT-01-E/CI-06 PARTIAL, CI-04 PATCH 및 기존 CLOSED/보류 유지. 신규 확정 최적화 결함 없음.
+
+문서 CT-01-E 설명1행 및 본 절만 갱신, 원자적 commit/expected_sha CAS(force=false)/[skip ci]. 기존 성공 원본 반복, 추가 빌드, 수동 CI, 신규 검증, 운영/CI 변경 및 Work 없음.
