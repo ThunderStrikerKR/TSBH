@@ -118,7 +118,7 @@ pub use product_commands::{patch_product_v2,patch_model_groups_v2,apply_product_
 pub use storage::{update_v2_entity_if_changed,write_v2_export_with_aggregate,is_factory_reply_revision_conflict};
 pub(crate) use product_commands::validate_native_model_groups;
 pub use rules::settings_accounts::validate_client_directory;
-pub use settings_commands::{apply_settings_changes,patch_settings_v2,reconcile_sender_address_metadata,validate_business_directory,account_identity,preview_account_transfer,apply_account_transfer,transfer_account_v2};
+pub use settings_commands::{apply_settings_changes,patch_settings_v2,patch_settings_v2_with_working_refs,reconcile_sender_address_metadata,validate_business_directory,account_identity,preview_account_transfer,apply_account_transfer,transfer_account_v2};
 pub use rules::settings_accounts::{legacy_account_business,project_legacy_accounts,unresolved_legacy_account_count,has_unresolved_legacy_accounts};
 pub use settings_commands::{sender_reference_counts,legacy_sender,project_legacy_sender,validate_sender_transition};
 pub use reception_commands::commit_reception_v2;
@@ -617,6 +617,8 @@ pub fn hydrate_v2(conn: &Connection, state: &mut Value) -> Result<(), String> {
 
 pub use settings_commands::{dispatch_location_usage,validate_dispatch_location_transition,transfer_dispatch_v2};
 
-pub use settings_commands::{business_registration_key,business_registration_error,business_profile_usage,validate_business_profile_transition};
+pub use settings_commands::{business_registration_key,business_registration_error,business_profile_usage,validate_business_profile_transition,
+    business_profile_usage_with_working_refs,validate_business_profile_transition_with_working_refs};
 
-pub use settings_commands::{sales_channel_platform_key,sales_channel_error,sales_channel_usage,validate_sales_channel_transition,channel_dispatch_reference_count};
+pub use settings_commands::{sales_channel_platform_key,sales_channel_error,sales_channel_usage,validate_sales_channel_transition,channel_dispatch_reference_count,
+    sales_channel_usage_with_working_refs,validate_sales_channel_transition_with_working_refs};

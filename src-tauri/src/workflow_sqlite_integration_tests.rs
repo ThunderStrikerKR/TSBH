@@ -47,6 +47,9 @@ fn stage_three(base: &Value, payment: &str) -> Value {
     }]);
     state["settings"]["defaultAccountId"] = json!("synthetic-account");
     state["settings"]["operatorName"] = json!("검증 담당자");
+    state["settings"]["businessProfiles"]=json!([{"id":"business:synthetic","name":"합성 사업자","active":true,"accountId":"synthetic-account"}]);
+    state["settings"]["salesChannels"]=json!([{"id":"channel:synthetic","name":"합성 B2B","platform":"b2b","businessId":"business:synthetic","active":true}]);
+    state["products"][0]["salesChannelIds"]=json!(["channel:synthetic"]);
     state["clients"].as_array_mut().unwrap().push(client.clone());
 
     let at = "2026-11-13T12:00:00+09:00";
@@ -64,6 +67,7 @@ fn stage_three(base: &Value, payment: &str) -> Value {
     }]);
     let mut order = json!({
         "id":"order:synthetic","receptionVersion":1,
+        "businessId":"business:synthetic","businessName":"합성 사업자","salesChannelId":"channel:synthetic",
         "clientId":"synthetic-workflow-client","orderType":"AGENCY",
         "raw":raw,"createdAt":at,"updatedAt":at,"confirmedAt":at,
         "status":"STATEMENT","recipients":recipients,

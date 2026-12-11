@@ -154,7 +154,13 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
 /// Apply the original Tauri settings_patch rules to an authoritative snapshot.
 /// Also used for legacy Tauri snapshots so no second host-owned rule remains.
 pub fn apply_settings_changes(
-    mut state:Value,is_test:bool,changes:&Value,expected:&Value
+    state:Value,is_test:bool,changes:&Value,expected:&Value
+)->Result<Value,String>{
+    apply_settings_changes_with_working_refs(state,is_test,changes,expected,&[])
+}
+
+fn apply_settings_changes_with_working_refs(
+    mut state:Value,is_test:bool,changes:&Value,expected:&Value,working_refs:&[Value]
 )->Result<Value,String>{
     let changes=changes.as_object().ok_or("설정 변경 형식 오류")?;
     let expected=expected.as_object().ok_or("설정 기준값 형식 오류")?;
@@ -183,7 +189,7 @@ pub fn apply_settings_changes(
         }
     }
     if let Some(profiles)=changes.get("businessProfiles"){
-        validate_business_profile_transition(&state,profiles)?;
+        validate_business_profile_transition_with_working_refs(&state,profiles,working_refs)?;
         for key in ["BANDOSTAND","BANDOMALL"]{
             if let Some(old)=crate::legacy_account_business(&state["settings"],key){
                 if !profiles.as_array().is_some_and(|rows|rows.iter().any(|row|
@@ -197,7 +203,7 @@ pub fn apply_settings_changes(
     if let Some(channels)=changes.get("salesChannels"){
         if !channels.is_array(){return Err("판매 경로 목록 형식 오류".into());}
         let mut next=state["settings"].clone();for (key,value) in changes{next[key]=value.clone();}
-        validate_sales_channel_transition(&state,&next)?;
+        validate_sales_channel_transition_with_working_refs(&state,&next,working_refs)?;
     }
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||state["settings"].clone());
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
@@ -254,6 +260,14 @@ pub fn apply_settings_changes(
 pub fn patch_settings_v2(
     conn:&mut Connection,is_test:bool,changes:&Value,expected:&Value
 )->Result<Value,String>{
+    patch_settings_v2_with_working_refs(conn,is_test,changes,expected,&[])
+}
+
+/// Host-owned, read-only explicit working-copy references. They affect only
+/// directory transition checks, never the persisted business snapshot.
+pub fn patch_settings_v2_with_working_refs(
+    conn:&mut Connection,is_test:bool,changes:&Value,expected:&Value,working_refs:&[Value]
+)->Result<Value,String>{
     let version:i64=conn.query_row(
         "SELECT version FROM core_schema WHERE key='business-core'",
         [],|row|row.get(0),
@@ -263,7 +277,7 @@ pub fn patch_settings_v2(
         return crate::read_v2_snapshot(conn);
     }
     crate::storage::update_v2_entity_if_changed(conn,true,|before|{
-        let next=apply_settings_changes(before.clone(),is_test,changes,expected)?;
+        let next=apply_settings_changes_with_working_refs(before.clone(),is_test,changes,expected,working_refs)?;
         Ok((next!=*before).then_some(next))
     })
 }
@@ -626,9 +640,23 @@ fn business_record_reference(value:&Value,id:&str)->bool{
         _=>false
     }
 }
+// The egui host supplies only explicit selections, never a quote projection.
+// A retained source for a confirmed/deleted order is not a working reference;
+// the actual order/history already owns that protection.
+fn working_directory_reference_count(state:&Value,working_refs:&[Value],key:&str,id:&str)->usize{
+    if id.is_empty(){return 0;}
+    let orders=dispatch_list(&state["orders"]);
+    working_refs.iter().filter(|reference|
+        reference[key].as_str()==Some(id)&&!orders.iter().any(|order|
+            order["id"]==reference["id"]&&(
+                !dispatch_text(order,"confirmedAt").is_empty()||!order["deletedAt"].is_null()
+                ||order[key].as_str()==Some(id)
+            ))
+    ).count()
+}
 // Current configuration, working orders and immutable history are deliberately
 // separate: closing a business must not erase its historical identity.
-fn business_usage_counts(state:&Value,row:&Value)->[usize;6]{
+fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;6]{
     let id=dispatch_text(row,"id");
     let settings=&state["settings"];
     let channels=dispatch_list(&settings["salesChannels"]);
@@ -638,7 +666,8 @@ fn business_usage_counts(state:&Value,row:&Value)->[usize;6]{
         usize::from(settings["defaultBusinessId"].as_str()==Some(id)),
         channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]!=false).count(),
         clients.iter().filter(|c|c["deletedAt"].is_null()&&business_record_reference(c,id)).count(),
-        orders.iter().filter(|o|o["businessId"].as_str()==Some(id)&&o["confirmedAt"].as_str().is_none_or(str::is_empty)&&o["deletedAt"].is_null()).count(),
+        orders.iter().filter(|o|o["businessId"].as_str()==Some(id)&&o["confirmedAt"].as_str().is_none_or(str::is_empty)&&o["deletedAt"].is_null()).count()
+            +working_directory_reference_count(state,working_refs,"businessId",id),
         orders.iter().filter(|o|business_record_reference(o,id)).count()
             +channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]==false).count()
             +clients.iter().filter(|c|!c["deletedAt"].is_null()&&business_record_reference(c,id)).count()
@@ -647,6 +676,9 @@ fn business_usage_counts(state:&Value,row:&Value)->[usize;6]{
     ]
 }
 pub fn validate_business_profile_transition(state:&Value,updated:&Value)->Result<(),String>{
+    validate_business_profile_transition_with_working_refs(state,updated,&[])
+}
+pub fn validate_business_profile_transition_with_working_refs(state:&Value,updated:&Value,working_refs:&[Value])->Result<(),String>{
     let rows=updated.as_array().ok_or("사업자 목록 형식 오류")?;
     let old=dispatch_list(&state["settings"]["businessProfiles"]);
     for row in rows{
@@ -666,7 +698,7 @@ pub fn validate_business_profile_transition(state:&Value,updated:&Value)->Result
         let number=business_registration_key(row);
         let changing_number=!number.is_empty()&&after.is_some_and(|r|business_registration_key(r)!=number);
         if !(removing||stopping||changing_number){continue;}
-        let usage=business_usage_counts(state,row);
+        let usage=business_usage_counts(state,row,working_refs);
         if (removing||changing_number)&&usage.iter().any(|n|*n>0){
             return Err("연결된 업무 또는 기존 기록이 있는 사업자는 삭제하거나 사업자등록번호를 변경할 수 없습니다.".into());
         }
@@ -677,9 +709,12 @@ pub fn validate_business_profile_transition(state:&Value,updated:&Value)->Result
     Ok(())
 }
 pub fn business_profile_usage(state:&Value)->Value{
+    business_profile_usage_with_working_refs(state,&[])
+}
+pub fn business_profile_usage_with_working_refs(state:&Value,working_refs:&[Value])->Value{
     let mut usage=Map::new();
     for row in dispatch_list(&state["settings"]["businessProfiles"]){
-        usage.insert(dispatch_text(row,"id").to_owned(),serde_json::json!(business_usage_counts(state,row)));
+        usage.insert(dispatch_text(row,"id").to_owned(),serde_json::json!(business_usage_counts(state,row,working_refs)));
     }
     Value::Object(usage)
 }
@@ -733,22 +768,29 @@ fn channel_record_reference(value:&Value,id:&str)->bool{
         _=>false
     }
 }
-fn channel_usage_counts(state:&Value,id:&str)->[usize;2]{
+fn channel_usage_counts(state:&Value,id:&str,working_refs:&[Value])->[usize;2]{
     let orders=dispatch_list(&state["orders"]);
-    [orders.iter().filter(|o|o["salesChannelId"].as_str()==Some(id)&&dispatch_text(o,"confirmedAt").is_empty()&&o["deletedAt"].is_null()).count(),
+    [orders.iter().filter(|o|o["salesChannelId"].as_str()==Some(id)&&dispatch_text(o,"confirmedAt").is_empty()&&o["deletedAt"].is_null()).count()
+        +working_directory_reference_count(state,working_refs,"salesChannelId",id),
         orders.iter().filter(|o|channel_record_reference(o,id)).count()
             +["queue","exports","workflow","factoryReplies","sourceLinks","products","productMappings","variantMappings"].iter()
                 .filter(|key|channel_record_reference(&state[**key],id)).count()]
 }
 pub fn sales_channel_usage(state:&Value)->Value{
+    sales_channel_usage_with_working_refs(state,&[])
+}
+pub fn sales_channel_usage_with_working_refs(state:&Value,working_refs:&[Value])->Value{
     let mut result=Map::new();
     for row in dispatch_list(&state["settings"]["salesChannels"]){
         let id=dispatch_text(row,"id");
-        result.insert(id.into(),serde_json::json!(channel_usage_counts(state,id)));
+        result.insert(id.into(),serde_json::json!(channel_usage_counts(state,id,working_refs)));
     }
     Value::Object(result)
 }
 pub fn validate_sales_channel_transition(state:&Value,settings:&Value)->Result<(),String>{
+    validate_sales_channel_transition_with_working_refs(state,settings,&[])
+}
+pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings:&Value,working_refs:&[Value])->Result<(),String>{
     let old=dispatch_list(&state["settings"]["salesChannels"]);
     let next=dispatch_list(&settings["salesChannels"]);
     for row in next{
@@ -772,7 +814,7 @@ pub fn validate_sales_channel_transition(state:&Value,settings:&Value)->Result<(
         let b2b_changed=after.is_some_and(|r|
             (sales_channel_platform_key(row)=="b2b")!=(sales_channel_platform_key(r)=="b2b"));
         if removed||changed||b2b_changed{
-            let counts=channel_usage_counts(state,id);
+            let counts=channel_usage_counts(state,id,working_refs);
             if b2b_changed&&counts.iter().any(|n|*n>0){
                 return Err("연결된 주문 또는 기존 업무 기록이 있어 B2B 접수 유형을 변경할 수 없습니다.".into());
             }

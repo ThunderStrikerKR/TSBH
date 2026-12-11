@@ -329,3 +329,11 @@
 - eaa8f6ddaaf6d95e05d3be045ab4e6937a88ee0f 기존 push 자동 CI 8/8 성공, 실패/미완료 0. Run: 조건부 레이아웃 48686055549, Release 성능/Projection 48686055593, 미사용 코드 48686055839, Git 이력 보안 48686055511, UI 용어 48686055546, Windows 컴파일 48686055423, 의존성 보안 48686055638, egui 상호작용/관리/업무 회귀 48686055534. 해당 커밋에 발생하지 않은 기존 검사는 d50033f6 성공 증거 유지.
 - egui Run 48686055534: manual-classification 149648991630 및 recognition-core 149648992074 성공. 실패했던 학습 원장 수명주기 원본 step 성공. LEARNING_FULL=true, 기존 정밀 범위에서 A1000/B30 제외, 실제 19 passed / 0 failed / 0 ignored / 148.22초. requested_type_learning_uses_native_assignment_and_audit 성공(부모 검사 및 실제 worker child 성공). 이전 d50033f6 Run 48684223993의 A1000/B30 성공 증거 1건 승계로 기존 20개 검사 누적 성공 충족; 단일 커밋에서 20개 전부 재실행한 것으로 기록하지 않음. 후속 manual 검사 및 Job 최종 성공.
 - 기존 확인된 실패 원인 해소, 280차 CI 수습 CLOSED. 잔여 소스 수정 없음. 기존 성공 검사 재실행 및 기존 성공 Job 로그 재조회 없음, 신규 검증/추가 빌드/수동 CI/Work 없음. 문서만 [skip ci] 갱신. UI-16L 승인 대기와 실제 사용자 검수 등 별도 완료 조건은 유지.
+
+### 280차 — UI-16L 기존 연결/삭제/최초 확정/회계 귀속 보호 보완
+
+- 승인 L01-B, L02-A, L02-B 범위만 구현. 기준 MAIN 9835503b의 279차 별도 CI 프로파일 변경 보존, 직전 CI 수습 CLOSED 증거 유지.
+- L01-B: 실제 PreviewStore working_source의 명시적 businessId/salesChannelId와 작업본 ID만 기존 설정 참조 카운트 및 저장 검증에 전달. AUTO 견적·recognition/learning/audit 데이터는 참조로 사용하지 않음. 운영 주문의 확정/삭제 잔존 작업본 제외, 동일 미확정 참조 중복 카운트 방지. 기존 사업자/판매 경로 중지/삭제/사업자 변경/등록번호 변경/B2B 유형 보호 조건과 UI 사유 재사용. 격리 설정은 기존 동일 DB 트랜잭션 내 읽기, 운영 설정은 PreviewStore 읽기 후 기존 운영 DB CAS 내부 검증; 두 DB의 완전한 원자적 잠금은 추가하지 않음. 화면 이탈 시 기존 usage job 캐시 무효화. 비활성 reception_working_orders 및 DB 스키마 변경 없음. 작업본 참조는 저장 객체에 포함하지 않음.
+- L02-A: 기존 SQLite 접수 확정 불변 검사에 businessId/businessName/salesChannelId 추가. 기존 확정 주문 재귀속/회계 기록 변경 금지, 기존 원문/송하인/정정 검사 유지.
+- L02-B: 신규 B2B 정식 주문과 기존 미확정→최초 확정 저장 경계에서 기존 resolve_reception_sales_channel 재사용. 확정/가격잠금 해제는 검사용 복제 입력에만 적용, 실제 주문 값/가격/스냅샷 변경 없음. 판단 결과(AUTO/MANUAL), 실제 ID, 등록 사업자 명칭 및 최초 스냅샷 귀속 일치 요구. RETAIL, 기존 확정 주문 및 과거 자료에 소급 적용하지 않음. 기존 receipt/unit/SQLite stage_three 합성 입력에 필수 B2B 등록 관계만 보완, 기존 검사 의무/기대 결과 보존.
+- 정적 변경 범위: 공통 설정 validator 및 usage, egui 설정 경계/usage cache, 기존 SQLite 접수 검증과 직접 영향을 받는 기존 fixture. 상품·가격·운임·회계/결산·학습 알고리즘/원장, UI 레이아웃, 신규 DB/엔진/검증 없음. PATCH/STATIC, 후속 기존 자동 CI 및 실제 사용자 검수 미확인으로 UI-16L 최종 종결 보류. 신규 빌드/수동 CI/Work/검사 반복 없음. GEN-03/CAFE24 별도 보류 유지.

@@ -147,6 +147,19 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
     }
     Ok(())
 }
+// Only explicit IDs from the existing source store participate in directory
+// protection. Pricing previews and learning/recognition evidence are not read
+// as references and never enter the operating DB.
+fn working_directory_refs(source:crate::preview_store::WorkingSource)->Vec<Value>{
+    source.drafts.iter().filter(|draft|
+        draft.business_id.as_deref().is_some_and(|id|!id.is_empty())||
+        draft.sales_channel_id.as_deref().is_some_and(|id|!id.is_empty())
+    ).map(|draft|{
+        let mut reference=json!({"id":&draft.id});
+        draft.attach_directory(&mut reference);
+        reference
+    }).collect()
+}
 fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Result<Value,String>{
     let changes=changes.as_object().ok_or("설정 변경 객체가 없습니다.")?;
     let expected=expected.as_object().ok_or("설정 기존값 객체가 없습니다.")?;
@@ -162,13 +175,16 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
+    let working_refs=if changes.contains_key("salesChannels")||changes.contains_key("businessProfiles"){
+        working_directory_refs(PreviewStore::read_source(&tx)?)
+    }else{Vec::new()};
     if let Some(channels)=changes.get("salesChannels"){
         if !channels.is_array(){return Err("판매 경로 목록 형식 오류".into());}
         let mut next=settings.clone();for (key,value) in changes{next[key]=value.clone();}
-        bando_data_access::validate_sales_channel_transition(&json!({"settings":&settings}),&next)?;
+        bando_data_access::validate_sales_channel_transition_with_working_refs(&json!({"settings":&settings}),&next,&working_refs)?;
     }
     if let Some(profiles)=changes.get("businessProfiles"){
-        bando_data_access::validate_business_profile_transition(&json!({"settings":&settings}),profiles)?;
+        bando_data_access::validate_business_profile_transition_with_working_refs(&json!({"settings":&settings}),profiles,&working_refs)?;
     }
     if let Some(locations)=changes.get("dispatchLocations"){
         let catalog=PreviewStore::read_catalog(&tx)?;
@@ -262,8 +278,11 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
         .map_err(|e|e.to_string())?;
     // Only the authorized operating path reaches this shared CAS validator.
     // The retired developer workspace is not an application setting.
-    let committed=bando_data_access::patch_settings_v2(
-        &mut conn,business_state::test_launch(),&changes,&expected
+    let working_refs=if changes_obj.contains_key("salesChannels")||changes_obj.contains_key("businessProfiles"){
+        working_directory_refs(PreviewStore::load_initialized_source()?)
+    }else{Vec::new()};
+    let committed=bando_data_access::patch_settings_v2_with_working_refs(
+        &mut conn,business_state::test_launch(),&changes,&expected,&working_refs
     )?;
     drop(conn);
     // The writer verifies the persisted snapshot before commit. Do not turn
@@ -436,8 +455,9 @@ pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
         state
     };
     let mut usage=bando_data_access::dispatch_location_usage(&state,revision)?;
-    usage["businesses"]=bando_data_access::business_profile_usage(&state);
-    usage["channels"]=bando_data_access::sales_channel_usage(&state);
+    let working_refs=working_directory_refs(PreviewStore::load_initialized_source()?);
+    usage["businesses"]=bando_data_access::business_profile_usage_with_working_refs(&state,&working_refs);
+    usage["channels"]=bando_data_access::sales_channel_usage_with_working_refs(&state,&working_refs);
     Ok(usage)
 }
 pub fn transfer_dispatch(request:Value)->Result<Value,String>{

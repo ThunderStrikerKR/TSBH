@@ -369,7 +369,12 @@ impl SettingsView{
             address_install_job:crate::latest_job::LatestJob::default()
         }
     }
-    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
+    pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){
+        self.tab_snapshots.suspend(now);
+        // A reception edit can change explicit directory references without
+        // changing the operating settings revision.
+        self.dispatch_usage_job.invalidate();self.dispatch_usage_revision=None;self.dispatch_usage=Value::Null;
+    }
     fn sync_tab_navigation(&mut self){
         self.tab_snapshots.visit(self.tab as usize,std::time::Instant::now());
     }

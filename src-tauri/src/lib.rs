@@ -1158,7 +1158,7 @@ mod receipt_sqlite_integration_tests {
             "revision": 0,
             "products": [{
                 "id": "p-709", "code": "709B", "name": "709B",
-                "active": true, "variants": [{ "id": "v-black" }]
+                "active": true, "salesChannelIds":["channel:receipt-test"], "variants": [{ "id": "v-black" }]
             }],
             "orders": [],
             "clients": [{
@@ -1167,7 +1167,9 @@ mod receipt_sqlite_integration_tests {
                 "mobile": "", "tier": "wholesale"
             }],
             "aliases": [], "queue": [], "exports": [],
-            "settings": { "accounts": [], "operatorName": "검증 담당자" },
+            "settings": { "accounts": [], "operatorName": "검증 담당자",
+                "businessProfiles":[{"id":"business:receipt-test","name":"합성 사업자","active":true}],
+                "salesChannels":[{"id":"channel:receipt-test","name":"합성 B2B","platform":"b2b","businessId":"business:receipt-test","active":true}] },
             "workflow": { "shipments": [], "events": [] }
         })
     }
@@ -1199,6 +1201,7 @@ mod receipt_sqlite_integration_tests {
         }]);
         let mut order = json!({
             "id": "order-1", "receptionVersion": 1,
+            "businessId":"business:receipt-test","businessName":"합성 사업자","salesChannelId":"channel:receipt-test",
             "clientId": "client-1", "orderType": "AGENCY",
             "raw": raw, "createdAt": at, "confirmedAt": at,
             "status": "STATEMENT", "recipients": recipients,

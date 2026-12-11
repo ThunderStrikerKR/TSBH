@@ -115,6 +115,27 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
             && list(event, "shipmentIds").iter().filter_map(Value::as_str).any(|id| shipment_ids.contains(id))
     });
     if !has_event { return Err("주문 확인 완료 기록이 없습니다.".into()); }
+    // The common B2B decision deliberately skips frozen orders. Reuse it
+    // against a temporary first-confirmation input, never the live order.
+    if matches!(order["orderType"].as_str(),Some("AGENCY"|"DEALER")){
+        let client=list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
+            .ok_or("확정 주문의 거래처를 확인하세요.")?;
+        let mut draft=order.clone();
+        draft["confirmedAt"]=Value::Null;
+        draft["pricesLocked"]=Value::Bool(false);
+        let decision=bando_data_access::native_rules::resolve_reception_sales_channel(next,&mut draft,client)?;
+        if !matches!(decision["status"].as_str(),Some("AUTO"|"MANUAL"))||
+            order["businessId"]!=decision["businessId"]||order["salesChannelId"]!=decision["salesChannelId"]{
+            return Err("최초 확정 주문의 B2B 판매 경로와 사업자 정보를 확인하세요.".into());
+        }
+        let business=list(&next["settings"],"businessProfiles").iter()
+            .find(|row|row["id"]==order["businessId"]).ok_or("확정 주문의 사업자를 확인하세요.")?;
+        if business["name"].as_str().is_none_or(|name|name.trim().is_empty())||
+            order["businessName"]!=business["name"]||
+            ["businessId","businessName","salesChannelId"].iter().any(|key|snapshot["data"][*key]!=order[*key]){
+            return Err("최초 확정 사업자 및 판매 경로 스냅샷이 일치하지 않습니다.".into());
+        }
+    }
     Ok(())
 }
 
@@ -151,6 +172,9 @@ pub(crate) fn validate_reception(previous: &Value, next: &Value) -> Result<(), S
                     || old["confirmationSnapshot"] != order["confirmationSnapshot"]
                     || old["receipt"] != order["receipt"] {
                     return Err("확정된 주문의 최초 원문과 확정 기록은 변경할 수 없습니다.".into());
+                }
+                if ["businessId","businessName","salesChannelId"].iter().any(|key|old[*key]!=order[*key]){
+                    return Err("확정된 주문의 사업자 및 판매 경로는 변경할 수 없습니다.".into());
                 }
                 if old["orderType"] != order["orderType"] || old["senderSnapshot"] != order["senderSnapshot"] {
                     return Err("확정된 주문의 주문 유형과 송하인은 변경할 수 없습니다.".into());
@@ -249,15 +273,19 @@ mod tests {
     fn accepts_confirmed_order_with_valid_product_and_event() {
         let before=base(); let mut after=base();
         after["clients"] = json!([{"id":"client-1","name":"대리점"}]);
-        after["products"] = json!([{"id":"product-1","active":true,"variants":[{"id":"variant-1"}]}]);
+        after["products"] = json!([{"id":"product-1","active":true,"salesChannelIds":["channel-1"],"variants":[{"id":"variant-1"}]}]);
+        after["settings"]=json!({"businessProfiles":[{"id":"business-1","name":"합성 사업자","active":true}],
+            "salesChannels":[{"id":"channel-1","name":"합성 B2B","platform":"b2b","businessId":"business-1","active":true}]});
         let rows=json!([{"id":"recipient-1","items":[{"productId":"product-1","variantId":"variant-1","quantity":2}]}]);
         let receipt=json!({"original":"709B 2개", "at":"2026-11-06T08:00:00Z","actor":"test", "clientId":"client-1", "legacy":false});
         after["orders"] = json!([{
             "id":"order-1", "receptionVersion":1, "clientId":"client-1", "orderType":"AGENCY",
+            "businessId":"business-1","businessName":"합성 사업자","salesChannelId":"channel-1",
             "raw":"709B 2개", "confirmedAt":"2026-11-06T08:00:00Z", "recipients":rows,
             "receipt":receipt, "confirmationSnapshot":{
                 "at":"2026-11-06T08:00:00Z", "raw":"709B 2개", "client":{"id":"client-1"},
-                "recipients":rows, "data":{"id":"order-1", "raw":"709B 2개", "recipients":rows}
+                "recipients":rows, "data":{"id":"order-1", "raw":"709B 2개", "recipients":rows,
+                    "businessId":"business-1","businessName":"합성 사업자","salesChannelId":"channel-1"}
             }
         }]);
         after["workflow"] = json!({
