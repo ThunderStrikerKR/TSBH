@@ -2,7 +2,7 @@
 //! business-formatting functions. The React caller owns only draft editing.
 use serde_json::{json,Value};
 use std::collections::HashSet;
-use super::messages::{payment,render,url_is_official};
+use super::messages::{payment,render,product_url_ok};
 use super::automatic_request;
 use super::super::rules;
 
@@ -381,7 +381,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
             }
         }
         let links=distinct(rows(&view,"recipients").iter().flat_map(|r|rows(r,"items"))
-            .filter(|i|url_is_official(string(i,"url")))
+            .filter(|i|product_url_ok(string(i,"url")))
             .map(|i|format!("{}\n{}",string(i,"name"),string(i,"url"))));
         let linked=if plain.is_empty()||links.is_empty(){plain.clone()}
             else{format!("{plain}\n\n{}",links.join("\n"))};
@@ -413,7 +413,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         pay.strip_prefix(greeting.as_str()).map(str::trim_start).unwrap_or(pay).to_owned()
     };
     let valid_links=distinct(rows(&view,"recipients").iter()
-        .flat_map(|r|rows(r,"items")).filter(|i|url_is_official(string(i,"url")))
+        .flat_map(|r|rows(r,"items")).filter(|i|product_url_ok(string(i,"url")))
         .map(|i|format!("{}\n{}",string(i,"name"),string(i,"url"))));
     let (plain,with_links)=if string(&request,"phase")=="payment"{
         (payment_body(&payment_without_links),payment_body(&payment_with_links))
@@ -582,8 +582,8 @@ mod automatic_preview_cache_tests{
         assert_eq!(linked["text"],plain["textWithLinks"]);
         assert_eq!(linked["signature"],plain["signature"]);
         p["state"]["orders"][0]["recipients"][0]["items"][0]["url"]=json!("https://example.com/product/test/");
-        let rejected=execute(&p).unwrap();
-        assert!(!string(&rejected,"text").contains("example.com"));
+        let external=execute(&p).unwrap();
+        assert!(string(&external,"text").contains("https://example.com/product/test/"));
     }
     #[test]
     fn automatic_preview_cache_reuses_body_but_checks_copy_evidence_and_invalidates_money(){

@@ -635,6 +635,6 @@ mod search_link_projection_tests {
         let original=execute("search_products",&payload).unwrap();
         let detail=execute("search_products_with_urls",&payload).unwrap();
         assert_eq!(detail["ids"],original);
-        assert_eq!(detail["detailLinkIds"],json!(["p1"]));
+        assert_eq!(detail["detailLinkIds"],json!(["p1","p2"]));
     }
 }

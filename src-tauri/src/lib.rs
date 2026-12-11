@@ -489,8 +489,7 @@ fn clipboard_read() -> Result<String, String> {
 
 #[tauri::command]
 fn product_open(target: String) -> Result<(), String> {
-    let url = url::Url::parse(&target).map_err(err)?;
-    if url.scheme() != "https" || url.host_str().is_none() {
+    if !bando_data_access::product_url_ok(&target) {
         return Err("HTTPS 상품 링크만 열 수 있습니다.".into());
     }
     open::that(target).map_err(err)

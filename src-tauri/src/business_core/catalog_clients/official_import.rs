@@ -4,7 +4,7 @@
 //! decisions run through Rust and persist only via the normal SQLite saver.
 use serde_json::{json,Value};
 use std::collections::HashSet;
-use super::{field,items,product_url_ok,validate_product};
+use super::{field,items,official_product_url_ok,validate_product};
 use super::registration::registry_key;
 
 use bando_data_access::active_catalog_record as active;
@@ -63,7 +63,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
     let source_url=field(preview,"sourceUrl");
     if site_id.is_empty() || first_variant.is_none() ||
         first_variant.is_some_and(|v|v.get("retail").is_none_or(Value::is_null)) ||
-        !product_url_ok(source_url)
+        !official_product_url_ok(source_url)
     {
         return Err("공식 상품 식별자 또는 판매가를 다시 확인하세요.".into())
     }

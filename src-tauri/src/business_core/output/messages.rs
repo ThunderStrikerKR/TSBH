@@ -163,12 +163,7 @@ fn customer_model(name: &str) -> String {
     }
     raw.to_owned()
 }
-pub(super) fn url_is_official(url: &str) -> bool {
-    let Ok(parsed) = url::Url::parse(url) else { return false };
-    parsed.scheme() == "https"
-        && matches!(parsed.host_str(), Some("bandostand.com" | "www.bandostand.com" | "bandomall.co.kr" | "www.bandomall.co.kr"))
-        && parsed.path().starts_with("/product/")
-}
+pub(super) use bando_data_access::product_url_ok;
 pub(super) fn default_color_notice(settings: &Value, item: &Value) -> Result<Option<String>, String> {
     let color = color_label(s(&item["appliedDefaultColor"], "color")).trim();
     if color.is_empty() { return Ok(None); }
@@ -202,7 +197,7 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
     let mut parts = vec![render(settings, "paymentGreeting", &Value::Null)?, String::new()];
     let mut vat_flags = Vec::new();
     let mut provisional = Vec::new();
-    let mut official_links = Vec::new();
+    let mut product_links = Vec::new();
     let mut quantity_messages = Vec::new();
     for recipient in recipients {
         let name = s(recipient, "name");
@@ -241,8 +236,8 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
             // Only recognition's explicitly validated provisional notice is shown.
             let validated_notice = s(item, "provisionalNotice").trim();
             if !validated_notice.is_empty() { provisional.push(validated_notice.into()); }
-            if payload.get("includeLinks").and_then(Value::as_bool) == Some(true) && url_is_official(s(item,"url")) {
-                official_links.push(format!("{}\n{}", original, s(item, "url")));
+            if payload.get("includeLinks").and_then(Value::as_bool) == Some(true) && product_url_ok(s(item,"url")) {
+                product_links.push(format!("{}\n{}", original, s(item, "url")));
             }
         }
         let freight_code = s(recipient, "freightCode");
@@ -288,9 +283,9 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
         parts.push(String::new());
         parts.extend(provisional);
     }
-    if !official_links.is_empty() {
+    if !product_links.is_empty() {
         parts.push(String::new());
-        parts.extend(once(official_links));
+        parts.extend(once(product_links));
     }
     Ok(json!({"payment":parts.join("\n"),"mixedVat":mixed}))
 }
@@ -318,7 +313,7 @@ pub(super) fn execute(payload: &Value) -> Result<Value, String> {
                 format!("\n\n{}",render(settings,"optionsClosing",&Value::Null)?)
             } else { String::new() };
             let links = if payload.get("includeLinks").and_then(Value::as_bool) == Some(true) {
-                once(list(payload,"items").iter().filter(|v|url_is_official(s(v,"url")))
+                once(list(payload,"items").iter().filter(|v|product_url_ok(s(v,"url")))
                     .map(|item|format!("{}\n{}",s(item,"name"),s(item,"url"))))
             } else { Vec::new() };
             Ok(json!({"options":format!("{}{}{}",first,closing,if links.is_empty(){String::new()}else{format!("\n\n{}",links.join("\n"))})}))

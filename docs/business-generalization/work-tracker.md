@@ -562,3 +562,10 @@
 
 - 전체 REM 최초 목록 및 REM-01/04 상태는 282차 대화 기록 회수 범위에 근거하며, REM-01 최신 구현 상태와 상세 A~E 전문, REM-04 최신 소스 및 최종 상세 승인은 이번 문서 작업에서 확인하지 않음. 다음 적극 업무는 REM-01 기존 승인 범위/소스 대조 제안; 별도 구현 승인 전 변경 없음.
 - 공통 Python 보안 검사 미완료 의무 및 배포 전 실제 통과 조건 보존. ORG 종결, REG-03/04와 다른 차수의 기록 그대로 유지. 본 변경은 순수 문서 [skip ci]. 운영 소스/DB/CI 설정 변경, 신규 검사, 추가 빌드, 수동 CI, Work 없음.
+
+#### 283차 — REM-01 A~E 일반 상품 링크 범용화 (사용자 승인)
+
+- 기존 variants[].url/공란 저장·상품 상세 편집·검색 링크 버튼·기존 브라우저 열기·자동 메시지 링크 포함 및 출력 전문 서명 계약 유지. 반도 호스트 및 /product/ 강제 제한을 일반 링크에서만 제거. 기존 url crate와 catalog_clients의 공통 product_url_ok를 bando-data-access로 공개하여 저장·검색·Tauri 브라우저 열기 및 문의/입금/그룹 메시지 출력에 재사용. HTTPS의 정상 authority/host만 허용, 인증정보/원문 공백·제어문자·역슬래시 및 비HTTPS/잘못된 형식 차단. URL 문자열 자동 생성/수정/직접 접속 없음. 일반 링크의 포트/경로/상품번호·호스트 추가 제한은 도입하지 않음.
+- 공식 수집과 별개. 기존 product_url_ok의 공식 도메인 및 상세 경로 조건을 official_product_url_ok로 이름만 분리하고 official_import의 원래 호출에 유지. 공식 HTML 파서, official_links 보고서, validate_official_product_url 및 fetch_official_product_html(호스트/상품번호/인증정보·포트 제한/redirect 차단/15초/4MiB/HTML 유형/원본 식별 및 중복 방지) 본문 변경 없음. 일반 URL의 프로그램 직접 수집 권한 확대 없음.
+- 기존 검사 3개에서 변경 정책과 충돌하는 URL fixture/기대값만 정정: 상품 저장 거절 사례는 외부 HTTPS 대신 HTTP, 검색 외부 HTTPS 포함 및 HTTP 제외, 메시지 외부 HTTPS 포함. 기존 음수 가격/검색 순서/링크 변형 전문 서명/공식 수집 및 그 밖의 검사 유지. 신규 검사/삭제/수동 재실행 없음.
+- 기준 MAIN 478dfa81ca6e84dc2413af40c28fbb779ad6f5fa. 기존 공유 Rust 소스 8개 및 본 공식 추적표를 단일 [ci checkpoint] 후보로 작성. UI 배치/SQLite/Excel/공식 네트워크 코드/과거 확정 주문 및 감사 원장/REM-02~03 개발 중단/REM-05 보류 유지. PATCH/STATIC, 자동 CI/Windows/운영 검증 및 보안 배포 승인 미확인. 신규 의존성/추가 빌드/수동 CI/Work 없음. 다음 작업 실제 변경 코드의 제한된 무결성 감사 및 기존 적격 자동 CI에서 확인된 결함만 대응.

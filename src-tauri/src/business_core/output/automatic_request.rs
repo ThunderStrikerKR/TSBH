@@ -4,7 +4,7 @@
 use serde_json::{json,Value};
 use std::collections::HashSet;
 use super::messages::{
-    render,default_color_notice,representative_notice,url_is_official,validate_templates,
+    render,default_color_notice,representative_notice,product_url_ok,validate_templates,
 };
 
 fn s<'a>(v:&'a Value,key:&str)->&'a str{
@@ -124,7 +124,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
             !issues.iter().any(|issue|s(issue,"kind")=="MODEL_CONFIRM" &&
                 s(issue,"recipientId")==s(row,"id") && s(issue,"itemId")==s(i,"id") &&
                 s(issue,"resolution")=="USER_APPROVED") &&
-            url_is_official(s(i,"url")))
+            product_url_ok(s(i,"url")))
             .map(|i|format!("{}\n{}",s(i,"name"),s(i,"url")))
             .collect::<Vec<_>>();
         let mut parts=Vec::new();
