@@ -6723,7 +6723,7 @@ fn replay_common_profiles_with_current(raw:&str,state:&Value,client:Option<&Valu
             let prior=current.filter(|(index,_,_)|*index==i);
             // The stored approval is a baseline-weight type policy. It
             // consumes the same frozen sender projection, not new source analysis.
-            let sender=if prior.is_some(){None}else{Some(prepare_sender(raw,state,client,include_trace,profile,&official))};
+            let sender=if prior.is_some()||(!include_trace&&profile==weights::BASELINE){None}else{Some(prepare_sender(raw,state,client,include_trace,profile,&official))};
             if sender.as_ref().is_some_and(|s|s.spans!=prepared.spans){
                 return Err("송하인 격리 범위가 달라 공통 후보 비교 불가".into());
             }
