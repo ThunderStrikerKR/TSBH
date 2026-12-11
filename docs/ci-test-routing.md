@@ -1120,3 +1120,28 @@ MC-01-D 이전 관련 혼합 개발 관측 177s→40.06s는 재사용 근거이�
 기존 popup/shared design 및 Workbook egui 정상4+정밀1, Freight Gateway1, Client tag1 단계만 해당 flag에서 제외. 기존 full 조건/퇴역 false/fixture 생성 및 사용 순서 유지. 기존 portable_ocr integration 명령은 동일 순서의 별도 step으로 이동해 확정 egui bin 실패에도 독립 실행, 기존 DA 9개 step도 해당 실패 때 실행 가능(다른 검사 실패를 PASS로 처리하지 않음). 기존 brand deletion의 production/packager 명시 선행 성공 조건 유지. 기존 Tauri/Packager/Workbook integration/backup/보안/opt1/Linux 계약 유지. 각 composite 내부 기존 success 조건 및 독립 검사 간 기존 선행 실패 제약 유지; Workbook integration 자체가 실패하면 내부 후속 단계가 기존대로 생략될 수 있음. egui 첫 discovery 이후 발생한 실패/의존성 자체 실패는 이번 제한된 판정 범위 밖. 추가 분류 엔진/실패 DB/영구 캐시/신규 검증 없음. 차단된 step은 성공 실행으로 간주 금지, 최초 실패 유지.
 
 AUD-04-A DESIGN DONE / AUD-04-B PATCH / AUD-04-C PARTIAL. 실제 JSON 진단/환경 전달/Composite skip 및 기존 자동 CI 전체 무결성/순절감 미실증. 최초 discovery 확대 및 독립 DA/OCR 실행으로 실패 Job 총시간 증가 가능, 컴파일 감소 보장 금지. AUD-02-B/C1 PATCH, C2 BLOCKED, CT-01-D 및 CT-02-B/C/D/F PATCH, CT-02-E/MC-01-E PARTIAL 및 이전 종결/미종결 상태 유지. 운영 Rust/DB/다른 차수 변경 없음. 단일 정상 [ci checkpoint] 원자적 커밋, 기존 자동 CI만 발동. 추가 빌드/수동 CI/신규 검증/기존 검사 반복/Work 없음.
+
+### 281차 AUD-01 / AUD-05 — 공통 커밋 운영 규율 (2026-12-11)
+
+사용자 승인: 전체 설계수집 차수에 적용할 기존 CT-01-C/D 운영 규율 확정, OCR exact-SHA 충돌 방지. 기준 MAIN abf34d4c3bab13a6d30d6270d228e1b472a57b32. 본 추적표가 상세 정책 단일 원본, AGENTS.md 공통 계약에서 참조 및 핵심 규칙 명시. 신규 정책 파일/자동 분류기/워크플로/보안 우회/운영 코드 변경 없음.
+
+**커밋 선택 (모든 차수):**
+
+| 표시 | 허용 범위 | 책임 |
+| --- | --- | --- |
+| `[ci defer]` | 동일 승인 작업의 불가피한 중간 MAIN 단일 비강제 push, checkpoint 표시 없음 | PATCH로 기록; 다음 실제 checkpoint에서 누적 변경을 검사 |
+| `[ci checkpoint]` | 승인된 독립 작업의 실제 최종 변경, 통합 검증 경계 및 아래 예외 | 기존 전체 자동 CI 실행, 실제 최신 SHA의 검사 결과 회수 |
+| `[skip ci]` | 코드/빌드/검사/보안/배포 입력을 전혀 변경하지 않는 순수 문서 및 증거 기록 | CI 증거 생성/승계 없음; 아직 검증할 누적 작업의 checkpoint 대용 금지 |
+| 무표시 | 예외적인 안전 fallback | 전체 실행; 일상 운영 기본값으로 습관적 사용 금지 |
+
+한 승인 작업은 소스와 공식 추적표를 가능한 한 한 원자적 commit으로 묶는다. 파일별/함수별/증거별 중간 commit을 만들기 위해 작업을 분할하지 않는다. 실제로 여러 변경이 필요한 동일 승인 단위에서만 defer를 사용한다. 한 번의 최종 commit으로 끝낼 수 있는 독립 작업은 checkpoint. 별도 승인 경계를 무단 합치거나 다른 차수 작업을 가져오지 않는다. 최신 MAIN/승인 범위 확인 및 expected_sha CAS(force=false), 충돌 시 재조회·양쪽 계약 보존. 다중 commit/force/불명확 event의 기존 full fallback 및 checkpoint 우선 유지. 기존 PR/dispatch/브랜치 정책 그대로.
+
+defer 상태는 해당 작업 ID와 변경 SHA, 다음 남은 완료 경계를 기존 추적표 및 인계에 기록한다. 마지막 실제 변경 또는 필요한 미종결 상태/근거 정리를 포함한 명시 checkpoint에서 누적 변경 검사를 수행한다. 불필요한 빈 commit이나 단순 CI 재실행을 위한 반복 commit 금지. 다른 차수의 checkpoint가 실행되면 해당 SHA가 기존 defer 변경을 실제 포함하고 필요한 Job이 모두 실제 성공했는지 확인한 뒤 그 SHA와 검증 범위를 기록해 중복 실행하지 않는다. 사용자 승인·업무 종결·보안·배포 승인 자체를 자동 승계하지 않는다. 최종 변경이 아직 검증되지 않았으면 PATCH/PARTIAL 유지.
+
+**보류 금지 및 exact-SHA 예외:** security/**, OCR 검토·승인 요청(특히 security/ocr/reviewed-runtime-request.json, reviewed-input-request.json), .github/workflows/** 및 검사/CI 라우팅·Action 계약, Cargo.toml/Cargo.lock 및 기타 의존성·감사 잠금/도구체인 변경, egui-app/packaging/**, PACKAGE_WINDOWS_EGUI.cmd 및 실제 배포/Release/승인 입력 변경은 실제 변경 commit에서 checkpoint. 단순 승인 기록도 승인 트리거/입력으로 사용되면 순수 문서 아님. 해당 경로가 포함된 혼합 변경도 checkpoint. 미분류 보안/승인 영향은 보수적으로 checkpoint. OCR portable 비교는 파일 경로 트리거와 비교 commit의 exact-security-ci를 요구하므로 이후 다른 SHA의 checkpoint로 해당 승인 실행을 대체할 수 없다. 승인 실행이 실패하면 보안 계약을 완화하지 않고 원인 및 승인 범위의 후속 경계를 사용자에게 보고한다.
+
+Packager의 기존 exact-SHA history + RustSec 3 + Python + xlsx-resource 6 Job 실제 성공, 동일 저장소/attempt 및 최신 적격 실행 검증을 유지. PR PASS, 이전 SHA PASS, skipped job, defer commit 또는 문서-only skip의 전체 성공 표시로 승인 금지. 패키징/배포 대상은 실제 보안 증거가 있는 정확한 소스 SHA여야 하며, 최종 문서 skip 후 최신 HEAD를 그대로 패키징하려면 해당 HEAD의 별도 적격 증거 없이는 BLOCKED. 기존 보안 자동 취소로 승인 SHA가 성공하지 못한 경우도 BLOCKED; 새 승인/수동 실행 등 기존 보호 경계 변경은 별도 사용자 승인 필요. 중간 defer push의 기존 SHA별 concurrency 분리 유지. 보안/승인/Release checkpoint를 실행 중인 경우 무관한 후속 checkpoint로 취소시키는 병렬 작업을 피하고 해당 담당 범위와 조율. 기존 정적 gate 및 별도 예약/연구/승인 workflow는 현행 계약 유지.
+
+**검증 비용 및 판정:** 기존 자동 CI만 회수, 이미 회수한 동일 성공 로그/완료 업무 반복 금지. 신규 검사/추가 빌드/수동 CI/수동 재실행은 별도 명시 승인 없이는 금지. 실패, 취소, skipped, pending을 PASS로 취급하지 않는다. 실제 정적/단위/CI/Windows/배포 증거를 분리한다. 다른 세션이 규율을 자동 준수하게 하는 강제 장치는 추가하지 않음; 모든 세션이 최신 AGENTS.md를 읽고 적용해야 한다. branch protection 실제 설정 조회403 및 기존 CI의 전역 적용 한계 유지.
+
+기존 실증: c70069b9 전체14 workflow 성공, 0e743beb defer는 무거운 7 workflow skipped 및 compile job skipped(정적 job 성공), 0f033318의 Dispatcher48700671802 실제 receipt step success. 위 증거 재사용, 기존 실행 결과 재조회하지 않음. AUD-01 및 AUD-05 정책 확정(DESIGN DONE / DOC), 전체 차수 준수 및 특수 승인 실효성은 미실증. CT-01-D PATCH / CT-02-B,C,D,F PATCH / CT-02-E,CT-01-E,MC-01-E PARTIAL, AUD-02-B/C1 PATCH, C2 BLOCKED, AUD-04-B PATCH/C PARTIAL 및 기존 CLOSED 유지. 이번 변경은 실제 CI 설정/승인 입력을 바꾸지 않는 순수 문서 2개, 원자적 [skip ci]. 추가 빌드/수동 CI/기존 검사 반복/신규 검증/Work 없음.
