@@ -539,3 +539,11 @@
 
 - 기준 MAIN b3286c08. egui-app/src/excel_manager.rs, 기존 factory_reply 송장 검증 공개 및 bando-data-access native_rules 재노출만 변경. 기존 Rust 배송 완료/복구/회신·저장 엔진, DB 스키마, Excel 출력 및 취합, 계좌/입금 및 확정 기록 불변. 조회 요청 추가 없음.
 - 기존 CI 정책에 따라 단일 소스 묶음 [ci defer] 반영. 신규 검증, 기존 검사 반복, 추가 빌드, 수동 CI, Work 없음. 실행 증거 및 실제 운영 DB/Windows 재현 미확인; 종결 또는 전체 GEN-04 PASS로 확대 금지.
+
+#### 283차 — REM-02-R1~R3 최소 보완 (사용자 승인)
+
+- R1: 실제 명시 귀속 변경 시 기존 PendingAutomaticClient Drop(협력 취소/receiver 폐기) 및 이전 pricing_basis_check 폐기. 기존 견적/working_synced/검토 결과 무효화 및 기존 작업본 저장·가격 근거 갱신. 아직 clientId 없는 최초 인식은 기존 unapplied_auto_client_target/retry_auto_client_change가 새 명시 귀속으로 재시작. 신규 worker 관리나 결과 필드 없음.
+- R2: 명시 businessId/salesChannelId가 동일하면 아무 변경도 하지 않음. AUTO 결정에 대한 직원 명시 선택은 실제 입력 변화이므로 기존 재계산 경로 유지. 팝업 닫기 유지.
+- R3: 이미 읽은 metadata 갱신 시 소매 견적의 유효 귀속 status/businessId/salesChannelId와 현재 native 결정만 비교하고 필요한 경우 기존 pricing_basis_due 사용. 기존 5초 revision 감지 및 job admission 유지, 후보 목록이나 무관한 설정 변경에 대한 일괄 재계산 없음. 접수 검토 worker는 이미 읽은 동일 revision 설정에서 소매 명시 귀속을 기존 native 판단으로 해결하고, 미확정/무효 경로는 전용 인사말을 사용하지 않음. B2B와 확정 주문의 기존 인사말/출력 및 DB 계약 변경 없음. 외부 설정 변경 즉시 감지 및 새 견적 완료 시점은 기존 비동기 처리 한계에 따름.
+- 기준 MAIN b3286c08876766f458b2293d38dfdb50487cfbc2. 소스 2개, 기존 UI 감사 JSON 및 본 추적표 단일 [ci checkpoint] 반영 후보. PATCH/정적 변경 대조, 실제 자동 CI/컴파일/Windows/운영 확인 미실시. 신규 검사/추가 빌드/수동 CI/캐시/의존성/Work 없음. REM-03 적극 개발 중단 정책과 다른 차수/업무 보존.
+- 병렬 MAIN b6d1ded455f281de147405023bc50be8f58d8e68의 284차 REG-03/04 엑셀 수정 및 기존 [ci defer] 기록 보존. REM-02 승인 범위의 코드/감사 파일 충돌 없음; 이 독립 checkpoint는 284차 업무의 종결 또는 검사 성공 판정이 아님.

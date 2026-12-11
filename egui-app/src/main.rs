@@ -1480,8 +1480,30 @@ impl BandoEgui {
                     self.reception_metadata_revision=revision;
                     self.reception_metadata_ready=true;
                     if let Some(metadata)=metadata{
+                        let retail_before=self.active_id.as_deref().and_then(|id|
+                            self.drafts.iter().find(|row|row.id==id&&row.order_type=="RETAIL"))
+                            .filter(|row|row.pricing_preview.is_some()||self.auto_client_change.is_some()
+                                ||self.client_change.is_some())
+                            .map(|row|{
+                                let decision=row.pricing_preview.as_ref().and_then(|quote|
+                                    quote.get("salesChannelDecision").filter(|v|v.is_object())
+                                        .or_else(||quote.pointer("/pricingBasis/salesChannelDecision")))
+                                    .cloned().unwrap_or_else(||self.retail_channel_decision(row));
+                                (row.id.clone(),decision)
+                            });
                         self.business_directory=serde_json::json!({});
                         self.business_directory["settings"]=metadata.business_directory;
+                        if let Some((id,before))=retail_before{
+                            if let Some(row)=self.drafts.iter().find(|row|row.id==id){
+                                let after=self.retail_channel_decision(row);
+                                if ["status","businessId","salesChannelId"].iter()
+                                    .any(|key|before[*key]!=after[*key]){
+                                    // Defer to the existing job admission; do
+                                    // not start a second concurrent reprice.
+                                    self.pricing_basis_due=Some(id);
+                                }
+                            }
+                        }
                         let tier_settings=serde_json::json!({"priceTiers":metadata.price_tiers});
                         if let Some(locations)=metadata.dispatch_locations{
                             crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
@@ -6975,13 +6997,22 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn apply_reception_directory_choice(&mut self,business_id:String,sales_channel_id:Option<String>,ctx:&egui::Context){
         let Some(row)=self.active_id.as_deref().and_then(|id|
             self.drafts.iter_mut().find(|row|row.id==id))else{return;};
+        if row.business_id.as_deref()==Some(business_id.as_str())
+            &&row.sales_channel_id==sales_channel_id{return;}
         row.business_id=Some(business_id);
         row.sales_channel_id=sales_channel_id;
         row.pricing_preview=None;
         row.working_synced=false;
+        // The existing Drop requests cooperative cancellation, including
+        // initial auto-quote workers whose captured price was already None.
+        self.auto_client_change=None;
+        self.pricing_basis_check=None;
         self.review_panel.clear();
         self.queue_source_save();
         self.start_pricing_basis_check(ctx);
+        // An unlinked receipt has no client ID for the pricing-basis path.
+        // Its normal automatic retry takes the newly selected directory.
+        ctx.request_repaint();
     }
 
     fn retail_channel_decision(&self,row:&WorkingReception)->serde_json::Value{

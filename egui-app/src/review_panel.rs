@@ -241,7 +241,20 @@ impl ReviewPanel {
                         let body=rendered["requestText"].as_str().map(str::to_owned)
                             .ok_or("문의 메시지 생성 결과를 확인할 수 없습니다.")?;
                         let mut directory=json!({});
-                        saved.attach_effective_directory(&mut directory);
+                        if saved.order_type=="RETAIL"{
+                            directory["orderType"]=json!("RETAIL");
+                            directory["directShipmentVersion"]=json!(1);
+                            saved.attach_directory(&mut directory);
+                            let decision=crate::gateway::rules::resolve_reception_sales_channel(
+                                &settings,&mut directory,&greeting_client)?;
+                            if !matches!(decision["status"].as_str(),Some("AUTO"|"MANUAL")){
+                                // An obsolete explicit selection must not
+                                // supply a channel greeting after rejection.
+                                directory.as_object_mut().ok_or("판매 경로 형식 오류")?.clear();
+                            }
+                        }else{
+                            saved.attach_effective_directory(&mut directory);
+                        }
                         let greeting=crate::gateway::resolve_automatic_greeting(&settings,&directory,&greeting_client);
                         Ok((body,greeting))
                     })()}else{Ok((String::new(),String::new()))};
