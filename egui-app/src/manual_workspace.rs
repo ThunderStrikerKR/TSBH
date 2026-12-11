@@ -629,13 +629,14 @@ fn manual_view_quote(
     })).ok()?;
     let mut updated=preview.get("order")?.clone();
     let state=gateway.load_business_state().ok()?;
-    crate::gateway::rules::resolve_reception_dispatch(&state,&mut updated).ok()?;
-    project_dispatch_rows(&mut model["rows"],&updated);
-    let updated=&updated;
     let company=crate::gateway::rules::is_direct_shipment(updated)
         .then(||crate::gateway::rules::direct_shipment_party(&state));
     let client=if let Some(company)=company.as_ref(){company}
         else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};
+    crate::gateway::rules::resolve_reception_sales_channel(&state,&mut updated,client).ok()?;
+    crate::gateway::rules::resolve_reception_dispatch(&state,&mut updated).ok()?;
+    project_dispatch_rows(&mut model["rows"],&updated);
+    let updated=&updated;
     let inputs=price_input_snapshot(updated);
     let basis=crate::pricing_basis::snapshot(&state,client,updated);
     if let Some(previous)=previous.filter(|quote|

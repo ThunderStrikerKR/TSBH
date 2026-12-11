@@ -290,7 +290,7 @@ pub fn prepare_cancellable(
         });
         Ok(ChangeResult{
             client_id:target_id.to_owned(),pricing_preview:Some(preview),
-            order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
+            order:Some(order.clone()),
             manual_model:Some(manual_model),recognition:None
         })
     }
@@ -436,7 +436,7 @@ pub fn prepare_cancellable(
         return Ok(ChangeResult {
             client_id:target_id.to_owned(),
             pricing_preview:Some(preview),
-            order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
+            order:Some(order.clone()),
             manual_model:Some(manual_model),
             recognition:Some(selected_recognition),
         });
@@ -483,18 +483,19 @@ pub fn prepare_cancellable(
         "pricingBasis":crate::pricing_basis::snapshot(&state,client,order),
     });
     let mut display=evidence;
-    if direct||source.sales_channel_id.is_some(){display["recipients"]=order["recipients"].clone();}
+    let has_channel=order["salesChannelId"].as_str().is_some_and(|id|!id.is_empty());
+    if direct||has_channel{display["recipients"]=order["recipients"].clone();}
     crate::reception_service::scope_display_recognition(&source.id,&mut display)?;
     // A cleared channel can also change the automatic origin. Keep the
     // legacy recognition projection, but synchronize its dispatch fields
     // against the quoted order using the already scoped stable IDs.
-    if !direct&&source.sales_channel_id.is_none(){
+    if !direct&&!has_channel{
         crate::manual_workspace::project_dispatch_rows(&mut display["recipients"],order);
     }
     Ok(ChangeResult {
         client_id:target_id.to_owned(),
         pricing_preview:Some(price_summary),
-        order:Some({let mut selected=order.clone();source.attach_directory(&mut selected);selected}),
+        order:Some(order.clone()),
         manual_model:None,
         recognition:Some(display),
     })

@@ -9,9 +9,10 @@
     "egui-app/src/main.rs",
     "egui-app/src/display_format.rs",
     "egui-app/src/composite_reception.rs",
-    "egui-app/src/product_manager.rs"
+    "egui-app/src/product_manager.rs",
+    "egui-app/src/preview_store.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기본 출고지 자동 적용, 기존 수동 선택 보존, 추가 등록 출고지 선택, 상품 출고지 미지정 선택, 기존 수동 분류 팝업과 접수 버튼 경계의 Windows 실화면 및 실행 미확인. 상품 팝업 출고지 옵션 참조 수명 및 견적 캐시 독립성 정적 보완 후 실행 미확인. 278차 A01~A04(등록 출고지 편집, 판매 경로 운임 보존, 빈 품목, 경로 해제 표시) 수정 후 Windows 실화면 미확인.",
+  "reason": "기본 출고지 자동 적용, 기존 수동 선택 보존, 추가 등록 출고지 선택, 상품 출고지 미지정 선택, 기존 수동 분류 팝업과 접수 버튼 경계의 Windows 실화면 및 실행 미확인. 상품 팝업 출고지 옵션 참조 수명 및 견적 캐시 독립성 정적 보완 후 실행 미확인. 278차 A01~A04(등록 출고지 편집, 판매 경로 운임 보존, 빈 품목, 경로 해제 표시) 수정 후 Windows 실화면 미확인. 278차 UI-16I 자동 판매 경로·사업자 견적/저장 및 기존 선택 표시, 수동 편집 후 귀속 일치 실화면 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

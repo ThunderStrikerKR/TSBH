@@ -246,6 +246,20 @@ impl WorkingReception{
         if let Some(id)=self.business_id.as_deref(){order["businessId"]=json!(id);}
         if let Some(id)=self.sales_channel_id.as_deref(){order["salesChannelId"]=json!(id);}
     }
+    // The quote is a display projection, not an explicit selection. Native
+    // edit/commit inputs still attach only the user's explicit directory.
+    pub(crate) fn attach_effective_directory(&self,order:&mut Value){
+        self.attach_directory(order);
+        if self.sales_channel_id.is_some(){return;}
+        let Some(quote)=self.pricing_preview.as_ref()else{return;};
+        let decision=quote.get("salesChannelDecision")
+            .or_else(||quote.pointer("/pricingBasis/salesChannelDecision"));
+        if let Some(decision)=decision.filter(|d|matches!(d["status"].as_str(),Some("AUTO"|"MANUAL"))
+            &&self.business_id.as_deref().is_none_or(|id|d["businessId"].as_str()==Some(id))){
+            order["salesChannelId"]=decision["salesChannelId"].clone();
+            order["businessId"]=decision["businessId"].clone();
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

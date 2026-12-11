@@ -274,6 +274,13 @@ pub(super) fn reception_quote(payload:&Value)->Result<Value,String>{
     if has_value(field(original,"confirmedAt")) || flag(original,"pricesLocked"){
         return Err("확정된 주문은 미확정 접수 편집으로 재계산할 수 없습니다.".into());
     }
+    let mut resolved=original.clone();
+    super::workflow::resolve_reception_sales_channel(state,&mut resolved,client)?;
+    reception_quote_resolved(&resolved,state,client)
+}
+
+// The per-recipient cache must use the WHOLE order's resolved directory.
+fn reception_quote_resolved(original:&Value,state:&Value,client:&Value)->Result<Value,String>{
     let repriced=reprice_order(&json!({
         "order":original,"state":state,"client":client,
         "explicitEdit":true,"persistedOrders":[]
@@ -363,6 +370,9 @@ impl ReceptionEditQuoteCache{
         if has_value(field(original,"confirmedAt")) || flag(original,"pricesLocked"){
             return reception_quote(payload);
         }
+        let mut resolved=original.clone();
+        super::workflow::resolve_reception_sales_channel(state,&mut resolved,client)?;
+        let original=&resolved;
         let recipients=rows(field(original,"recipients"));
         let mut ids=std::collections::HashSet::new();
         if recipients.is_empty() || recipients.len()>100 ||
@@ -426,9 +436,7 @@ impl ReceptionEditQuoteCache{
                 }else{
                     #[cfg(test)]
                     {self.repricings+=1;}
-                    reception_quote(&json!({
-                        "order":single,"state":state,"client":client
-                    }))?
+                    reception_quote_resolved(&single,state,client)?
                 };
                 self.entries.insert(id.to_owned(),RecipientQuoteEntry{
                     input:recipient.clone(),quote

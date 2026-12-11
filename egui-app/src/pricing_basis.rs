@@ -33,6 +33,7 @@ pub fn order_inputs(order:&Value)->Value{
         "items":list(row,"items").iter().map(|item|json!({
             "productId":value(item,"productId"),
             "variantId":value(item,"variantId"),
+            "name":if text(item,"productId").is_empty(){value(item,"name")}else{&Value::Null},
             "manualUnitPrice":value(item,"manualUnitPrice"),
             "origin":value(item,"origin"),
             "quantity":value(item,"quantity")
@@ -44,6 +45,10 @@ pub fn order_inputs(order:&Value)->Value{
 /// information, other products, other customers and unrelated freight groups
 /// never enter this state signature.
 pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
+    let mut resolved=order.clone();
+    let decision=crate::gateway::rules::resolve_reception_sales_channel(state,&mut resolved,client)
+        .unwrap_or(Value::Null);
+    let order=&resolved;
     let tier=text(client,"tier");
     let products=list(state,"products");
     let shipping=value(state,"shipping");
@@ -144,7 +149,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
             "versions":value(row,"versions"),"charge":value(row,"charge"),
             "at":value(row,"at")
         })).collect::<Vec<_>>();
-    json!({
+    let mut basis=json!({
         // Invalidate quotes calculated before the freight billing reason
         // and client exemption were represented consistently per shipment.
         "schema":SCHEMA_VERSION,
@@ -160,7 +165,9 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
         "combinationEpoch":if combinations.is_empty(){Value::Null}
             else{value(shipping,"epoch").clone()},
         "combinations":combinations
-    })
+    });
+    if !decision.is_null(){basis["salesChannelDecision"]=decision;}
+    basis
 }
 
 #[cfg(test)]

@@ -1780,6 +1780,7 @@ impl BandoEgui {
                         client["id"].as_str()==Some(selected_id.as_str())))
                     .ok_or("저장된 거래처의 가격 기준을 찾지 못했습니다.")?};
                 let mut order=directory;
+                order["orderType"]=serde_json::json!(if retail{"RETAIL"}else{"AGENCY"});
                 order["recipients"]=serde_json::json!(rows);
                 Ok(old_quote.get("pricingBasis")==Some(
                     &pricing_basis::snapshot(&state,client,&order)
@@ -2696,6 +2697,7 @@ impl BandoEgui {
                             "paid":false,
                             "linePrices":result.get("linePrices"),
                             "freightLines":result.get("freightLines"),
+                            "salesChannelDecision":result.get("salesChannelDecision"),
                             "pricingBasis":result.get("pricingBasis")
                                 .or_else(||row.pricing_preview.as_ref()
                                     .and_then(|quote|quote.get("pricingBasis"))),
@@ -5121,6 +5123,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         analysis.linked_spans=source_highlight::collect(&self.raw_source,recognition);
                         analysis.chosen_client_name=Some("반도스탠드".into());
                     }
+                }else if let (Some(analysis),Some(order))=(self.analysis.as_mut(),result.order.as_ref()){
+                    crate::manual_workspace::project_dispatch_rows(&mut analysis.recognition["recipients"],order);
                 }
                 if let Some(row)=self.drafts.iter_mut().find(|row|
                     row.id==pending.order_id
@@ -6956,7 +6960,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn draft_business_name(&self)->Option<String>{
         let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id))?;
         let mut order=serde_json::json!({});
-        row.attach_directory(&mut order);
+        row.attach_effective_directory(&mut order);
         let state=&self.business_directory;
         let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
             .and_then(|id|self.client_business_defaults.get(id))});
@@ -6972,7 +6976,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.inline_change.is_none()&&self.working_sync.is_none()&&self.auto_client_change.is_none()&&self.pricing_basis_check.is_none()&&self.manual_workspace.is_none();
         let old=(row.business_id.clone(),row.sales_channel_id.clone());
         let mut order=serde_json::json!({});
-        row.attach_directory(&mut order);
+        row.attach_effective_directory(&mut order);
         let state=&self.business_directory;
         let client=serde_json::json!({"defaultBusinessId":row.client_id.as_deref()
             .and_then(|id|self.client_business_defaults.get(id))});
@@ -6995,9 +6999,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     }
                 });
                 if old.0!=row.business_id{row.sales_channel_id=None;}
-                let label=row.sales_channel_id.as_deref().map(|id|channels.iter().find(|c|c["id"].as_str()==Some(id))
-                    .and_then(|c|c["name"].as_str()).unwrap_or("판매 경로 확인 필요")).unwrap_or("판매 경로 선택 안 함");
-                let caption=label.to_owned();
+                let effective=order["salesChannelId"].as_str().filter(|id|!id.is_empty());
+                let caption=if let Some(id)=row.sales_channel_id.as_deref().or(effective){
+                    let name=channels.iter().find(|c|c["id"].as_str()==Some(id))
+                        .and_then(|c|c["name"].as_str()).unwrap_or("판매 경로 확인 필요");
+                    if row.sales_channel_id.is_none(){format!("자동 지정: {name}")}else{name.to_owned()}
+                }else{"판매 경로 선택 안 함".to_owned()};
                 crate::dropdown::management_dropdown(ui,caption.as_str(),width,enabled,|options|{
                     crate::dropdown::management_dropdown_option(options,&mut row.sales_channel_id,None,"판매 경로 선택 안 함");
                     for c in channels.iter().filter(|c|c["active"]!=false&&

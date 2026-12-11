@@ -171,6 +171,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     }
     let prior_business=previous.get("businessId").cloned();
     let prior_channel=previous.get("salesChannelId").cloned();
+    let prior_auto=previous["salesChannelSelection"]=="AUTO";
     // Only the existing Rust reception transition is allowed to reset and
     // replace a changed raw source; never patch the Order fields by hand.
     let mut previous=if manual.is_some(){
@@ -190,11 +191,16 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     }else{previous};
 
     // Attach the selected directory before recognition and pricing.
-    if let Some(value)=prior_business.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+    if let Some(value)=prior_business.filter(|v|!prior_auto&&v.as_str().is_some_and(|id|!id.is_empty())){
         previous["businessId"]=value;
     }
-    if let Some(value)=prior_channel.filter(|v|v.as_str().is_some_and(|id|!id.is_empty())){
+    if let Some(value)=prior_channel.filter(|v|!prior_auto&&v.as_str().is_some_and(|id|!id.is_empty())){
         previous["salesChannelId"]=value;
+    }
+    if prior_auto{
+        if let Some(map)=previous.as_object_mut(){
+            for key in ["businessId","businessName","salesChannelId","salesChannelSelection"]{map.remove(key);}
+        }
     }
     for key in ["businessId","salesChannelId"]{
         if let Some(value)=request.get(key){
@@ -206,7 +212,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     // Source-backed reception runs native recognition and merges evidence.
     // Direct entry has no original source, so it skips recognition entirely
     // and replays the same manual model against a blank native order.
-    let merged=if direct{
+    let mut merged=if direct{
         let changed=order_from(rule("order_edit_rules",json!({
             "action":"change_order_client",
             "state":&state,"order":previous,
@@ -247,6 +253,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
             applied
         }else{merged}
     };
+    let channel_decision=crate::rules::workflow::resolve_reception_sales_channel(&state,&mut merged,selected_client)?;
     let mut next = order_from(rule("reprice_order", json!({
         "order":merged, "state":&state, "client":selected_client,
         "explicitEdit":true, "persistedOrders":[]
@@ -340,7 +347,8 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
         "total":totals.get("total"),
         "linePrices":lines,
         "freightLines":freight_lines,
-        "manualApplied":manual.is_some()
+        "manualApplied":manual.is_some(),
+        "salesChannelDecision":channel_decision
     });
     // The one-shot CLI has a deliberately bounded stdout contract. Truncate
     // no individual quote: if its full list is too large, return totals
