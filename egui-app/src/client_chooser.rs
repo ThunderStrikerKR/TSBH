@@ -205,7 +205,12 @@ impl ClientChooser {
             .show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|master|{
                     if master.header("거래처 찾기","닫기",true){is_open=false;}
-                    master.framed_region(|workspace|{
+                    // Reserve the existing dialog body without a second scrollbar.
+                    let body_size=egui::vec2(dialog_size.x,
+                        (dialog_size.y-theme::MODAL_HEADER_HEIGHT-theme::MODAL_MASTER_WORKSPACE_GAP
+                            -2.0*(theme::MODAL_SECTION_PADDING+theme::FRAME_STROKE_WIDTH)).max(1.0));
+                    master.framed_region(|workspace|crate::ui_layout::fixed_row(
+                        workspace,body_size,egui::Layout::top_down(egui::Align::Min),|workspace|{
                     crate::popup::modal_master_body_section(
                         workspace,"거래처 검색",|search_panel|{
                             let response=search_panel.add_enabled_ui(true,|field|{
@@ -329,7 +334,7 @@ impl ClientChooser {
 
                         }
                     );
-                    });
+                    }));
                 });
             });
         if let Some(id)=chosen {

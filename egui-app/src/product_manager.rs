@@ -3456,7 +3456,7 @@ mod tests {
                     ui.scope(|group|{
                         group.set_width(400.0);
                         crate::popup::modal_form_row_spacing(group);
-                        ProductManager::detail_price_column(group,&mut draft,&mut prices,&[],true,false);
+                        ProductManager::detail_price_column(group,&mut draft,&mut prices,&[],&product_tiers(&Value::Null),true,false);
                     });
                 });
             });

@@ -362,7 +362,7 @@ pub(crate) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
             let brand=field(payload,"brand");
             let query=no_whitespace(field(payload,"query"));
             let missing=payload.get("missing")==Some(&Value::Bool(true));
-            let tiers=if missing{super::price_tiers::registered(&state["settings"])}else{Vec::new()};
+            let tiers=if missing{bando_data_access::price_tiers::registered(&state["settings"])}else{Vec::new()};
             let channel=payload["salesChannelFilter"].as_str();
             let permitted=classified(state,category,"",brand).into_iter()
                 .map(|p|field(p,"id").to_owned()).collect::<HashSet<_>>();
