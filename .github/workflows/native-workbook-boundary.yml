@@ -1,8 +1,6 @@
-# MAIN checkpoints run automatically; existing PR path filters remain scoped.
+# MAIN checkpoints run the shared checks in egui-compile-gate; PR and manual paths stay independent.
 name: Native client and factory XLSX boundary
 on:
-  push:
-    branches: [main]
   pull_request:
     paths:
       - 'egui-app/src/excel_aggregate.rs'
@@ -20,6 +18,7 @@ on:
       - 'src-tauri/src/business_core/catalog_clients/**'
       - 'src-tauri/src/business_core/rules/factory_reply.rs'
       - '.github/workflows/native-workbook-boundary.yml'
+      - '.github/actions/native-workbook-checks/**'
       - 'scripts/ci-precision-scope.sh'
       - 'egui-app/src/excel_service.rs'
       - 'egui-app/src/business_state.rs'
@@ -37,7 +36,6 @@ permissions:
   contents: read
 jobs:
   native-xlsx:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
@@ -52,40 +50,13 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
-          CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh workbook "$BASE_SHA"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: single-root-v2
           workspaces: egui-app -> target
-      - name: Verify actual binary XLSX and native business rules
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --test native_workbooks -- --nocapture
-      - name: Verify client workbook transactional backup and CAS
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib client_workbook_ -- --nocapture
-      - name: Verify shared Excel review and approval UI
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui product_excel_ui::tests -- --nocapture
-      - name: Verify native factory inbox stable observations and immutable originals
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui factory_reply_inbox::tests -- --nocapture
-
-      - name: Verify durable daily Excel job and projection contracts
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib excel_aggregate_jobs::tests -- --nocapture
-      - name: Verify daily Excel publication, leading zeros, damage recovery and Windows locking
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui excel_aggregate::tests -- --nocapture
-
-      - name: Verify individual export sequence and date boundary
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui aggregate_filename_never_consumes_individual_sequence_and_date_is_frozen -- --nocapture
-
-      - name: Verify daily aggregate jobs in actual SQLite backup and restore
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib aggregate_jobs_survive_real_backup_and_restore_with_new_generation -- --nocapture
-
-
-      - name: Benchmark native Rust history projection (10k and 100k prior records)
-        if: steps.precision.outputs.full != 'false'
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib scoped_history_benchmark_10000_and_100000_historical_records -- --ignored --nocapture --test-threads=1
-      - name: Benchmark native Rust XLSX publication (10k and 100k prior records)
-        if: steps.precision.outputs.full != 'false'
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui accumulated_history_publication_benchmark_10000_and_100000 -- --ignored --nocapture --test-threads=1
-      - name: Benchmark S08 Windows original protection (isolated, before and after)
-        if: ${{ false }} # Retired I09-only evidence path; never ran on MAIN.
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui s08_original_protection_windows_benchmark -- --ignored --nocapture --test-threads=1
+      - name: Run existing native workbook boundary checks
+        uses: ./.github/actions/native-workbook-checks
+        with:
+          full: ${{ steps.precision.outputs.full }}
