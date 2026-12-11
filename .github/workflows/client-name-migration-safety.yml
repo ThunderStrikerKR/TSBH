@@ -1,12 +1,10 @@
-# MAIN checkpoints run automatically; existing PR path filters remain scoped.
+# MAIN checkpoints run these shared checks in verify-tauri; PR and manual paths stay independent.
 name: Client-name migration and searchable-tag safety
 on:
-  push:
-    branches:
-      - main
   pull_request:
     paths:
       - .github/workflows/client-name-migration-safety.yml
+      - .github/actions/native-client-name-checks/**
       - crates/bando-data-access/src/client_names.rs
       - src-tauri/src/business_core/catalog_clients/client_preview.rs
       - egui-app/src/client_search_tags.rs
@@ -14,12 +12,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: client-name-safety-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+  group: client-name-safety-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
 
   client-name-safety:
-    if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
@@ -37,13 +34,5 @@ jobs:
           workspaces: |
             src-tauri -> target
             egui-app -> target
-      - name: Verify full-SQLite backup, alias migration and immutable order snapshots
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml client_names::tests -- --nocapture
-      - name: Verify native client workbook row compatibility, identity and stale revision guards
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib client_name_excel_compat_tests -- --nocapture
-      - name: Verify multi-tag add, dedupe, delete and identifier preservation when present
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "egui-app/src/client_search_tags.rs")) { throw "Missing client search tag source" }
-          cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui client_search_tags::tests -- --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run existing client-name migration and searchable-tag checks
+        uses: ./.github/actions/native-client-name-checks

@@ -1,0 +1,17 @@
+name: Native client-name checks
+description: Existing client-name migration, workbook identity and search-tag regression sequence.
+runs:
+  using: composite
+  steps:
+  - name: Verify full-SQLite backup, alias migration and immutable order snapshots
+    shell: pwsh
+    run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml client_names::tests -- --nocapture
+  - name: Verify native client workbook row compatibility, identity and stale revision guards
+    shell: pwsh
+    run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib client_name_excel_compat_tests -- --nocapture
+  - name: Verify multi-tag add, dedupe, delete and identifier preservation when present
+    shell: pwsh
+    run: |
+      if (-not (Test-Path "egui-app/src/client_search_tags.rs")) { throw "Missing client search tag source" }
+      cargo test --locked --manifest-path egui-app/Cargo.toml --target-dir egui-app/target --bin bando-hub-egui client_search_tags::tests -- --nocapture
+      if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
