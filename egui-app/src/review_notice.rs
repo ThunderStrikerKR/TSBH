@@ -226,7 +226,7 @@ pub(crate) fn routine_stage_notice(issue:&Value)->bool{
     matches!(problem,"운임 적용 필요"|"계좌 안내 완료 필요")||waiting_payment_amount(detail)
 }
 pub(crate) fn issue_tone(issue:&Value)->ReviewTone {
-    if routine_stage_notice(issue){return ReviewTone::Info;}
+    if text(issue,"kind")=="SALES_DIRECTORY"||routine_stage_notice(issue){return ReviewTone::Info;}
     match (text(issue,"severity"),text(issue,"kind"),text(issue,"resolution")) {
         ("ERROR",_,_) | (_,"CLIENT_MATCH_ERROR",_) => ReviewTone::Error,
         ("INFO",_,"RESOLVED") => ReviewTone::Complete,
@@ -444,6 +444,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
     let item_subject=product.or(raw).map(|s|format!("{owner} 주문 상품 '{s}'"))
         .unwrap_or_else(||format!("{owner} 주문 상품"));
     let card=|t:&str,d:String|Some((t.to_owned(),if d.is_empty(){vec![]}else{vec![d]}));
+    if kind=="SALES_DIRECTORY"{return card(title,detail.to_owned());}
     if text(issue,"resolution")=="USER_APPROVED"{
         return if kind=="DOCUMENT_UNASSIGNED"{
             let raw=detail.strip_prefix("주문 정보 아님 — ").unwrap_or(detail);

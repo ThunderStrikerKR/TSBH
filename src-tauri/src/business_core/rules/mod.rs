@@ -352,6 +352,8 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             let mut result=issues::order_issues_with_actions(order);
             if let Some(state)=payload.get("state"){
                 result.extend(workflow_issues::sale_issues(state,order,""));
+                if let Some(issue)=workflow_issues::reception_directory_issue(state,order,
+                    &format!("group:{}",str_field(order,"id"))){result.push(issue);}
             }
             Ok(json!({"issues":result}))
         },

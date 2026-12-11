@@ -4,10 +4,13 @@
   "screen": "접수 / 발주 원문 / 초기 접수 안내",
   "files": [
     "egui-app/src/main.rs",
-    "egui-app/src/composite_reception.rs"
+    "egui-app/src/composite_reception.rs",
+    "egui-app/src/gateway.rs",
+    "egui-app/src/review_panel.rs",
+    "egui-app/src/review_notice.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "157차 사용자 캡처에서 설명체·간격 불일치 확인. 일반 안내를 caption으로 통합, 공통 제목 간격 및 버튼 묶음 사용, 단축키 글자 크기 통일, 계산식 기반 상하 여백 제거. 변경 소스의 Windows 실화면과 실제 조작 검증은 미실시. 좁은 폭에서 문구 줄바꿈, 단축키 및 버튼 접근성, 폴더 미설정·로딩·오류 상태 확인 필요.",
+  "reason": "157차 사용자 캡처에서 설명체·간격 불일치 확인. 일반 안내를 caption으로 통합, 공통 제목 간격 및 버튼 묶음 사용, 단축키 글자 크기 통일, 계산식 기반 상하 여백 제거. 변경 소스의 Windows 실화면과 실제 조작 검증은 미실시. 좁은 폭에서 문구 줄바꿈, 단축키 및 버튼 접근성, 폴더 미설정·로딩·오류 상태 확인 필요. 278차 UI-16J 기존 확인 카드 판매 사업자/경로 선택, 내부 안내 및 선택 후 재계산/확정 제한의 Windows 실화면 미확인.",
   "defects": [
     {
       "id": "UI-157-ALIGN",

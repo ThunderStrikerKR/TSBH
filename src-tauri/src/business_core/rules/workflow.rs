@@ -145,18 +145,19 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
 }
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
-fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
+pub(super) fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
     if str_field(order,"orderType")!="AGENCY" || has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Value::Null;}
     use std::collections::{BTreeMap,BTreeSet,HashMap};
     let settings=field(state,"settings");
+    // A state-free recognition preview is not an authoritative registry.
+    if !settings.is_object(){return Value::Null;}
     let businesses=rows(field(settings,"businessProfiles")).iter()
         .filter(|b|field(b,"active")!=false)
         .map(|b|str_field(b,"id")).collect::<BTreeSet<_>>();
     let channels=rows(field(settings,"salesChannels")).iter()
         .filter(|c|bando_data_access::sales_channel_platform_key(c)=="b2b")
         .collect::<Vec<_>>();
-    if channels.is_empty(){return Value::Null;}
     let eligible=channels.into_iter().filter(|c|field(c,"active")!=false
         &&!str_field(c,"id").is_empty()&&!str_field(c,"businessId").is_empty()
         &&businesses.contains(str_field(c,"businessId")))
@@ -193,6 +194,7 @@ fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Va
     let candidate_rows=|ids:&BTreeSet<&str>|ids.iter().map(|id|
         json!({"salesChannelId":id,"businessId":eligible[*id]})).collect::<Vec<_>>();
     let status=if used.is_empty()||incomplete{"INCOMPLETE"}
+        else if eligible.is_empty(){"NO_CHANNEL"}
         else if !missing.is_empty(){"UNREGISTERED"}
         else if common.is_empty(){"NO_COMMON_CHANNEL"}
         else{"AMBIGUOUS"};
@@ -231,9 +233,8 @@ fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Va
     decision
 }
 
-/// Reuse in quote and transactional replay. The next stage owns selection
-/// messages and new confirmation gates; do not silently rewrite an existing
-/// incompatible manual selection before that stage is available.
+/// Reuse in quote and transactional replay. Unresolved drafts stay editable;
+/// the existing first-stage validation owns the final confirmation gate.
 pub fn resolve_reception_sales_channel(state:&Value,order:&mut Value,client:&Value)->Result<Value,String>{
     let decision=reception_sales_channel_decision(state,order,client);
     if str_field(order,"orderType")!="AGENCY"||has_value(field(order,"confirmedAt"))

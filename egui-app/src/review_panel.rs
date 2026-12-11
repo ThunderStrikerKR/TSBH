@@ -42,11 +42,13 @@ struct ReviewKey {
     document_review:Option<(Value,Value,Value)>,
     review_evidence:Value,
     business_revision:Option<u64>,
+    directory:(Option<String>,Option<String>),
 }
 impl ReviewKey {
     // Compare the actual borrowed inputs before allocating any owned key.
     // This also catches edits in place and restored snapshots with reused IDs.
     fn matches(&self,source:&WorkingReception,analysis:&ReceptionAnalysis)->bool{
+        self.directory.0==source.business_id&&self.directory.1==source.sales_channel_id&&
         self.id==source.id && self.raw==source.raw &&
         self.order_type==source.order_type && self.client_id==source.client_id &&
         &self.recipients==analysis.recognition.get("recipients").unwrap_or(&Value::Null) &&
@@ -80,6 +82,7 @@ pub enum Action {
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
     ChooseClient(String),
+    ChooseSalesDirectory{business_id:String,sales_channel_id:Option<String>},
     ChooseRecommendedProduct{recipient_id:String,item_id:String,product_id:String,variant_id:String,representative_group_id:Option<String>},
     OpenFreightRate(Value),
     Candidate{recipient_id:String,field:String,value:String},
@@ -135,6 +138,7 @@ impl ReviewPanel {
             recipients:analysis.recognition.get("recipients").cloned().unwrap_or(Value::Null),
             client_match:source.client_match.clone().unwrap_or_else(||analysis.client_match.clone()),
             price:source.pricing_preview.clone(),client_selection:source.client_selection.clone(),business_revision,
+            directory:(source.business_id.clone(),source.sales_channel_id.clone()),
             review_evidence:analysis.recognition["documentReview"].clone(),
             document_review:source.manual_model.as_ref().and_then(|v|v.get("model")).map(|v|
                 (v["blocks"].clone(),v["assignments"].clone(),v["documentReviewApprovals"].clone())),
@@ -203,7 +207,7 @@ impl ReviewPanel {
                     let mut request=json!({"order":&order});
                     // Sale status requires the live catalog; do not infer it
                     // from a previously recognized product label.
-                    if let Ok(catalog)=gateway.load_catalog(){request["state"]=catalog;}
+                    request["state"]=gateway.load_reception_review_catalog(saved.client_id.as_deref())?;
                     let target_catalog=gateway.shipping_write_enabled()
                         .then(||notice::freight_target_catalog(&request["state"],&order));
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
@@ -216,7 +220,9 @@ impl ReviewPanel {
                         let settings=settings.get("settings").filter(|v|v.is_object())
                             .ok_or("자동 메시지 설정을 확인할 수 없습니다.")?;
                         let rendered=gateway.execute(ReadOperation::RenderAutomaticRequest,json!({
-                            "settings":settings,"order":&order,"issues":&issues,"step":0
+                            "settings":settings,"order":&order,
+                            "issues":issues.iter().filter(|issue|text(issue,"kind")!="SALES_DIRECTORY").collect::<Vec<_>>(),
+                            "step":0
                         }))?;
                         rendered["requestText"].as_str().map(str::to_owned)
                             .ok_or_else(||"문의 메시지 생성 결과를 확인할 수 없습니다.".into())
@@ -273,6 +279,13 @@ impl ReviewPanel {
             text(c,"clientId")==id&&!text(c,"name").is_empty()) ||
             self.issues.iter().any(|issue|text(issue,"kind")=="CLIENT_MATCH_CONFLICT"&&
                 text(issue,"severity")!="INFO"&&text(issue,"selectedClientId")==id))
+    }
+    pub(crate) fn directory_choice_allowed(&self,business:&str,channel:Option<&str>,revision:Option<u64>)->bool{
+        self.ready()&&self.key.as_ref().is_some_and(|key|key.business_revision==revision)&&
+            !business.is_empty()&&self.issues.iter().any(|issue|
+                text(issue,"kind")=="SALES_DIRECTORY"&&issue["directoryChoices"].as_array()
+                    .into_iter().flatten().any(|choice|
+                        text(choice,"businessId")==business&&choice["salesChannelId"].as_str()==channel))
     }
     pub fn draft_message(&self,source:&WorkingReception,analysis:&ReceptionAnalysis)
         ->Option<&Result<String,String>>{
@@ -698,6 +711,18 @@ fn issue_card(
             }
             // Keep all actions in one wrapping row, regardless of issue tone.
             cell.horizontal_wrapped(|buttons|{
+                if kind=="SALES_DIRECTORY"{
+                    for choice in issue["directoryChoices"].as_array().into_iter().flatten(){
+                        let id=text(choice,"businessId");
+                        let name=text(choice,"label");
+                        if !id.is_empty()&&!name.is_empty()&&crate::button::review_action(
+                            buttons,name,ButtonRole::Quiet,enabled).clicked(){
+                            *selected=Some(Action::ChooseSalesDirectory{business_id:id.to_owned(),
+                                sales_channel_id:choice["salesChannelId"].as_str().map(str::to_owned)});
+                        }
+                    }
+                    return;
+                }
                 // Sale status is first communicated to the dealer, then changed if agreed.
                 if kind=="SALE_STATUS"{
                     if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){
@@ -1200,7 +1225,7 @@ mod tests {
             client_id:Some("c1".into()),
             recipients:json!([{"id":"r1","name":"원본"}]),
             client_match:Value::Null,price:None,client_selection:None,document_review:None,
-            review_evidence:Value::Null,business_revision:Some(17)
+            review_evidence:Value::Null,business_revision:Some(17),directory:(None,None)
         };
         let mut changed=first.clone();
         changed.recipients[0]["name"]=json!("수정");

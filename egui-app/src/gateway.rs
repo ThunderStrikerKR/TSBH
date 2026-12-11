@@ -168,6 +168,7 @@ pub trait BandoGateway: Send + Sync {
     fn load_catalog(&self) -> Result<Value, String>;
     fn load_product_catalog(&self)->Result<Value,String>{self.load_catalog()}
     fn load_reception_catalog(&self)->Result<Value,String>{self.load_catalog()}
+    fn load_reception_review_catalog(&self,_client_id:Option<&str>)->Result<Value,String>{self.load_catalog()}
     /// Client management uses only the authoritative Tauri v2 business DB.
     /// Upsert/archive requires explicit write authorization; no egui shadow DB.
     fn load_client_master(&self) -> Result<Value, String> {
@@ -627,6 +628,29 @@ impl BandoGateway for LocalGateway {
             let full=crate::business_state::load_reception_catalog()?;
             let mut catalog=management_catalog_projection(&full)?;
             catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
+            Ok(catalog)
+        }else{self.load_catalog()}
+    }
+    fn load_reception_review_catalog(&self,client_id:Option<&str>)->Result<Value,String>{
+        if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
+            let full=crate::business_state::load_catalog()?;
+            let mut catalog=management_catalog_projection(&full)?;
+            let directory=directory_metadata(&full["settings"]);
+            catalog["settings"]["businessProfiles"]=directory["businessProfiles"].clone();
+            catalog["settings"]["salesChannels"]=serde_json::json!(full["settings"]["salesChannels"]
+                .as_array().into_iter().flatten().map(|row|serde_json::json!({
+                    "id":row["id"],"name":row["name"],"active":row["active"],
+                    "businessId":row["businessId"],"platform":row["platform"]
+                })).collect::<Vec<_>>());
+            if let Some(id)=client_id{
+                if let Some(client)=full["clients"].as_array().into_iter().flatten()
+                    .find(|client|client["id"].as_str()==Some(id)){
+                    if let Some(row)=catalog["clients"].as_array_mut().and_then(|rows|
+                        rows.iter_mut().find(|row|row["id"].as_str()==Some(id))){
+                        row["defaultBusinessId"]=client["defaultBusinessId"].clone();
+                    }
+                }
+            }
             Ok(catalog)
         }else{self.load_catalog()}
     }

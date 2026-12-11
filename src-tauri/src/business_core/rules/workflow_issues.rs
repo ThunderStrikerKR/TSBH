@@ -356,6 +356,69 @@ pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
     Ok(false)
 }
 
+/// A single order-scoped staff issue, derived from the same B2B decision
+/// as the quote. No customer inquiry or provisional approval is offered.
+pub(super) fn reception_directory_issue(state:&Value,order:&Value,group_id:&str)->Option<Value>{
+    let client=w::party(state,order)?;
+    let decision=w::reception_sales_channel_decision(state,order,client);
+    let status=str_field(&decision,"status");
+    let candidates=rows(field(&decision,"candidates"));
+    let businesses=candidates.iter().map(|row|str_field(row,"businessId"))
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut choices=Vec::new();
+    let (title,detail)=match status{
+        "AMBIGUOUS"|"INVALID_SELECTION"=>{
+            let settings=field(state,"settings");
+            let by_business=businesses.len()>1;
+            if by_business{
+                for id in businesses{
+                    let name=find_by_id(field(settings,"businessProfiles"),id)
+                        .map(|b|str_field(b,"name")).unwrap_or("");
+                    if name.is_empty(){continue;}
+                    let mut matching=candidates.iter().filter(|row|str_field(row,"businessId")==id);
+                    let only=matching.next().filter(|_|matching.next().is_none())
+                        .map(|row|str_field(row,"salesChannelId"));
+                    choices.push(json!({"businessId":id,"salesChannelId":only,"label":name}));
+                }
+            }else{
+                for candidate in candidates{
+                    let id=str_field(candidate,"salesChannelId");
+                    let name=find_by_id(field(settings,"salesChannels"),id)
+                        .map(|c|str_field(c,"name")).unwrap_or("");
+                    if !name.is_empty(){choices.push(json!({"businessId":field(candidate,"businessId"),
+                        "salesChannelId":id,"label":name}));}
+                }
+            }
+            if status=="INVALID_SELECTION"{
+                ("판매 경로 확인 필요",if by_business{
+                    "기존 판매 경로 또는 사업자가 주문 상품의 등록 정보와 일치하지 않습니다. 이번 주문의 판매 사업자를 다시 선택해 주세요.".to_owned()
+                }else{
+                    "기존 판매 경로 또는 사업자가 주문 상품의 등록 정보와 일치하지 않습니다. 이번 주문을 처리할 판매 경로를 다시 선택해 주세요.".to_owned()
+                })
+            }else if by_business{
+                ("판매 사업자 선택 필요","해당 상품을 여러 사업자가 취급하고 있습니다. 이번 주문의 판매 사업자를 선택해 주세요.".into())
+            }else{
+                ("판매 경로 선택 필요","해당 상품을 여러 판매 경로에서 취급하고 있습니다. 이번 주문을 처리할 판매 경로를 선택해 주세요.".into())
+            }
+        }
+        "UNREGISTERED"=>{
+            let names=rows(field(&decision,"missingProductIds")).iter().filter_map(Value::as_str)
+                .map(|id|find_by_id(field(state,"products"),id)
+                    .map(|p|str_field(p,"name")).filter(|name|!name.is_empty()).unwrap_or(id))
+                .collect::<Vec<_>>().join(", ");
+            ("판매 경로 등록 필요",format!("{names} 상품이 B2B 판매 경로에 등록되어 있지 않습니다. 상품 관리에서 해당 상품의 B2B 판매 경로를 등록해 주세요."))
+        }
+        "NO_COMMON_CHANNEL"=>("판매 경로 확인 필요","주문 상품을 함께 취급하는 B2B 판매 경로가 없습니다. 상품의 판매 경로 등록 정보를 확인해 주세요.".into()),
+        "NO_CHANNEL"=>("B2B 판매 경로 등록 필요","사용할 수 있는 B2B 판매 경로가 없습니다. 설정의 판매 경로 관리에서 등록해 주세요.".into()),
+        _=>return None,
+    };
+    let mut issue=operational(order,None,group_id,"SALES_DIRECTORY",title.into(),1,"salesChannelId");
+    issue["detail"]=json!(detail);
+    issue["internalReviewFirst"]=json!(true);
+    issue["directoryChoices"]=json!(choices);
+    Some(issue)
+}
+
 pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,String>{
     let (gi,shipments)=active_shipments(state,group_id)?;
     let group=&state["workflow"]["groups"][gi];
@@ -371,6 +434,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         }).collect::<Vec<_>>();
     // Historical reference validation still covers every original recipient.
     issues.extend(sale_issues(state,order,group_id));
+    if let Some(issue)=reception_directory_issue(state,order,group_id){issues.push(issue);}
     // Sender fields are checked at Excel output, not at order confirmation.
     for ship in &shipments{
         let (shipment_order,row)=context(state,ship)?;
@@ -462,7 +526,7 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
     for issue in wf_issues {
         if str_field(&issue,"severity")!="ACTION"||
             field(&issue,"blockingStage").as_i64().unwrap_or(i64::MAX)>next {continue;}
-        if ["DOCUMENT_UNASSIGNED","ANALYSIS_INCOMPLETE"].contains(&str_field(&issue,"kind")){
+        if ["DOCUMENT_UNASSIGNED","ANALYSIS_INCOMPLETE","SALES_DIRECTORY"].contains(&str_field(&issue,"kind")){
             messages.push(format!("발주서: {} — {}",str_field(&issue,"title"),str_field(&issue,"detail")));
             continue;
         }
@@ -472,6 +536,19 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
         let (_,row)=context(state,ship)?;
         messages.push(format!("{}: {}",if str_field(row,"name").is_empty(){"수취인"}
             else{str_field(row,"name")},str_field(&issue,"title")));
+    }
+    if next==1 && !has_value(field(first_order,"confirmedAt")){
+        let decision=w::reception_sales_channel_decision(state,first_order,client);
+        match str_field(&decision,"status"){
+            "AUTO"|"MANUAL" if field(first_order,"salesChannelId")!=field(&decision,"salesChannelId")
+                ||field(first_order,"businessId")!=field(&decision,"businessId")=>{
+                messages.push("판매 경로 또는 사업자 정보가 변경되었습니다. 최신 금액을 다시 계산해 주세요.".into());
+            }
+            "INCOMPLETE" if messages.is_empty()=>{
+                messages.push("주문 상품을 확인한 뒤 판매 경로를 결정해 주세요.".into());
+            }
+            _=>{}
+        }
     }
     for ship in ships {
         let (order,row)=context(state,ship)?;

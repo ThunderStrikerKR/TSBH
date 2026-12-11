@@ -3478,6 +3478,24 @@ impl BandoEgui {
                 self.select_client_candidate(&id,ctx);
                 return;
             }
+            review_panel::Action::ChooseSalesDirectory{business_id,sales_channel_id}=>{
+                if !self.review_panel.directory_choice_allowed(&business_id,sales_channel_id.as_deref(),
+                    self.reception_metadata_revision)
+                    ||self.reception_job_admission(ReceptionJob::ManualClient,false)!=JobAdmission::Start{
+                    self.report_review_action_error(ctx,"판매 경로의 확인 내용이 변경되었거나 다른 업무가 진행 중입니다. 다시 확인하세요.");
+                    return;
+                }
+                let Some(row)=self.active_id.as_deref().and_then(|id|
+                    self.drafts.iter_mut().find(|row|row.id==id))else{return;};
+                row.business_id=Some(business_id);
+                row.sales_channel_id=sales_channel_id;
+                row.pricing_preview=None;
+                row.working_synced=false;
+                self.review_panel.clear();
+                self.queue_source_save();
+                self.start_pricing_basis_check(ctx);
+                return;
+            }
             review_panel::Action::ChooseRecommendedProduct{recipient_id,item_id,product_id,variant_id,representative_group_id}=>{
                 self.start_review_inline_action(
                     InlineTarget{recipient_id,item_id:Some(item_id),field:"product"},
