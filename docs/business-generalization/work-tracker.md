@@ -785,3 +785,9 @@
 - A03: 신규 등록 가능/명시 선택 완료는 기존 일반 metadata 안내, 자동 기존 계좌 재사용 및 미결 중복 선택은 기존 ActionRequired, 자기 계좌는 Error. 중복 선택을 완료한 경우 실제 동작 안내로 변경. 등록된 계좌 탭의 후보 없음 안내 및 기존 오류 슬롯 유지.
 - A04: 실제 등록 탭으로 전환한 pass에만 기존 은행명 입력 response의 native request_focus 호출(활성 응답 한정). 재렌더/다른 입력/기존 탭에는 강제 포커스 없음. 공통 입력/자동완성/IME/하이픈 동작 및 A02 자동 기존 계좌 사용 판정, 중복 정책, 저장 요청/CAS, 팝업 크기/구획/실제 콘텐츠 스크롤 유지.
 - PATCH/STATIC. A05 실화면 및 실제 키보드 포커스/IME/스크롤, 컴파일/후속 CI 미확인. 신규 검사/추가 빌드/수동 CI/Work 없음. MAIN 공동 사용, 단일 [ci defer].
+
+### 288차 — ACC-01~03 구현 및 ACC-06 정적 재감사 (2026-12-12, 사용자 승인)
+- 기준 MAIN c311a8f56bde554fcec75fdffe76a02e23eb5ceb. ACC-01: 계좌 추가 클릭 시 새 ID를 현재 렌더 pass에만 전달, 기존 reserved registry/ScrollCapture/virtual_fixed_rows의 native scroll offset에 1회 reveal 반영 후 은행 입력 response request_focus 및 scroll_to_me. 10행 고정, 일반 스크롤 복원, 다른 표 기본 경로 보존. 별도 관리자/지속 요청 없음.
+- ACC-02: 기존 NumberEdit 자동 구분자 provenance에 bank만 추가. 저장된 원본 번호와 일치하는 값은 자동 소유에서 제외. 자동 관리 중인 미저장 번호의 은행 변경 때 기존 display_format의 완료 규칙 재사용, 숫자/명시 하이픈/Undo·Redo 보호. 계좌 관리와 신규 이전 탭에 동일 editor 재사용. 저장 데이터/은행별 패턴 변경 없음.
+- ACC-03: CAS 후 accounts 변경 경계에서만 account_identity를 사용한 추가 형식/중복 전이 검사. 신규/수정 오류 및 새 중복 구성원 차단, 동일 기존 오류/동일 기존 중복 구성원 보존 및 정리 허용. 기존 필수값/ID/참조/전체 검증 유지. 이전 신규 등록은 기존 판정 및 오류 메시지 보완, 기존 계좌 자동 사용 유지. 기존 공통 diagnostics에 무조건 신규 검사 추가하지 않아 다른 저장 경로의 기존 정책 훼손 방지. 별도 엔진/DB/API/은행별 자릿수/자동 병합 없음.
+- ACC-06 STATIC: 변경 범위는 계좌 목록/공통 표의 선택적 reveal/공통 계좌 입력/공유 설정 CAS 경계 및 추적표. 다른 테이블은 None, 계좌 참조·과거 데이터·CAS·기존 validator 및 287차 이후 병렬 변경 보존. 실제 동작, 컴파일, 기존 CI 미확인. ACC-04/05 및 A05 미종결. 신규 검사/추가 빌드/수동 CI/Work 없음. [ci defer].

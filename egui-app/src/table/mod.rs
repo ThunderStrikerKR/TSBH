@@ -356,7 +356,7 @@ pub(crate) fn registry_table<const N:usize>(
     height:f32,count:usize,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
-    registry_table_inner(ui,id,labels,columns,height,false,count,count,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,false,count,count,None,selected,draw)
 }
 
 /// A worksheet reserves a fixed number of row slots even before data exists.
@@ -368,23 +368,23 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=minimum_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,count,count.max(minimum_rows),selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,count,count.max(minimum_rows),None,selected,draw)
 }
 
 /// Reserve a fixed viewport while painting only real rows. The unused area
 /// belongs to the enclosing card, not to a placeholder grid.
 pub(crate) fn registry_table_reserved_rows<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    reserved_rows:usize,count:usize,selected:impl Fn(usize)->bool,
+    reserved_rows:usize,count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,count,count,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,count,count,reveal,selected,draw)
 }
 
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    height:f32,reserve_rows:bool,count:usize,display_count:usize,selected:impl Fn(usize)->bool,
+    height:f32,reserve_rows:bool,count:usize,display_count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let gap=theme::SPACE_8;
@@ -407,7 +407,7 @@ fn registry_table_inner<const N:usize>(
         let viewport=crate::table::Viewport{width:layout.table_width,height:viewport_height,rail:None};
         let output=fixed_rows_with_minimum_height(ui,viewport,id,
             theme::MANAGEMENT_COMPACT_ROW_HEIGHT,display_count,true,None,
-            if reserve_rows{viewport_height}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT},|body,visible|{
+            if reserve_rows{viewport_height}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT},reveal,|body,visible|{
             let origin=body.max_rect().min;
             let first=visible.start;
             for index in visible{
@@ -606,17 +606,23 @@ pub(crate) fn fixed_rows_snapshot<R>(
     draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
 )->egui::containers::scroll_area::ScrollAreaOutput<R>{
     fixed_rows_with_minimum_height(ui,viewport,id,row_height,count,ready,keys,
-        theme::MANAGEMENT_COMPACT_ROW_HEIGHT,draw)
+        theme::MANAGEMENT_COMPACT_ROW_HEIGHT,None,draw)
 }
 fn fixed_rows_with_minimum_height<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
     row_height:f32,count:usize,ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
-    min_height:f32,draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
+    min_height:f32,reveal:Option<usize>,draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
 )->egui::containers::scroll_area::ScrollAreaOutput<R>{
     let rows=keys.map(|keys|crate::scrollbar::ScrollRows{count,key:keys,
         geometry:crate::scrollbar::RowGeometry::Fixed(row_height)});
     let scroll=viewport_scroll(ui,viewport,&id).min_scrolled_height(min_height);
     let (scroll,capture)=crate::scrollbar::ScrollCapture::begin(ui,&id,scroll,ready,rows);
+    // Explicit one-frame row reveal takes priority over a restored snapshot.
+    // Normal calls retain the original native scroll state.
+    let scroll=if let Some(index)=reveal.filter(|&i|i<count){
+        let offset=((index+1) as f32*row_height-viewport.height).max(0.0);
+        scroll.scroll_offset(egui::vec2(0.0,offset))
+    }else{scroll};
     let output=virtual_fixed_rows(scroll,ui,viewport.width,row_height,count,draw);
     capture.finish(ui,&output,rows);
     output

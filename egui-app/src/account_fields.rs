@@ -145,10 +145,11 @@ fn display_format(bank:&str,raw:&str,complete:bool)->Option<String>{
 #[derive(Clone,Default)]
 struct NumberEdit{
     automatic:Option<String>,
+    bank:String,
     pending:bool,
 }
 
-pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool)->Response{
+pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool,stored_number:Option<&str>)->Response{
     let before=(key=="number").then(||current.clone());
     let before_cursor=if before.is_some(){crate::input::separator_cursor_before_edit(ui)}else{None};
     let explicit_hyphen=before.is_some()&&ui.input(|input|input.events.iter().any(|event|
@@ -164,7 +165,9 @@ pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,i
         let id=response.id.with("account-number-live-edit");
         let ctx=ui.ctx();
         let mut state=ctx.data(|data|data.get_temp::<NumberEdit>(id).unwrap_or_default());
-        let previously_automatic=state.automatic.as_deref()==Some(before.as_str());
+        // A persisted value is no longer an automatically owned draft.
+        let previously_automatic=stored_number!=Some(before.as_str())
+            &&state.automatic.as_deref()==Some(before.as_str());
         if !previously_automatic{state=NumberEdit::default();}
         if !response.enabled(){
             state=NumberEdit::default();
@@ -184,13 +187,24 @@ pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,i
                         else{None}
                     });
                 state.automatic=Some(current.clone());
+                state.bank=bank.to_owned();
                 state.pending=true;
             }
+        }else if previously_automatic&&state.bank!=bank&&!history&&!response.has_focus(){
+            // Only the existing automatic separator provenance grants permission
+            // to reformat after a bank change. Never rewrite stored/manual data.
+            if let Some(formatted)=display_format(bank,current,true){
+                if *current!=formatted{*current=formatted;response.mark_changed();}
+                state.automatic=Some(current.clone());
+            }
+            state.bank=bank.to_owned();
+            state.pending=false;
         }
         if response.enabled()&&response.lost_focus()&&state.pending&&state.automatic.as_deref()==Some(current.as_str()){
             if let Some(formatted)=display_format(bank,current,true){
                 if *current!=formatted{*current=formatted;response.mark_changed();}
                 state.automatic=Some(current.clone());
+                state.bank=bank.to_owned();
             }
             state.pending=false;
         }

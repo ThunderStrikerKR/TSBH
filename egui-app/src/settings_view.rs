@@ -1906,6 +1906,7 @@ impl SettingsView{
         crate::card::measured_management_section_card(ui,|card|{
             card.add_enabled_ui(editable,|form|{
                 crate::popup::modal_form_row_spacing(form);
+                let mut added_account=None;
                 form.horizontal(|header|{
                     crate::settings_help::heading(header,"입금 계좌");
                     header.with_layout(Layout::right_to_left(Align::Center),|actions|{
@@ -1914,24 +1915,25 @@ impl SettingsView{
                         ).clicked(){
                             let mut accounts=self.draft.get("accounts")
                                 .and_then(Value::as_array).cloned().unwrap_or_default();
+                            let id=settings_store::new_account_id();
                             accounts.push(json!({
-                                "id":settings_store::new_account_id(),
-                                "bank":"","number":"","holder":""
+                                "id":id,"bank":"","number":"","holder":""
                             }));
+                            added_account=Some(id);
                             self.draft["accounts"]=json!(accounts);
                         }
                     });
                 });
                 crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
-                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway));
+                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway),added_account.as_deref());
             });
         });
         });
     }
     /// One account per compact registry row. The common table owns the
     /// header, row height, clipping and both scroll axes.
-    fn show_account_rows(&mut self,ui:&mut Ui,visible:usize,gateway:Arc<dyn BandoGateway>){
+    fn show_account_rows(&mut self,ui:&mut Ui,visible:usize,gateway:Arc<dyn BandoGateway>,added_account:Option<&str>){
         let mut accounts=self.draft.get("accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
         let deletion_reason=|id:&str|->Option<String>{
@@ -1956,10 +1958,11 @@ impl SettingsView{
         let mut transfer=None;
         let clean=!self.dirty();
         let count=accounts.len();
+        let reveal=added_account.and_then(|id|accounts.iter().position(|account|account["id"].as_str()==Some(id)));
         let _account_viewport=crate::table::registry_table_reserved_rows(
             ui,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
             crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
-            visible,count,|_|false,|row,cells,index,_|{
+            visible,count,reveal,|_|false,|row,cells,index,_|{
                 let account=&mut accounts[index];
                 let id=field(account,"id");
                 for (column,key) in ["bank","number","holder"].into_iter().enumerate(){
@@ -1970,10 +1973,17 @@ impl SettingsView{
                     let bank=field(account,"bank");
                     let clip=row.clip_rect().intersect(cell);
                     let enabled=row.is_enabled();
+                    let stored_number=settings(&self.source)["accounts"].as_array().into_iter().flatten()
+                        .find(|stored|stored["id"].as_str()==Some(id.as_str()))
+                        .and_then(|stored|stored["number"].as_str());
                     let response=crate::table::control_cell(row,(&id,key),edit_rect,clip,
                         Layout::left_to_right(Align::Center),enabled,true,|editor|{
-                            account_fields::edit(editor,key,&bank,&mut current,edit_rect.width(),true)
+                            account_fields::edit(editor,key,&bank,&mut current,edit_rect.width(),true,stored_number)
                         });
+                    if key=="bank"&&added_account==Some(id.as_str())&&response.enabled(){
+                        response.request_focus();
+                        response.scroll_to_me(None);
+                    }
                     if response.changed(){account[key]=json!(current);}
                 }
                 crate::table::registry_actions(row,cells[3],|actions|{
@@ -2187,7 +2197,7 @@ impl SettingsView{
                                                 let bank=field(&transfer.input,"bank");
                                                 let response=crate::popup::modal_labeled_row(fields,label,|line|{
                                                     let width=line.available_width();
-                                                    account_fields::edit(line,key,&bank,&mut current,width,false)
+                                                    account_fields::edit(line,key,&bank,&mut current,width,false,None)
                                                 });
                                                 // Request native focus once on entry, never on subsequent input frames.
                                                 if focus_new_bank&&key=="bank"&&response.enabled(){response.request_focus();}
@@ -2227,7 +2237,11 @@ impl SettingsView{
                                             if options.is_empty(){"이전 가능한 등록 계좌가 없습니다.".into()}
                                             else{String::new()}
                                         }
-                                        else if !complete{String::new()}
+                                        else if !complete{
+                                            if account_complete(&transfer.input)&&identity.is_none(){
+                                                "계좌번호는 숫자와 하이픈, 공백만 입력할 수 있습니다.".into()
+                                            }else{String::new()}
+                                        }
                                         else if matching.is_empty(){"신규 계좌를 등록하고 연결 정보를 이전합니다.".into()}
                                         else if auto{"이미 등록된 계좌입니다. 신규 등록 없이 사용합니다.".into()}
                                         else if valid_existing{"선택한 등록 계좌로 연결 정보를 이전합니다.".into()}
@@ -2236,7 +2250,7 @@ impl SettingsView{
                                     // A message belongs to the visible form; absent
                                     // messages must not create invisible scrollable rows.
                                     if !status.is_empty(){
-                                        let state=if self_match{theme::TextState::Error}
+                                        let state=if self_match||(transfer.new_mode&&account_complete(&transfer.input)&&identity.is_none()){theme::TextState::Error}
                                             else if transfer.new_mode&&complete&&!matching.is_empty()&&(auto||!valid_existing){theme::TextState::ActionRequired}
                                             else{theme::TextState::Normal};
                                         fields.label(typography::caption_with_state(&status,state)).on_hover_text(&status);

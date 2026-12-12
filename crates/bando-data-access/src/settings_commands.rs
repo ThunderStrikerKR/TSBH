@@ -212,6 +212,9 @@ fn apply_settings_changes_with_working_refs(
             return Err(crate::terminology::settings_changed(field));
         }
     }
+    if let Some(accounts)=changes.get("accounts"){
+        validate_account_identity_transition(&state["settings"]["accounts"],accounts)?;
+    }
     if let Some(profiles)=changes.get("businessProfiles"){
         validate_business_profile_transition_with_working_refs(&state,profiles,working_refs)?;
         for key in ["BANDOSTAND","BANDOMALL"]{
@@ -327,6 +330,36 @@ pub fn account_identity(account:&Value)->Option<(String,String)>{
     if canonical.is_empty()||number.is_empty()||!number.bytes().all(|b|b.is_ascii_digit()){return None;}
     Some((canonical.to_owned(),number))
 }
+/// Additional registration constraints apply to newly introduced errors only.
+/// Existing required-field/reference validators remain unchanged.
+fn validate_account_identity_transition(before:&Value,after:&Value)->Result<(),String>{
+    let rows=after.as_array().ok_or("입금 계좌 목록 형식 오류")?;
+    let old=before.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let prior=|id:&str|old.iter().find(|row|row["id"].as_str()==Some(id));
+    let mut seen=std::collections::HashMap::<(String,String),bool>::new();
+    for row in rows{
+        let id=row["id"].as_str().unwrap_or("");
+        let previous=prior(id);
+        // Missing fields are handled by the existing mandatory-field rule.
+        let present=["bank","number"].iter().all(|key|row[*key].as_str().is_some_and(|s|!s.trim().is_empty()));
+        if !present{continue;}
+        let Some(identity)=account_identity(row)else{
+            let retained=previous.is_some_and(|p|p["bank"]==row["bank"]&&p["number"]==row["number"]);
+            if !retained{return Err("계좌번호는 숫자와 하이픈, 공백만 입력할 수 있습니다.".into());}
+            continue;
+        };
+        let retained=previous.and_then(account_identity).as_ref()==Some(&identity);
+        if let Some(earlier_retained)=seen.get_mut(&identity){
+            // Every member of a retained duplicate group must have been in
+            // that same identity group before; new/moved members are blocked.
+            if !*earlier_retained||!retained{return Err("이미 등록된 계좌입니다.".into());}
+        }else{
+            seen.insert(identity,retained);
+        }
+    }
+    Ok(())
+}
+
 fn account_references(state:&Value,id:&str)->[usize;4]{
     let settings=&state["settings"];
     let count=|key:&str|settings[key].as_array().into_iter().flatten()
@@ -374,7 +407,7 @@ pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<
     }else{
         let row=&request["newAccount"];
         let id=row["id"].as_str().filter(|s|!s.is_empty()).ok_or("신규 계좌 ID 누락")?;
-        let identity=account_identity(row).ok_or("은행명과 계좌번호를 확인하세요.")?;
+        let identity=account_identity(row).ok_or("계좌번호는 숫자와 하이픈, 공백만 입력할 수 있습니다.")?;
         let holder=row["holder"].as_str().filter(|s|!s.trim().is_empty()).ok_or("예금주를 입력하세요.")?;
         if accounts.iter().any(|a|a["id"].as_str()==Some(id)||account_identity(a).as_ref()==Some(&identity)){
             return Err("이미 등록된 계좌입니다. 등록된 계좌를 사용하세요.".into());
