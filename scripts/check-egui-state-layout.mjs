@@ -116,7 +116,7 @@ export function scanContentSizing(source,file){
   }
   const tests=[],fixed=[],functions=[];
   const norm=(a,b)=>v.slice(a,b).join(" ");
-  const fixedNames=new Set(["fixed_result_viewport","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
+  const fixedNames=new Set(["fixed_result_viewport","fixed_result_viewport_with_stable_rail","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
   const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ui_layout"&&v[i+1]==="("&&pairs.has(i+1);
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal")continue;
@@ -169,7 +169,7 @@ export function scanContentSizing(source,file){
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal"||inside(tests,i)||v[i+1]!=="("||!pairs.has(i+1))continue;
     const end=pairs.get(i+1);
-    if(isFixed(i)&&v[i]==="fixed_result_viewport"){
+    if(isFixed(i)&&["fixed_result_viewport","fixed_result_viewport_with_stable_rail"].includes(v[i])){
       const height=args(i+1)[2];
       if(height&&/\.\s+(?:len|count|lines)\s+\(/.test(norm(...height)))
         report(i,end,"viewport height must not depend on content count");

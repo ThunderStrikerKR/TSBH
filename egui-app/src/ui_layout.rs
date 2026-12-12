@@ -247,6 +247,61 @@ pub(crate) fn fixed_result_viewport<R>(
     })
 }
 
+/// Fixed body and stable content-width budget for a Standard solid rail.
+pub(crate) fn fixed_result_viewport_with_stable_rail<R>(
+    ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui,f32)->R
+)->(Rect,R){
+    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+    let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
+    let width=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4).max(1.0);
+    fixed_result_viewport(ui,id,height,|body|render(body,width))
+}
+
+/// Keep a trailing result in the original row, but draw it after the
+/// following interactive controls have updated the same state.
+pub(crate) fn fixed_row_with_deferred_trailing<S>(
+    ui:&mut Ui,id:&str,state:&mut S,
+    leading:impl FnOnce(&mut Ui,&mut S),
+    following:impl FnOnce(&mut Ui,&mut S),
+    trailing:impl FnOnce(&mut Ui,&S),
+){
+    let width=ui.available_width();
+    let (_,mut result)=fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),
+        Layout::left_to_right(Align::Center),|toolbar|{
+            leading(toolbar,state);
+            let rect=aligned_rect(toolbar.available_rect_before_wrap());
+            let mut result=toolbar.new_child(UiBuilder::new().id_salt(id)
+                .aligned_max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+            result.restrict_shared_clip(rect.intersect(toolbar.clip_rect()));
+            result.spacing_mut().item_spacing.x=theme::SPACE_4;
+            result
+        });
+    following(ui,state);
+    trailing(&mut result,state);
+}
+
+pub(crate) fn management_save_reserve()->f32{
+    crate::button::action_style(theme::ButtonRole::Primary,true,false).0+theme::SPACE_8
+}
+
+/// One owner for the scroll budget and the actual save footer. The body
+/// returns the current enabled state *after* its editors have run.
+pub(crate) fn management_save_page(
+    ui:&mut Ui,id:impl std::hash::Hash,has_save:bool,body:impl FnOnce(&mut Ui)->bool
+)->bool{
+    let body_height=(ui.available_height()-if has_save{management_save_reserve()}else{0.0}).max(1.0);
+    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+    let enabled=scroll_area(ScrollAxes::Vertical).id_salt(id)
+        .max_height(body_height).auto_shrink([false,false]).show(ui,body).inner;
+    if !has_save{return false;}
+    ui.add_space(theme::SPACE_8);
+    ui.horizontal(|bar|{
+        bar.with_layout(Layout::right_to_left(Align::Center),|actions|{
+            crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled).clicked()
+        }).inner
+    }).inner
+}
+
 /// One-line status slot for state-dependent text. It always reserves the
 /// same width and height; long messages are clipped visually and remain
 /// available in the hover tooltip. Use a fixed-height row for action controls.
