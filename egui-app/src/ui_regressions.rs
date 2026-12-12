@@ -2564,7 +2564,11 @@ mod shared_composite_control_contract_tests{
         let reception=include_str!("composite_reception.rs");
         assert!(reception.contains("crate::button::remove_at("));
         assert_eq!(reception.matches("crate::table::editable_cell_hit(").count(),3);
-        assert!(reception.contains("crate::table::paint_editable_cell_text("));
+        assert!(reception.contains("crate::table::reception_item_value("));
+        let table=include_str!("table/mod.rs");
+        let value=table.split("pub(crate) fn reception_item_value(").nth(1).unwrap()
+            .split("pub(crate) fn reception_items_header(").next().unwrap();
+        assert!(value.contains("paint_editable_cell_text("));
         assert!(!reception.contains("let action=ui.interact(hit,ui.make_persistent_id((\"item-remove\""));
         let models=include_str!("model_group_manager.rs");
         assert!(models.contains("crate::table::registry_table("));

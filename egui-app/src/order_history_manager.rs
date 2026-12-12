@@ -21,8 +21,6 @@ use std::{
 };
 
 use crate::table::{HistoryDetailSpacing as DetailSpacing,HISTORY_LOGISTICS_ACTION_WIDTH};
-#[cfg(test)]
-use crate::table::{DETAIL_ACTIONS_GAP,DETAIL_ACTIONS_WIDTH,DETAIL_RIGHT_INSET,DETAIL_BLOCK_HEIGHT,DETAIL_GROUP_GAP};
 
 const ROW_HEIGHT: f32 = theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
 const SHOW_ORDER_DETAIL_ACTION:bool=false;
@@ -475,9 +473,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 crate::highlight::paint(ui,data_rect,crate::highlight::Geometry::TableRow,
                     crate::highlight::Role::RowHover);
             }
-            crate::table::history_data_text(ui,columns[0],&order_date(row),typography::ManagementTableCellRole::Description,false);
+            crate::table::history_data_text(ui,columns[0],&order_date(row),typography::ManagementTableCellRole::Description);
             crate::table::history_data_text(ui,columns[1],&display_client_name(order_client(row)),
-                typography::ManagementTableCellRole::ClientName,false);
+                typography::ManagementTableCellRole::ClientName);
             crate::table::history_data_tooltip(ui,columns[1],area,order_client(row),
                 typography::ManagementTableCellRole::ClientName,
                 ui.make_persistent_id(("history-client-name",id)),
@@ -489,7 +487,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             // workflow cards, category trees, date arrows and dropdowns.
             // Keep the existing chevron center; its hit target is independent.
             let (summary_rect,disclosure,center)=crate::table::history_disclosure_geometry(columns[2],rect.bottom());
-            crate::table::history_data_text(ui,summary_rect,&summary,typography::ManagementTableCellRole::ProductName,false);
+            crate::table::history_data_text(ui,summary_rect,&summary,typography::ManagementTableCellRole::ProductName);
 
             for (index,hit) in [
                 Rect::from_min_max(rect.left_top(),egui::pos2(disclosure.left(),rect.bottom())),
@@ -608,10 +606,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
                 if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}
             }else if tracking=="운송장 미확인"{tracking.clone()}else{format!("송장 {tracking}")};
-            crate::table::history_data_text(ui,columns[0],name,typography::ManagementTableCellRole::ClientName,false);
+            crate::table::history_data_text(ui,columns[0],name,typography::ManagementTableCellRole::ClientName);
             let products_overflow=crate::table::history_detail_product_text(ui,columns[1],&products);
-            crate::table::history_data_text(ui,columns[2],&freight_label,typography::ManagementTableCellRole::Description,false);
-            crate::table::history_data_text(ui,columns[3],&tracking_label,typography::ManagementTableCellRole::Description,false);
+            crate::table::history_data_text(ui,columns[2],&freight_label,typography::ManagementTableCellRole::Description);
+            crate::table::history_data_text(ui,columns[3],&tracking_label,typography::ManagementTableCellRole::Description);
             crate::table::history_data_tooltip(ui,columns[0],area,name,
                 typography::ManagementTableCellRole::ClientName,
                 ui.make_persistent_id(("history-recipient",id,recipient_index,shipment_index)),false);
@@ -1504,26 +1502,26 @@ mod tests{
         // goes to the card, regardless of the text width.
         let mut prior_product_width=0.0;
         let spacing=DetailSpacing {
-            top:DETAIL_GROUP_GAP,bottom:DETAIL_GROUP_GAP
+            top:theme::SPACE_8,bottom:theme::SPACE_8
         };
         for width in [MIN_WIDTH,1600.0,2100.0] {
             let row=Rect::from_min_size(
                 egui::pos2(20.0,70.0),
-                Vec2::new(width,DETAIL_BLOCK_HEIGHT+spacing.top+spacing.bottom)
+                Vec2::new(width,theme::ACTION_STANDARD_HEIGHT+spacing.top+spacing.bottom)
             );
             let geometry=crate::table::history_detail_geometry(row,COLS[0],spacing);
             let block=geometry.block;
             let actions=geometry.actions;
             let branch_x=row.left()+COLS[0]-theme::SPACE_12;
             assert_eq!(block.left(),branch_x+theme::SPACE_8);
-            assert_eq!(block.height(),DETAIL_BLOCK_HEIGHT);
-            assert_eq!(block.top()-row.top(),DETAIL_GROUP_GAP);
-            assert_eq!(row.bottom()-block.bottom(),DETAIL_GROUP_GAP);
+            assert_eq!(block.height(),theme::ACTION_STANDARD_HEIGHT);
+            assert_eq!(block.top()-row.top(),theme::SPACE_8);
+            assert_eq!(row.bottom()-block.bottom(),theme::SPACE_8);
             assert_eq!(actions.height(),theme::ACTION_STANDARD_HEIGHT);
             assert!((block.top()-actions.top()).abs()<0.01);
-            assert!((block.right()+DETAIL_ACTIONS_GAP-actions.left()).abs()<0.01);
-            assert!((actions.width()-DETAIL_ACTIONS_WIDTH).abs()<0.01);
-            assert!((row.right()-actions.right()-DETAIL_RIGHT_INSET).abs()<0.01);
+            assert!((block.right()+theme::SPACE_8-actions.left()).abs()<0.01);
+            assert!((actions.width()-236.0).abs()<0.01);
+            assert!((row.right()-actions.right()-theme::SPACE_12).abs()<0.01);
             let cells=geometry.cells;
             assert!(cells[0].left()>block.left());
             assert!(cells[3].right()<block.right());
@@ -1541,7 +1539,7 @@ mod tests{
         let geometry=crate::table::history_detail_geometry(tall,COLS[0],spacing);
         let block=geometry.block;
         let actions=geometry.actions;
-        assert_eq!(block.height(),102.0-2.0*DETAIL_GROUP_GAP);
+        assert_eq!(block.height(),102.0-2.0*theme::SPACE_8);
         assert_eq!(actions.height(),theme::ACTION_STANDARD_HEIGHT);
         assert_eq!(block.center().y,actions.center().y);
     }
@@ -1559,34 +1557,34 @@ mod tests{
         let last=history_detail_spacing(&lines,2);
         let single=history_detail_spacing(&lines,4);
         assert_eq!((first.top,first.bottom),
-            (DETAIL_GROUP_GAP,DETAIL_GROUP_GAP/2.0));
+            (theme::SPACE_8,theme::SPACE_8/2.0));
         assert_eq!((last.top,last.bottom),
-            (DETAIL_GROUP_GAP/2.0,DETAIL_GROUP_GAP));
+            (theme::SPACE_8/2.0,theme::SPACE_8));
         assert_eq!((single.top,single.bottom),
-            (DETAIL_GROUP_GAP,DETAIL_GROUP_GAP));
+            (theme::SPACE_8,theme::SPACE_8));
 
         let parent_bottom=42.0;
         let first_row=Rect::from_min_size(
             egui::pos2(0.0,parent_bottom),
-            Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+first.top+first.bottom)
+            Vec2::new(MIN_WIDTH,theme::ACTION_STANDARD_HEIGHT+first.top+first.bottom)
         );
         let first_card=crate::table::history_detail_geometry(first_row,COLS[0],first).block;
         let last_row=Rect::from_min_size(
             egui::pos2(0.0,first_row.bottom()),
-            Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+last.top+last.bottom)
+            Vec2::new(MIN_WIDTH,theme::ACTION_STANDARD_HEIGHT+last.top+last.bottom)
         );
         let last_card=crate::table::history_detail_geometry(last_row,COLS[0],last).block;
-        assert_eq!(first_card.top()-parent_bottom,DETAIL_GROUP_GAP);
-        assert_eq!(last_card.top()-first_card.bottom(),DETAIL_GROUP_GAP);
-        assert_eq!(last_row.bottom()-last_card.bottom(),DETAIL_GROUP_GAP);
+        assert_eq!(first_card.top()-parent_bottom,theme::SPACE_8);
+        assert_eq!(last_card.top()-first_card.bottom(),theme::SPACE_8);
+        assert_eq!(last_row.bottom()-last_card.bottom(),theme::SPACE_8);
         // One-card group is padded equally on BOTH outside edges.
         let single_row=Rect::from_min_size(
             egui::pos2(0.0,0.0),
-            Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+single.top+single.bottom)
+            Vec2::new(MIN_WIDTH,theme::ACTION_STANDARD_HEIGHT+single.top+single.bottom)
         );
         let single_card=crate::table::history_detail_geometry(single_row,COLS[0],single).block;
-        assert_eq!(single_card.top()-single_row.top(),DETAIL_GROUP_GAP);
-        assert_eq!(single_row.bottom()-single_card.bottom(),DETAIL_GROUP_GAP);
+        assert_eq!(single_card.top()-single_row.top(),theme::SPACE_8);
+        assert_eq!(single_row.bottom()-single_card.bottom(),theme::SPACE_8);
     }
     #[test]
     fn horizontal_scroll_translates_header_text_and_separators_together(){

@@ -110,6 +110,7 @@
     "module | # [ derive ( Clone , Copy ) ] pub ( crate ) struct ScrollRows < ' a > {",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ScrollAxes { Vertical , Horizontal , Both }",
     "module | pub ( crate ) fn apply_management_scroll_role ( ui : & mut Ui , role : ManagementScrollRole ) {",
+    "module | pub ( crate ) fn fixed_result_viewport < R > ( ui : & mut Ui , id : & str , height : f32 , render : impl FnOnce ( & mut Ui ) -> R ) -> ( egui :: Rect , R ) {",
     "module | pub ( crate ) fn management_single_list_scroll_height ( ui : & Ui , card_min_inner_height : f32 , reserve_below : f32 ) -> f32 {",
     "module | pub ( crate ) fn management_table_scroll_style ( ) -> egui :: style :: ScrollStyle {",
     "module | pub ( crate ) fn row_key ( id : & str ) -> Option < egui :: Id > {",

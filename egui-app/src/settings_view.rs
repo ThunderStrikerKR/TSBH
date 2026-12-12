@@ -2042,8 +2042,6 @@ mod management_async_layout_tests{
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){
         assert_eq!(settings_registry::VISIBLE_ROWS,10);
-        assert_eq!(crate::ui_layout::management_save_reserve(),
-            crate::button::action_style(ButtonRole::Primary,true,false).0+theme::SPACE_8);
     }
 
     #[test]

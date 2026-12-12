@@ -667,18 +667,25 @@ mod shared_ui_base_113_contract_tests {
         // Settlement must retain its semantic text state; do not replace
         // that production call just to satisfy an obsolete string check.
         for (name,source,required) in [
-            ("product",include_str!("../product_manager.rs"),"crate::table::paint_management_text_cell("),
-            ("excel",include_str!("../excel_manager.rs"),"crate::table::paint_management_text_cell("),
-            ("settlement",include_str!("../daily_settlement_manager.rs"),"crate::table::paint_management_text_cell_with_state("),
+            ("product",include_str!("../product_manager.rs"),"crate::table::management_data_cell("),
+            ("excel",include_str!("../excel_manager.rs"),"crate::table::management_data_cell("),
+            ("settlement",include_str!("../daily_settlement_manager.rs"),"crate::table::management_data_cell("),
         ]{
             assert!(production_source_for_contract(source).contains(required),"{name}: missing {required}");
         }
         let shared=include_str!("mod.rs");
+        let settlement=production_source_for_contract(include_str!("../daily_settlement_manager.rs"));
+        assert!(settlement.contains("states[column],crate::table::ManagementCellInset::Standard"),
+            "settlement must forward its semantic row state");
+        let data=shared.split("pub(crate) fn management_data_cell(").nth(1).unwrap()
+            .split("pub(crate) fn management_shortened_data_cell(").next().unwrap();
+        assert!(data.contains("paint_management_text_cell_with_state("));
+        assert!(data.contains("text,text,role,align,id,false,state)"));
         let normal=shared.split("pub(crate) fn paint_management_text_cell(").nth(1).unwrap()
-            .split("pub(crate) fn paint_management_text_cell_with_state(").next().unwrap();
+            .split("fn paint_management_text_cell_with_state(").next().unwrap();
         assert!(normal.contains("paint_management_text_cell_with_state("),"normal cell must delegate to state-aware owner");
-        let stateful=shared.split("pub(crate) fn paint_management_text_cell_with_state(").nth(1).unwrap()
-            .split("pub(crate) fn paint_management_status_cell(").next().unwrap();
+        let stateful=shared.split("fn paint_management_text_cell_with_state(").nth(1).unwrap()
+            .split("fn paint_management_status_cell(").next().unwrap();
         assert!(stateful.contains("paint_management_caption("),"state-aware cell must use common caption painter");
         for source in [include_str!("../order_history_manager.rs"),include_str!("../excel_manager.rs"),
             include_str!("../daily_settlement_manager.rs")]{
@@ -687,7 +694,18 @@ mod shared_ui_base_113_contract_tests {
             assert!(!production.contains("components::management_master_header_finish("));
         }
         let history=production_source_for_contract(include_str!("../order_history_manager.rs"));
-        assert!(history.contains("crate::table::paint_table_galley("));
+        for entry in ["history_data_text","history_center_text"]{
+            assert!(history.contains(&format!("crate::table::{entry}(")));
+        }
+        let data=shared.split("pub(crate) fn history_data_text(").nth(1).unwrap()
+            .split("fn history_data_text_with_state(").next().unwrap();
+        assert!(data.contains("history_data_text_with_state("));
+        let stateful=shared.split("fn history_data_text_with_state(").nth(1).unwrap()
+            .split("pub(crate) fn history_center_text(").next().unwrap();
+        assert!(stateful.contains("paint_table_galley("));
+        let centered=shared.split("pub(crate) fn history_center_text(").nth(1).unwrap()
+            .split("fn history_caption_text(").next().unwrap();
+        assert!(centered.contains("paint_table_galley("));
     }
 }
 

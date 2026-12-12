@@ -21,6 +21,9 @@ mod logical_alignment_tests{
 
     #[test]
     fn shared_size_constraints_preserve_native_layout_semantics(){
+        // The save footer budget is owned by this layout module.
+        assert_eq!(management_save_reserve(),
+            crate::button::action_style(theme::ButtonRole::Primary,true,false).0+theme::SPACE_8);
         let ctx=crate::ui_test_support::test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(600.0,500.0));
         let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
@@ -249,7 +252,7 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
     trailing(&mut result,state);
 }
 
-pub(crate) fn management_save_reserve()->f32{
+fn management_save_reserve()->f32{
     crate::button::action_style(theme::ButtonRole::Primary,true,false).0+theme::SPACE_8
 }
 

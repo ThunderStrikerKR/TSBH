@@ -276,15 +276,6 @@ fn product_grid_header(origin:egui::Pos2,widths:&[f32],height:f32)->Vec<Rect>{
     }
 }
 
-/// A 116pt price column must hold the shared 112pt money field with a 2pt
-/// horizontal breathing room on EACH side. The painting clip belongs to the
-/// containing column, not the narrower editor rectangle: otherwise egui's
-/// focused TextEdit outline loses its right-hand stroke at the clip edge.
-fn product_price_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
-    crate::table::money_editor_rects(cell,scroll_clip)
-}
-
-
 fn displayed_variant<'a>(
     product:&'a Value,selected:&HashMap<String,String>
 )->Option<&'a Value>{
@@ -1823,7 +1814,7 @@ impl ProductManager {
                                 );
                                 for (offset,(tier,_)) in tiers.iter().enumerate(){
                                     let (price_rect,price_paint_clip)=
-                                        product_price_editor_rects(cells[offset+2],row_clip);
+                                        crate::table::money_editor_rects(cells[offset+2],row_clip);
                                     if let Some(variant)=selected_variant{
                                         if self.price_mode {
                                             let key=format!(
@@ -3846,7 +3837,7 @@ mod tests {
         let viewport=Rect::from_min_max(
             egui::pos2(0.0,0.0),egui::pos2(900.0,900.0)
         );
-        let (editor,clip)=product_price_editor_rects(cell,viewport);
+        let (editor,clip)=crate::table::money_editor_rects(cell,viewport);
         assert_eq!(editor.width(),crate::input::FieldKind::Money.preferred_width());
         assert_eq!(editor.left()-cell.left(),2.0);
         assert_eq!(cell.right()-editor.right(),2.0);
@@ -3858,7 +3849,7 @@ mod tests {
         let partly_scrolled=Rect::from_min_max(
             egui::pos2(105.0,0.0),egui::pos2(900.0,900.0)
         );
-        let (_,scrolled_clip)=product_price_editor_rects(cell,partly_scrolled);
+        let (_,scrolled_clip)=crate::table::money_editor_rects(cell,partly_scrolled);
         assert_eq!(scrolled_clip.left(),105.0);
         assert_eq!(scrolled_clip.right(),cell.right());
     }
@@ -3987,7 +3978,7 @@ mod tests {
             Vec2::new(theme::PRODUCT_TABLE_PRICE_WIDTH,
                 theme::PRODUCT_TABLE_ROW_HEIGHT)
         );
-        let (editor,_) =product_price_editor_rects(
+        let (editor,_) =crate::table::money_editor_rects(
             cell,Rect::from_min_size(egui::Pos2::ZERO,Vec2::splat(600.0))
         );
         let display_right=cell.right()-theme::SPACE_8;

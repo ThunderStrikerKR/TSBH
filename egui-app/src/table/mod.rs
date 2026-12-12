@@ -17,7 +17,7 @@ const MANAGEMENT_CLIENT_TERMS_COLUMN_WIDTH:f32 = 350.0;
 const RECEPTION_ITEMS_HEADER_HEIGHT: f32 = 32.0;
 
 /// Shared editable-cell text placement, clipping and overflow measurement.
-pub(crate) fn paint_editable_cell_text(
+fn paint_editable_cell_text(
     ui:&Ui,clip:Rect,label:&str,full:&str,font:egui::FontId,ink:Color32,
     right:bool,y_adjust:f32
 )->bool{
@@ -1268,7 +1268,7 @@ pub(crate) fn paint_management_text_cell(
     paint_management_text_cell_with_state(ui,content,text,full,role,align,id,shortened,theme::TextState::Normal);
 }
 
-pub(crate) fn paint_management_text_cell_with_state(
+fn paint_management_text_cell_with_state(
     ui:&Ui,content:Rect,text:&str,full:&str,role:typography::ManagementTableCellRole,
     align:egui::Align2,id:impl std::hash::Hash,shortened:bool,state:theme::TextState
 ){
@@ -1281,7 +1281,7 @@ pub(crate) fn paint_management_text_cell_with_state(
 
 /// Semantic status labels use the same text size, alignment, clipping and
 /// overflow policy as normal cells. Only the supplied status ink changes.
-pub(crate) fn paint_management_status_cell(
+fn paint_management_status_cell(
     ui:&Ui,content:Rect,text:&str,color:Color32,align:egui::Align2,id:impl std::hash::Hash
 ){
     let visible=content.intersect(ui.clip_rect());
@@ -1321,11 +1321,11 @@ pub(crate) fn paint_table_galley(
 // History-specific geometry retains the master and the existing independent
 // disclosure, card and action hit targets.
 pub(crate) const HISTORY_LOGISTICS_ACTION_WIDTH:f32=112.0;
-pub(crate) const DETAIL_ACTIONS_GAP:f32=theme::SPACE_8;
-pub(crate) const DETAIL_ACTIONS_WIDTH:f32=2.0*HISTORY_LOGISTICS_ACTION_WIDTH+DETAIL_ACTIONS_GAP+theme::SPACE_4;
-pub(crate) const DETAIL_RIGHT_INSET:f32=theme::SPACE_12;
-pub(crate) const DETAIL_BLOCK_HEIGHT:f32=theme::ACTION_STANDARD_HEIGHT;
-pub(crate) const DETAIL_GROUP_GAP:f32=theme::SPACE_8;
+const DETAIL_ACTIONS_GAP:f32=theme::SPACE_8;
+const DETAIL_ACTIONS_WIDTH:f32=2.0*HISTORY_LOGISTICS_ACTION_WIDTH+DETAIL_ACTIONS_GAP+theme::SPACE_4;
+const DETAIL_RIGHT_INSET:f32=theme::SPACE_12;
+const DETAIL_BLOCK_HEIGHT:f32=theme::ACTION_STANDARD_HEIGHT;
+const DETAIL_GROUP_GAP:f32=theme::SPACE_8;
 
 #[derive(Clone,Copy,Debug)]
 pub(crate) struct HistoryDetailSpacing { pub(crate) top:f32, pub(crate) bottom:f32 }
@@ -1373,8 +1373,8 @@ fn history_text_overflow(ui:&Ui,rect:Rect,value:&str,role:typography::Management
         content.intersect(ui.clip_rect()))
 }
 pub(crate) fn history_data_text(ui:&Ui,rect:Rect,value:&str,
-    role:typography::ManagementTableCellRole,right:bool){
-    history_data_text_with_state(ui,rect,value,role,right,theme::TextState::Normal);
+    role:typography::ManagementTableCellRole){
+    history_data_text_with_state(ui,rect,value,role,false,theme::TextState::Normal);
 }
 fn history_data_text_with_state(ui:&Ui,rect:Rect,value:&str,
     role:typography::ManagementTableCellRole,right:bool,state:theme::TextState){
@@ -1432,7 +1432,7 @@ pub(crate) fn history_detail_product_text(ui:&Ui,rect:Rect,text:&str)->bool{
 }
 
 /// Shared expanded shipment detail geometry for History and Reception.
-pub(crate) fn shipment_detail_content(block:Rect)->Rect{
+fn shipment_detail_content(block:Rect)->Rect{
     block.shrink2(Vec2::new(theme::SPACE_12.min(block.width()/2.0),0.0))
 }
 
@@ -1577,7 +1577,7 @@ pub(crate) fn management_client_header_with_tags(
     selected
 }
 
-pub(crate) fn reception_item_columns(rect: Rect) -> [Rect; 3] {
+fn reception_item_columns(rect: Rect) -> [Rect; 3] {
     let qty=theme::RECEPTION_ITEMS_QTY_WIDTH;
     let amount=theme::RECEPTION_ITEMS_AMOUNT_MAX_WIDTH;
     let name_right=rect.right()-qty-amount;
@@ -1593,7 +1593,7 @@ pub(crate) fn reception_item_columns(rect: Rect) -> [Rect; 3] {
 /// Product text needs equal breathing room on both sides of the blue
 /// outline. Header and rows use the same 4pt extra horizontal inset;
 /// quantity/amount alignment and highlight geometry remain untouched.
-pub(crate) fn reception_item_text_clip(rect:Rect,index:usize)->Rect {
+fn reception_item_text_clip(rect:Rect,index:usize)->Rect {
     if index==0 {
         rect.shrink2(egui::vec2(theme::SPACE_4,0.0))
     }else{rect}
@@ -1866,6 +1866,8 @@ pub(crate) fn worksheet_money_field(ui:&mut Ui,value:&mut String)->egui::Respons
     crate::input::money_field_with_unit(ui,value,true,"원",
         WORKSHEET_MONEY_TRAILING_INSET-WORKSHEET_MONEY_EDITOR_INSET)
 }
+/// Reserve the 112pt money field in its 116pt column while keeping the full
+/// column clip, so the focused editor outline retains both outer strokes.
 pub(crate) fn money_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
     let inset=WORKSHEET_MONEY_EDITOR_INSET;
     (cell.shrink2(Vec2::new(inset,0.0)),cell.intersect(scroll_clip))
