@@ -288,19 +288,19 @@ pub(crate) fn management_searchable_dropdown<'a>(
 
 /// Suggestions attached to free text; only explicit selection changes the value.
 pub(crate) fn management_input_suggestions(owner:&mut Response,current:&mut String,options:&[&str]){
-    let id=egui::Popup::default_response_id(owner);
-    if !owner.enabled()||options.is_empty(){egui::Popup::close_id(&owner.ctx,id);return;}
-    if owner.changed()&&owner.has_focus(){egui::Popup::open_id(&owner.ctx,id);}
     let width=owner.rect.width().max(220.0).min((owner.ctx.content_rect().width()-theme::SPACE_24).max(1.0));
     let before=current.clone();
-    crate::overlay::show_menu(owner,None,|menu|{
+    crate::overlay::show_input_menu(owner,!options.is_empty(),|menu|{
         menu.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
         configure_option_menu(menu);
-        scroll_area(ScrollAxes::Vertical).max_height(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT)
-            .auto_shrink([false,true]).show(menu,|list|{
-                configure_option_rows(list);
-                for &name in options{management_dropdown_option(list,current,name.to_owned(),name);}
-            });
+        // The account editor returns at most seven candidates. Reserve the
+        // same shared option-row budget irrespective of the search result.
+        let height=(7.0*(MANAGEMENT_DROPDOWN_OPTION_HEIGHT+theme::SPACE_4))
+            .min(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT);
+        crate::ui_layout::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
+            configure_option_rows(list);
+            for &name in options{management_dropdown_option(list,current,name.to_owned(),name);}
+        });
     });
     if *current!=before{owner.mark_changed();}
 }

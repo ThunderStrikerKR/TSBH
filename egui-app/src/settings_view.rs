@@ -2023,9 +2023,7 @@ impl SettingsView{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,"계좌 이관","닫기",!busy,|workspace|{
                     workspace.body_region(|host|{
-                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                            .id_salt("account-transfer-body").max_height(height).min_scrolled_height(height)
-                            .auto_shrink([false,false]).show(host,|body|{
+                        crate::ui_layout::fixed_result_viewport(host,"account-transfer-body",height,|body|{
                                 body.add_enabled_ui(!busy&&transfer.counts.is_some(),|form|{
                                     section(form,"선택한 계좌",|content|{
                                         let mut display=source.clone();
