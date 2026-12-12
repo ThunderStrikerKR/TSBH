@@ -483,7 +483,7 @@ fn dispatch_history_reference(value:&Value,id:&str)->bool{
         _=>false
     }
 }
-fn dispatch_counts(state:&Value,catalog:&DispatchCatalogRefs<'_>,location:&Value)->[usize;5]{
+fn dispatch_counts(state:&Value,catalog:&DispatchCatalogRefs<'_>,location:&Value)->[usize;6]{
     let id=dispatch_text(location,"id");
     let shipping=&state["shipping"];
     let products=dispatch_list(&state["products"]);
@@ -500,7 +500,8 @@ fn dispatch_counts(state:&Value,catalog:&DispatchCatalogRefs<'_>,location:&Value
         +groups.iter().filter(|g|dispatch_history_reference(&g["history"],id)).count()
         +["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
             .filter(|key|dispatch_history_reference(&state[**key],id)).count();
-    [product_count,rule_count,group_count,usize::from(!dispatch_text(location,"senderId").is_empty()),historical]
+    [product_count,rule_count,group_count,usize::from(!dispatch_text(location,"senderId").is_empty()),
+        channel_dispatch_reference_count(&state["settings"],id),historical]
 }
 pub fn dispatch_location_usage(state:&Value,revision:u64)->Result<Value,String>{
     if state["revision"].as_u64()!=Some(revision){return Err("업무 정보가 변경되었습니다. 저장된 설정을 다시 불러오세요.".into());}
@@ -531,23 +532,23 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
         // queues own their frozen mode; only removal/deactivation need this gate.
         if after.is_none_or(|r|row["active"]!=false&&r["active"]==false){
             if matches!(id,"STORE"|"FACTORY"){return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());}
-            if channel_dispatch_reference_count(&state["settings"],id)>0||dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
+            if dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
                 return Err(format!("{} 입출고지에 연결된 업무 정보가 있어 삭제하거나 사용 중지할 수 없습니다.",dispatch_text(row,"name")));
             }
         }
     }
     Ok(())
 }
-// Only live catalog assignments and current tariffs may be transferred. Existing
+// Only current catalog, tariff, sender and sales-channel assignments may be transferred. Existing
 // orders, queues, exports, combinations, archived products and rate history stay intact.
 pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String>{
     let revision=request["revision"].as_u64().ok_or("이관 기준 revision 누락")?;
     let source=request["sourceId"].as_str().ok_or("선택한 출고지 누락")?;
     let target=request["targetId"].as_str().ok_or("이관 대상 출고지 누락")?;
     let usage=dispatch_location_usage(state,revision)?;
-    let counts: [usize;5]=serde_json::from_value(usage["locations"][source].clone()).map_err(|_|"선택한 출고지 확인 오류")?;
+    let counts: [usize;6]=serde_json::from_value(usage["locations"][source].clone()).map_err(|_|"선택한 출고지 확인 오류")?;
     if usage["locations"][source]!=request["counts"]{return Err("이관 대상이 변경되었습니다. 다시 확인하세요.".into());}
-    let selected:[bool;4]=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
+    let selected:[bool;5]=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
     if !selected.iter().any(|v|*v)||selected.iter().zip(counts).any(|(s,n)|*s&&n==0){return Err("이관할 대상을 선택하세요.".into());}
     let mut locations=dispatch_rows(&state["settings"]);
     let source_index=locations.iter().position(|r|dispatch_text(r,"id")==source).ok_or("선택한 출고지 누락")?;
@@ -630,6 +631,14 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         if !owner.is_empty()&&owner!=sender{return Err("이관 대상 입출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
         locations[target_index]["senderId"]=serde_json::json!(sender);
         locations[source_index]["senderId"]=serde_json::json!("");
+    }
+    if selected[4]{
+        let channels=next["settings"]["salesChannels"].as_array_mut().ok_or("판매 경로 목록 오류")?;
+        for channel in channels{
+            if dispatch_text(channel,"defaultDispatchLocationId")==source{
+                channel["defaultDispatchLocationId"]=serde_json::json!(target);
+            }
+        }
     }
     next["settings"]["dispatchLocations"]=serde_json::json!(locations);
     validate_business_directory(&next["settings"])?;

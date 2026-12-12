@@ -76,7 +76,7 @@ struct AccountTransfer{
 }
 
 struct DispatchTransfer{
-    source:String,revision:u64,counts:[usize;5],selected:[bool;4],choice:String,
+    source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>}
 struct BusinessModal{
@@ -877,7 +877,7 @@ impl SettingsView{
                 10,rows.len(),|_|false,|row,cells,i,_|{
                     let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                     let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
-                    let counts:Option<[usize;5]>=if !persisted{Some([0;5])}else if ready{
+                    let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
                         serde_json::from_value(self.dispatch_usage["locations"][&id].clone()).ok()
                     }else{None};
                     let channel_count=bando_data_access::channel_dispatch_reference_count(&self.draft,&id);
@@ -885,7 +885,7 @@ impl SettingsView{
                     let reason=if legacy{"기존 출고 방식에 연결된 출고지입니다.".to_owned()}else if let Some(c)=counts{
                         let mut reasons=["상품","개별 운임","배송 그룹","기본 송하인"].into_iter().zip(c)
                             .filter_map(|(name,n)|(n>0).then(||format!("{name} {n}개에서 사용 중"))).collect::<Vec<_>>();
-                        if c[4]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
+                        if c[5]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
                         if c[3]==0&&!field(location,"senderId").is_empty(){reasons.push("기본 송하인에서 사용 중".into());}
                         if channel_count>0{reasons.push(format!("판매 경로 {channel_count}개에서 사용 중"));}
                         reasons.join("\n")
@@ -904,16 +904,28 @@ impl SettingsView{
                         if response.clicked(){delete=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
                         let response=crate::button::action_with_min_width(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&!legacy&&(!active||!used),theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                         if response.clicked(){toggle=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
-                        let available=counts.is_some_and(|c|c[..4].iter().any(|n|*n>0))&&rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false);
-                        let response=crate::button::action_with_min_width(actions,"이관",ButtonRole::Standard,editable&&available&&!dirty&&self.source["mode"]=="business",theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
+                        let transfer_reason=if self.source["mode"]!="business"{
+                            Some("업무 DB에서만 입출고지를 이관할 수 있습니다.")
+                        }else if dirty{
+                            Some("설정을 저장한 후 이관하세요.")
+                        }else if !editable{
+                            Some("현재 설정을 변경할 수 없습니다.")
+                        }else if counts.is_none()||revision.is_none(){
+                            Some(if self.dispatch_usage_job.pending(){"연결 정보를 확인하고 있습니다."}
+                                else{"연결 정보를 확인하지 못했습니다. 설정을 다시 불러오세요."})
+                        }else if !counts.is_some_and(|c|c[..5].iter().any(|n|*n>0)){
+                            Some("이관할 연결 정보가 없습니다.")
+                        }else if !rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false){
+                            Some("이관할 다른 활성 입출고지가 없습니다.")
+                        }else{None};
+                        let response=crate::button::action_with_min_width(actions,"이관",ButtonRole::Standard,transfer_reason.is_none(),theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                         if response.clicked(){
                             if let (Some(revision),Some(counts))=(revision,counts){
                                 open=Some(DispatchModal{row:location.clone(),mode_locked:true,transfer:Some(DispatchTransfer{
                                     source:id.clone(),revision,counts,selected:std::array::from_fn(|i|counts[i]>0),choice:String::new()
                                 }),pending:None,error:None});
                             }
-                        }else if dirty{let _=response.on_disabled_hover_text("설정을 저장한 후 이관하세요.");}
-                        else if !available{let _=response.on_disabled_hover_text("이관 가능한 연결 정보 또는 입출고지가 없습니다.");}
+                        }else if let Some(reason)=transfer_reason{let _=response.on_disabled_hover_text(reason);}
                         if crate::button::action_with_min_width(actions,"수정",ButtonRole::Standard,editable,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH).clicked(){
                             open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
                         }
@@ -986,7 +998,7 @@ impl SettingsView{
                                         if crate::checkbox::checkbox(ui,&mut all,"전체 선택",true).changed(){
                                             transfer.selected=std::array::from_fn(|i|all&&transfer.counts[i]>0);
                                         }
-                                        for (i,label) in ["상품별 출고지 지정","개별 운임","배송 그룹","기본 송하인"].into_iter().enumerate(){
+                                        for (i,label) in ["상품별 출고지 지정","개별 운임","배송 그룹","기본 송하인","판매 경로 기본 출고지"].into_iter().enumerate(){
                                             let text=format!("{label}  {}개",transfer.counts[i]);
                                             crate::checkbox::checkbox(ui,&mut transfer.selected[i],&text,transfer.counts[i]>0);
                                         }
