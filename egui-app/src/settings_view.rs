@@ -2089,16 +2089,38 @@ impl SettingsView{
                                                     let width=summary.available_width();
                                                     summary.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                                                     summary.spacing_mut().item_spacing.y=theme::SPACE_4;
-                                                    summary.add(crate::ui_primitives::truncated_label(typography::section_heading(&number)));
                                                     summary.add(crate::ui_primitives::truncated_label(typography::body(&identity)));
+                                                    summary.add(crate::ui_primitives::truncated_label(typography::section_heading(&number)));
                                                 });
                                             });
                                     });
-                                    let direction_width=form.available_width();
-                                    crate::ui_layout::fixed_row(form,Vec2::new(direction_width,theme::INPUT_HEIGHT),
-                                        Layout::top_down(Align::Center).with_main_align(Align::Center),|row|{
-                                            row.label(typography::body("↓  연결 정보 이관").color(theme::selected_palette().text));
-                                        });
+                                    section(form,"다음 연결 정보를 이관합니다.",|content|{
+                                        let counts=transfer.counts.unwrap_or([0;4]);
+                                        let mut all=counts.iter().any(|n|*n>0)&&counts.iter().zip(transfer.selected).all(|(n,s)|*n==0||s);
+                                        // Selection controls are secondary to the
+                                        // transfer scope; the total is its result, not another heading.
+                                        let all_available=counts.iter().any(|n|*n>0);
+                                        if crate::checkbox::checkbox(content,&mut all,"전체 선택",all_available).changed(){
+                                            transfer.selected=counts.map(|n|all&&n>0);
+                                        }
+                                        let legacy=bando_data_access::has_unresolved_legacy_accounts(&self.draft);
+                                        let draw=|ui:&mut Ui,selected:&mut [bool;4],i:usize,label:&str|{
+                                            let text=format!("{label}  {}개",counts[i]);
+                                            crate::checkbox::checkbox(ui,&mut selected[i],&text,counts[i]>0);
+                                        };
+                                        crate::popup::modal_body_pair(content,&mut transfer.selected,200.0,
+                                            |left,selected|{
+                                                draw(left,selected,0,"사업자");
+                                                draw(left,selected,2,"거래처");
+                                            },
+                                            |right,selected|{
+                                                draw(right,selected,1,"판매 경로");
+                                                if legacy{draw(right,selected,3,"미정리 기존 추천 계좌");}
+                                            });
+                                        let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
+                                        content.label(typography::body(&format!("총 {total}개의 연결 정보가 변경됩니다.")));
+                                        content.label(typography::caption("기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다."));
+                                    });
                                     let mut valid_new=false;
                                     let mut existing=None;
                                     section(form,"이관 대상 계좌",|content|{
@@ -2162,9 +2184,8 @@ impl SettingsView{
                                     let valid_existing=existing.is_some()&&!self_match&&(!transfer.new_mode||complete);
                                     let status=if self_match{"선택한 계좌와 동일한 계좌로 이관할 수 없습니다.".into()}
                                         else if !transfer.new_mode{
-                                            if valid_existing{String::new()}
-                                            else if options.is_empty(){"이관 가능한 등록 계좌가 없습니다.".into()}
-                                            else{"이관할 계좌를 선택하세요.".into()}
+                                            if options.is_empty(){"이관 가능한 등록 계좌가 없습니다.".into()}
+                                            else{String::new()}
                                         }
                                         else if !complete{"은행명, 계좌번호, 예금주를 확인하세요.".into()}
                                         else if matching.is_empty(){"신규 계좌를 등록하고 연결 정보를 이관합니다.".into()}
@@ -2186,36 +2207,6 @@ impl SettingsView{
                                         });
                                         valid_new=new_ok;
                                         existing=existing_account;
-                                    });
-                                    section(form,"이관할 연결 정보",|content|{
-                                        let counts=transfer.counts.unwrap_or([0;4]);
-                                        let mut all=counts.iter().any(|n|*n>0)&&counts.iter().zip(transfer.selected).all(|(n,s)|*n==0||s);
-                                        // Selection controls are secondary to the
-                                        // transfer scope; the total is its result, not another heading.
-                                        let all_available=counts.iter().any(|n|*n>0);
-                                        if crate::checkbox::checkbox(content,&mut all,"전체 선택",all_available).changed(){
-                                            transfer.selected=counts.map(|n|all&&n>0);
-                                        }
-                                        let legacy=bando_data_access::has_unresolved_legacy_accounts(&self.draft);
-                                        let draw=|ui:&mut Ui,selected:&mut [bool;4],i:usize,label:&str|{
-                                            let text=format!("{label}  {}개",counts[i]);
-                                            crate::checkbox::checkbox(ui,&mut selected[i],&text,counts[i]>0);
-                                        };
-                                        crate::popup::modal_body_pair(content,&mut transfer.selected,200.0,
-                                            |left,selected|{
-                                                draw(left,selected,0,"사업자");
-                                                draw(left,selected,2,"거래처");
-                                            },
-                                            |right,selected|{
-                                                draw(right,selected,1,"판매 경로");
-                                                if legacy{draw(right,selected,3,"미정리 기존 추천 계좌");}
-                                            });
-                                        let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
-                                        content.horizontal(|line|{
-                                            line.label(typography::body("총 이관 대상"));
-                                            line.label(typography::subsection_heading(&format!("{total}개")));
-                                        });
-                                        content.label(typography::caption("기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다."));
                                     });
                                     if (valid_new||existing.is_some())&&transfer.selected.iter().any(|v|*v){
                                         let mut request=json!({"sourceId":transfer.source,"revision":transfer.revision,
