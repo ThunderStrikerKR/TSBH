@@ -1,6 +1,6 @@
 //! Explicit user address search. No recognition, learning or business writes.
 use crate::address_service::{compact,db_error,digits,edit_distance,jamo,meta,normalize,
-    normalized_candidate_keys,numeric_runs,open_read,PROVINCE_ALIASES,set_meta};
+    normalized_candidate_keys,open_read,PROVINCE_ALIASES,set_meta};
 use rusqlite::{Connection,Transaction};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
@@ -126,7 +126,11 @@ pub(crate) fn remove_optional_objects(tx:&Transaction<'_>)->Result<(),String>{
     Ok(())
 }
 // Match SQLite's built-in lower() (ASCII case folding).
-fn key(s:&str)->String{compact(s).to_ascii_lowercase()}
+fn key(s:&str)->String{let mut value=compact(s);value.make_ascii_lowercase();value}
+// Same ASCII digit-run boundaries as the shared numeric_runs, without a Vec.
+fn digit_runs(s:&str)->impl Iterator<Item=&str>{
+    s.split(|c:char|!c.is_ascii_digit()).filter(|v|!v.is_empty())
+}
 fn road_word(s:&str)->bool{s.ends_with(['로','길'])}
 fn lot_word(s:&str)->bool{s.ends_with(['동','리','읍','면'])}
 fn number(s:&str)->Option<(u32,u32)>{
@@ -140,7 +144,8 @@ fn province(s:&str)->Option<&'static str>{
 }
 
 struct Query{
-    base:String,detail:String,terms:Vec<String>,number:Option<String>,level:Option<String>,
+    base:String,base_key:String,detail:String,terms:Vec<String>,number:Option<String>,
+    number_parts:Option<(u32,u32)>,level:Option<String>,
     postal:bool,exact_keys:BTreeSet<String>,
 }
 impl Query{
@@ -170,18 +175,18 @@ impl Query{
                 if matches!(token,"지하"|"공중"|"수상"|"산"){
                     if level.replace(token.to_owned()).is_some(){return Err("주소 구분을 확인하세요.".into())}
                 }else if let Some(n)=number(token){
-                    numbers.push(numbered(n.0,n.1));
+                    numbers.push(n);
                 }else if let Some(c)=attached.captures(token){
                     terms.push(key(c.get(1).unwrap().as_str()));
                     if let Some(m)=c.get(2){
                         if level.replace(m.as_str().to_owned()).is_some(){return Err("주소 구분을 확인하세요.".into())}
                     }
                     let n=number(c.get(3).unwrap().as_str()).ok_or("주소 번호를 확인하세요.")?;
-                    numbers.push(numbered(n.0,n.1));
+                    numbers.push(n);
                 }else if let Some((mark,n))=["지하","공중","수상","산"].into_iter().find_map(|m|
                     token.strip_prefix(m).and_then(number).map(|n|(m,n))){
                     if level.replace(mark.to_owned()).is_some(){return Err("주소 구분을 확인하세요.".into())}
-                    numbers.push(numbered(n.0,n.1));
+                    numbers.push(n);
                 }else{
                     terms.push(key(token));
                 }
@@ -190,7 +195,9 @@ impl Query{
         if numbers.len()>1||terms.len()>8{return Err("주소 번호 또는 검색어를 더 구체적으로 입력하세요.".into())}
         terms.sort();terms.dedup();
         let exact_keys=normalized_candidate_keys(base).into_iter().collect();
-        Ok(Self{base:base.to_owned(),detail:detail.to_owned(),terms,number:numbers.pop(),level,postal,exact_keys})
+        let number_parts=numbers.pop();
+        let number=number_parts.map(|(main,sub)|numbered(main,sub));
+        Ok(Self{base:base.to_owned(),base_key:key(base),detail:detail.to_owned(),terms,number,number_parts,level,postal,exact_keys})
     }
 }
 #[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
@@ -379,8 +386,9 @@ fn region_match(c:&Candidate,t:&str,road:bool)->bool{
     let mut states=BTreeSet::from([0usize]);
     for field in regions(c,road){
         let mut next=states.clone();
+        let variants=aliases(field);
         for &offset in &states{
-            for variant in aliases(field){
+            for &variant in &variants{
                 if t[offset..].starts_with(variant){next.insert(offset+variant.len());}
             }
         }
@@ -388,20 +396,18 @@ fn region_match(c:&Candidate,t:&str,road:bool)->bool{
     }
     states.contains(&t.len())
 }
-fn name_match(c:&Candidate,t:&str,road:bool)->bool{
-    let name=key(if road{c.road_name()}else{c.lot_name()});
+fn name_match(c:&Candidate,t:&str,road:bool,name:&str)->bool{
     if name.is_empty(){return false}
     if name==t{return true}
-    t.strip_suffix(name.as_str()).is_some_and(|prefix|
+    t.strip_suffix(name).is_some_and(|prefix|
         !prefix.is_empty()&&region_match(c,prefix,road))
 }
-fn term_match_on(c:&Candidate,t:&str,road:bool)->bool{
-    let name=key(if road{c.road_name()}else{c.lot_name()});
-    if region_match(c,t,road)||name_match(c,t,road){return true}
+fn term_match_on(c:&Candidate,t:&str,road:bool,name:&str,building:&str)->bool{
+    if region_match(c,t,road)||name_match(c,t,road,name){return true}
     // A written region or full road name is a condition, not a substring
     // of another building/address. Partial free-text still works.
     if region_word(t)||road_word(t){return false}
-    name.contains(t)||key(&c.building).contains(t)||
+    name.contains(t)||building.contains(t)||
         regions(c,road).iter().any(|r|key(r).contains(t))
 }
 fn number_matches(c:&Candidate,q:&Query)->(bool,bool){
@@ -409,7 +415,7 @@ fn number_matches(c:&Candidate,q:&Query)->(bool,bool){
         Some("공중")=>c.id.2==2,Some("수상")=>c.id.2==3,_=>true};
     let l=match q.level.as_deref(){Some("산")=>c.lot_mountain(),
         Some("지하"|"공중"|"수상")=>false,_=>true};
-    (r&&q.number.as_ref().is_none_or(|n|*n==numbered(c.id.3 as u32,c.id.4 as u32)),
+    (r&&q.number_parts.is_none_or(|n|n==(c.id.3 as u32,c.id.4 as u32)),
      l&&q.number.as_ref().is_none_or(|n|n==c.lot_number()))
 }
 fn rank(c:&Candidate,q:&Query)->Option<u8>{
@@ -418,7 +424,7 @@ fn rank(c:&Candidate,q:&Query)->Option<u8>{
         if *v==q.base{return Some(0)}
     }
     for v in [&c.road,&c.jibun,&c.related]{
-        if q.exact_keys.contains(&compact(v))&&numeric_runs(&q.base)==numeric_runs(v){return Some(1)}
+        if q.exact_keys.contains(&compact(v))&&digit_runs(&q.base).eq(digit_runs(v)){return Some(1)}
     }
     let (r,l)=number_matches(c,q);
     let has_road=q.terms.iter().any(|t|road_word(t));
@@ -426,26 +432,33 @@ fn rank(c:&Candidate,q:&Query)->Option<u8>{
     // Numeric tokens can also belong to the official building name.
     // Permit this interpretation only with literal name evidence, never
     // by ignoring the number on a road or lot query.
+    let building=key(&c.building);
     if !has_road&&!has_lot&&q.level.is_none()&&q.number.is_some()&&
-        key(&c.building).starts_with(&key(&q.base))&&
-        numeric_runs(&q.base).iter().all(|n|numeric_runs(&c.building).contains(n)){return Some(3)}
-    let road_ok=r&&q.terms.iter().all(|t|term_match_on(c,t,true))&&
-        (!has_road||q.terms.iter().filter(|t|road_word(t)).all(|t|name_match(c,t,true)));
-    let lot_ok=l&&!has_road&&q.terms.iter().all(|t|term_match_on(c,t,false))&&
+        building.starts_with(&q.base_key)&&
+        digit_runs(&q.base).all(|n|digit_runs(&c.building).any(|v|v==n)){return Some(3)}
+    // Keep normalized names only for this evaluation, not in stored rows.
+    let road_name=r.then(||key(c.road_name()));
+    let lot_name=(l&&!has_road).then(||key(c.lot_name()));
+    let road_ok=road_name.as_deref().is_some_and(|name|
+        q.terms.iter().all(|t|term_match_on(c,t,true,name,&building))&&
+        (!has_road||q.terms.iter().filter(|t|road_word(t)).all(|t|name_match(c,t,true,name))));
+    let lot_ok=lot_name.as_deref().is_some_and(|name|
+        q.terms.iter().all(|t|term_match_on(c,t,false,name,&building))&&
         (!has_lot||q.terms.iter().filter(|t|lot_word(t)&&province(t).is_none())
-            .any(|t|name_match(c,t,false)));
+            .any(|t|name_match(c,t,false,name))));
     if !(if has_lot&&q.number.is_some(){lot_ok}else{road_ok||lot_ok}){return None}
     if q.number.is_some(){return Some(2)}
-    if q.terms.iter().any(|t|key(&c.building)==*t){return Some(3)}
-    let prefix_ok=|road|q.terms.iter().all(|t|region_match(c,t,road)||name_match(c,t,road)||
-        key(if road{c.road_name()}else{c.lot_name()}).starts_with(t)||key(&c.building).starts_with(t));
-    Some(if (road_ok&&prefix_ok(true))||(lot_ok&&prefix_ok(false)){4}else{5})
+    if q.terms.iter().any(|t|building==*t){return Some(3)}
+    let prefix_ok=|road,name:&str|q.terms.iter().all(|t|region_match(c,t,road)||name_match(c,t,road,name)||
+        name.starts_with(t)||building.starts_with(t));
+    Some(if (road_ok&&road_name.as_deref().is_some_and(|name|prefix_ok(true,name)))||
+        (lot_ok&&lot_name.as_deref().is_some_and(|name|prefix_ok(false,name))){4}else{5})
 }
 fn one_edit(a:&str,b:&str)->bool{
     if a==b||a.chars().count()<3||a.chars().count()>40||b.chars().count()>41||
-        numeric_runs(a)!=numeric_runs(b){return false}
-    let non_hangul=|s:&str|s.chars().filter(|x|!('가'..='힣').contains(x)).collect::<String>();
-    if non_hangul(a)!=non_hangul(b){return false}
+        !digit_runs(a).eq(digit_runs(b)){return false}
+    if !a.chars().filter(|x|!('가'..='힣').contains(x))
+        .eq(b.chars().filter(|x|!('가'..='힣').contains(x))){return false}
     let x=a.chars().map(|v|v as u32).collect::<Vec<_>>();
     let y=b.chars().map(|v|v as u32).collect::<Vec<_>>();
     edit_distance(&x,&y)==1&&edit_distance(&jamo(a),&jamo(b))<=2
@@ -475,16 +488,21 @@ fn candidate_name(c:&Candidate,source:Source)->String{
 fn expanded_rank(c:&Candidate,q:&Query,source:Source,index:usize,near:bool)->Option<u8>{
     let score=if near{6}else{5};
     // The name has already passed the partial or edit-distance check.
-    let other=|road|q.terms.iter().enumerate().all(|(i,w)|i==index||term_match_on(c,w,road));
-    if source==Source::Building{
-        return (q.number.is_none()&&q.level.is_none()&&(other(true)||other(false))).then_some(score)
-    }
     let road=source==Source::Road;
-    let (r,l)=number_matches(c,q);
-    if !(if road{r}else{l}){return None}
-    if source==Source::Related&&c.related.is_empty(){return None}
-    if source==Source::Lot&&!c.related.is_empty(){return None}
-    other(road).then_some(score)
+    if source==Source::Building{
+        if q.number.is_some()||q.level.is_some(){return None}
+    }else{
+        let (r,l)=number_matches(c,q);
+        if !(if road{r}else{l}){return None}
+        if source==Source::Related&&c.related.is_empty(){return None}
+        if source==Source::Lot&&!c.related.is_empty(){return None}
+    }
+    let building=key(&c.building);
+    let other=|road|{
+        let name=key(if road{c.road_name()}else{c.lot_name()});
+        q.terms.iter().enumerate().all(|(i,w)|i==index||term_match_on(c,w,road,&name,&building))
+    };
+    (if source==Source::Building{other(true)||other(false)}else{other(road)}).then_some(score)
 }
 fn merge_ranked(ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,score:u8,c:Candidate)->bool{
     if !ranked.contains_key(&c.id)&&ranked.len()>=MAX_CANDIDATES{return false}
