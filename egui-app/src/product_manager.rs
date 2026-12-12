@@ -1,7 +1,6 @@
 //! React ProductManager 상품 목록: Rust-owned catalog selection and a
 //! read-only price/detail projection. Product and price writes must not target
 //! the isolated egui preview DB or bypass Tauri's operational save boundary.
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::{
     category_manager::CategoryManager,

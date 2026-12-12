@@ -34,7 +34,7 @@
     "egui-app/src/table/mod.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "운영 화면에서 이전 호환 API 경로 제거, 독립 모듈 직접 호출, 잔여 기본 렌더러 이전 및 기존 표 변경 보존. 기존 디자인·좌표·업무 선택/저장 정책 유지 의도. Windows 실화면 증거 없음.",
+  "reason": "운영 화면에서 이전 호환 API 경로 제거, 독립 모듈 직접 호출, 잔여 기본 렌더러 이전 및 기존 표 변경 보존. 기존 디자인·좌표·업무 선택/저장 정책 유지 의도. Windows 실화면 증거 없음. 296차 product_manager.rs 미사용 SharedPainterClipExt import 제거 및 daily_settlement_manager.rs Rect import를 테스트 내부로 이동. 운영 렌더링 변경 의도 없음; 실제 Windows 검증 미확인.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "verification": {

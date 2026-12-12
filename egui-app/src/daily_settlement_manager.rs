@@ -7,7 +7,7 @@ use crate::{
     settings_help,theme,typography,
 };
 use chrono::{DateTime,FixedOffset,NaiveDate,Utc};
-use eframe::egui::{self,Align2,Rect,Ui,Vec2};
+use eframe::egui::{self,Align2,Ui,Vec2};
 use serde_json::{json,Value};
 use std::sync::Arc;
 
@@ -629,6 +629,7 @@ impl DailySettlementManager{
 #[cfg(test)]
 mod tests{
     use super::*;
+    use eframe::egui::Rect;
     #[test]
     fn settlement_date_toolbar_uses_one_shared_segmented_date_picker(){
         fn measure(settlement:bool)->Rect{

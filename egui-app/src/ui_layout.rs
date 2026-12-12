@@ -11,13 +11,12 @@ pub(crate) mod geometry;
 pub(crate) mod pixel_paint;
 use geometry::{aligned_rect,AlignedUiBuilderExt,SharedAllocationExt,SharedUiClipExt,
     set_fixed_height,CardWidthPolicy,UiWidthPolicyExt};
-use geometry::reserve_min_height;
 
 #[cfg(test)]
 mod logical_alignment_tests{
     use super::*;
     use egui::emath::GuiRounding as _;
-    use super::geometry::{SharedPainterClipExt,reserve_min_size};
+    use super::geometry::{SharedPainterClipExt,reserve_min_size,reserve_min_height};
 
     #[test]
     fn shared_size_constraints_preserve_native_layout_semantics(){

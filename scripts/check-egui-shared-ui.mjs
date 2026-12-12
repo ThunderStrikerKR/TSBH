@@ -1358,9 +1358,10 @@ export function auditComposite(source,file,requireCalls=false,review=null){
   }
   return hits;
 }
+const receptionItemRowFixture="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::reception_item_value();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
 function compositeSelfTest(){
   const file="composite_reception.rs";
-  const good="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::reception_item_value();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
+  const good=receptionItemRowFixture;
   assert.equal(auditComposite(good,file,true).length,0);
   assert.equal(auditComposite(good.replace("button::remove_at();","ui.interact(r,id,sense);"),file,true).length,2);
   assert.equal(auditComposite(good.replace("table::editable_cell_hit();","fake::editable_cell_hit();"),file,true).length,1);
@@ -2357,7 +2358,15 @@ function enforcementPolicySelfTest(){
   assert.ok(registryHits(registry.replace("actions.edit(e);","ui.restrict_shared_clip(rect);actions.edit(e);")).length>0);
   assert.equal(auditCardWidths("fn apply_shared_width(){ui.set_width(width);ui.set_width(other);}","ui_layout/geometry.rs",review).length,0);
   assert.equal(auditCardWidths("fn screen(){ui.set_width(width);}","screen.rs",review).length,1);
-  assert.equal(auditComposite("fn unrelated(){}","composite_reception.rs",false,review).length,0);
+  const unrelated="fn unrelated(){}";
+  assert.equal(auditComposite(unrelated,"screen.rs",false,review).length,0);
+  assert.deepEqual(auditComposite(unrelated,"composite_reception.rs",false,review).map(hit=>hit.rule).sort(),[
+    "missing composite contract: composite_reception.rs:reception_item_row requires button::remove_at (0/1)",
+    "missing composite contract: composite_reception.rs:reception_item_row requires table::reception_item_value (0/1)",
+    "missing composite contract: composite_reception.rs:reception_item_row requires table::editable_cell_hit (0/3)",
+    "missing composite contract: composite_reception.rs:reception_item_row requires table::reception_item_row_layout (0/1)"
+  ].sort());
+  assert.equal(auditComposite(receptionItemRowFixture+" "+unrelated,"composite_reception.rs",false,review).length,0);
   assert.equal(auditHighlight("fn show(){painter.rect_filled(r,0.0,theme::selected_palette().fill);}","screen.rs",false).length,1);
   assert.equal(visibilityContractViolations("","checkbox/mod.rs").length,0);
 }

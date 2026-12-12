@@ -13,6 +13,6 @@
     "egui-app/src/ui_regressions.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "사용자 기존 사업자 수정 화면에서 스크롤바와 입력창 클리핑 확인. 수정 소스의 Windows 1920×1080 및 1500px 이하, 배율, 스크롤바 생성/해제와 마지막 입력 및 하단 버튼, 중첩 주소 검색 및 실제 입력 조작 미확인. 원본 운영 화면의 개인정보는 저장하지 않음.",
+  "reason": "사용자 기존 사업자 수정 화면에서 스크롤바와 입력창 클리핑 확인. 수정 소스의 Windows 1920×1080 및 1500px 이하, 배율, 스크롤바 생성/해제와 마지막 입력 및 하단 버튼, 중첩 주소 검색 및 실제 입력 조작 미확인. 원본 운영 화면의 개인정보는 저장하지 않음. 296차 ui_layout.rs의 테스트 전용 reserve_min_height import 위치만 정리. 운영 레이아웃 변경 없음; 동일 소스 Windows 시각 검증 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }
