@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS related_lots(
 CREATE INDEX IF NOT EXISTS addresses_road ON addresses(road,active);
 CREATE INDEX IF NOT EXISTS addresses_jibun ON addresses(jibun,active);
 CREATE INDEX IF NOT EXISTS related_jibun ON related_lots(jibun,active);";
-fn db_error(_:rusqlite::Error)->String{"주소 DB 처리에 실패했습니다. 기존 정상 데이터는 유지됩니다.".into()}
+pub(super) fn db_error(_:rusqlite::Error)->String{"주소 DB 처리에 실패했습니다. 기존 정상 데이터는 유지됩니다.".into()}
 fn io_error(_:std::io::Error)->String{"공식 주소 자료를 읽거나 저장하지 못했습니다.".into()}
 fn directory()->Result<PathBuf,String>{
     if cfg!(test){return Err("자동 검증 환경에서는 주소 DB를 사용하지 않습니다.".into());}
@@ -53,7 +53,7 @@ fn path()->Result<PathBuf,String>{
     if path.exists(){crate::private_storage::protect_file(&path)?;}
     Ok(path)
 }
-fn open_read()->Result<Connection,String>{
+pub(super) fn open_read()->Result<Connection,String>{
     let path=path()?;
     if !path.is_file(){return Err("주소 데이터를 먼저 설치하세요.".into());}
     let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db_error)?;
@@ -91,11 +91,11 @@ fn reset_inactive_slot(path:&Path)->Result<(),String>{
     }
     Ok(())
 }
-fn meta(conn:&Connection,key:&str)->Result<Option<String>,String>{
+pub(super) fn meta(conn:&Connection,key:&str)->Result<Option<String>,String>{
     conn.query_row("SELECT value FROM metadata WHERE key=?1",[key],|r|r.get(0))
         .optional().map_err(db_error)
 }
-fn set_meta(tx:&Transaction<'_>,key:&str,value:&str)->Result<(),String>{
+pub(super) fn set_meta(tx:&Transaction<'_>,key:&str,value:&str)->Result<(),String>{
     tx.execute("INSERT INTO metadata VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value<>excluded.value",params![key,value]).map_err(db_error)?;
     Ok(())
 }
@@ -103,14 +103,14 @@ fn date(value:&str)->Result<NaiveDate,String>{
     if value.len()!=8||!value.bytes().all(|b|b.is_ascii_digit()){return Err("자료 기준일은 YYYYMMDD 형식이어야 합니다.".into());}
     NaiveDate::parse_from_str(value,"%Y%m%d").map_err(|_|"자료 기준일이 올바르지 않습니다.".into())
 }
-fn normalize(s:&str)->String{s.split_whitespace().collect::<Vec<_>>().join(" ")}
+pub(super) fn normalize(s:&str)->String{s.split_whitespace().collect::<Vec<_>>().join(" ")}
 // Only formatting and explicit administrative aliases are equivalent.
 // Numeric runs must remain separate: "1 00" must never become "100".
-fn compact(s:&str)->String{s.chars().filter(|c|!c.is_whitespace()).collect()}
-fn numeric_runs(s:&str)->Vec<&str>{
+pub(super) fn compact(s:&str)->String{s.chars().filter(|c|!c.is_whitespace()).collect()}
+pub(super) fn numeric_runs(s:&str)->Vec<&str>{
     s.split(|c:char|!c.is_ascii_digit()).filter(|v|!v.is_empty()).collect()
 }
-const PROVINCE_ALIASES:&[(&str,&[&str])]=&[
+pub(super) const PROVINCE_ALIASES:&[(&str,&[&str])]=&[
         ("서울특별시",&["서울시","서울"]),
         ("부산광역시",&["부산시","부산"]),
         ("대구광역시",&["대구시","대구"]),
@@ -143,7 +143,7 @@ fn province_key(key:&str)->String{
 // An omitted province is restored only by prefixing the entire entered
 // base, not by removing or changing any supplied administrative component.
 // Each key is an equality probe using the existing compact indexes.
-fn normalized_candidate_keys(query:&str)->Vec<String>{
+pub(super) fn normalized_candidate_keys(query:&str)->Vec<String>{
     let key=compact(query);
     let mut keys=BTreeSet::from([key.clone(),province_key(&key)]);
     if !PROVINCE_ALIASES.iter().any(|(official,_)|key.starts_with(*official)){
@@ -187,7 +187,7 @@ fn base_boundary(keyword:&str,address:&str)->Option<usize>{
     }
     None
 }
-fn digits(s:&str)->bool{!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())}
+pub(super) fn digits(s:&str)->bool{!s.is_empty()&&s.bytes().all(|b|b.is_ascii_digit())}
 fn postal(s:&str)->bool{s.len()==5&&digits(s)}
 fn number(s:&str)->Result<u32,String>{
     if !digits(s){return Err("공식 주소 번호 형식 오류".into());}
@@ -419,6 +419,17 @@ fn upgrade_search_indexes()->Result<(),String>{
     let mut conn=open_write()?;
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
     ensure_search_indexes(&tx)?;
+    tx.commit().map_err(db_error)
+}
+// Independent, optional user-search indexes. Keep the original address
+// verification upgrade and official data commit intact even if this fails.
+// Caller owns the existing SYNC_LOCK; daily DML maintains installed indexes.
+fn upgrade_user_search_indexes()->Result<(),String>{
+    if crate::address_search::ready(&open_read()?)?{return Ok(())}
+    show_status("사용자 주소 검색 인덱스 구성 중".into());
+    let mut conn=open_write()?;
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
+    crate::address_search::install_indexes(&tx)?;
     tx.commit().map_err(db_error)
 }
 fn status()->Result<String,String>{
@@ -654,7 +665,7 @@ fn near_base(base:&str)->Option<NearBase<'_>>{
     if (kind=="ROAD"&&level=="산")||(kind=="LOT"&&!matches!(level,""|"산")){return None;}
     Some(NearBase{region:format!("{province} {}",rest.join(" ")),name,kind,level,number:caps.get(4)?.as_str()})
 }
-fn jamo(s:&str)->Vec<u32>{
+pub(super) fn jamo(s:&str)->Vec<u32>{
     let mut out=Vec::new();
     for c in s.chars(){
         let n=c as u32;
@@ -666,7 +677,7 @@ fn jamo(s:&str)->Vec<u32>{
     }
     out
 }
-fn edit_distance(a:&[u32],b:&[u32])->usize{
+pub(super) fn edit_distance(a:&[u32],b:&[u32])->usize{
     let mut row=(0..=b.len()).collect::<Vec<_>>();
     for (i,x) in a.iter().enumerate(){
         let mut diagonal=row[0];row[0]=i+1;
@@ -1198,9 +1209,13 @@ pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
     if cfg!(test){return Err("자동 검증 환경에서는 주소 DB를 사용하지 않습니다.".into());}
     show_status("주소 데이터 배포 상태 확인 중".into());
     let result=synchronize_inner(allow_install);
+    let search_error=if result.is_ok()&&installed().is_some(){upgrade_user_search_indexes().err()}else{None};
     let local=status().unwrap_or_else(|_|"정상 설치된 주소 데이터 없음".into());
     match result{
-        Ok(())=>{show_status(local.clone());Ok(local)},
+        Ok(())=>{
+            let local=match search_error{Some(error)=>format!("{local} / 사용자 주소 검색 준비 실패: {error}"),None=>local};
+            show_status(local.clone());Ok(local)
+        },
         Err(error)=>{show_status(format!("{local} / {error}"));Err(error)}
     }
 }
@@ -1226,6 +1241,14 @@ pub(crate) fn initialize(ctx:&eframe::egui::Context){
                 Ok(false)=>{}
                 Err(error)=>{show_status(error);ctx.request_repaint();return;}
             }
+            // A failed optional migration must not prevent normal address
+            // synchronization or invalidate the existing verification indexes.
+            match upgrade_user_search_indexes(){
+                Ok(())=>show_status(status().unwrap_or_else(|_|"주소 데이터 상태 확인 실패".into())),
+                Err(error)=>show_status(format!("{} / 사용자 주소 검색 준비 실패: {error}",
+                    status().unwrap_or_else(|_|"주소 데이터 상태 확인 실패".into()))),
+            }
+            ctx.request_repaint();
         }
         let Some(stamp)=crate::window_state::ui_state_path("address-update-attempt.txt")else{return};
         let day=(chrono::Utc::now()+chrono::Duration::hours(9)).date_naive().format("%Y%m%d").to_string();
