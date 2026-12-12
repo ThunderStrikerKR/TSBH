@@ -338,37 +338,37 @@ fn account_references(state:&Value,id:&str)->[usize;4]{
     [count("businessProfiles"),count("salesChannels"),clients,legacy]
 }
 pub fn preview_account_transfer(state:&Value,revision:u64,source:&str)->Result<Value,String>{
-    if state["revision"].as_u64()!=Some(revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
+    if state["revision"].as_u64()!=Some(revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이전하세요.".into());}
     let accounts=state["settings"]["accounts"].as_array().ok_or("입금 계좌 목록 오류")?;
     if source.is_empty()||!accounts.iter().any(|a|a["id"].as_str()==Some(source)){
         return Err("선택한 계좌를 확인하세요.".into());
     }
     let counts=account_references(state,source);
-    if counts.iter().all(|n|*n==0){return Err("이관할 계좌 연결이 없습니다.".into());}
+    if counts.iter().all(|n|*n==0){return Err("이전할 계좌 연결이 없습니다.".into());}
     Ok(serde_json::json!({"revision":revision,"counts":counts}))
 }
 pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<Value,String>{
-    let revision=request["revision"].as_u64().ok_or("이관 기준 revision 누락")?;
+    let revision=request["revision"].as_u64().ok_or("이전 기준 revision 누락")?;
     let source=request["sourceId"].as_str().ok_or("선택한 계좌 누락")?;
     let preview=preview_account_transfer(state,revision,source)?;
-    if preview["counts"]!=request["counts"]{return Err("이관 대상이 변경되었습니다. 다시 확인하세요.".into());}
-    let selected:Vec<bool>=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
-    let counts:Vec<usize>=serde_json::from_value(preview["counts"].clone()).map_err(|_|"이관 대상 수 오류")?;
+    if preview["counts"]!=request["counts"]{return Err("이전 대상이 변경되었습니다. 다시 확인하세요.".into());}
+    let selected:Vec<bool>=serde_json::from_value(request["selected"].clone()).map_err(|_|"이전 대상 선택 오류")?;
+    let counts:Vec<usize>=serde_json::from_value(preview["counts"].clone()).map_err(|_|"이전 대상 수 오류")?;
     if selected.len()!=4||!selected.iter().any(|v|*v)||selected.iter().zip(&counts).any(|(s,n)|*s&&*n==0){
-        return Err("이관할 대상을 선택하세요.".into());
+        return Err("이전할 대상을 선택하세요.".into());
     }
     let original=&state["settings"];
     let accounts=original["accounts"].as_array().ok_or("입금 계좌 목록 오류")?;
     let source_row=accounts.iter().find(|a|a["id"].as_str()==Some(source)).ok_or("선택한 계좌 누락")?;
     let mut settings=original.clone();
     let target=if let Some(id)=request["existingId"].as_str(){
-        if !request["newAccount"].is_null(){return Err("이관 대상 계좌 지정 오류".into());}
-        let row=accounts.iter().find(|a|a["id"].as_str()==Some(id)).ok_or("이관 대상 계좌가 등록되어 있지 않습니다.")?;
+        if !request["newAccount"].is_null(){return Err("이전 대상 계좌 지정 오류".into());}
+        let row=accounts.iter().find(|a|a["id"].as_str()==Some(id)).ok_or("이전 대상 계좌가 등록되어 있지 않습니다.")?;
         if id==source||account_identity(row).is_some_and(|key|Some(key)==account_identity(source_row)){
-            return Err("선택한 계좌와 동일한 계좌로 이관할 수 없습니다.".into());
+            return Err("선택한 계좌와 동일한 계좌로 이전할 수 없습니다.".into());
         }
         if account_identity(row).is_none()||row["holder"].as_str().is_none_or(|s|s.trim().is_empty()){
-            return Err("이관 대상 계좌 정보를 확인하세요.".into());
+            return Err("이전 대상 계좌 정보를 확인하세요.".into());
         }
         id.to_owned()
     }else{
