@@ -34,56 +34,103 @@ fn suggestions(value:&str)->Vec<&'static str>{
         normalized(name).contains(&query)||aliases.split_whitespace().any(|alias|normalized(alias).contains(&query))
     ).map(|(name,_)|*name).take(7).collect()
 }
-fn display_format(bank:&str,number:&str)->Option<String>{
-    if number.is_empty()||!number.bytes().all(|b|b.is_ascii_digit()){return None;}
-    let (bank_key,_)=bando_data_access::account_identity(&json!({"bank":bank,"number":number}))?;
-    let groups:&[usize]=match (bank_key.as_str(),number.len()){
-        ("sc제일은행",11)=>&[3,2,6],
-        ("우리은행",13)=>&[4,3,6],
-        ("우리은행",11)=>&[3,2,6],
-        ("케이뱅크",12)=>&[3,3,6],
-        ("카카오뱅크",13)=>&[4,2,7],
-        ("신한은행",12) if number[..3].parse::<u16>().is_ok_and(|n|(100..=161).contains(&n))=>&[3,3,6],
-        ("기업은행",14) if matches!(&number[9..11],"01"|"02"|"03"|"04"|"06"|"07"|"13")=>&[3,6,2,3],
-        ("농협은행",11)=>&[3,2,6],
+/// Live rules are conservative prefixes of existing display rules.
+/// Do not assume a shorter account is final while a differently grouped
+/// longer candidate is still possible.
+fn display_format(bank:&str,raw:&str,complete:bool)->Option<String>{
+    if !raw.bytes().all(|b|b.is_ascii_digit()||b==b'-'){return None;}
+    let number=raw.chars().filter(char::is_ascii_digit).collect::<String>();
+    if number.is_empty(){return Some(number);}
+    let Some((bank_key,_))=bando_data_access::account_identity(&json!({"bank":bank,"number":number})) else{return Some(number);};
+    let len=number.len();
+    let groups:&[usize]=match (bank_key.as_str(),len){
+        ("sc제일은행",1..=11) if !complete||len==11=>&[3,2,6],
+        ("우리은행",12..=13) if !complete||len==13=>&[4,3,6],
+        ("우리은행",11) if complete=>&[3,2,6],
+        ("케이뱅크",1..=12) if !complete||len==12=>&[3,3,6],
+        ("카카오뱅크",1..=13) if !complete||len==13=>&[4,2,7],
+        ("신한은행",4..=12) if (!complete||len==12)
+            &&number[..3].parse::<u16>().is_ok_and(|n|(100..=161).contains(&n))=>&[3,3,6],
+        ("기업은행",13..=14) if (!complete||len==14)
+            &&matches!(&number[9..11],"01"|"02"|"03"|"04"|"06"|"07"|"13")=>&[3,6,2,3],
+        ("농협은행",11) if complete=>&[3,2,6],
+        // The 11- and 13-digit structures share only the first boundary.
+        ("농협은행",1..=11) if !complete=>&[3],
         ("지역농축협"|"농협중앙회",13) if matches!(&number[..3],"351"|"352"|"355"|"356")
             &&matches!(&number[12..],"3"|"4"|"5")=>&[3,4,4,2],
-        ("제주은행",10)=>&[2,2,6],
-        ("전북은행",12)=>&[3,2,7],
-        ("경남은행",12)=>&[3,2,7],
-        ("우체국",14)=>&[6,2,6],
-        _=>return None,
+        ("제주은행",1..=10) if !complete||len==10=>&[2,2,6],
+        ("전북은행",1..=12) if !complete||len==12=>&[3,2,7],
+        ("경남은행",1..=12) if !complete||len==12=>&[3,2,7],
+        ("우체국",1..=14) if !complete||len==14=>&[6,2,6],
+        // Only auto-managed punctuation reaches this function. Withdraw
+        // provisional separators rather than guess an unknown form.
+        _=>return Some(number),
     };
-    if groups.iter().sum::<usize>()!=number.len(){return None;}
-    let mut offset=0;
-    Some(groups.iter().map(|&size|{
-        let part=&number[offset..offset+size];
-        offset+=size;
-        part
-    }).collect::<Vec<_>>().join("-"))
+    if complete&&groups.iter().sum::<usize>()!=len{return Some(number);}
+    let mut next=String::with_capacity(len+3);
+    let mut boundaries=groups.iter().scan(0usize,|sum,&size|{*sum+=size;Some(*sum)}).peekable();
+    for (i,c) in number.chars().enumerate(){
+        if boundaries.peek()==Some(&i){next.push('-');boundaries.next();}
+        next.push(c);
+    }
+    Some(next)
+}
+
+/// Provenance is temporary UI state, not a second stored account format.
+/// Explicit punctuation and native history snapshots remain user-owned.
+#[derive(Clone,Default)]
+struct NumberEdit{
+    automatic:Option<String>,
+    pending:bool,
 }
 
 pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool)->Response{
+    let before=(key=="number").then(||current.clone());
+    let before_cursor=if before.is_some(){crate::input::separator_cursor_before_edit(ui)}else{None};
+    let explicit_hyphen=before.is_some()&&ui.input(|input|input.events.iter().any(|event|
+        matches!(event,eframe::egui::Event::Text(text)|eframe::egui::Event::Paste(text) if text.contains('-'))
+    ));
+    let history=before.is_some()&&crate::input::separator_history_shortcut_only(ui);
     let mut response=if inline{crate::input::registry_text_field(ui,current,width)}
         else{crate::input::flexible_text_field(ui,current,width,"")};
     if key=="bank"{
         let candidates=suggestions(current);
         crate::dropdown::management_input_suggestions(&mut response,current,&candidates);
-    }else if key=="number"{
-        // Only an edited field may be formatted, not an untouched account.
-        let id=response.id.with("account-number-edited");
+    }else if let Some(before)=before{
+        let id=response.id.with("account-number-live-edit");
         let ctx=ui.ctx();
-        let pending=ctx.data(|data|data.get_temp::<bool>(id).unwrap_or(false));
-        if response.enabled()&&(pending||response.changed())&&response.lost_focus(){
-            if let Some(formatted)=display_format(bank,current){
-                if *current!=formatted{*current=formatted;response.mark_changed();}
+        let mut state=ctx.data(|data|data.get_temp::<NumberEdit>(id).unwrap_or_default());
+        let previously_automatic=state.automatic.as_deref()==Some(before.as_str());
+        if !previously_automatic{state=NumberEdit::default();}
+        if !response.enabled(){
+            state=NumberEdit::default();
+        }else if response.changed(){
+            let inserted_hyphen=explicit_hyphen||
+                current.bytes().filter(|&b|b==b'-').count()>before.bytes().filter(|&b|b==b'-').count();
+            let valid_chars=current.bytes().all(|b|b.is_ascii_digit()||b==b'-');
+            if history||inserted_hyphen||!valid_chars||(!previously_automatic&&
+                (before.contains('-')||current.contains('-'))){
+                // Keep typed/pasted separators and native history snapshots.
+                state=NumberEdit::default();
+            }else{
+                crate::input::normalize_hyphen_edit(ui,current,&before,before_cursor,&response,
+                    |raw|display_format(bank,raw,false),
+                    |old,raw,index,backspace|{
+                        if previously_automatic{crate::input::automatic_hyphen_delete(old,raw,index,backspace)}
+                        else{None}
+                    });
+                state.automatic=Some(current.clone());
+                state.pending=true;
             }
-            ctx.data_mut(|data|data.insert_temp(id,false));
-        }else if response.enabled()&&response.changed(){
-            ctx.data_mut(|data|data.insert_temp(id,true));
-        }else if !response.enabled(){
-            ctx.data_mut(|data|data.insert_temp(id,false));
         }
+        if response.enabled()&&response.lost_focus()&&state.pending&&state.automatic.as_deref()==Some(current.as_str()){
+            if let Some(formatted)=display_format(bank,current,true){
+                if *current!=formatted{*current=formatted;response.mark_changed();}
+                state.automatic=Some(current.clone());
+            }
+            state.pending=false;
+        }
+        ctx.data_mut(|data|data.insert_temp(id,state));
     }
     response
 }

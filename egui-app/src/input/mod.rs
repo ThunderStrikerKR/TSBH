@@ -132,8 +132,13 @@ pub(crate) fn formatted_phone_input(raw:&str)->Option<String>{
 /// If native TextEdit removed only an automatic separator, remove the
 /// adjacent digit instead. Ordinary selection replacement/paste is untouched.
 fn phone_separator_delete(before:&str,raw:&str,index:usize,backspace:bool)->Option<(String,usize)>{
-    if formatted_phone_input(before).as_deref()!=Some(before)
-        || before.len()!=raw.len()+1 || index>=before.len()
+    if formatted_phone_input(before).as_deref()!=Some(before){return None;}
+    automatic_hyphen_delete(before,raw,index,backspace)
+}
+
+/// Caller has established that the previous separators were automatic.
+pub(crate) fn automatic_hyphen_delete(before:&str,raw:&str,index:usize,backspace:bool)->Option<(String,usize)>{
+    if !before.is_ascii()||before.len()!=raw.len()+1 || index>=before.len()
         || before.as_bytes().get(index)!=Some(&b'-'){return None;}
     let mut without=before.to_owned();
     without.remove(index);
@@ -145,7 +150,7 @@ fn phone_separator_delete(before:&str,raw:&str,index:usize,backspace:bool)->Opti
 }
 
 /// Capture the selection before TextEdit collapses it during a delete.
-fn phone_cursor_before_edit(ui:&Ui)->Option<(egui::Id,egui::text::CCursorRange)>{
+pub(crate) fn separator_cursor_before_edit(ui:&Ui)->Option<(egui::Id,egui::text::CCursorRange)>{
     let id=ui.ctx().memory(|memory|memory.focused())?;
     let state=egui::TextEdit::load_state(ui.ctx(),id)?;
     Some((id,state.cursor.char_range()?))
@@ -153,7 +158,7 @@ fn phone_cursor_before_edit(ui:&Ui)->Option<(egui::Id,egui::text::CCursorRange)>
 
 /// Undo/redo restores a native text-and-selection snapshot. Reformatting
 /// a restored legacy draft would change that snapshot and invalidate redo.
-fn phone_history_shortcut_only(ui:&Ui)->bool{
+pub(crate) fn separator_history_shortcut_only(ui:&Ui)->bool{
     ui.input(|input|{
         let mut history=false;
         for event in &input.events{
@@ -174,7 +179,17 @@ fn phone_history_shortcut_only(ui:&Ui)->bool{
 }
 
 fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Option<(egui::Id,egui::text::CCursorRange)>,response:&Response){
-    if !response.changed()||phone_history_shortcut_only(ui){return;}
+    normalize_hyphen_edit(ui,value,before,before_cursor,response,formatted_phone_input,phone_separator_delete);
+}
+
+/// Shared live hyphen insertion, selection remapping and single-separator
+/// deletion. The field owner supplies its format and automatic-delete policy.
+pub(crate) fn normalize_hyphen_edit(
+    ui:&Ui,value:&mut String,before:&str,before_cursor:Option<(egui::Id,egui::text::CCursorRange)>,response:&Response,
+    format:impl Fn(&str)->Option<String>,
+    delete_separator:impl Fn(&str,&str,usize,bool)->Option<(String,usize)>
+){
+    if !response.changed()||separator_history_shortcut_only(ui){return;}
     let deletion=ui.input(|input|{
         let mut keys=input.events.iter().filter_map(|event|match event{
             egui::Event::Key{key,pressed:true,modifiers,..}
@@ -197,7 +212,7 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Optio
                     let old=before_cursor.as_ref().map(|(_,r)|r.primary.index);
                     let expected=if backspace{range.primary.index.checked_add(1)}else{Some(range.primary.index)};
                     if old==expected{
-                        if let Some((edited,index))=phone_separator_delete(before,value,range.primary.index,backspace){
+                        if let Some((edited,index))=delete_separator(before,value,range.primary.index,backspace){
                             *value=edited;
                             corrected_cursor=Some(index);
                         }
@@ -206,7 +221,7 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Optio
             }
         }
     }
-    let Some(next)=formatted_phone_input(value) else{return;};
+    let Some(next)=format(value) else{return;};
     if *value==next&&corrected_cursor.is_none(){return;}
     if response.has_focus(){
         if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),response.id){
@@ -227,7 +242,7 @@ fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Optio
 /// Phone forms retain the geometry and permission scope of the original field.
 pub(crate) fn phone_field(ui:&mut Ui,value:&mut String,width:f32,enabled:Option<bool>)->Response{
     let before=value.clone();
-    let before_cursor=phone_cursor_before_edit(ui);
+    let before_cursor=separator_cursor_before_edit(ui);
     let response=match enabled{
         Some(enabled)=>compact_text_field(ui,value,width,enabled),
         None=>flexible_text_field(ui,value,width,""),
@@ -941,7 +956,7 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let role=crate::highlight::Role::RequiredInput;
     if required{crate::highlight::field_background(ui,cell,role,true);}
     let before=phone_number.then(||value.clone());
-    let before_cursor=if phone_number{phone_cursor_before_edit(ui)}else{None};
+    let before_cursor=if phone_number{separator_cursor_before_edit(ui)}else{None};
     let edit=reception_recipient_text_edit(value,cell.width(),linked&&!required,phone_number);
     let edit=if required{edit.frame(false)}else{edit};
     let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
