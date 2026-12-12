@@ -799,3 +799,18 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - 기존 recipients/candidates 형식 검사 직후 localAddressEnrichment를 remove하여 임시 proof를 회수. 기존 source_recipients snapshot clone 및 source.manual_model.is_none() guard 유지. 해당 guard에서 enrich_recognition(&mut evidence,&source.raw,address_enrichment.as_ref()) 호출. 수동 모델이 있으면 기존 보정 생략 유지, 임시 proof는 동일하게 제거되므로 merged evidence/selected_recognition/display에 잔존하지 않음. 기존 frozen_address_evidence, merge, quote, 주소 보정 함수, 데이터 계약 및 다른 파일 불변.
 - 사용자 빌드 화면 E0061의 누락 인수 원인을 소스 수준에서 제거. 실제 최신 Windows 컴파일 및 거래처 변경 동작/회귀검증은 미확보. F1/F2 PATCH/STATIC, X7-D OPEN/BLOCKED. 적격 기존 자동 full CI 또는 사용자 제공 기존 실행 증거는 F2 커밋 6113d174 이후 관련 최신 변경 포함 조건으로 회수. 전체 호출부 전수 확인 제한은 유지. 추가 오류 부재 또는 전체 컴파일 PASS 선언 금지.
 - 기존 미사용 import 경고, 공통 UI 차단, ADDR-01/ASR 및 타 차수 코드 변경 없음. 신규 검사, 기존 검사 반복 실행, 추가 빌드, 수동 CI, 새 브랜치, Work 없음. 문서만 [skip ci].
+
+## 292차 — ASR-06F/07 최소 종결 기준 확정 (2026-12-12, 사용자 Q1 승인)
+
+289차 인계 및 292차 증거 회수 기록을 보존한다. 아래 기준은 기존 인계 중 ASR 실행 종결 조건의 적용 범위를 명확히 축소하는 최신 기준이다. O01~08 개발/정적 감사 판정과 기존 업무 계약은 변경하지 않는다.
+
+| 구분 | 필수 종결 증거 |
+|---|---|
+| ASR-07 컴파일 | d19a59a9 및 이후 관련 운영 변경을 포함한 적격 기존 자동 Native CI의 compile / compile 중 Compile current Windows egui source 성공, 또는 동일 범위의 기존 사용자 Windows 빌드/정상 실행 자료. 이후 관련 변경으로 무효화된 증거는 승계하지 않는다. |
+| ASR-07 관련 회귀 | 기존 실행 결과 중 ASR과 직접 관련된 실제 검사의 결과만 회수: interaction / manual-classification의 manual_remote_row_tests, manual_workspace_modal_routing_tests, arrow_navigation_is_captured_before_text_edit_and_ime_is_respected 등 해당 계약을 실제로 검증하는 항목, navigation / egui-contract의 관련 공통 탐색 결과, 저장 관련 기존 검사에서 해당 저장 계약을 실제 검증한 경우. Job 이름/전체 PASS만으로 주소검색 성공을 추정하지 않는다. 같은 검사의 중복 실행 증거는 한 번만 사용. |
+| ASR-06F 화면 | 기존 사용자 실행 자료 또는 적격 기존 실행 증거로 7개 호출부(입출고지, 사업자, 송하인, 기본 송하인, 거래처, 접수, 수동 접수)의 대상 귀속, 열기/취소/적용/이탈 및 작업 충돌 보호 확인. 공통 팝업의 검색/선택/더 보기/키보드/IME/작은 창 동작은 동일 구현 및 조건임을 확인한 범위에서 공통 증거를 재사용하고 화면별 동일 검사를 반복 요구하지 않는다. |
+| ASR-07 검색 및 저장 | 기존 실행 자료로 도로명/지번 등 대표 검색과 기존 초성/오타/순위 계약, 더 보기의 결과 일관성, 기본주소와 상세주소 결합, 공식 주소·우편번호 및 기존 근거 무효화, 실제 적용/저장/재조회 확인. 동일 저장 경로의 증거는 중복 요구하지 않되 서로 다른 저장 책임은 구분한다. 전국 데이터 전수 검색이나 정량적 성능 개선율 입증을 종결 전제에 추가하지 않는다. 측정되지 않은 속도/정확도는 미측정으로 기록한다. |
+
+- 제외: integration-release-build는 현재 egui-compile-gate.yml:28~30에서 if: false로 폐기된 I09 전용 경로이므로 ASR 필수 조건에서 제거. 전체 Native CI PASS, 공통 UI ownership/layout 자체의 PASS, 발주서 자동분석 전체 회귀, 주문 투영 성능, 상품/운임, 패키저, 보안/unused 및 무관한 SQLite 검사 전체 통과를 ASR 독립 종결 조건으로 요구하지 않는다. 타 차수 오류는 위 필수 증거 획득을 실제 차단할 때만 선행 차단으로 기록. ASR과 직접 관련된 실패는 무관한 실패로 제외하지 않는다.
+- address_search.rs/address_search_popup.rs 내 독립 #[test] 및 검토한 Native CI 진입점의 명시적 ASR 전용 Job은 확인되지 않았다. 기존 공통 CI는 해당 계약의 부분 증거만 제공한다. 전 저장소 테스트 부재를 단정하지 않는다. 별도 ASR CI/새 검사/수동 실행을 만들거나 요구하지 않는다. CI 미실행, skipped, cancelled를 PASS로 처리하지 않고 이미 존재하는 사용자 실행 자료로 동일 계약이 입증될 때만 대체 증거로 기록한다.
+- 현재 ASR-06F PARTIAL, ASR-07 PARTIAL/BLOCKED 유지. 294차 F1/F2의 수정 기록은 공유 컴파일 차단의 소스 수준 복구이며 실제 성공 증거로 간주하지 않는다. 신규 ASR 결함/실행 성공 증거 없음. 이번에는 조건 정리만 수행하며 CI 재조회/운영 수정/신규 검사/추가 빌드/수동 CI/새 브랜치/Work 없음. 다른 차수 판정 및 CI 정책 불변. 공식 문서만 [skip ci].
