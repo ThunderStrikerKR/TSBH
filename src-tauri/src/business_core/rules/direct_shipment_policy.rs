@@ -4,10 +4,9 @@
 use serde_json::{json,Value};
 use super::{field,rows,safe,set,str_field};
 
-pub fn enabled(order:&Value)->bool{
-    str_field(order,"orderType")=="RETAIL" &&
-        field(order,"directShipmentVersion").as_i64()==Some(1)
-}
+#[path = "direct_shipment_enabled.rs"]
+mod identity;
+pub use identity::enabled;
 
 pub(super) fn catalog_price(product:&Value,variant_id:&str)->Value{
     rows(field(product,"variants")).iter()

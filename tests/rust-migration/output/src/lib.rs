@@ -1,3 +1,9 @@
+// Reuse the exact pure URL validator without the SQLite catalog crate.
+extern crate self as bando_data_access;
+#[path = "../../../../src-tauri/src/business_core/catalog_clients/product_url.rs"]
+mod product_url;
+pub use product_url::product_url_ok;
+
 #[path = "../../../../src-tauri/src/business_core/output/mod.rs"]
 pub mod output;
 #[path = "../../../../src-tauri/src/business_core/rules/mod.rs"]

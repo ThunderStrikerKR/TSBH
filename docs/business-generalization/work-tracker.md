@@ -680,3 +680,11 @@
 - 이후 별도 REM/ORG 등 운영 변경 포함 checkpoint 161f1285 및 3c246320에서 실제 Windows compile/interaction/unused/cell 성공도 확인. 후자의 output48748760960 및 release projection48748760875 실패 원본은 output/messages.rs:166의 E0432 bando_data_access 참조, rules/sales_channel_decision.rs:17의 E0433 direct_shipment_policy 독립 테스트 연결 누락. 기존 GEN-03 실패 원인과 별개이며 후속 해당 책임 미종결. 이 범위에서 소스 수정이나 REM 재개 없음; 별도 유지관리에서 기존 실제 결함만 대응. 최신 전체 CI PASS 또는 배포 가능 판정 금지.
 - 공통 Python 보안: ORG 시점 48726422788 외부 통신 실패 이후 161f1285 run48740859301 Python149832513995 실제 scanner success(로그 No known vulnerabilities found), 3c246320 run48748761003 Python149858944186 및 Rust3/XLSX job 모두 success. 3c246320→기준 MAIN 5e528fa4cfb8088da163f5a875afd8b7ad5e828e 비교에서 의존성/lockfile/보안 검사 변경 없음. 기존 외부 통신 실패의 후속 성공 증거 확보, 당시 미완료 확인 회수 종결; 배포 전 최신 적격 보안 gate 자체는 그대로 유지. 이후 defer skip은 PASS가 아님.
 - 최종: GEN-03 개발 및 기존 CI 수습 종결, 실제 사용자 검수 보류. GEN-01/REM-05/CAFE24 사용자 보류, GEN-02/04 기존 실사용, GEN-05 기존 실사용 2건, ORG/REG/REM 및 인식 계열 이관 상태 보호. 본 문서만 [skip ci] 갱신. 신규 검사/추가 빌드/수동 CI/운영 소스·DB·CI 설정 변경/Work 없음.
+
+### 286차 — REM 독립 Rust 검사 연결 최소 수습 및 실화면 UI 단계 전환 (2026-12-12, 사용자 승인)
+
+- 기준 MAIN 9c3c1d2b543c141b5074b3c222252cf19645c806. 기존 실패 48748760960/48748760875: output/messages.rs의 bando_data_access::product_url_ok 참조에 독립 output crate 연결이 없고, receipt boundary의 sales_channel_decision.rs가 direct_shipment_policy::enabled를 호출하지만 독립 harness에 해당 모듈이 없음. GEN-03 수습과 별개이며 운영 기능의 판단 변경은 하지 않는다.
+- URL 검증 본문을 기존 catalog_clients 하위의 순수 product_url.rs로 그대로 이동하고 기존 public export 유지. 독립 output harness는 기존 url 의존성 및 receipt harness의 self-alias 방식으로 같은 원본 함수를 연결. HTTPS/authority/인증정보/공백·제어문자 검증, 공식 수집의 별도 allowlist, 저장·메시지 출력 계약 변경 없음.
+- direct_shipment_policy의 enabled 판정만 순수 direct_shipment_enabled.rs로 분리하고 기존 export 유지. 기존 field/str_field의 null/미등록 처리와 같은 JSON get/as_str/as_i64 비교 유지(RETAIL 및 version1). receipt harness에는 이 원본 함수만 기존 이름으로 연결. 운임·가격·부가세·판매 경로 선택 또는 기존 검사 기대값 변경 없음.
+- 두 기존 독립 검사 연결 수정 PATCH/STATIC. 실제 후속 컴파일/CI 결과 미확인으로 실행 CLOSED/PASS 판정 금지; 적극 수습은 마감하고 기존 자연 checkpoint의 해당 결함 증거만 유지관리에서 회수. 신규 의존성/검사/DB/CI 정책 없음. GEN-03 기존 수습 CLOSED, REM 개발 마감 및 268차 인계 상태 유지. 다음 단계는 사용자 제공 실제 실행 화면과 구체적 UI 증상에 근거한 수정이며 새 전수 감사/검증 업무를 만들지 않는다. 이번에는 화면이나 증상이 제공되지 않아 UI 변경 없음.
+- 기존 정책에 따른 단일 [ci defer]. 신규 검증/추가 빌드/수동 CI/Work 없음.

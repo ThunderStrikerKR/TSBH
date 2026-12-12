@@ -7,6 +7,10 @@ extern crate self as bando_data_access;
 pub mod catalog_membership;
 #[cfg(test)]
 pub use catalog_membership::{registered_product,selectable_product};
+// Share the direct-shipment identity without including pricing or shipping.
+#[cfg(test)]
+#[path = "../../../src-tauri/src/business_core/rules/direct_shipment_enabled.rs"]
+mod direct_shipment_policy;
 // The receipt boundary also uses the exact pure B2B attribution decision.
 #[cfg(test)]
 #[path = "../../../src-tauri/src/business_core/rules/sales_channel_decision.rs"]
