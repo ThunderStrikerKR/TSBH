@@ -1121,31 +1121,33 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
         // completeness rules or approve a source/material ambiguity.
         if assessment["valid"]!=true{continue;}
         let mut official=result["officialAddress"].clone();
-        // Use the same completeness gate, but parse administrative
-        // parts from the confirmed base only. The already selected
-        // suffix must not be interpreted as a second town or lot.
-        let auto_parts=if manual_ids.is_none(){
-            let matched=field(&official,"matchedAddress");
-            let suffix=&address[end..];
-            if !suffix.trim().is_empty(){
-                if normalized.strip_prefix(matched)!=Some(suffix)
-                    ||field(&official,"detailAddress")!=suffix.trim_start(){continue;}
-                let Ok(base_assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":matched}))else{continue;};
-                if base_assessment["valid"]!=true||!base_assessment["addressParts"].is_object()
-                    ||!field(&base_assessment["addressParts"],"detail").is_empty(){continue;}
-                let mut parts=base_assessment["addressParts"].clone();
-                parts["detail"]=json!(suffix.trim_start());
-                Some(parts)
-            }else{Some(assessment["addressParts"].clone())}
-        }else{None};
         // An employee correction is already a learning-relevant value.
         // Do not replace that text with directory formatting automatically.
         if manual_ids.is_some(){
             official["verifiedAddress"]=json!(address);
         }else{
+            // Keep the existing whole-address completeness gate. Parse
+            // administrative parts only from the confirmed base so a
+            // selected detail cannot introduce a second town or number.
+            let matched=field(&official,"matchedAddress");
+            let suffix=&address[end..];
+            let parts=if !suffix.trim().is_empty(){
+                if normalized.strip_prefix(matched)!=Some(suffix)
+                    ||field(&official,"detailAddress")!=suffix.trim_start(){continue;}
+                let Ok(base_assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":matched}))else{continue;};
+                let mut parts=base_assessment["addressParts"].clone();
+                let number=field(&parts,"building");
+                let component=if official["matchedAddress"]==official["roadAddress"]{"road"}else{"town"};
+                if base_assessment["valid"]!=true||!parts.is_object()
+                    ||!field(&parts,"detail").is_empty()||field(&parts,component).is_empty()
+                    ||number.is_empty()||!matched.strip_suffix(number).is_some_and(|prefix|
+                        prefix.chars().next_back().is_some_and(char::is_whitespace)){continue;}
+                parts["detail"]=json!(suffix.trim_start());
+                parts
+            }else{assessment["addressParts"].clone()};
             official["verifiedAddress"]=json!(normalized);
             row["address"]=json!(normalized);
-            row["addressParts"]=auto_parts.expect("automatic address parts");
+            row["addressParts"]=parts;
             row["addressStatus"]=assessment["addressStatus"].clone();
         }
         row["postcode"]=result["postcode"].clone();
