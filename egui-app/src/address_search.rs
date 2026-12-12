@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 
 const VERSION:&str="3";
 const VERSION_KEY:&str="userAddressSearchVersion";
-const PAGE:usize=30;
+pub(crate) const PAGE:usize=30;
 const MAX_ROUTE:usize=2048;
 const MAX_CANDIDATES:usize=8192;
 const MAX_NAMES:usize=128;
@@ -195,10 +195,11 @@ impl Query{
 }
 #[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
 struct AddressKey(String,String,i64,i64,i64);
-struct Candidate{
-    id:AddressKey,road:String,jibun:String,postcode:String,building:String,
+pub(crate) struct Candidate{
+    id:AddressKey,
+    pub(crate) road:String,pub(crate) jibun:String,pub(crate) postcode:String,pub(crate) building:String,
     province:String,district:String,town:String,village:String,legal_code:String,
-    related:String,
+    pub(crate) related:String,
 }
 impl Candidate{
     fn from_row(r:&rusqlite::Row<'_>)->rusqlite::Result<Self>{
@@ -238,7 +239,7 @@ impl Candidate{
     fn lot_mountain(&self)->bool{
         self.lot().trim_end_matches(|c:char|c.is_ascii_digit()||c=='-').ends_with(" 산")
     }
-    fn json(&self,rank:u8)->Value{
+    pub(crate) fn json(&self,rank:u8)->Value{
         json!({"key":{"id":self.id.0,"roadCode":self.id.1,"level":self.id.2,"main":self.id.3,"sub":self.id.4},
             "roadAddress":self.road,"jibunAddress":self.jibun,"matchedJibun":self.related,
             "postcode":self.postcode,"buildingName":self.building,"administrativeCode":self.legal_code,
@@ -704,38 +705,49 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
     Ok((out,search.refine))
 }
 
+/// One bounded, sorted result owned by the current chooser. Moving the
+/// existing vector avoids serializing every candidate or rerunning the query.
+pub(crate) struct SearchResult{
+    pub(crate) rows:Vec<(u8,Candidate)>,
+    pub(crate) data_date:String,
+    pub(crate) archive_chain:String,
+    pub(crate) detail_address:String,
+    pub(crate) refine:bool,
+}
+
+fn search_snapshot(tx:&Transaction<'_>)->Result<(String,String),String>{
+    if !ready(tx)?{return Err("주소 검색 인덱스를 준비하고 있습니다.".into())}
+    let date=meta(tx,"date")?.filter(|s|!s.is_empty()).ok_or("주소 자료 기준일 누락")?;
+    let chain=meta(tx,"archiveChain")?.filter(|s|!s.is_empty()).ok_or("주소 자료 식별 정보 누락")?;
+    Ok((date,chain))
+}
+
 /// Called by the shared chooser's existing read-job mechanism, not paint.
-/// The cursor is bound to the query and installed archive chain, including
-/// same-date official corrections. No live business record is modified.
-pub(crate) fn search(raw:&str,cursor:Option<&Value>)->Result<Value,String>{
+pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
     let q=Query::parse(raw)?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
-    if !ready(&tx)?{return Err("주소 검색 인덱스를 준비하고 있습니다.".into())}
-    let date=meta(&tx,"date")?.ok_or("주소 자료 기준일 누락")?;
-    let chain=meta(&tx,"archiveChain")?.ok_or("주소 자료 식별 정보 누락")?;
-    let offset=if let Some(c)=cursor{
-        if c["query"]!=raw||c["dataDate"]!=date||c["archiveChain"]!=chain||c["version"]!=VERSION{
-            return Err("주소 자료 또는 검색어가 변경되었습니다. 다시 검색하세요.".into())
-        }
-        c["offset"].as_u64().and_then(|n|usize::try_from(n).ok())
-            .filter(|n|*n<=MAX_CANDIDATES&&*n%PAGE==0).ok_or("주소 검색 페이지 오류")?
-    }else{0};
-    let (rows,refine)=collect(&tx,&q)?;
-    let end=(offset+PAGE).min(rows.len());
-    let items=rows.iter().skip(offset).take(PAGE).map(|(rank,c)|c.json(*rank)).collect::<Vec<_>>();
-    let next=(end<rows.len()).then(||json!({"query":raw,"dataDate":date,"archiveChain":chain,"version":VERSION,"offset":end}));
-    // A complete bounded route does not imply exhaustive substring/typo
-    // recall nationwide. Report that scope independently of truncation.
-    let scope=if q.postal{"POSTCODE"}else if rows.iter().any(|(r,_)|*r<=1)&&!refine{"EXACT_ADDRESS"}else{"INDEXED_CANDIDATES"};
-    // The absence of a match for a one-character fragment is not proof
-    // that no address exists; ask for a more specific term.
+    let (data_date,archive_chain)=search_snapshot(&tx)?;
+    let (mut rows,refine)=collect(&tx,&q)?;
+    // Keep the existing scope limitation: a short fragment with no hit
+    // is not proof that no address exists.
     let refine=refine||(!q.postal&&rows.is_empty()&&q.terms.iter().any(|t|t.chars().count()<2));
-    Ok(json!({"items":items,"dataDate":date,"archiveChain":chain,"detailAddress":q.detail,
-        "nextCursor":next,"requiresRefinement":refine,"complete":!refine,
-        "searchScope":scope}))
+    // The chooser previously discarded rows without an official road.
+    rows.retain(|(_,c)|!c.road.is_empty());
+    Ok(SearchResult{rows,data_date,archive_chain,detail_address:q.detail,refine})
 }
 
+/// A subsequent page only checks the installed snapshot. No candidate
+/// lookup, ranking or sorting is repeated; the chooser owns the rows.
+pub(crate) fn confirm_search_snapshot(date:&str,chain:&str)->Result<(),String>{
+    let mut conn=open_read()?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let (current_date,current_chain)=search_snapshot(&tx)?;
+    if current_date!=date||current_chain!=chain{
+        return Err("주소 자료가 변경되었습니다. 다시 검색하세요.".into())
+    }
+    Ok(())
+}
 
 /// Re-read the selected official identity in one current snapshot. The
 /// search result is a choice, not evidence for an automatic analysis.
