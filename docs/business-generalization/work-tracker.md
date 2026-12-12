@@ -736,3 +736,8 @@
 - 기존 자동완성은 후보 표시/마우스 선택만 구현하여 HTML 시안의 방향키·Enter 기능을 누락했다. 공통 management_input_suggestions가 editor와 후보 탐색 상태를 소유하도록 변경. 동일 native singleline editor/36pt 입력/기존 registry 외곽선, 28pt 후보 행, 전체 폭 클릭/강조, 224pt 고정 후보 viewport 및 기존 overlay 소유권 유지.
 - 실제 열린 해당 입력칸의 후보만 ↑/↓로 탐색(끝에서 정지), Enter로 명시 선택, Esc로 입력 유지 후 닫기, Tab/Shift+Tab은 native 포커스 이동, 좌우 방향키 및 수정 단축키는 원래 editor에 전달. 입력 변경 시 탐색 초기화; 후보 선택 후 입력칸 포커스와 끝 커서 복원. 기존 계좌 관리 및 신규 이관 계좌에서 공통 호출. IME Enabled/Preedit/Commit/Disabled를 임시 상태로 추적하며 조합 중/확정 이벤트 pass에는 후보 키 가로채지 않고 native Enter 종료를 보류. egui 0.33.3 TextEdit/Memory focus lock API 기준.
 - 동시 MAIN 변경 93023785 보존. 계좌 형식/은행 후보 검색/업무 저장·이관 판단, 일반 드롭다운 및 다른 입력칸 레이아웃 변경 없음. 신규 의존성·DB·검사 예외 없음. PATCH/STATIC: 실제 Windows 한글 IME 및 키보드 탐색/Tab 순서, 후속 CI·컴파일 미확인. 추가 빌드/신규 검사/수동 CI/Work 없음. [ci defer] 유지.
+
+### 286차 — 계좌 이관 팝업 재편 (2026-12-12, 사용자 실화면 지적/시안 수정 합의)
+- 560pt 폭과 기존 최대 690pt 본문/고정 header/footer 유지. 선택한 원본 계좌는 읽기 전용 은행/예금주, 계좌번호 정보로 표시. 공통 고정 행에서 중앙 '↓  연결 정보 이관' 표기. 이관 대상 두 탭은 동일 4행(신규 입력 3 + 중복 선택 1) 예약 영역 사용. 등록 계좌 탭은 위쪽 드롭다운만 표시하고 나머지는 빈 공간으로 유지. 신규 계좌 탭만 입력 3행, 중복 선택이 실제 필요한 경우에만 네 번째 드롭다운 표시. 자동 일치/신규 유효성 및 기존 이관 대상/자기 계좌/중복 판정 유지.
+- 기존 54pt 상태/42pt 오류 공간 유지, 공통 fixed_status_slot 및 긴 문구 툴팁 재사용, 기존 중첩 스크롤 제거. 이관 대상 checkbox 공통 modal_body_pair(좁은 화면 세로 fallback), 전체/개별 선택과 합계 및 과거 기록 안내 유지. 공통 Standard solid rail을 본문 viewport에 적용해 입력·드롭다운을 덮는 floating rail을 제거하도록 구성. 기존 스크롤/팝업 ID 및 하단 버튼 유지.
+- UI 전용 변경, DB/API/이관 요청 및 공통 자동완성 정책/검사 변경 없음. PATCH/STATIC. 실제 Windows 화면 높이/스크롤 및 키보드 조작, 후속 CI/컴파일 미확인. 추가 빌드/신규 검사/수동 CI/Work 없음. [ci defer] 유지.
