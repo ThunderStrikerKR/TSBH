@@ -628,3 +628,11 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 4. 완료한 O01~O08을 재설계/재구현하지 않는다. 예외는 실제로 확인된 결함과 사용자가 승인한 수정뿐이다. 268차 DB 갱신, ADDR-01 예약 수집, 290차 ADDR-03D-X 자동분석, 기타 차수의 UI/출력/REM 업무를 이 인계에 합치지 않는다. 290차의 별도 진행 기록은 그대로 보존.
 
 마감 시점 운영 소스 변경 0, 공식 업무추적표만 [skip ci] 갱신. 289차 개발 업무 인계 완료. Work 모드 사용 없음.
+
+## 292차 — ASR-06F/07 기존 자동 CI 후속 증거 회수 (2026-12-12 19:16 KST 기준)
+
+- 289차 마감 인계만 승계. ASR-O01~08의 완료된 개발/정적 감사 판정 불변. 조회 당시 main HEAD 45cf48ef239a09bcb8ccb89543e8ebaaab6ecb55, 최신 운영/자동 CI head c6c809a0175f81f52de93daa2fde9428e0c96923. GitHub compare d19a59a9d717e0293224c25e6108cc6a6410dc0c...c6c809a0: ahead 7 / behind 0, merge base d19a59a9; address_search.rs 및 address_search_popup.rs의 후속 변경 없음. c6c809a0...45cf48ef는 ahead 4 / behind 0, 업무추적 문서 2개만 변경. 최신 ASR 운영 변경을 포함한 head임은 확인했으나 full 실행 적격성은 별개.
+- main Actions의 d19a59a9 커밋 시각(10:04:33 UTC) 이후 조회 결과 60 runs, 6 heads(d19a59a9, 117b3615, 556d8073, 66f7d29e, a2258186, c6c809a0), 전부 기존 push / 각 10 workflows에서 success 2(용어, secret), failure 2(Windows, layout), skipped 6. 모두 완료 상태. 최신 c6c809a0는 [ci defer], 실행 시각 19:11:50 KST. 후속 4개 문서 커밋은 [skip ci]. 조회 범위 내 신규 full checkpoint 없음.
+- 최신 Windows run 48961796577: design-ownership job 150592464392 실제 로그에서 dropdown/mod.rs:364 component must use geometry, not layout composition 및 exit 1. category-assignment-contract 150592464557 success, compile 150592465657 skipped, integration-release-build 150592465674 skipped. 최신 layout run 48961796627 job 150592464433의 실제 로그는 newViolations=0 후 enforcementPolicySelfTest(scripts/check-egui-shared-ui.mjs:2000) 4 !== 0, exit 1. 이전 289차 선행 차단 상태 지속이며 실제 Rust compile 실패로 오인하지 않는다.
+- 최신 deferred 회귀: interaction/management/workflow 48961796613, cell navigation 48961796569, projection/performance 48961796576, output/dispatcher 48961796578, unused code 48961796634, dependency audit 48961796558 모두 skipped. 통과 합산 금지. 이전 f53f016a E0502 및 후속 08798548 수정 이력은 승계하되 최신 컴파일로 확인되지 않음.
+- ASR-06F STATIC/KEEP / 실행 PARTIAL: 7개 화면 lifecycle 및 적용/취소/IME/작은 창/실제 저장·재조회 자료 없음. ASR-07 PARTIAL/BLOCKED: 최신 컴파일/통합·관련 회귀 미실행, 검색 정확도/성능 실측 없음. ASR의 새로운 실제 결함을 확인하지 못했으므로 최소 수정안 제시/운영 변경 없음. 타 차수의 공통 UI 소유권/layout 및 290차 자동분석에 개입하지 않음. 기존 적격 자동 실행 또는 사용자 제공 기존 실행 자료가 확보될 때만 해당 증거 회수. 신규 검사/추가 빌드/수동 CI/새 브랜치/Work 없음. 공식 문서만 [skip ci].
