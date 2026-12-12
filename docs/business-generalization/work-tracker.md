@@ -704,3 +704,8 @@
 - 기존 10행/42pt 고정 viewport, 카드 높이 및 헤더, 실제 추가 행의 직접 입력/삭제/이관, 스크롤 ID와 공통 가상화 경계 유지. 계좌 관리에만 registry_table_reserved_rows 적용. 빈 placeholder를 그리지 않고, 실제 행까지만 배경/가로·세로 구분선/외곽선과 표 우측 구분선을 표시한다. 0개는 헤더만, 1~9개는 실제 행까지, 10개 이상은 기존 고정 viewport 내 스크롤. 데이터 없는 공간은 카드 배경을 유지한다.
 - 공통 registry_table_inner와 TableGeometry 재사용; 실제 물리 viewport 반환 및 기존 검증 기대값 유지. 좁은 폭의 가로 스크롤은 기존 예약 viewport에 유지하고 짧은 표 외곽선을 그곳까지 연장하지 않는다. 다른 설정 registry의 placeholder 정책 및 업무/저장 계약 변경 없음.
 - PATCH/STATIC. 실제 화면/컴파일 및 후속 CI 미확인. 신규 검사, 추가 빌드, 수동 CI, Work 없음. [ci defer] 유지.
+
+### 286차 — 은행명 자동완성 후보 글자 클리핑 수습 (2026-12-12, 실화면 지적)
+- 사용자 실제 화면: '제' 입력 후 SC제일은행/제주은행/제이피모간체이스은행의 마지막 글자 우측이 잘림. 공통 후보의 native selectable이 좌측 정렬 고정 viewport에서 투명 원문 라벨의 크기로 축소되고 실제 표시 글자는 8pt 좌측 inset과 2pt clip inset을 사용하는 불일치가 원인 후보.
+- 기존 management_dropdown_option_inner의 sized selectable 경로를 자동완성 전용 FullWidth 스타일에서도 재사용. 실제 목록의 가용 폭을 후보 전체 hit/paint rect로 배정하고 기존 28pt 높이/좌측 8pt/색상/선택·닫기/overlay 및 224pt viewport를 유지한다. 다른 일반·상태·compact dropdown의 할당 및 정렬, 은행명 검색/계좌 입력·저장·이관 계약은 변경하지 않는다. clip 확대/문자 크기 축소/검사 예외 없음.
+- PATCH/STATIC. 후속 실제 화면 및 CI 미확인. 신규 검사, 추가 빌드, 수동 CI, Work 없음. [ci defer] 유지.

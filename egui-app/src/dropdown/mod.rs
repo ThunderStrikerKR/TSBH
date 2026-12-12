@@ -299,7 +299,14 @@ pub(crate) fn management_input_suggestions(owner:&mut Response,current:&mut Stri
             .min(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT);
         crate::ui_layout::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
             configure_option_rows(list);
-            for &name in options{management_dropdown_option(list,current,name.to_owned(),name);}
+            // The fixed viewport is left-aligned, so a native selectable
+            // would otherwise shrink to its invisible label. Reserve the
+            // entire row for both the hit area and the visible caption.
+            let row_width=list.available_width().max(1.0);
+            for &name in options{
+                management_dropdown_option_inner(list,current,name.to_owned(),name,
+                    ManagementDropdownOptionStyle::FullWidth(row_width),None);
+            }
         });
     });
     if *current!=before{owner.mark_changed();}
@@ -312,6 +319,7 @@ pub(crate) fn management_input_suggestions(owner:&mut Response,current:&mut Stri
 enum ManagementDropdownOptionStyle {
     Standard,
     Status(Color32),
+    FullWidth(f32),
     Compact(f32),
 }
 
@@ -328,7 +336,7 @@ fn management_dropdown_option_inner<T:PartialEq>(
     };
     let selected=*current==value;
     let response=match style{
-        ManagementDropdownOptionStyle::Compact(width)=>{
+        ManagementDropdownOptionStyle::FullWidth(width)|ManagementDropdownOptionStyle::Compact(width)=>{
             let mut response=ui.shared_add_sized(
                 Vec2::new(width,MANAGEMENT_DROPDOWN_OPTION_HEIGHT),
                 egui::Button::selectable(selected,invisible)
@@ -363,7 +371,7 @@ fn management_dropdown_option_inner<T:PartialEq>(
         )
     };
     let x=match style{
-        ManagementDropdownOptionStyle::Standard=>row.left()+theme::SPACE_8,
+        ManagementDropdownOptionStyle::Standard|ManagementDropdownOptionStyle::FullWidth(_)=>row.left()+theme::SPACE_8,
         ManagementDropdownOptionStyle::Compact(_)=>row.center().x-galley.size().x*0.5,
         ManagementDropdownOptionStyle::Status(color)=>{
             painter.circle_filled(
