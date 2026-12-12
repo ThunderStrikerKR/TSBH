@@ -7,7 +7,10 @@
     "egui-app/src/review_panel.rs",
     "egui-app/src/table/mod.rs",
     "egui-app/src/input/mod.rs",
-    "egui-app/src/typography.rs"
+    "egui-app/src/typography.rs",
+    "egui-app/src/account_fields.rs",
+    "egui-app/src/ui_tokens.rs",
+    "egui-app/src/settings_registry.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
   "patchCommits": [
@@ -15,6 +18,6 @@
     "9fda3ff1b13d5fde00394729429cba059864c58c",
     "1f7306b2948ab19f0bb09bd25cfdbfad69d6e378"
   ],
-  "reason": "170차 레이아웃 및 버전 표시 코드 반영. 동일 소스 Windows 빌드 실화면 및 실제 동작 증거 미확보. 배포 승인 아님. 288차 LAC 기존 추천 계좌 UI 제거 및 3항목 이전 계약 반영: 최신 Windows 실화면 미확인. 288차 STD-01 / UI-A01~03 관리 목록 헤더, 인라인 텍스트 정렬 및 예약 viewport/rail 변경. 최신 Windows 화면과 좁은 폭/다중 배율/스크롤 증거 미확보.",
+  "reason": "170차 레이아웃 및 버전 표시 코드 반영. 동일 소스 Windows 빌드 실화면 및 실제 동작 증거 미확보. 배포 승인 아님. 288차 LAC 기존 추천 계좌 UI 제거 및 3항목 이전 계약 반영: 최신 Windows 실화면 미확인. 288차 STD-01 / UI-A01~03 관리 목록 헤더, 인라인 텍스트 정렬 및 예약 viewport/rail 변경. 최신 Windows 화면과 좁은 폭/다중 배율/스크롤 증거 미확보. 288차 OWN-06-A/B registry 조립/편집 셀/작업 그룹 소유권 이전, 최신 실화면 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

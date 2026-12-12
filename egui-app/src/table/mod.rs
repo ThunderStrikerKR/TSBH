@@ -1539,6 +1539,15 @@ pub(crate) fn control_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,clip:
         draw(control)
     }).inner
 }
+/// Registry text editors share the full cell's clip and symmetric focus inset.
+pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32)->R)->R{
+    let rect=cell.shrink2(Vec2::new(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET,
+        (cell.height()-theme::INPUT_HEIGHT).max(0.0)/2.0));
+    let clip=ui.clip_rect().intersect(cell);
+    let enabled=ui.is_enabled();
+    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
+        |editor|draw(editor,rect.width()))
+}
 pub(crate) fn money_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
     let inset=theme::SPACE_4/2.0;
     (cell.shrink2(Vec2::new(inset,0.0)),cell.intersect(scroll_clip))

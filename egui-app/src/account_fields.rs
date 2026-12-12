@@ -149,7 +149,13 @@ struct NumberEdit{
     pending:bool,
 }
 
-pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool,stored_number:Option<&str>)->Response{
+pub(super) fn edit_registry_cell(ui:&mut Ui,cell:eframe::egui::Rect,id:impl std::hash::Hash,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
+    crate::table::registry_edit_cell(ui,cell,id,|editor,width|edit(editor,key,bank,current,width,true,stored_number))
+}
+pub(super) fn edit_form(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32)->Response{
+    edit(ui,key,bank,current,width,false,None)
+}
+fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool,stored_number:Option<&str>)->Response{
     let before=(key=="number").then(||current.clone());
     let before_cursor=if before.is_some(){crate::input::separator_cursor_before_edit(ui)}else{None};
     let explicit_hyphen=before.is_some()&&ui.input(|input|input.events.iter().any(|event|

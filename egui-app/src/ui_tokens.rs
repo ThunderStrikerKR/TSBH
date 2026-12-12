@@ -6,6 +6,8 @@ pub const SPACE_8:f32=8.0;
 pub const SPACE_12:f32=12.0;
 pub const SPACE_16:f32=16.0;
 pub const SPACE_24:f32=24.0;
+/// Outer inset reserved for the inline registry editor focus outline.
+pub(crate) const REGISTRY_EDITOR_FOCUS_INSET:f32=SPACE_2;
 /// Shared draggable workspace separator geometry, independent of persistence.
 pub const WORKSPACE_SPLITTER_WIDTH:f32=SPACE_6;
 pub const FONT_FIELD_LABEL: f32 = 13.0;

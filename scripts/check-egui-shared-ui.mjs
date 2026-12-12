@@ -958,6 +958,17 @@ export function audit(source,file,checkTableContracts=false,review=null){
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
 const compositeContracts = {
+  "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
+  "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
+  "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
+  "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
+  "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
+  "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1},
+  "settings_registry.rs:show":{"card::measured_management_section_card":1,"ui_layout::fixed_row":1,"settings_help::heading":1,"button::action":1,"ui_primitives::section_divider":1},
+  "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1},
+  "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
+  "account_fields.rs:edit_registry_cell":{"table::registry_edit_cell":1},
+  "table/mod.rs:registry_edit_cell":{"control_cell":1},
   "main.rs:source_section":{"card::reception_document_viewport":1},
   "main.rs:message_section":{"card::reception_document_viewport":1},
   "manual_workspace.rs:show":{"card::reception_document_viewport":1},
@@ -987,7 +998,20 @@ const compositeContracts = {
     ".interact":1,"ui_primitives::overflow_tooltip":1,".on_hover_cursor":1
   },
 };
+// Keep existing routing for all unrelated composite contracts.
+const registryCompositionScopes=new Set(Object.keys(compositeContracts).filter(scope=>
+  scope.startsWith("settings_view.rs:")||scope.startsWith("settings_registry.rs:")||
+  scope==="account_fields.rs:edit_registry_cell"||scope==="table/mod.rs:registry_edit_cell"));
+const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_space",".shrink2",
+  ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
+  "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
+  "ui_primitives::section_divider","settings_help::heading","table::registry_table",
+  "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
+  "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
+  "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
+  ...Object.fromEntries([...registryCompositionScopes].filter(scope=>scope.startsWith("settings_view.rs:"))
+    .map(scope=>[scope,registryScreenRawBans])),
   "composite_reception.rs:reception_item_row":[
     ".interact",".line_segment",".layout_no_wrap",".galley",".on_hover_cursor","ui_primitives::overflow_tooltip"
   ],
@@ -1020,7 +1044,9 @@ export function auditComposite(source,file,requireCalls=false,review=null){
         const count=(seen.get(key)||0)+1;seen.set(key,count);
         // Screen-level consumers may repeat a valid shared control freely.
         // Retain exact cardinality only inside shared component owners.
-        if(!["main.rs","manual_workspace.rs","model_group_manager.rs","brand_manager.rs","alias_manager.rs","workflow_board_ui.rs","order_history_manager.rs"].includes(file)&&count>compositeContracts[scope][name])
+        if(registryCompositionScopes.has(scope)&&count>compositeContracts[scope][name])
+          flag(i,"unexpected registry composition call: "+key);
+        else if(!["main.rs","manual_workspace.rs","model_group_manager.rs","brand_manager.rs","alias_manager.rs","workflow_board_ui.rs","order_history_manager.rs"].includes(file)&&count>compositeContracts[scope][name])
           if(review!==null)review.push({line:tokens[i].line,rule:"review composite call count: "+key});
           else flag(i,"unexpected composite call: "+key);
       }
@@ -1034,9 +1060,9 @@ export function auditComposite(source,file,requireCalls=false,review=null){
     if(file!=="card/mod.rs"&&["paint_source_document_surface","reception_document_inner_rect"].includes(v[i]))
       flag(i,"document surface/geometry outside card owner: "+v[i]);
   }
-  if(requireCalls){
+  if(requireCalls||[...registryCompositionScopes].some(scope=>scope.startsWith(file+":"))){
     for(const [scope,required] of Object.entries(compositeContracts)){
-      if(!scope.startsWith(file+":"))continue;
+      if(!scope.startsWith(file+":")||(!requireCalls&&!registryCompositionScopes.has(scope)))continue;
       for(const [name,min] of Object.entries(required)){
         const count=seen.get(scope+":"+name)||0;
         if(count<min)flag(0,"missing composite contract: "+scope+" requires "+name+" ("+count+"/"+min+")");
@@ -1717,6 +1743,8 @@ const internalUiFunctions={
   "scrollbar/mod.rs":["management_single_list_scroll_height_geometry","management_scroll_style"],
   "highlight/mod.rs":["action_surface"],
   "card/mod.rs":["workflow_group_card_frame"],
+  "account_fields.rs":["edit"],
+  "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const retiredProductionUiFunctions={
