@@ -1025,7 +1025,7 @@ impl ExcelManager{
         let has_direct=queue_origins(registry_state,Tab::Store).len()>1;
         let next_tab=crate::ui_layout::management_top_content(ui,|top|
             crate::button::management_tabs(top,&[
-                (if has_requests{"외부 출고 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
+                (if has_requests{"출고 요청 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
                 (if has_direct{"직접 출고 대기"}else{"매장 발송 대기"},self.tab==Tab::Store,!busy),
                 ("엑셀 작성 이력",self.tab==Tab::History,!busy),
             ])

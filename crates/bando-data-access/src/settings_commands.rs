@@ -520,7 +520,7 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
         let previous=old.iter().find(|r|dispatch_text(r,"id")==id);
         if previous.is_none_or(|r|dispatch_name(r)!=name)&&
             next.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==name){
-            return Err("동일한 출고지 명칭이 등록되어 있습니다.".into());
+            return Err("동일한 입출고지 명칭이 등록되어 있습니다.".into());
         }
     }
     let mut catalog=None;
@@ -549,7 +549,7 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
     if !selected.iter().any(|v|*v)||selected.iter().zip(counts).any(|(s,n)|*s&&n==0){return Err("이관할 대상을 선택하세요.".into());}
     let mut locations=dispatch_rows(&state["settings"]);
     let source_index=locations.iter().position(|r|dispatch_text(r,"id")==source).ok_or("선택한 출고지 누락")?;
-    let target_index=locations.iter().position(|r|dispatch_text(r,"id")==target&&r["active"]!=false).ok_or("사용 중인 이관 대상 출고지를 선택하세요.")?;
+    let target_index=locations.iter().position(|r|dispatch_text(r,"id")==target&&r["active"]!=false).ok_or("사용 중인 이관 대상 입출고지를 선택하세요.")?;
     if source_index==target_index{return Err("동일한 출고지로 이관할 수 없습니다.".into());}
     let mut next=state.clone();
     if selected[0]{
@@ -625,7 +625,7 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
     if selected[3]{
         let sender=dispatch_text(&locations[source_index],"senderId").to_owned();
         let owner=dispatch_text(&locations[target_index],"senderId");
-        if !owner.is_empty()&&owner!=sender{return Err("이관 대상 출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
+        if !owner.is_empty()&&owner!=sender{return Err("이관 대상 입출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
         locations[target_index]["senderId"]=serde_json::json!(sender);
         locations[source_index]["senderId"]=serde_json::json!("");
     }

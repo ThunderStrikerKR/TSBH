@@ -28,7 +28,7 @@ pub fn reply_origin(record:&Value)->&str{
 fn checked_origin(record:&Value)->Result<&str,String>{
     let origin=reply_origin(record);
     if origin.trim().is_empty()||origin=="STORE"{
-        return Err("외부 출고 회신의 출고지를 확인하세요.".into());
+        return Err("출고 요청 회신의 출고지를 확인하세요.".into());
     }
     Ok(origin)
 }
@@ -226,7 +226,7 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
     if origin!="FACTORY"&&!rows(field(input,"workflow"),"queue").iter().any(|q|
         s(q,"origin")==origin&&s(q,"status")=="EXPORTED"&&
         super::shipping::queue_dispatch_mode(q)==Some("REQUEST")){
-        return Err("확정된 외부 출고 요청 이력이 없습니다.".into());
+        return Err("확정된 출고 요청 이력이 없습니다.".into());
     }
     let reply_id=s(source,"id");
     if is_duplicate(input,reply_id){
