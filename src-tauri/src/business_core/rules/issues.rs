@@ -505,13 +505,19 @@ fn add<'a>(result:&mut Vec<Value>,o:&Value,row:Option<&'a Value>,
 pub(super) fn active_address_review(row:&Value)->Option<&Value>{
     let review=field(row,"addressReview");
     let kind=str_field(review,"kind");
-    if !matches!(kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED")||
+    if !matches!(kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED"|"POSTCODE_SOURCE_CONFLICT")||
         field(review,"sourceAddress")!=field(row,"address")||
         str_field(review,"sourcePostcode")!=str_field(row,"postcode")||
         (str_field(review,"inputKind")!="MANUAL"&&
             rows(field(row,"confirmedFields")).iter().any(|v|v=="address"||v=="postcode"))||
         field(row,"officialAddress").is_object()||
-        (kind=="NEAR_ADDRESS"&&rows(field(review,"candidates")).is_empty()){
+        (kind=="NEAR_ADDRESS"&&rows(field(review,"candidates")).is_empty())||
+        (kind=="POSTCODE_SOURCE_CONFLICT"&&
+            (!str_field(row,"postcode").is_empty()||
+                !field(review,"sourcePostcodes").as_array().is_some_and(|codes|
+                    codes.len()>1&&codes.iter().all(|code|code.as_str().is_some_and(|s|
+                        s.len()==5&&s.bytes().all(|b|b.is_ascii_digit())))
+                    &&codes.windows(2).all(|pair|pair[0].as_str()<pair[1].as_str())))){
         return None;
     }
     Some(review)
@@ -603,6 +609,7 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                 let title=match str_field(review,"kind"){
                     "AMBIGUOUS_ADDRESS"=>"공식 주소 복수 일치 — 기본주소 확인",
                     "POSTCODE_CONFLICT"=>"기존 우편번호와 공식 우편번호 충돌",
+                    "POSTCODE_SOURCE_CONFLICT"=>"원문 우편번호가 여러 개입니다",
                     "BASE_UNVERIFIED"=>"공식 기본주소 미확인 — 도로명·건물번호 확인",
                     _=>"공식 주소 보정 후보 확인"
                 };

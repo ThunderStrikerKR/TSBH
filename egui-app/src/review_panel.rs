@@ -638,7 +638,7 @@ fn issue_card(
                     .find(|row|text(row,"id")==rid)else{return;};
                 let review=&row["addressReview"];
                 let review_kind=text(review,"kind");
-                if !matches!(review_kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED")
+                if !matches!(review_kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED"|"POSTCODE_SOURCE_CONFLICT")
                     ||review["sourceAddress"]!=row["address"]||
                     text(review,"sourcePostcode")!=text(row,"postcode"){return;}
                 cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
@@ -647,6 +647,13 @@ fn issue_card(
                 if review_kind=="POSTCODE_CONFLICT"{
                     cell.add(egui::Label::new(typography::review_detail(
                         &format!("기존 우편번호: {} / 공식 우편번호: {}",text(review,"sourcePostcode"),text(review,"officialPostcode")),tone)).wrap());
+                }else if review_kind=="POSTCODE_SOURCE_CONFLICT"{
+                    let codes=review["sourcePostcodes"].as_array().into_iter().flatten()
+                        .filter_map(Value::as_str).collect::<Vec<_>>().join(" / ");
+                    cell.add(egui::Label::new(typography::review_detail(
+                        &format!("인식된 우편번호: {codes}"),tone)).wrap());
+                    cell.add(egui::Label::new(typography::review_detail(
+                        "원문을 확인하고 주소 입력란에서 수정하세요.",tone)).wrap());
                 }else if matches!(review_kind,"AMBIGUOUS_ADDRESS"|"BASE_UNVERIFIED"){
                     cell.add(egui::Label::new(typography::review_detail(
                         "원문과 상세주소를 확인하고 주소 입력란에서 직접 수정하세요.",tone)).wrap());

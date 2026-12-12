@@ -1032,23 +1032,47 @@ pub(crate) fn enrich_recognition(recognition:&mut Value,raw:&str,proofs:Option<&
     // Store offsets into the unchanged row values, not a second address
     // copy. All eligibility checks finish before opening the snapshot.
     let mut bases=BTreeMap::<String,usize>::new();
-    for row in recognition["recipients"].as_array().into_iter().flatten(){
+    let mut postcode_reviews=Vec::new();
+    for (index,row) in recognition["recipients"].as_array().into_iter().flatten().enumerate(){
         let id=field(row,"id");
         if id.is_empty(){continue;}
         let proof=if let Some(proofs)=proofs{
             let mut matching=proofs.as_array().into_iter().flatten()
                 .filter(|p|p["recipientId"]==row["id"]);
             let Some(proof)=matching.next()else{continue;};
-            if matching.next().is_some()||proof["postcodeConflict"]!=false{continue;}
+            if matching.next().is_some(){continue;}
+            if proof["postcodeConflict"]==true{
+                // A source conflict is already known before opening the DB.
+                // Never turn it into a directory match or choose one code.
+                if let Some(codes)=proof["sourcePostcodes"].as_array().filter(|codes|
+                    codes.len()>1&&codes.iter().all(|code|code.as_str().is_some_and(postal))
+                    &&codes.windows(2).all(|pair|pair[0].as_str()<pair[1].as_str())){
+                    if !field(row,"address").trim().is_empty()&&field(row,"postcode").is_empty()
+                        &&!row["officialAddress"].is_object()&&row["addressReview"].is_null()
+                        &&!row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode")){
+                        postcode_reviews.push((index,json!({"kind":"POSTCODE_SOURCE_CONFLICT",
+                            "sourceAddress":row["address"],"sourcePostcode":"","sourcePostcodes":codes,
+                            "candidates":[]})));
+                    }
+                }
+                continue;
+            }
+            if proof["postcodeConflict"]!=false{continue;}
             Some(proof)
         }else{None};
         let base=recognized_base(row).or_else(||proof.and_then(|p|
             recognized_multiline_base(row,p,recognition,raw)));
         if let Some((_,end))=base{bases.insert(id.to_owned(),end);}
     }
-    if bases.is_empty(){return false;}
+    if bases.is_empty()&&postcode_reviews.is_empty(){return false;}
     let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
-    enrich_rows(rows,None,Some(&bases))
+    let changed=!postcode_reviews.is_empty();
+    for (index,review) in postcode_reviews{
+        rows[index]["addressReview"]=review;
+    }
+    // Always run eligible directory checks for the other recipients.
+    let enriched=!bases.is_empty()&&enrich_rows(rows,None,Some(&bases));
+    changed||enriched
 }
 
 // The edit reducer has already invalidated the previous address metadata.

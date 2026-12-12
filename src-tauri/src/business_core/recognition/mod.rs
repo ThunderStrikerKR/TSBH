@@ -8753,6 +8753,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     for (owner,(row,codes)) in recipients.iter_mut().zip(postcodes).enumerate() {
         if search.capture_address_enrichment{
             let mut proof=json!({"recipientId":row["id"],"postcodeConflict":codes.len()>1});
+            if codes.len()>1{
+                let mut written=codes.iter().map(String::as_str).collect::<Vec<_>>();
+                written.sort_unstable();
+                proof["sourcePostcodes"]=json!(written);
+            }
             let mut links=enrichment_links.iter().filter(|(i,_,_)|*i==owner);
             if let Some((_,base,first))=links.next(){
                 let mut parts=vec![*first];
