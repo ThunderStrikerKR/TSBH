@@ -1157,7 +1157,7 @@ struct BandoEgui {
     item_editor:Option<item_editor::ItemEditor>,
     product_picker:Option<(String,String,String,product_manager::ProductManager)>,
     inline_editor:Option<InlineReceptionEditor>,
-    reception_address_popup:Option<(String,u64,String,String,String,crate::address_search_popup::AddressSearchPopup)>,
+    reception_address_popup:Option<(String,Option<u64>,String,String,String,crate::address_search_popup::AddressSearchPopup)>,
     inline_validation_focus:Option<(InlineTarget,String)>,
     guided_inline_target:Option<InlineTarget>,
     pending_input_guidance:Option<(String,String,Option<String>,Option<floating_notice::Anchor>)>,
@@ -9413,7 +9413,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         );
         if let Some((rid,address,official))=address_search_target{
             if let Some(source)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|d|d.id==id)){
-                self.reception_address_popup=Some((source.id.clone(),source.revision,self.raw_source.clone(),rid,address.clone(),
+                self.reception_address_popup=Some((source.id.clone(),source.working_version,self.raw_source.clone(),rid,address.clone(),
                     crate::address_search_popup::AddressSearchPopup::new(&address,None,&official)));
             }
         }
@@ -11480,13 +11480,13 @@ impl eframe::App for BandoEgui {
             self.show_client_chooser(ctx,work_area);
             self.show_retail_channel_chooser(ctx,work_area);
             self.show_manual_workspace(ctx,work_area);
-            if let Some((order,revision,raw,rid,old,mut chooser))=self.reception_address_popup.take(){
+            if let Some((order,working_version,raw,rid,old,mut chooser))=self.reception_address_popup.take(){
                 let current=self.active_id.as_deref()==Some(order.as_str())&&self.raw_source==raw
-                    &&self.drafts.iter().any(|d|d.id==order&&d.revision==revision&&d.raw==raw)
+                    &&self.drafts.iter().any(|d|d.id==order&&d.working_version==working_version&&d.raw==raw)
                     &&!self.active_confirmation_locked()&&!self.active_delete_locked()
                     &&self.inline_editor.is_none()&&self.inline_change.is_none()
-                    &&self.analysis.as_ref().is_some_and(|a|reception_service::recipients(a).iter().any(|r|
-                        reception_service::text(r,"id")==rid&&reception_service::text(r,"address")==old));
+                    &&self.analysis.as_ref().and_then(|a|reception_service::recipients(a).get(self.selected_recipient)).is_some_and(|r|
+                        reception_service::text(r,"id")==rid&&reception_service::text(r,"address")==old);
                 if current{
                     match chooser.show(ctx,work_area,false){
                         Some(crate::address_search_popup::Choice::Selected(result))=>{
@@ -11494,7 +11494,7 @@ impl eframe::App for BandoEgui {
                                 result["normalizedAddress"].clone(),ctx);
                         }
                         Some(crate::address_search_popup::Choice::Cancelled)=>{}
-                        None=>self.reception_address_popup=Some((order,revision,raw,rid,old,chooser)),
+                        None=>self.reception_address_popup=Some((order,working_version,raw,rid,old,chooser)),
                     }
                 }
             }
