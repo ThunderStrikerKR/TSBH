@@ -49,14 +49,20 @@ mod shared_scrollbar_rendered_geometry_tests{
     fn stable_form_rail_preserves_native_width_during_transitions(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_painted_caption};
         for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
-            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let ctx=test_context();
             let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,600.0));
             let mut baseline:Option<Rect>=None;
             for tall in [false,true,false]{
                 for frame in 0..8{
                     let mut field=String::new();
-                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),
-                        time:Some(ctx.input(|i|i.time)+0.05),predicted_dt:0.05,..Default::default()},|ctx|{
+                    // Supply monitor DPI, not an app zoom change that rescales the initial 10000pt viewport.
+                    let mut raw=egui::RawInput{screen_rect:Some(screen),
+                        time:Some(ctx.input(|i|i.time)+0.05),predicted_dt:0.05,..Default::default()};
+                    raw.viewports.get_mut(&raw.viewport_id).expect("test viewport")
+                        .native_pixels_per_point=Some(scale);
+                    let output=ctx.run(raw,|ctx|{
+                        assert_eq!(ctx.input(|i|i.content_rect()),screen,"stable form test screen");
+                        assert_eq!(ctx.pixels_per_point(),scale,"stable form test DPI");
                         begin_component_geometry();
                         egui::CentralPanel::default().show(ctx,|ui|{
                             scrollbar::fixed_form_viewport(ui,"stable-form-transition",200.0,|body|{
@@ -77,6 +83,7 @@ mod shared_scrollbar_rendered_geometry_tests{
                     assert_geometry_value("form","action right",button.rect.right(),field.rect.right(),0.5);
                     assert_painted_caption(&output,"주소 검색",button.rect);
                     let form=field.form.unwrap();
+                    assert_rect_inside("stable form outer",form.outer,screen,0.5);
                     if frame==7{
                         let reserved=form.outer.right()-form.inner.right();
                         if tall{

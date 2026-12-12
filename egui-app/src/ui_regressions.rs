@@ -1404,7 +1404,7 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0)]{
             for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]{
-                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),1,2,false);
                 page.geometry_open_scroll_form(kind);
@@ -1420,8 +1420,14 @@ pub(crate) mod general_screen_geometry_tests {
                         egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
                             delta:egui::vec2(0.0,-120.0),modifiers:egui::Modifiers::NONE}
                     ]);
-                    let _output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.05),
-                        predicted_dt:0.05,events,..Default::default()},|ctx|{
+                    // Native monitor DPI keeps the requested logical workspace unchanged.
+                    let mut raw=egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.05),
+                        predicted_dt:0.05,events,..Default::default()};
+                    raw.viewports.get_mut(&raw.viewport_id).expect("test viewport")
+                        .native_pixels_per_point=Some(scale);
+                    let _output=ctx.run(raw,|ctx|{
+                        assert_eq!(ctx.input(|i|i.content_rect()),screen,"settings form test screen");
+                        assert_eq!(ctx.pixels_per_point(),scale,"settings form test DPI");
                         begin_component_geometry();
                         egui::CentralPanel::default().show(ctx,|_|{});
                         page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
@@ -1431,6 +1437,7 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
+                    crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     let controls=samples.iter().filter(|s|s.form.is_some()
                         &&matches!(s.role,"input"|"dropdown"|"button")).collect::<Vec<_>>();
                     assert!(controls.iter().filter(|s|s.role=="input").count()>=min_inputs,
