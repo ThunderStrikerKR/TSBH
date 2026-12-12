@@ -1319,3 +1319,47 @@ AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 
 - security-dependency-audit/security-gitleaks 및 기타 Workflow 변경 없음. OCR exact-SHA 승인 6 Job 실제 success와 기존 보안/Release 계약 불변. 정상 일반 Push의 최상위 실행 기록은 10→3 예상(70% 산술값, 실행 실증 아님), 특수 경로 trigger 및 문서 skip 별도. 내부 skipped 표시 잔존 가능. MAIN 표기/실행 ID 통합은 승인 범위이며 기존 PR/dispatch 및 과거 증거는 변경하지 않음.
 - 공개 MAIN branch 보호 응답 protected=false, required_status_checks off/contexts[]/checks[]; rulesets[] 기존 조회. 상세 보호 API 403, 서버 전체 등록 workflow 목록 endpoint 미지원, 저장소 밖 외부 소비자 미확인. 검사 성공은 통합 run conclusion만으로 인정하지 않고 동일 SHA의 각 실제 내부 Job/필수 step 증거로 판정. 이전 SHA success 및 skipped/cancelled 승계 금지.
 - 이번 CI 계약 변경은 [ci checkpoint] 단일 MAIN 원자적 반영 대상. 새 브랜치/수동 CI/재실행/추가 빌드/신규 검사/Work 없음. 기존 자동 증거로만 CT-03-E 심사; 실행 중/미확보는 PARTIAL/OPEN 유지. 다른 차수 업무 및 종결 상태 변경 금지.
+
+
+### CT-03 — 첫 통합 자동 실행 증거 및 유지관리 전환 (2026-12-12)
+
+사용자 승인: CT-03 실행 증거를 기록하고 주소 인식 엔진 및 UI 검사 결함은 해당 업무 담당 차수에 인계 대상으로 남기며 CI 진입점 통합을 유지관리 상태로 전환한다. 기존 283/284차 정책 및 모든 검증/보안 의무 유지. 증거 대상 0848b650020640088f4e138c88d9714e459193ac (첫 native-ci checkpoint), 최신 MAIN과 구분.
+
+| Workflow | Run ID | 완료 결과 |
+| --- | --- | --- |
+| Native CI | 48965600163 | failure |
+| Native dependency security audit | 48965600114 | failure |
+| Git full-history secret audit | 48965600154 | success |
+
+동일 SHA push 실행 기록 3개 확인(이전 일반 push 10개 대비 70% 감소, 최상위 기록 수만 해당). Native CI의 8개 호출 그룹 및 Matrix 포함 13 Job 모두 생성, 최종 success 2/failure 10/skipped 1. 퇴역 I09만 Job 단위 의도적 skipped. 실제 실패에 따른 후속 step 미실행은 PASS 아님.
+
+| Native CI Job | Job ID | 결과 |
+| --- | --- | --- |
+| compile / category-assignment-contract | 150604554448 | success |
+| terminology / terminology | 150604554381 | success |
+| compile / design-ownership | 150604554342 | failure: explicit placement 1 violation, API inventory 및 drag/drop 성공 |
+| layout / state-layout | 150604553882 | failure: shared UI self-test, conditional layout 단계 성공 |
+| compile / compile | 150604554345 | failure: production compile, native security, workbook, Tauri SQLite, freight, client-name, backup 실패; packager candidate 및 CMD dispatch 성공 |
+| unused / unused-code (Windows) | 150604554309 | failure: Cargo 오류 |
+| unused / unused-code (Ubuntu) | 150604554369 | failure: Cargo 오류 |
+| navigation / egui-contract | 150604554108 | failure: Cargo 오류 |
+| interaction / recognition-core | 150604554380 | failure: Cargo 오류 |
+| interaction / manual-classification | 150604554375 | failure: Cargo 오류 |
+| output / Native Rust output and integrated dispatcher | 150604554373 | failure: Cargo 오류; 독립 reception-rust 단계 success |
+| performance / native-projection | 150604554590 | failure: Cargo 오류 |
+| compile / integration-release-build | 150604556077 | skipped: 기존 if false |
+
+- 주소 인식 컴파일 결함: recognition/mod.rs:7959~7963 unique_candidate의 usize 계약과 DocumentSpan 반환 불일치(E0271/E0308). 첫 통합 SHA 및 직접 부모 5e9f7f0e의 해당 파일 blob 36c071265008ab711138842741a7e4358c0509a6 동일. Windows compile의 후속 독립 7 실패 단계 로그 및 Windows/Linux 여러 Job에서 동일 오류 확인. unused 검사에서 0 unused diagnostics라도 Cargo exit 101이므로 PASS 아님. 주소 자동분석 담당 차수(290차 후속 294차)의 업무 범위에 인계 대상 기록; 이 SHA의 결함이 최신 HEAD에도 남았는지 또는 수정 완료인지는 본 업무에서 판정하지 않음.
+- UI 담당 업무에 인계 대상: check-egui-layout-placement.py explicit placement 1 violation; check-egui-shared-ui.mjs:2026 enforcementPolicySelfTest assertion actual4/expected0. 후자는 검사 자체 self-test 실패로 운영 화면 위반 4건이 아님. 이전 a5e22aba의 compile/layout gate도 failure였으나 동일 UI 원인 여부 미확정. 담당 차수에서 원인/최소 수정 범위를 확인하며 본 업무에서 UI/검사 코드 변경하지 않음.
+- 독립 보안 6 Job 중 history 150604553731, Python 150604553663, RustSec packager 150604553377 / egui 150604553566 / data-access 150604553631 success; xlsx-resource 150604553683 failure(동일 주소 컴파일 오류, 후속 보안 step skipped). exact-SHA 6/6 미충족, 배포 승인 불가. 보안 취약점 발견으로 단정하지 않음.
+- 8개 호출 및 13 Job 생성, 실제 push 분기/컴파일 시도, 별도 보안 경로, 개별 실패 표시 및 일부 독립 후속 step 실행 확인. 기존 검사 전체 성공, 모든 필수 step 실행 완료, PR/dispatch, 적격 defer의 실동작 및 후속 checkpoint 간 취소 격리는 미실증. 신규 구조 결함을 현재 증거에서 확인하지 못했으나 부재 보장 아님. 전체 CI 성공이나 최신 SHA 보안 통과로 승계 금지.
+
+| ID | 유지관리 판정 |
+| --- | --- |
+| CT-03-A | CLOSED (정의 감사) |
+| CT-03-B | CLOSED (승인 설계 범위) |
+| CT-03-C | PARTIAL (실제 취소 격리/외부 참조 등 미확인 유지) |
+| CT-03-D | PATCH (진입점 반영 및 10→3 실제 확인, 전체 검증 미종결) |
+| CT-03-E | PARTIAL/BLOCKED (첫 완료 결과 회수, 기존 소스/UI 실패로 전체 검사 미충족) |
+
+적극적 구조 개선 종료. 실제 업무 수정으로 발생하는 기존 적격 자동 checkpoint에서만 미확보 증거를 증분 회수. 새 구체적 CI 구조 결함 및 별도 사용자 승인 없이 추가 구조 변경 금지. 주소/ UI 업무 인계는 본 추적표에 기록한 것이며 별도 차수의 소스, 추적표, 채팅을 직접 수정하거나 실행하지 않음. 이전 종결/미종결 CI 업무 상태 불변. 공식 추적표 한 파일만 [skip ci]로 갱신, 운영 소스/CI 설정/DB 수정0, 새 브랜치/추가 빌드/수동 CI/재실행/신규 검사/Work 없음.
