@@ -309,11 +309,15 @@ pub fn analyze_raw_with_sender_review(
             context["officialAddressEvidence"]=value;
         }
     }
+    // The local approval links are consumed here, before either the
+    // original analysis snapshot or the working result can be retained.
+    let address_enrichment=analysis.as_object_mut()
+        .ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?.remove("localAddressEnrichment");
     analysis.as_object_mut().ok_or("발주서 분석 결과 형식이 잘못되었습니다.")?
         .insert("recognitionContext".into(),context);
     let source_recognition={
         let original=analysis.clone();
-        crate::address_service::enrich_recognition(&mut analysis).then_some(original)
+        crate::address_service::enrich_recognition(&mut analysis,raw,address_enrichment.as_ref()).then_some(original)
     };
     let linked_spans=source_highlight::collect(raw,&analysis);
     let reference = recipients(&analysis).iter()
