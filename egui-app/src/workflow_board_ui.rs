@@ -277,12 +277,6 @@ impl BoardUi{
         }
     }
 }
-/// An order group is one full-width card with a 42pt identification band,
-/// a 1pt divider, and a 42pt actions band. The two surfaces meet at the
-/// outer border: there is no nested card or stray horizontal inset.
-fn workflow_card<R>(ui:&mut Ui,selected:bool,preview:bool,body:impl FnOnce(&mut Ui)->R)->R{
-    crate::card::workflow_group_card(ui,selected,preview,body)
-}
 // An eligible collapsed pending card reserves its title hover for the
 // recipient-list preview. The foreground clone restores the full-title
 // overflow tooltip after expansion; selected/blocked cards retain it.
@@ -378,7 +372,7 @@ fn group_frame(
 )->Option<Event>{
     let mut event=None;
     let active=selected.is_some_and(|s|s.group_id==group.id);
-    workflow_card(ui,active && !in_preview,in_preview,|ui|{
+    crate::card::workflow_group_card(ui,active && !in_preview,in_preview,|ui|{
         let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         let btn=crate::composite_workflow::workflow_header(
             ui,top,&group.id,&group.dealer_name,open || in_preview,
@@ -580,7 +574,7 @@ fn pending_frame(
     previews_allowed:bool
 )->Option<Event>{
     let mut event=None;
-    workflow_card(ui,selected && !in_preview,in_preview,|ui|{
+    crate::card::workflow_group_card(ui,selected && !in_preview,in_preview,|ui|{
         let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         let has_client=draft.order_type=="RETAIL" || draft.client_id.as_deref()
             .is_some_and(|id|!id.trim().is_empty());
@@ -1583,7 +1577,7 @@ mod compact_virtualization_tests{
             egui::CentralPanel::default().show(ctx,|ui|{
                 crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::ExplicitVertical);
                 let top=ui.cursor().min.y;
-                workflow_card(ui,false,false,|card|{crate::composite_workflow::workflow_compact_rows(card);});
+                crate::card::workflow_group_card(ui,false,false,|card|{crate::composite_workflow::workflow_compact_rows(card);});
                 ui.add_space(theme::WORKFLOW_CARD_GAP);
                 let rendered=ui.cursor().min.y-top;
                 let next=ui.cursor().min.y;
