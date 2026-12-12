@@ -26,6 +26,8 @@ pub(crate) mod postcode;
 #[path = "../address_relation.rs"]
 mod address_relation;
 use address_relation::extends as address_extends;
+#[path = "../rules/sales_channel_platform.rs"]
+mod sales_channel_platform;
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -993,7 +995,9 @@ impl<'a,'s> ProductSearch<'a,'s>{
 }
 fn evaluate_product_relations(text:&str,pool:&model::ProductHypotheses<'_>,trace:bool,profile:weights::Profile)->EvaluatedProduct{
     let decision=model::evaluate_with_profile(text,pool,trace,profile);
-    EvaluatedProduct{decision:model::decision_json(&decision),relations:decision.relation_candidates.into()}
+    let mut wire=model::decision_json(&decision);
+    if !decision.business_tie.is_empty(){wire["businessTie"]=json!(decision.business_tie);}
+    EvaluatedProduct{decision:wire,relations:decision.relation_candidates.into()}
 }
 #[cfg(test)]
 fn evaluate_product_probe(text:&str,pool:&model::ProductHypotheses<'_>,trace:bool,profile:weights::Profile)->Value{
@@ -6667,6 +6671,70 @@ fn independent_document_structure(geometry:&SourceGeometry<'_>,document:&Documen
         structure
     }).unwrap_or(Value::Null)
 }
+// Business attribution refines only the final, source-backed item. It
+// must not enter the source identity, quantity, or partition competitions.
+fn apply_default_business_items(result:&mut Value,state:&Value,client:Option<&Value>,complete:bool){
+    if !result["recipients"].as_array().into_iter().flatten().any(|row|
+        row["items"].as_array().into_iter().flatten().any(|item|item.get("businessTie").is_some())){return;}
+    let preferred=client.filter(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER")))
+        .and_then(|c|c["id"].as_str()).filter(|id|!id.is_empty())
+        .and_then(|id|state["clients"].as_array()?.iter().find(|c|
+            c["id"].as_str()==Some(id)&&c["active"]!=false&&c["deletedAt"].is_null()))
+        .and_then(|c|c["defaultBusinessId"].as_str()).filter(|id|!id.is_empty())
+        .filter(|id|state["settings"]["businessProfiles"].as_array().into_iter().flatten()
+            .any(|b|b["id"].as_str()==Some(*id)&&b["active"]!=false));
+    let channels=state["settings"]["salesChannels"].as_array().into_iter().flatten()
+        .filter(|c|preferred.is_some()&&c["businessId"].as_str()==preferred&&c["active"]!=false
+            &&sales_channel_platform::sales_channel_platform_key(c)=="b2b")
+        .filter_map(|c|c["id"].as_str()).filter(|id|!id.is_empty()).collect::<HashSet<_>>();
+    let preferred_products=if channels.is_empty(){HashSet::new()}else{
+        model::products(state).into_iter().filter(|p|
+            p["salesChannelIds"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).any(|id|channels.contains(id)))
+            .filter_map(|p|p["id"].as_str()).collect::<HashSet<_>>()
+    };
+    let mut applied=Vec::new();
+    for (ri,row) in result["recipients"].as_array_mut().into_iter().flatten().enumerate(){
+        for (ii,item) in row["items"].as_array_mut().into_iter().flatten().enumerate(){
+            let Some(tie)=item.as_object_mut().and_then(|o|o.remove("businessTie"))else{continue;};
+            if !complete||preferred_products.is_empty()||item["match"]["kind"]!="CATEGORY"
+                ||item["quantityConfirmed"]!=true||!item["productId"].is_null(){continue;}
+            let ids=tie.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<HashSet<_>>();
+            let final_ids=item["match"]["productIds"].as_array().into_iter().flatten()
+                .filter_map(Value::as_str).collect::<HashSet<_>>();
+            if ids.len()<2||ids!=final_ids{continue;}
+            let mut eligible=ids.iter().copied().filter(|id|preferred_products.contains(id));
+            let Some(id)=eligible.next()else{continue;};
+            if eligible.next().is_some(){continue;}
+            let mut selected=item.clone();
+            selected["productId"]=json!(id);
+            selected["match"]["kind"]=json!("DEFAULT_BUSINESS");
+            selected["match"]["businessId"]=json!(preferred);
+            let color=selected["color"].as_str().unwrap_or("").to_owned();
+            if let Some(o)=selected.as_object_mut(){o.remove("recognitionReason");}
+            if let Some(issues)=selected["issues"].as_array_mut(){
+                issues.retain(|v|v.as_str()!=Some("제품명이 확인되지 않습니다."));
+            }
+            apply_registered_item(&mut selected,state,client,&color);
+            // No business default can resolve a missing or conflicting sale unit.
+            if selected["variantId"].as_str().is_some_and(|id|!id.is_empty())
+                &&selected["issues"]==json!([]){
+                *item=selected;
+                applied.push((ri,ii));
+            }
+        }
+    }
+    // The material projection above was built from these exact rows.
+    // Update only applied display states; immutable source states stay unresolved.
+    for (ri,ii) in applied{
+        let row=&mut result["materialStates"]["recipients"][ri];
+        row["items"][ii]["product"]=json!("CONFIRMED");
+        if row["items"].as_array().is_some_and(|items|
+            items.iter().all(|item|item["product"]=="CONFIRMED")){
+            row["product"]=json!("CONFIRMED");
+        }
+    }
+}
 fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     include_trace:bool,profile:weights::Profile,experiment:bool,
     geometry:&SourceGeometry<'a>,document:&DocumentCandidates<'a,'s>,
@@ -6683,6 +6751,7 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     result["documentStructure"]=structure;
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
+    apply_default_business_items(&mut result,state,client,!document.incomplete&&shared_features.is_some());
     Ok(result)
 }
 // Freeze the isolated input for profile replay; a different sender
@@ -8607,6 +8676,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 events[qi].recipient=Some(idx);
             }
             item["sources"] = json!(sources);
+            if !manual_document&&chosen.is_none()&&hit.scope.is_individual()&&unique{
+                if let Some(tie)=hit.decision.get("businessTie"){
+                    item["businessTie"]=tie.clone();
+                }
+            }
             recipients[idx]["items"].as_array_mut().expect("items").push(item);
             if events[hit.evidence].recipient.is_none() {
                 events[hit.evidence].recipient=Some(idx);

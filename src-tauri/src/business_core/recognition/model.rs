@@ -23,6 +23,7 @@ pub(crate) struct Decision {
     pub(crate) span: Option<(usize, usize)>,
     trace: Option<Vec<Value>>,
     pub(super) relation_candidates: Vec<ProductRelationCandidate>,
+    pub(super) business_tie: Vec<String>,
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub(super) struct ProductRelationCandidate{
@@ -445,12 +446,14 @@ fn filter_business_candidates<'a>(
 ) -> Vec<Entry<'a>> {
     if !branded.is_empty() {
         entries.retain(|e|branded.iter().any(|p|str_field(p,"id")==str_field(e.p,"id")));
-    } else if entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")&&
-        entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL"){
-        let catalog=if bando{
-            "BANDOSTAND"
-        }else{"BANDOMALL"};
-        entries.retain(|e|str_field(e.p,"catalog")==catalog);
+    } else if bando && entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")&&
+        entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL")&&
+        entries.first().is_some_and(|first|entries.iter().all(|e|
+            matches!(str_field(e.p,"catalog"),"BANDOSTAND"|"BANDOMALL")
+                &&e.span==first.span&&e.priority==first.priority)){
+        // Explicit legacy wording only, never infer the mall from its absence
+        // or erase a third catalog. Registered brand evidence takes precedence.
+        entries.retain(|e|str_field(e.p,"catalog")=="BANDOSTAND");
     }
     if entries.iter().any(|e|!variants(e.p).iter()
         .any(|v|str_field(v,"source")=="DEMO")) {
@@ -1446,6 +1449,7 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
             hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0));
         entries.extend(preferred);
     }
+    let legacy_brand=facts.bando&&explicit.is_none()&&!color_conflict&&proof.is_empty()&&aliases.is_empty();
     entries=if independent_literals{
         // Options and brand defaults apply to one occurrence. Until
         // the record boundary distinguishes the items, they are not
@@ -1454,12 +1458,12 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
         strongest_source(text,facts,entries,None,|p,color|
             configuration_compatible(p,&no_proof,verified,color))
     }else{
-        strongest_source(text,facts,filter_business_candidates(facts.bando,branded,entries),
+        strongest_source(text,facts,filter_business_candidates(legacy_brand,branded,entries),
             explicit.as_deref(),&mut compatible_for)
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=strongest_source(text,facts,filter_business_candidates(facts.bando,branded,semantic.clone()),
+        let filtered=strongest_source(text,facts,filter_business_candidates(false,branded,semantic.clone()),
             explicit.as_deref(),&mut compatible_for);
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
@@ -1752,6 +1756,34 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
     let relation_candidates=evaluated.relation_candidates.clone();
     let ProductHypotheses{verified,aliases,color_codes,semantic,semantic_allowed,proof,branded,..}=hypotheses;
     let compatible_for=|p:&Value,color:Option<&str>|configuration_compatible(p,proof,verified,color);
+    // A business default is not independent source proof. Export an internal,
+    // complete equal-literal tie only; resolve it after record/quantity selection.
+    let business_tie=if kind=="CATEGORY"&&chosen.is_none()&&!color_conflict
+        &&evaluated.review_conflict.is_none()&&aliases.is_empty()
+        &&available.len()>1&&available.len()<=20
+        &&relation_candidates.len()==available.len()
+        &&(!hypotheses.known_brand||!branded.is_empty())
+        &&!(hypotheses.facts.bando&&available.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND"))
+        &&available.first().is_some_and(|first|available.iter().all(|e|{
+            let facts=&hypotheses.facts;
+            let category_ok=if !facts.category_ids.is_empty(){
+                hypotheses.category_index.matches(&facts.category_ids,e.p)
+            }else if let Some(declared)=facts.category{
+                category(&format!("{} {} {}",str_field(e.p,"category"),str_field(e.p,"subtitle"),
+                    str_field(e.p,"name")))==Some(declared)
+            }else{true};
+            e.priority>=2&&e.priority==first.priority&&e.span==first.span&&category_ok
+                &&(e.priority==3||model_names(e.p).iter().any(|name|
+                    model_key(name)==model_key(&text[e.span.0..e.span.1])))
+                &&compatible_for(e.p,explicit.as_deref())
+                &&single_sale_variant(e.p,explicit.as_deref()).is_some()
+                &&relation_candidates.iter().any(|r|
+                    r.product_id==str_field(e.p,"id")&&r.span==e.span
+                        &&r.relation_status==IdentityRelationStatus::Competing&&r.configuration.is_empty())
+        }))
+    {
+        available.iter().map(|e|str_field(e.p,"id").to_owned()).collect::<Vec<_>>()
+    }else{Vec::new()};
     let mut candidate_json = HashMap::<String, Value>::new();
     for e in &available {
         let p = e.p;
@@ -1826,7 +1858,7 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
             .unwrap_or_else(|| span.map(|(a,b)| source[a..b].to_owned())
                 .unwrap_or_else(|| source.to_owned())),
         reason, candidates, alias_id: first_alias.map(|a|str_field(a,"id").to_owned()),
-        span,trace:candidate_trace,relation_candidates,
+        span,trace:candidate_trace,relation_candidates,business_tie,
     }
 }
 pub(crate) fn decision_json(decision: &Decision) -> Value {

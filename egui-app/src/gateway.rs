@@ -366,6 +366,22 @@ fn management_catalog_projection(full:&Value)->Result<Value,String>{
 }
 
 
+// Keep the old management projection for historical catalog digests.
+fn reception_catalog_projection(full:&Value)->Result<Value,String>{
+    let mut catalog=management_catalog_projection(full)?;
+    let directory=directory_metadata(&full["settings"]);
+    catalog["settings"]["businessProfiles"]=directory["businessProfiles"].clone();
+    catalog["settings"]["salesChannels"]=directory["salesChannels"].clone();
+    let preferred=full["clients"].as_array().into_iter().flatten().filter_map(|client|
+        Some((client["id"].as_str()?,client.get("defaultBusinessId")?)))
+        .collect::<std::collections::HashMap<_,_>>();
+    for client in catalog["clients"].as_array_mut().into_iter().flatten(){
+        if let Some(value)=client["id"].as_str().and_then(|id|preferred.get(id)){
+            client["defaultBusinessId"]=(**value).clone();
+        }
+    }
+    Ok(catalog)
+}
 fn product_catalog_projection(full:&Value)->Result<Value,String>{
     let mut catalog=management_catalog_projection(full)?;
     catalog["settings"]["priceTiers"]=full["settings"]["priceTiers"].clone();
@@ -464,6 +480,11 @@ fn resolve_learning_catalogs(business:&std::path::Path,state:&Value,
             let catalog=management_catalog_projection(state)?;
             let digest=recognition::catalog_input_digest(&catalog)?;
             if wanted.remove(&digest){accept(digest,catalog);}
+            if !wanted.is_empty(){
+                let catalog=reception_catalog_projection(state)?;
+                let digest=recognition::catalog_input_digest(&catalog)?;
+                if wanted.remove(&digest){accept(digest,catalog);}
+            }
         }
         // Don't scan a backup for each order; inspect each at most once.
         // Each accepted input is referenced by digest, not cloned per order.
@@ -481,12 +502,17 @@ fn resolve_learning_catalogs(business:&std::path::Path,state:&Value,
                     let path=std::path::PathBuf::from(name).canonicalize().map_err(|e|e.to_string())?;
                     if path.parent()!=Some(allowed.as_path()){return Err("백업 경로 불일치".into());}
                     let conn=bando_data_access::backup_service::read_backup(&path)?;
-                    let state=bando_data_access::read_v2_catalog_snapshot(&conn)?;
-                    management_catalog_projection(&state)
+                    bando_data_access::read_v2_catalog_snapshot(&conn)
                 })();
-                let catalog=match candidate{Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
+                let state=match candidate{Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
+                let catalog=match management_catalog_projection(&state){Ok(v)=>v,Err(_)=>{unreadable+=1;continue;}};
                 let digest=recognition::catalog_input_digest(&catalog)?;
                 if wanted.remove(&digest){accept(digest,catalog);}
+                if !wanted.is_empty(){
+                    let catalog=reception_catalog_projection(&state)?;
+                    let digest=recognition::catalog_input_digest(&catalog)?;
+                    if wanted.remove(&digest){accept(digest,catalog);}
+                }
             }
         }
     Ok(unreadable)
@@ -636,7 +662,7 @@ impl BandoGateway for LocalGateway {
     fn load_reception_catalog(&self)->Result<Value,String>{
         if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
             let full=crate::business_state::load_reception_catalog()?;
-            let mut catalog=management_catalog_projection(&full)?;
+            let mut catalog=reception_catalog_projection(&full)?;
             catalog["confirmedTitleCounts"]=full["confirmedTitleCounts"].clone();
             Ok(catalog)
         }else{self.load_catalog()}

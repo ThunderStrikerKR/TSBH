@@ -715,11 +715,11 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                     warning.as_str().unwrap_or(""),"product",Some(warning),
                     0,None,Some("AUTO_APPLIED"));
             }
-            if ["COMMON_INHERIT","CLIENT_ALIAS","COMMON_ALIAS"].contains(&match_kind)&&
+            if ["COMMON_INHERIT","CLIENT_ALIAS","COMMON_ALIAS","DEFAULT_BUSINESS"].contains(&match_kind)&&
                 !str_field(item,"productId").is_empty()&&!str_field(item,"variantId").is_empty(){
                 let title=match match_kind{
                     "COMMON_INHERIT"=>"공통 상품 자동 적용",
-                    "CLIENT_ALIAS"=>"거래처 별칭 적용",_=>"공통 별칭 적용"
+                    "CLIENT_ALIAS"=>"거래처 별칭 적용","DEFAULT_BUSINESS"=>"기본 사업자 상품 자동 적용",_=>"공통 별칭 적용"
                 };
                 add(&mut issues,o,Some(row),Some(item),"APPLIED",title,"product",
                     item.get("match"),0,None,Some("AUTO_APPLIED"));
