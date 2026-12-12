@@ -1363,3 +1363,22 @@ AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 
 | CT-03-E | PARTIAL/BLOCKED (첫 완료 결과 회수, 기존 소스/UI 실패로 전체 검사 미충족) |
 
 적극적 구조 개선 종료. 실제 업무 수정으로 발생하는 기존 적격 자동 checkpoint에서만 미확보 증거를 증분 회수. 새 구체적 CI 구조 결함 및 별도 사용자 승인 없이 추가 구조 변경 금지. 주소/ UI 업무 인계는 본 추적표에 기록한 것이며 별도 차수의 소스, 추적표, 채팅을 직접 수정하거나 실행하지 않음. 이전 종결/미종결 CI 업무 상태 불변. 공식 추적표 한 파일만 [skip ci]로 갱신, 운영 소스/CI 설정/DB 수정0, 새 브랜치/추가 빌드/수동 CI/재실행/신규 검사/Work 없음.
+
+
+### CT-03 유지관리 — 적격 defer 실행 분기 증거 회수 (2026-12-12 20:38 KST)
+
+사용자 요청 CI 회수. 조회 시 MAIN 797e8e8f2ac9bded441b02712a7f8867f7082b03. 첫 통합 checkpoint 0848b650의 기존 기록은 재실행/재수집하지 않음. 89cb26a6 이후 확인한 운영 변경 push는 아래 6개 모두 [ci defer]; 새 적격 전체 checkpoint 성공 증거 없음.
+
+| SHA | Native CI run | 의존성 보안 run | Git 이력 run |
+| --- | --- | --- | --- |
+| 155b453e | 48966419034 failure | 48966418966 skipped | 48966418980 success |
+| af0777b5 | 48966705038 failure | 48966705054 skipped | 48966705040 success |
+| 3e993969 | 48967752411 failure | 48967752229 skipped | 48967752210 success |
+| 54ccd0a6 (F1) | 48968729870 failure | 48968729827 skipped | 48968729800 success |
+| e40b25e3 (UI 검사 강화) | 48968749942 failure | 48968749949 skipped | 48968749948 success |
+| 6113d174 (F2) | 48969156609 failure | 48969156546 skipped | 48969156589 success |
+
+- 각 push 최상위 실행 3개. F1/UI 검사 강화/F2 세 실행의 내부 Job 직접 조회: 각 success2/failure2/skipped8 (defer로 unused matrix 미확장, I09 포함 총12). 카테고리 및 용어 성공, layout/design-ownership 실패, production compile/recognition/manual/navigation/unused/output/performance 생략. 따라서 CT-03의 기존 defer 실행 분기 동작 증거 확보; 생략된 Job 및 주소 F1/F2 실제 컴파일/회귀 성공으로 인정하지 않는다.
+- 최신 F2 layout Job 150615743031 원본 로그: check-egui-shared-ui.mjs:2270 enforcementPolicySelfTest actual4/expected0, 운영 화면 위반4건으로 해석 금지. design-ownership Job 150615743574: explicit placement 1 violation, drag/drop 0 violation, API inventory 73 advisory. 두 실패 여전히 존재하며 담당 UI 업무 책임 유지. 주소 F1/F2는 담당 추적표에서 PATCH/STATIC; 본 업무에서 수정 검증 완료로 승계하지 않음.
+- e40b25e3의 검사 계약 변경에 [ci defer] 사용은 AGENTS.md의 CI/검사 계약 변경 checkpoint 규율과 불일치하는 것으로 확인. 해당 차수의 수정/실행에 개입하지 않음. 새로운 적격 checkpoint에서 필요한 실제 결과를 회수하며 기존 보안 exact-SHA 의무 유지.
+- CT-03-C PARTIAL(적격 defer 분기 실증 추가, 취소 격리/PR/dispatch/외부 참조 미확인), D PATCH, E PARTIAL/BLOCKED 유지. 전체 성공/배포 승인/최신 SHA PASS 없음. 유지관리 단계 유지, 다른 업무 상태 변경 없음. 본 문서만 [skip ci] 갱신. 운영 소스/CI 설정/DB 수정0, 신규 검사/추가 빌드/수동 CI/재실행/신규 브랜치/Work 없음.
