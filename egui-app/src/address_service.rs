@@ -905,9 +905,10 @@ pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Opt
     // A newly selected, bound official record has already resolved any
     // ambiguity in the typed address. Recheck that identity before saving,
     // instead of discarding the selection and doing a new text search.
-    if !cfg!(test)&&cfg!(windows)&&evidence.is_object()&&evidence!=&previous["officialAddress"]
-        &&field(evidence,"verifiedAddress")==address&&field(evidence,"postcode")==field(next,"postcode")
-    {
+    if !cfg!(test)&&cfg!(windows)&&evidence.is_object()&&evidence!=&previous["officialAddress"]{
+        if field(evidence,"verifiedAddress")!=address||field(evidence,"postcode")!=field(next,"postcode"){
+            return Err("공식 주소 정보와 입력 주소 또는 우편번호가 일치하지 않습니다.".into());
+        }
         let verified=crate::address_search::recheck_selected_address(evidence,&address,field(next,"postcode"))?;
         next["officialAddress"]=verified;
         return Ok(None);
