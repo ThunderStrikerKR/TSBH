@@ -2163,10 +2163,15 @@ impl SettingsView{
                                         crate::popup::modal_form_row_spacing(content);
                                         crate::settings_help::heading(content,"변경할 계좌");
                                         content.add_space(theme::SPACE_4);
+                                        let mut focus_new_bank=false;
                                         if let Some(tab)=crate::button::management_tabs(content,&[
                                             ("등록된 계좌 선택",!transfer.new_mode,true),("신규 계좌 등록",transfer.new_mode,true)
                                         ]){
-                                            if transfer.new_mode!=(tab==1){transfer.new_mode=tab==1;transfer.choice.clear();transfer.input=json!({});transfer.error=None;}
+                                            if transfer.new_mode!=(tab==1){
+                                                transfer.new_mode=tab==1;
+                                                focus_new_bank=transfer.new_mode;
+                                                transfer.choice.clear();transfer.input=json!({});transfer.error=None;
+                                            }
                                         }
                                         // The outer viewport reserves the modal height. Only
                                         // actual controls/messages contribute to scroll extent.
@@ -2184,6 +2189,8 @@ impl SettingsView{
                                                     let width=line.available_width();
                                                     account_fields::edit(line,key,&bank,&mut current,width,false)
                                                 });
+                                                // Request native focus once on entry, never on subsequent input frames.
+                                                if focus_new_bank&&key=="bank"&&response.enabled(){response.request_focus();}
                                                 if response.changed(){transfer.input[key]=json!(current);}
                                             }
                                         }
@@ -2220,16 +2227,17 @@ impl SettingsView{
                                             if options.is_empty(){"이전 가능한 등록 계좌가 없습니다.".into()}
                                             else{String::new()}
                                         }
-                                        else if !complete{"은행명, 계좌번호, 예금주를 확인하세요.".into()}
+                                        else if !complete{String::new()}
                                         else if matching.is_empty(){"신규 계좌를 등록하고 연결 정보를 이전합니다.".into()}
                                         else if auto{"이미 등록된 계좌입니다. 신규 등록 없이 사용합니다.".into()}
+                                        else if valid_existing{"선택한 등록 계좌로 연결 정보를 이전합니다.".into()}
                                         else if matching.len()>1{"동일한 계좌가 여러 개 있습니다. 등록 계좌를 직접 선택하세요.".into()}
                                         else{format!("등록된 예금주: {}. 등록된 계좌를 선택하거나 입력값을 수정하세요.",field(matching[0],"holder"))};
                                     // A message belongs to the visible form; absent
                                     // messages must not create invisible scrollable rows.
                                     if !status.is_empty(){
                                         let state=if self_match{theme::TextState::Error}
-                                            else if transfer.new_mode&&complete&&!valid_new&&!valid_existing{theme::TextState::ActionRequired}
+                                            else if transfer.new_mode&&complete&&!matching.is_empty()&&(auto||!valid_existing){theme::TextState::ActionRequired}
                                             else{theme::TextState::Normal};
                                         fields.label(typography::caption_with_state(&status,state)).on_hover_text(&status);
                                     }
