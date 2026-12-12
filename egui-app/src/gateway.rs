@@ -343,7 +343,11 @@ pub trait BandoGateway: Send + Sync {
     // Local callers reuse first-analysis directory observations; default
     // adapters preserve the existing remote AnalyzeOrder contract.
     fn analyze_reception_order(&self,payload:Value,_frozen_address_evidence:Option<&Value>)->Result<Value,String>{
-        self.execute(ReadOperation::AnalyzeOrder,payload)
+        let mut result=self.execute(ReadOperation::AnalyzeOrder,payload)?;
+        // The default (including remote) adapter cannot authorize the
+        // native-only dependent-address enrichment path.
+        if let Some(output)=result.as_object_mut(){output.remove("localAddressEnrichment");}
+        Ok(result)
     }
 }
 
