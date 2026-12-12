@@ -110,7 +110,7 @@ impl TableGeometry{
         }
         let x=layout.header_content_rect.right();
         let half=theme::FRAME_STROKE_WIDTH*0.5;
-        let separator=(layout.scrollbar_gutter>0.0&&x>frame.left()+half&&x<frame.right()-half)
+        let separator=(include_bottom_rail&&layout.scrollbar_gutter>0.0&&x>frame.left()+half&&x<frame.right()-half)
             .then(||Rect::from_min_max(
                 egui::pos2(x-half,header.top()+theme::FRAME_STROKE_WIDTH),
                 egui::pos2(x+half,body.bottom().max(header.bottom()))
@@ -254,7 +254,7 @@ pub(crate) fn management_table_column_rules(ui:&Ui,region:Rect,cells:&[Rect],gap
 pub(crate) enum Header{
     Sticky(f32),
     List(f32),
-    /// Frame ends at the last real row, not the reserved viewport or its rail.
+    /// Fitting registry list: frame ends at actual content; reserve gutter width without painting its separator.
     ListContentRows(f32),
     WithoutToolbar(f32),
     AvailableWidth(f32),
@@ -356,7 +356,7 @@ pub(crate) fn registry_table<const N:usize>(
     height:f32,count:usize,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
-    registry_table_inner(ui,id,labels,columns,height,false,count,count,None,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,false,false,count,count,None,selected,draw)
 }
 
 /// A worksheet reserves a fixed number of row slots even before data exists.
@@ -368,7 +368,7 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=minimum_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,count,count.max(minimum_rows),None,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,false,count,count.max(minimum_rows),None,selected,draw)
 }
 
 /// Reserve a fixed viewport while painting only real rows. The unused area
@@ -379,12 +379,12 @@ pub(crate) fn registry_table_reserved_rows<const N:usize>(
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,count,count,reveal,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)
 }
 
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    height:f32,reserve_rows:bool,count:usize,display_count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
+    height:f32,reserve_rows:bool,real_rows_only:bool,count:usize,display_count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let gap=theme::SPACE_8;
@@ -394,8 +394,14 @@ fn registry_table_inner<const N:usize>(
     // With no placeholder rows, the physical viewport and painted table
     // have different extents until the real rows fill the reserved budget.
     let content_height=display_count as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    let short_content=reserve_rows&&content_height<height;
-    let header=if short_content{crate::table::Header::ListContentRows(minimum)}
+    // Reserved registry space is not scrollable data. A fitting list keeps
+    // the gutter width but does not draw its separator. Narrow tables retain
+    // the native both-axis rail/frame policy, even with only a few real rows.
+    let viewport_width=ui.available_rect_before_wrap().intersect(ui.clip_rect()).width().max(1.0);
+    let horizontal=minimum>(viewport_width-ui.spacing().scroll.allocated_width()).max(1.0)+0.01;
+    let fitting=real_rows_only&&!horizontal&&content_height<=height;
+    let short_content=fitting&&content_height<height;
+    let header=if fitting{crate::table::Header::ListContentRows(minimum)}
         else{crate::table::Header::List(minimum)};
     let inner=crate::table::show(ui,header,|ui,layout|{
         let widths=columns.widths(layout.table_width,gap);

@@ -265,8 +265,8 @@ fn account_table_columns()->[f32;4]{
     let [bank,number,holder]=theme::SETTINGS_ACCOUNT_FIELD_WIDTHS;
     [bank,number,holder,theme::SETTINGS_ACCOUNT_ACTION_COLUMN_WIDTH]
 }
-// Reserve ten rows of space; only actual account rows are painted.
-const ACCOUNT_VISIBLE_ROWS:usize=10;
+// Reserve ten rows of space; only actual registry rows are painted.
+const SETTINGS_REGISTRY_VISIBLE_ROWS:usize=10;
 
 fn section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
     crate::popup::modal_form_row_spacing(ui);
@@ -278,6 +278,17 @@ fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
     crate::card::measured_management_section_card(ui,|content|{
         section(content,title,body);
     });
+}
+/// Registry cards own the whole header row, not just the title or action.
+fn registry_header(ui:&mut Ui,title:&str,actions:impl FnOnce(&mut Ui)){
+    crate::popup::modal_form_row_spacing(ui);
+    let width=ui.available_width();
+    crate::ui_layout::fixed_row(ui,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
+        Layout::left_to_right(Align::Center),|header|{
+            crate::settings_help::heading(header,title);
+            header.with_layout(Layout::right_to_left(Align::Center),actions);
+        });
+    crate::ui_primitives::section_divider(ui);
 }
 fn account_display(account:&Value)->String{
     format!("{} {} {}",field(account,"bank"),field(account,"number"),field(account,"holder"))
@@ -727,19 +738,14 @@ impl SettingsView{
             let width=ui.available_width().min(theme::SETTINGS_DISPATCH_CARD_MAX_WIDTH);
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             crate::card::measured_management_section_card(ui,|form|{
-            crate::popup::modal_form_row_spacing(form);
-            form.horizontal(|header|{
-                crate::settings_help::heading(header,"입출고지 관리");
-                header.with_layout(Layout::right_to_left(Align::Center),|actions|{
+            registry_header(form,"입출고지 관리",|actions|{
                     if crate::button::action(actions,"＋ 입출고지 추가",ButtonRole::Standard,editable).clicked(){
                         open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
                     }
-                });
             });
-            crate::ui_primitives::section_divider(form);
-            crate::table::registry_table_min_rows(form,"dispatch-registry",["입출고지 명칭","주소","출고 방식",""],
+            crate::table::registry_table_reserved_rows(form,"dispatch-registry",["입출고지 명칭","주소","출고 방식",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,3).left_text_headings(),
-                10,rows.len(),|_|false,|row,cells,i,_|{
+                SETTINGS_REGISTRY_VISIBLE_ROWS,rows.len(),None,|_|false,|row,cells,i,_|{
                     let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                     let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
                     let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
@@ -759,9 +765,8 @@ impl SettingsView{
                     let name=if active{field(location,"name")}else{format!("{} (사용 중지)",field(location,"name"))};
                     let values=[name,field(location,"address"),dispatch_mode_label(location).into()];
                     for (j,value) in values.iter().enumerate(){
-                        crate::table::paint_management_text_cell(row,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
-                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},
-                            egui::Align2::LEFT_CENTER,(&id,j),false);
+                        crate::table::registry_cell(row,cells[j],value,
+                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
                     crate::table::registry_actions(row,cells[3],|actions|{
                         actions.spacing_mut().item_spacing.x=theme::SPACE_8;
@@ -944,15 +949,15 @@ impl SettingsView{
         let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["businesses"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        card(ui,"사업자 관리",|form|{
-            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
+        crate::card::measured_management_section_card(ui,|form|{
+            registry_header(form,"사업자 관리",|actions|{
                 if crate::button::action(actions,"＋ 사업자 추가",ButtonRole::Standard,editable).clicked(){
                     open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,error:None});
                 }
             });
-            crate::table::registry_table_min_rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
-                crate::table::RegistryColumns::balanced_text([220.0,190.0,140.0,190.0],3),
-                10,rows.len(),|_|false,|ui,cells,i,_|{
+            crate::table::registry_table_reserved_rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
+                crate::table::RegistryColumns::balanced_text([220.0,190.0,140.0,190.0],3).left_text_headings(),
+                SETTINGS_REGISTRY_VISIBLE_ROWS,rows.len(),None,|_|false,|ui,cells,i,_|{
                     let row=&rows[i];let id=field(row,"id");
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
                     let counts:Option<[usize;5]>=if !persisted{Some([0;5])}else if ready{
@@ -976,9 +981,8 @@ impl SettingsView{
                     let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
                     let values=[name,field(row,"registrationNo"),field(row,"representative")];
                     for (j,value) in values.iter().enumerate(){
-                        crate::table::paint_management_text_cell(ui,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
-                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},
-                            egui::Align2::LEFT_CENTER,(&id,j),false);
+                        crate::table::registry_cell(ui,cells[j],value,
+                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
                     crate::table::registry_actions(ui,cells[3],|actions|{
                         let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
@@ -1108,15 +1112,15 @@ impl SettingsView{
         let locations=canonical("dispatchLocations",self.draft.get("dispatchLocations"));
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["channels"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        card(ui,"판매 경로 관리",|form|{
-            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
+        crate::card::measured_management_section_card(ui,|form|{
+            registry_header(form,"판매 경로 관리",|actions|{
                 if crate::button::action(actions,"＋ 판매 경로 추가",ButtonRole::Standard,editable).clicked(){
                     open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None});
                 }
             });
-            crate::table::registry_table_min_rows(form,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지",""],
-                crate::table::RegistryColumns::balanced_text([180.0,140.0,160.0,140.0,190.0],4),
-                10,rows.len(),|_|false,|ui,cells,i,_|{
+            crate::table::registry_table_reserved_rows(form,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지",""],
+                crate::table::RegistryColumns::balanced_text([180.0,140.0,160.0,140.0,190.0],4).left_text_headings(),
+                SETTINGS_REGISTRY_VISIBLE_ROWS,rows.len(),None,|_|false,|ui,cells,i,_|{
                     let row=&rows[i];let id=field(row,"id");let active=row["active"]!=false;
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
                     let counts:Option<[usize;2]>=if !persisted{Some([0;2])}else if ready{
@@ -1134,9 +1138,8 @@ impl SettingsView{
                     let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
                     let values=[name,field(row,"platform"),business,origin];
                     for (j,value) in values.iter().enumerate(){
-                        crate::table::paint_management_text_cell(ui,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
-                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},
-                            egui::Align2::LEFT_CENTER,(&id,j),false);
+                        crate::table::registry_cell(ui,cells[j],value,
+                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
                     crate::table::registry_actions(ui,cells[4],|actions|{
                         let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
@@ -1276,16 +1279,16 @@ impl SettingsView{
     fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool){
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        card(ui,"송하인 정보",|form|{
-            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
+        crate::card::measured_management_section_card(ui,|form|{
+            registry_header(form,"송하인 정보",|actions|{
                 if crate::button::action(actions,"＋ 송하인 추가",ButtonRole::Standard,editable).clicked(){
                     open=Some(SenderModal::edit(json!({"active":true})));
                 }
             });
-            crate::table::registry_table_min_rows(form,"sender-registry",
+            crate::table::registry_table_reserved_rows(form,"sender-registry",
                 ["송하인","주소","연락처","상태",""],
-                crate::table::RegistryColumns::balanced_text([160.0,270.0,145.0,78.0,250.0],3),
-                10,rows.len(),|_|false,|row,cells,i,_|{
+                crate::table::RegistryColumns::balanced_text([160.0,270.0,145.0,78.0,250.0],3).left_text_headings(),
+                SETTINGS_REGISTRY_VISIBLE_ROWS,rows.len(),None,|_|false,|row,cells,i,_|{
                     let sender=&rows[i];let id=field(sender,"id");
                     let counts=bando_data_access::sender_reference_counts(&self.draft,&id);
                     let legacy=sender["legacyDefault"]==true;
@@ -1297,8 +1300,8 @@ impl SettingsView{
                     let contact=[field(sender,"phone"),field(sender,"mobile")].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" / ");
                     let values=[sender_caption(sender),sender_address(sender),contact,if active{"사용 중".into()}else{"사용 중지".into()}];
                     for (j,value) in values.iter().enumerate(){
-                        crate::table::paint_management_text_cell(row,cells[j].shrink2(Vec2::new(theme::SPACE_2,0.0)),value,value,
-                            typography::ManagementTableCellRole::Text,egui::Align2::LEFT_CENTER,(&id,j),false);
+                        crate::table::registry_cell(row,cells[j],value,
+                            typography::ManagementTableCellRole::Text,j==3,(&id,j));
                     }
                     crate::table::registry_actions(row,cells[4],|actions|{
                         let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!used);
@@ -1689,11 +1692,8 @@ impl SettingsView{
         ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
         crate::card::measured_management_section_card(ui,|card|{
             card.add_enabled_ui(editable,|form|{
-                crate::popup::modal_form_row_spacing(form);
                 let mut added_account=None;
-                form.horizontal(|header|{
-                    crate::settings_help::heading(header,"입금 계좌");
-                    header.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                registry_header(form,"입금 계좌",|actions|{
                         if crate::button::action(
                             actions,"＋ 계좌 추가",ButtonRole::Standard,true
                         ).clicked(){
@@ -1706,11 +1706,9 @@ impl SettingsView{
                             added_account=Some(id);
                             self.draft["accounts"]=json!(accounts);
                         }
-                    });
                 });
-                crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
-                self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway),added_account.as_deref());
+                self.show_account_rows(form,SETTINGS_REGISTRY_VISIBLE_ROWS,Arc::clone(&gateway),added_account.as_deref());
             });
         });
         });
@@ -2228,7 +2226,7 @@ mod management_async_layout_tests{
 
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){
-        assert_eq!(ACCOUNT_VISIBLE_ROWS,10);
+        assert_eq!(SETTINGS_REGISTRY_VISIBLE_ROWS,10);
         assert_eq!(settings_save_reserve(),
             crate::button::action_style(ButtonRole::Primary,true,false).0+theme::SPACE_8);
     }

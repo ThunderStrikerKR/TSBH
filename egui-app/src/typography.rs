@@ -239,6 +239,11 @@ pub fn reception_cell_text_margin()->egui::Margin{
 pub fn form_input_text_margin()->egui::Margin{
     input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y)
 }
+/// A registry editor has a 2pt outer focus-outline inset. Its inner margin
+/// owns only the remainder of the shared 8pt column text inset.
+pub(crate) fn registry_input_text_margin()->egui::Margin{
+    input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::SPACE_2) as i8,FORM_INPUT_OPTICAL_SHIFT_Y)
+}
 
 /// Preserve 2pt average vertical padding, but shift the editable
 /// text area's center upward 1pt. Unlike painting text over a TextEdit,
