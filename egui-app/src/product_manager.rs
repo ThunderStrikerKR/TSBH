@@ -285,13 +285,6 @@ fn product_price_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
 }
 
 
-fn product_table_text(ui:&mut Ui,rect:Rect,text:&str,
-    role:typography::ManagementTableCellRole,unique:impl std::hash::Hash){
-    crate::table::paint_management_text_cell(
-        ui,rect.shrink2(Vec2::new(theme::SPACE_8,0.0)),text,text,role,
-        egui::Align2::LEFT_CENTER,("product-table-text",unique),false
-    );
-}
 fn product_price_text(ui:&mut Ui,rect:Rect,value:&Value) {
     let text=price(value);
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).text(
@@ -1708,16 +1701,18 @@ impl ProductManager {
                             let name=field(product,"name");
                             let subtitle=field(product,"subtitle");
                             let title=if subtitle.is_empty(){name.to_owned()}else{format!("{name} / {subtitle}")};
-                            product_table_text(row,cells[1],&title,typography::ManagementTableCellRole::ProductName,(product_id,0));
+                            crate::table::management_data_cell(row,cells[1],&title,typography::ManagementTableCellRole::ProductName,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,0)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                             let option=displayed_variant(product,&self.selected_variants).map(|v|option_text(product,v)).unwrap_or_default();
-                            product_table_text(row,cells[2],&option,typography::ManagementTableCellRole::Option,(product_id,1));
+                            crate::table::management_data_cell(row,cells[2],&option,typography::ManagementTableCellRole::Option,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                             let names=rows(&product["salesChannelIds"]).iter().filter_map(Value::as_str)
                                 .map(|id|channels.iter().find(|c|field(c,"id")==id)
                                     .map(|c|field(c,"name")).unwrap_or(id)).collect::<Vec<_>>().join(", ");
-                            product_table_text(row,cells[3],if names.is_empty(){"미지정"}else{&names},
-                                typography::ManagementTableCellRole::Option,(product_id,2));
+                            crate::table::management_data_cell(row,cells[3],if names.is_empty(){"미지정"}else{&names},typography::ManagementTableCellRole::Option,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,2)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                             let status=displayed_sale_status(product);
-                            crate::table::paint_management_status_cell(row,cells[4].shrink2(Vec2::new(theme::SPACE_8,0.0)),
+                            crate::table::management_status_cell(row,cells[4],
                                 status,sale_status_color(status),egui::Align2::CENTER_CENTER,("product-table-text",(product_id,5)));
                             });
                             continue;
@@ -1781,9 +1776,8 @@ impl ProductManager {
                                 if let Some(group)=self.reference_membership.get(product_id){
                                     display.push_str(&format!(" / 소속 모델군: {group}"));
                                 }
-                                product_table_text(
-                                    row,cells[0],&display,typography::ManagementTableCellRole::ProductName,(product_id,0)
-                                );
+                                crate::table::management_data_cell(row,cells[0],&display,typography::ManagementTableCellRole::ProductName,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,0)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                                 let mut selected_id=self.selected_variants
                                     .get(product_id).cloned().unwrap_or_default();
                                 if !variants.iter().any(|v|
@@ -1822,11 +1816,11 @@ impl ProductManager {
                                     );
                                 }else if let Some(variant)=variants.first(){
                                     let label=option_text(product,variant);
-                                    product_table_text(row,cells[1],
-                                        &label,
-                                        typography::ManagementTableCellRole::Option,(product_id,1));
+                                    crate::table::management_data_cell(row,cells[1],&label,typography::ManagementTableCellRole::Option,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                                 }else{
-                                    product_table_text(row,cells[1],"",typography::ManagementTableCellRole::Option,(product_id,1));
+                                    crate::table::management_data_cell(row,cells[1],"",typography::ManagementTableCellRole::Option,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
                                 }
                                 if self.selected_variants.get(product_id)!=Some(&selected_id){
                                     let changed=displayed_variant(product,&self.selected_variants)
@@ -1999,10 +1993,8 @@ impl ProductManager {
                                             );
                                         }
                                     }else{
-                                        crate::table::paint_management_text_cell_with_state(
-                                            row,cells[offset+2].shrink2(Vec2::new(theme::SPACE_8,0.0)),"—","—",
-                                            typography::ManagementTableCellRole::Money,egui::Align2::LEFT_CENTER,
-                                            ("product-table-text",(product_id,offset+2)),false,theme::TextState::Unconfirmed);
+                                        crate::table::management_data_cell(row,cells[offset+2],"—",typography::ManagementTableCellRole::Money,
+                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,offset+2)),theme::TextState::Unconfirmed,crate::table::ManagementCellInset::Standard);
                                     }
                                 }
                                 if selecting{
@@ -2033,8 +2025,8 @@ impl ProductManager {
                                     }
                                 }else{
                                     let status=displayed_sale_status(product);
-                                    crate::table::paint_management_status_cell(
-                                        row,cells[action_column].shrink2(Vec2::new(theme::SPACE_8,0.0)),
+                                    crate::table::management_status_cell(
+                                        row,cells[action_column],
                                         status,sale_status_color(status),egui::Align2::CENTER_CENTER,
                                         ("product-table-text",(product_id,5))
                                     );
@@ -3104,7 +3096,7 @@ mod tests {
                     crate::dropdown::management_status_dropdown_option(
                         ui,&mut selected,state.to_owned(),state,color);
                     let cell=ui.shared_allocate_exact_size(Vec2::new(220.0,42.0),Sense::hover()).0;
-                    crate::table::paint_management_status_cell(ui,cell,state,color,
+                    crate::table::management_status_cell(ui,cell,state,color,
                         egui::Align2::LEFT_CENTER,("status-test",state));
                 });
             });
@@ -3113,7 +3105,7 @@ mod tests {
         }
         let source=include_str!("product_manager.rs");
         let list=source.split("let status=displayed_sale_status(product);").nth(1).unwrap();
-        assert!(list.contains("crate::table::paint_management_status_cell("));
+        assert!(list.contains("crate::table::management_status_cell("));
         assert!(list.contains("status,sale_status_color(status),egui::Align2::CENTER_CENTER"));
     }
     #[test]

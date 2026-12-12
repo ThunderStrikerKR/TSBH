@@ -1130,6 +1130,43 @@ fn management_readonly_table_row_advance()->f32{
 
 
 // Shared text painters and standard table header/column geometry.
+/// Named, existing data-cell profiles. Screens supply the complete column
+/// rectangle, not pre-inset content geometry.
+#[derive(Clone,Copy)]
+pub(crate) enum ManagementCellInset {
+    Standard,
+    LeadingSix,
+}
+
+fn management_data_content(cell:Rect,align:egui::Align2,profile:ManagementCellInset)->Rect{
+    if matches!(profile,ManagementCellInset::LeadingSix)&&align==egui::Align2::LEFT_CENTER{
+        Rect::from_min_max(
+            egui::pos2(cell.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,cell.top()),
+            egui::pos2(cell.right()-theme::SPACE_8,cell.bottom())
+        )
+    }else{
+        cell.shrink2(Vec2::new(theme::SPACE_8,0.0))
+    }
+}
+
+/// Ordinary data text: the table owns its content rectangle, and the
+/// existing painter retains role, state, clipping and overflow behavior.
+pub(crate) fn management_data_cell(
+    ui:&Ui,cell:Rect,text:&str,role:typography::ManagementTableCellRole,
+    align:egui::Align2,id:impl std::hash::Hash,state:theme::TextState,profile:ManagementCellInset
+){
+    paint_management_text_cell_with_state(ui,management_data_content(cell,align,profile),
+        text,text,role,align,id,false,state);
+}
+
+/// Full-cell status entry for the existing standard inset and custom ink.
+pub(crate) fn management_status_cell(
+    ui:&Ui,cell:Rect,text:&str,color:Color32,align:egui::Align2,id:impl std::hash::Hash
+){
+    paint_management_status_cell(ui,management_data_content(cell,align,ManagementCellInset::Standard),
+        text,color,align,id);
+}
+
 /// Shared clipped single-line management cell. Callers choose semantic role,
 /// alignment and the existing column-specific insets; no business interaction
 /// or row identity is owned by the painter.

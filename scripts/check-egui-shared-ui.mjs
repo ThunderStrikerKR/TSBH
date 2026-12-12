@@ -958,6 +958,12 @@ export function audit(source,file,checkTableContracts=false,review=null){
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
 const compositeContracts = {
+  "excel_manager.rs:management_items_table":{"table::management_data_cell":2},
+  "excel_manager.rs:show_page":{"table::management_data_cell":6},
+  "daily_settlement_manager.rs:report_table":{"table::management_data_cell":1},
+  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2},
+  "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
+  "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_page":{"ui_layout::management_save_page":1},
   "settings_view.rs:show_basic":{"ui_layout::management_save_page":1},
@@ -1012,7 +1018,12 @@ const compositeContracts = {
 const registryCompositionScopes=new Set(Object.keys(compositeContracts).filter(scope=>
   (scope.startsWith("settings_view.rs:show_")&&!["settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic"].includes(scope))||scope.startsWith("settings_registry.rs:")||
   scope==="account_fields.rs:edit_registry_cell"||scope==="table/mod.rs:registry_edit_cell"));
-const ownedCompositionScopes=new Set([...registryCompositionScopes,
+const dataCellScopes=new Set([
+  "excel_manager.rs:management_items_table","excel_manager.rs:show_page",
+  "daily_settlement_manager.rs:report_table","product_manager.rs:show_catalog_surface"
+]);
+const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
+  "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_result_viewport_with_stable_rail","ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_save_page"].includes(scope))]);
@@ -1054,6 +1065,14 @@ export function auditComposite(source,file,requireCalls=false,review=null){
   for(let i=0;i<v.length;i++){
     if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
     const scope=file+":"+fn;
+    if(dataCellScopes.has(scope)&&v[i]==="table"&&v[i+1]==="::"&&
+      ["management_data_cell","management_status_cell"].includes(v[i+2])&&v[i+3]==="("){
+      const args=v.slice(i+4,i+17).join(" ");
+      const completeCell=scope==="daily_settlement_manager.rs:report_table"
+        ? /^row , \* cell ,/.test(args)
+        : /^row , cells \[ (?:[0-9]+|offset \+ 2|action_column) \] ,/.test(args);
+      if(!completeCell)flag(i,"management data cell must receive the complete column rectangle: "+scope);
+    }
     for(const name of Object.keys(compositeContracts[scope]||{})){
       if(match(i,name)){
         const key=scope+":"+name;
@@ -1762,6 +1781,7 @@ const internalUiFunctions={
   "account_fields.rs":["edit"],
   "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
+  "table/mod.rs":["management_data_content"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const retiredProductionUiFunctions={
@@ -1787,6 +1807,9 @@ function forwardingContractViolations(source,file){
     /\bbutton :: paint_button_hover_corners\b/,
   ];
   for(const path of paths)if(path.test(code))hits.push("obsolete forwarding route: "+code.match(path)[0]);
+  if(["excel_manager.rs","daily_settlement_manager.rs","product_manager.rs"].includes(file)&&
+    /\b(?:paint_management_text_cell(?:_with_state)?|paint_management_status_cell|management_data_content)\b/.test(code))
+    hits.push("management data geometry belongs to the full-cell table entry");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");
   if(["ui_layout.rs","ui_primitives.rs"].includes(file)&&/\bpub(?: \( [^)]* \))? use (?:crate :: ui_layout :: )?geometry ::/.test(code))

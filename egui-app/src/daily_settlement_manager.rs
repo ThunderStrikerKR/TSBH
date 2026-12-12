@@ -198,16 +198,6 @@ fn metric(ui:&mut Ui,label:&str,value:String,state:theme::TextState){
     });
 }
 
-fn paint_cell(
-    ui:&Ui,rect:Rect,content:&str,align:Align2,
-    role:typography::ManagementTableCellRole,id:impl std::hash::Hash,state:theme::TextState,
-){
-    crate::table::paint_management_text_cell_with_state(
-        ui,rect.shrink2(Vec2::new(theme::SPACE_8,0.0)),content,content,role,
-        align,("settlement-cell",id),false,state
-    );
-}
-
 fn report_body_height(count:usize,screen_height:f32,horizontal_rail:f32)->f32{
     let cap=(screen_height*theme::MANAGEMENT_TABLE_VIEWPORT_FRACTION/ROW_HEIGHT)
         .floor().max(1.0) as usize;
@@ -265,10 +255,8 @@ fn report_table<const N:usize>(
                         let data=format_row(indices[index]);
                         let states=row_states(indices[index]);
                         for (column,cell) in row_cells.iter().enumerate(){
-                            paint_cell(
-                                row,*cell,&data[column],align[column],
-                                roles[column],(id,indices[index],column),states[column],
-                            );
+                            crate::table::management_data_cell(row,*cell,&data[column],roles[column],
+                            align[column],("settlement-cell",(id,indices[index],column)),states[column],crate::table::ManagementCellInset::Standard);
                         }
                         
                     }

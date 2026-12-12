@@ -320,20 +320,6 @@ fn sort_history(lines:&mut [HistoryRow],sort:Option<Sort>){
     }
 }
 
-fn cell(ui:&Ui,rect:Rect,visible:&str,align:Align2,
-    role:typography::ManagementTableCellRole,id:impl std::hash::Hash){
-    let padded=if align==Align2::LEFT_CENTER{
-        Rect::from_min_max(
-            egui::pos2(rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,rect.top()),
-            egui::pos2(rect.right()-theme::SPACE_8,rect.bottom())
-        )
-    }else{
-        rect.shrink2(Vec2::new(theme::SPACE_8,0.0))
-    };
-    crate::table::paint_management_text_cell(
-        ui,padded,visible,visible,role,align,("excel-table-cell",id),false
-    );
-}
 /// Each Excel tab shows one table at a time. Loading and empty-state text
 /// belongs to the scrollable table BODY, not the search-to-header transition.
 /// Queue management is an independent modal and never changes table height.
@@ -761,8 +747,10 @@ impl ExcelManager{
             crate::table::RegistryColumns::balanced_text([160.0,84.0],1),
             VISIBLE_ROWS,items.len(),|_|false,|row,cells,i,_|{
                 let (name,qty)=&items[i];
-                cell(row,cells[0],name,Align2::LEFT_CENTER,typography::ManagementTableCellRole::ProductName,i);
-                cell(row,cells[1],&format!("{qty}개"),Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Text,(i,1));
+                crate::table::management_data_cell(row,cells[0],name,typography::ManagementTableCellRole::ProductName,
+                            Align2::LEFT_CENTER,("excel-table-cell",i),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
+                crate::table::management_data_cell(row,cells[1],&format!("{qty}개"),typography::ManagementTableCellRole::Text,
+                            Align2::RIGHT_CENTER,("excel-table-cell",(i,1)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
             })
     }
     fn start_order_management(&mut self,ctx:&egui::Context,entry:&QueueRow,action:&str){
@@ -1252,12 +1240,12 @@ impl ExcelManager{
                     [true,true,true,false],None,empty_message,|row,cells,i|{
                         let entry=&order_list[i];
                         let id=text(&entry.export,"id");
-                        cell(row,cells[0],&datetime(text(&entry.export,"at")),
-                            Align2::LEFT_CENTER,typography::ManagementTableCellRole::Text,(id,0));
-                        cell(row,cells[1],&entry.clients,
-                            Align2::LEFT_CENTER,typography::ManagementTableCellRole::ClientName,(id,1));
-                        cell(row,cells[2],&entry.products,
-                            Align2::LEFT_CENTER,typography::ManagementTableCellRole::ProductName,(id,2));
+                        crate::table::management_data_cell(row,cells[0],&datetime(text(&entry.export,"at")),typography::ManagementTableCellRole::Text,
+                            Align2::LEFT_CENTER,("excel-table-cell",(id,0)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
+                        crate::table::management_data_cell(row,cells[1],&entry.clients,typography::ManagementTableCellRole::ClientName,
+                            Align2::LEFT_CENTER,("excel-table-cell",(id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
+                        crate::table::management_data_cell(row,cells[2],&entry.products,typography::ManagementTableCellRole::ProductName,
+                            Align2::LEFT_CENTER,("excel-table-cell",(id,2)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
                         crate::table::control_cell(row,("excel-history-actions",id),cells[3].shrink2(Vec2::new(theme::SPACE_8,0.0)),
                             cells[3],egui::Layout::left_to_right(Align::Center),true,false,|buttons|{
                                 if !text(&entry.export,"savedPath").is_empty() {
@@ -1305,16 +1293,16 @@ impl ExcelManager{
                             if checked{self.selected.insert(id.clone());}
                             else{self.selected.remove(&id);}
                         }
-                        cell(row,cells[1],&entry.customer(),
-                            Align2::LEFT_CENTER,typography::ManagementTableCellRole::ClientName,(id.clone(),1));
-                        cell(row,cells[2],&entry.recipient_summary(),
-                            Align2::LEFT_CENTER,typography::ManagementTableCellRole::Description,(id.clone(),2));
+                        crate::table::management_data_cell(row,cells[1],&entry.customer(),typography::ManagementTableCellRole::ClientName,
+                            Align2::LEFT_CENTER,("excel-table-cell",(id.clone(),1)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
+                        crate::table::management_data_cell(row,cells[2],&entry.recipient_summary(),typography::ManagementTableCellRole::Description,
+                            Align2::LEFT_CENTER,("excel-table-cell",(id.clone(),2)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
                         let price=if entry.legacy{"기존 확정 금액 유지".to_owned()}
                             else if text(&entry.order,"orderType")=="RETAIL"{
                                 "결제 완료 주문".into()
                             }else{amount(&entry.queue["snapshot"]["total"])};
-                        cell(row,cells[3],&price,
-                            Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Money,(id.clone(),3));
+                        crate::table::management_data_cell(row,cells[3],&price,typography::ManagementTableCellRole::Money,
+                            Align2::RIGHT_CENTER,("excel-table-cell",(id.clone(),3)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
                     }
                 );
                 if let Some(checked)=toggle_all{
