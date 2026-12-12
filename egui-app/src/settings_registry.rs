@@ -15,13 +15,18 @@ impl Role{
         match self{Self::Account=>"＋ 계좌 추가",Self::Dispatch=>"＋ 입출고지 추가",
             Self::Business=>"＋ 사업자 추가",Self::Channel=>"＋ 판매 경로 추가",Self::Sender=>"＋ 송하인 추가"}
     }
-    fn max_width(self)->Option<f32>{
-        match self{Self::Account=>Some(theme::SETTINGS_ACCOUNT_CARD_MAX_WIDTH),
-            Self::Dispatch=>Some(theme::SETTINGS_DISPATCH_CARD_MAX_WIDTH),_=>None}
+    fn max_width(self)->f32{
+        match self{
+            Self::Account=>theme::SETTINGS_ACCOUNT_CARD_MAX_WIDTH,
+            Self::Dispatch=>theme::SETTINGS_DISPATCH_CARD_MAX_WIDTH,
+            Self::Business=>theme::SETTINGS_BUSINESS_CARD_MAX_WIDTH,
+            Self::Channel=>theme::SETTINGS_CHANNEL_CARD_MAX_WIDTH,
+            Self::Sender=>theme::SETTINGS_SENDER_CARD_MAX_WIDTH,
+        }
     }
     fn action_width(self)->f32{
         match self{Self::Account=>theme::SETTINGS_ACCOUNT_ACTION_BUTTON_WIDTH,
-            Self::Dispatch=>theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH,_=>0.0}
+            _=>theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH}
     }
 }
 /// Existing add event is resolved before rendering the body.
@@ -50,13 +55,11 @@ pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,b
             }else{render_body(card);}
         });
     };
-    if let Some(max)=role.max_width(){
-        ui.scope(|ui|{
-            let width=ui.available_width().min(max);
-            ui.apply_shared_width(CardWidthPolicy::Bounded,width);
-            render(ui);
-        });
-    }else{render(ui);}
+    ui.scope(|ui|{
+        let width=ui.available_width().min(role.max_width());
+        ui.apply_shared_width(CardWidthPolicy::Bounded,width);
+        render(ui);
+    });
 }
 /// Settings lists are not worksheets.
 pub(super) fn rows<const N:usize>(ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],

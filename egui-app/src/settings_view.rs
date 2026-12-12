@@ -922,7 +922,7 @@ impl SettingsView{
                     open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,error:None});
                 }
             settings_registry::rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
-                crate::table::RegistryColumns::balanced_text([220.0,190.0,140.0,190.0],3).left_text_headings(),
+                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_BUSINESS_COLUMNS,3).left_text_headings(),
                 rows.len(),None,|ui,cells,i,_|{
                     let row=&rows[i];let id=field(row,"id");
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
@@ -1083,7 +1083,7 @@ impl SettingsView{
                     open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None});
                 }
             settings_registry::rows(form,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지",""],
-                crate::table::RegistryColumns::balanced_text([180.0,140.0,160.0,140.0,190.0],4).left_text_headings(),
+                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
                 rows.len(),None,|ui,cells,i,_|{
                     let row=&rows[i];let id=field(row,"id");let active=row["active"]!=false;
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
@@ -1249,7 +1249,7 @@ impl SettingsView{
                 }
             settings_registry::rows(form,"sender-registry",
                 ["송하인","주소","연락처","상태",""],
-                crate::table::RegistryColumns::balanced_text([160.0,270.0,145.0,78.0,250.0],3).left_text_headings(),
+                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_SENDER_COLUMNS,3).left_text_headings(),
                 rows.len(),None,|row,cells,i,_|{
                     let sender=&rows[i];let id=field(sender,"id");
                     let counts=bando_data_access::sender_reference_counts(&self.draft,&id);
@@ -1263,7 +1263,7 @@ impl SettingsView{
                     let values=[sender_caption(sender),sender_address(sender),contact,if active{"사용 중".into()}else{"사용 중지".into()}];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(row,cells[j],value,
-                            typography::ManagementTableCellRole::Text,j==3,(&id,j));
+                            if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},j==3,(&id,j));
                     }
                     settings_registry::actions(row,cells[4],settings_registry::Role::Sender,|actions|{
                         let response=actions.danger("삭제",editable&&!used);

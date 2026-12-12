@@ -1022,3 +1022,9 @@
 - SET-01D: 입출고지/사업자/판매 경로의 기존 '(사용 중지)' 명칭 접미사 및 Muted 행 유지. 송하인은 기존 독립 상태 열/중앙 정렬 유지하되 비활성 시 같은 Muted 텍스트 역할 적용 후보(상태 문구/툴팁 유지). 상태 전용 열을 다른 목록에 신규 추가하거나 색상만으로 상태를 구분하지 않는다. 기본 계좌 및 기존 기본 송하인 정리 영역의 내용/업무 동작 변경 없음. 후자는 SET-03 또는 관련 화면 검토에서 필요성에 따라 별도 승인.
 - 최소 구현 예상: settings_registry.rs 기존 Role width 정책, settings_view.rs 기존 3개 배열 및 송하인 muted 선택, theme.rs 기존 설정 토큰 영역에 3개 card max/column 값 추가 및 기존 56pt 규격 재사용(불필요한 동일값 중복 상수 금지). table/button/card/scrollbar/업무 Rust/DB/API/CI gate 수정 불필요. 신규 모듈/컴포넌트/의존성/검사/CI job 없음. 구현 승인 전 운영 수정 없음. 현 단계 수치는 승인용 설계값으로 실제 FHD/좁은 창 렌더링 검증 전 확정된 실측으로 취급하지 않는다.
 - SET-01~07의 범위는 승인되었으나 SET-01 상세 수치와 구현은 별도 승인 대기. SET-02~06의 세부 배치는 미확정. 전체 앱 전수 감사/실행 검증은 수행하지 않음. 기존 OWN-07 변경 보호, ASR-06F/07 상태 및 타 차수 업무 불변. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. 이번에는 공식 문서만 [skip ci].
+
+### SET-01A~D 승인 구현 및 정적 대조 (2026-12-12)
+
+- 사용자 Q1로 직전 SET-01 상세 수치 및 구현 승인. 기준 및 부모 MAIN 6d49638f59fb89621a0baaf0009de77aeed01e3f. 운영 변경 3파일 settings_registry.rs/settings_view.rs/theme.rs, 본 공식 원장 함께 원자적 커밋. A: 모든 5개 role의 최대 폭을 명시하여 기존 private max_width의 불필요한 Option/무제한 분기 제거, 기존 Bounded scope 및 available_width min 재사용. 계좌/입출고지 수치와 실행 배치 그대로 유지. 사업자 840pt [220,190,140,200], 판매 경로 920pt [180,140,160,140,200], 송하인 1140pt [160,300,240,78,264]. 기존 theme 설정 토큰 영역에 추가, 기존 balanced_text stretch/헤더/스크롤/빈 행/행 높이 그대로.
+- B: 계좌 72pt 유지, 나머지 4개 목록은 기존 입출고지 56pt 최소폭 상수 공유, 3버튼 200pt/4버튼 264pt 열. 기존 34pt 높이/8pt gap/6pt 좌우 action inset 및 label/순서/enable/hover 보호. C: 송하인 주소 300pt/연락처 240pt, 기존 연락처 표시 원문/tooltip 유지. D: 송하인 비활성 행에 기존 Muted role 적용, 독립 상태 열과 중앙 정렬/문구 유지. 나머지 목록 상태 처리 및 모든 업무 로직 보존.
+- 기존 shared-ui의 settings_registry show/rows/actions 호출 수 및 기존 함수 이름/가시성 유지. table/button/card/scrollbar/업무 엔진/DB/CI 및 기존 검사 변경 없음. SET-01 PATCH/STATIC(승인 범위 소스 반영 및 변경 대조), 실제 컴파일/자동 CI/Windows FHD 및 좁은 폭/배율/버튼 fit/연락처 clip 미검증. 실측 성공 선언 금지. SET-02~06 상세 설계 대기, SET-07 미착수. 타 차수 OWN/ASR 등 상태 불변. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치, Work 없음. 기존 [ci defer] 운영 정책 적용.
