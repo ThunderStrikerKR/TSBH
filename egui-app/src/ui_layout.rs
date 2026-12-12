@@ -531,13 +531,38 @@ pub(crate) fn management_toolbar_slot<R>(
     ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,layout:Layout,
     clip:bool,fixed_height:bool,draw:impl FnOnce(&mut Ui)->R
 )->R{
+    toolbar_slot(ui,id,rect,layout,clip,fixed_height,true,draw)
+}
+fn toolbar_slot<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,layout:Layout,
+    clip:bool,fixed_height:bool,enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
     let rect=aligned_rect(rect);
-    ui.scope_builder(UiBuilder::new().id_salt(id).aligned_max_rect(rect).layout(layout),|slot|{
+    let mut builder=UiBuilder::new().id_salt(id).aligned_max_rect(rect).layout(layout);
+    if !enabled{builder=builder.disabled();}
+    ui.scope_builder(builder,|slot|{
         if clip{slot.restrict_shared_clip(rect.intersect(slot.clip_rect()));}
         slot.apply_shared_width(CardWidthPolicy::Fixed,rect.width());
         if fixed_height{set_fixed_height(slot,rect.height());}
         draw(slot)
     }).inner
+}
+/// Freight master keeps both slots inside the card's inner edge. Filtering
+/// runs between the search and bulk draws; never nest an enabled UI scope.
+pub(crate) fn freight_assignment_toolbar_slot<R>(ui:&mut Ui,toolbar:Rect,part:ToolbarPart,
+    enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
+    let width=toolbar.width().max(0.0);
+    let bulk_width=500.0_f32.min(width);
+    let (id,rect,layout)=match part{
+        ToolbarPart::Search=>("freight-assignment-search-toolbar",
+            Rect::from_min_size(toolbar.left_top(),Vec2::new((width-bulk_width-theme::SPACE_12).max(0.0),toolbar.height())),
+            Layout::left_to_right(Align::Center)),
+        ToolbarPart::Actions=>("freight-assignment-bulk-toolbar",
+            management_toolbar_trailing_rect(toolbar,bulk_width,0.0,toolbar.height()),
+            Layout::right_to_left(Align::Center)),
+    };
+    toolbar_slot(ui,id,rect,layout,true,true,enabled,|slot|{
+        apply_spacing_role(slot,SpacingRole::ToolbarInput);
+        draw(slot)
+    })
 }
 #[derive(Clone,Copy)]
 pub(crate) enum ToolbarPart{Search,Actions}

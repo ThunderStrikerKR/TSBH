@@ -1261,7 +1261,7 @@ pub(crate) fn management_status_cell(
 /// For a deliberately shortened displayed value, preserve the original
 /// text only when clipping or the explicit shortening flag warrants it.
 /// Ordinary cells pass their display text as full text with shortened=false.
-pub(crate) fn paint_management_text_cell(
+fn paint_management_text_cell(
     ui:&Ui,content:Rect,text:&str,full:&str,role:typography::ManagementTableCellRole,
     align:egui::Align2,id:impl std::hash::Hash,shortened:bool
 ){
@@ -1277,6 +1277,16 @@ fn paint_management_text_cell_with_state(
     let color=typography::management_table_cell_color_with_state(role,state);
     let galley=typography::management_table_cell_galley_with_state(ui,text,role,state);
     paint_management_caption(ui,content,visible,full,galley,color,align,id,shortened);
+}
+
+/// Sender location ownership uses the existing half-row content slot, not
+/// the inset of a standard data column.
+pub(crate) fn sender_location_owner_status(ui:&Ui,left:Rect,width:f32,status:&str,id:impl std::hash::Hash){
+    let rect=Rect::from_min_max(
+        egui::pos2(left.right()+theme::SPACE_8,left.top()),
+        egui::pos2((left.left()+width).max(left.right()+theme::SPACE_8),left.bottom()));
+    paint_management_text_cell(ui,rect,status,status,typography::ManagementTableCellRole::Muted,
+        egui::Align2::RIGHT_CENTER,id,false);
 }
 
 /// Semantic status labels use the same text size, alignment, clipping and
@@ -1808,7 +1818,7 @@ mod tag_block_table_tests{
 
 /// A fixed table cell owns its control geometry and clipping independently of
 /// business actions. Focusable controls keep their caller-provided stable ID.
-pub(crate) fn control_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,clip:Rect,
+fn control_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,clip:Rect,
     layout:egui::Layout,enabled:bool,fixed_width:bool,draw:impl FnOnce(&mut Ui)->R)->R{
     let rect=crate::ui_layout::geometry::aligned_rect(rect);
     let mut builder=egui::UiBuilder::new().id_salt(id).aligned_max_rect(rect).layout(layout);
@@ -1819,6 +1829,46 @@ pub(crate) fn control_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,clip:
         draw(control)
     }).inner
 }
+/// Product option selector: the inset slot and dropdown width are one contract.
+pub(crate) fn product_variant_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
+    enabled:bool,draw:impl FnOnce(&mut Ui,f32)->R)->R{
+    let rect=cell.shrink2(Vec2::new(theme::SPACE_4,0.0));
+    control_cell(ui,id,rect,rect.intersect(row_clip),egui::Layout::left_to_right(Align::Center),
+        enabled,false,|control|draw(control,(rect.width()-theme::SPACE_8).max(1.0)))
+}
+/// Worksheet editor reserves its focus border within the full column clip.
+pub(crate) fn worksheet_money_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
+    enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
+    let (rect,clip)=money_editor_rects(cell,row_clip);
+    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,false,draw)
+}
+/// Product reference link is centered in its action column.
+pub(crate) fn product_link_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
+    enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
+    let rect=Rect::from_center_size(cell.center(),Vec2::new(
+        (cell.width()-theme::SPACE_8).max(1.0),theme::ACTION_STANDARD_HEIGHT));
+    control_cell(ui,id,rect,rect.intersect(row_clip),egui::Layout::left_to_right(Align::Center),
+        enabled,false,draw)
+}
+/// Export history actions retain the full column clip.
+pub(crate) fn export_history_action_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,
+    draw:impl FnOnce(&mut Ui)->R)->R{
+    let rect=cell.shrink2(Vec2::new(theme::SPACE_8,0.0));
+    control_cell(ui,id,rect,cell,egui::Layout::left_to_right(Align::Center),true,false,draw)
+}
+/// Order-level actions retain their own inset and fixed width.
+pub(crate) fn history_order_action_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,area:Rect,
+    draw:impl FnOnce(&mut Ui)->R)->R{
+    let rect=cell.shrink2(Vec2::new(theme::SPACE_8,theme::SPACE_4));
+    control_cell(ui,id,rect,area.intersect(rect),egui::Layout::left_to_right(Align::Center),true,true,draw)
+}
+/// Shipment actions use the existing detail geometry and separate hit targets.
+pub(crate) fn history_shipment_action_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,geometry:&HistoryDetailGeometry,area:Rect,
+    draw:impl FnOnce(&mut Ui)->R)->R{
+    let rect=crate::ui_layout::geometry::aligned_rect(geometry.actions);
+    control_cell(ui,id,rect,rect.intersect(area),egui::Layout::left_to_right(Align::Center),true,false,draw)
+}
+
 /// Freight assignment master: 34pt dropdown centered in the 42pt row;
 /// the entire column remains the clip, not the narrower dropdown.
 pub(crate) fn freight_selector_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,enabled:bool,

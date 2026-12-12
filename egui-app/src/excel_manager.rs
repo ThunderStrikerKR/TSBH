@@ -1246,8 +1246,7 @@ impl ExcelManager{
                             Align2::LEFT_CENTER,("excel-table-cell",(id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
                         crate::table::management_data_cell(row,cells[2],&entry.products,typography::ManagementTableCellRole::ProductName,
                             Align2::LEFT_CENTER,("excel-table-cell",(id,2)),theme::TextState::Normal,crate::table::ManagementCellInset::LeadingSix);
-                        crate::table::control_cell(row,("excel-history-actions",id),cells[3].shrink2(Vec2::new(theme::SPACE_8,0.0)),
-                            cells[3],egui::Layout::left_to_right(Align::Center),true,false,|buttons|{
+                        crate::table::export_history_action_cell(row,("excel-history-actions",id),cells[3],|buttons|{
                                 if !text(&entry.export,"savedPath").is_empty() {
                                     if crate::button::action(buttons,"파일 열기",
                                         theme::ButtonRole::TableSecondary,!busy).clicked(){

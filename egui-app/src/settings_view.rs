@@ -1431,35 +1431,16 @@ impl SettingsView{
                                                                 let active=location["active"]!=false&&modal.row["active"]!=false;
                                                                 let mut checked=selected.contains(&location_id);
                                                                 list.push_id(&location_id,|line|{
-                                                                    let width=line.available_width();
-                                                                    let height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
                                                                     let status=other.then(||{
                                                                         let label=rows.iter().find(|sender|sender["id"].as_str()==Some(owner.as_str()))
                                                                             .map(sender_caption).unwrap_or_else(||owner.clone());
                                                                         format!("{label}에서 사용 중")
                                                                     });
-                                                                    let _=crate::ui_layout::fixed_row(line,Vec2::new(width,height),
-                                                                        Layout::left_to_right(Align::Center),|row|{
-                                                                            let (left,response)=crate::ui_layout::fixed_row(row,
-                                                                                Vec2::new((width-theme::SPACE_8).max(0.0)*0.5,height),
-                                                                                Layout::left_to_right(Align::Center),|cell|{
-                                                                                    crate::checkbox::checkbox(cell,&mut checked,&field(location,"name"),active&&!other)
-                                                                                });
-                                                                            if let Some(status)=status.as_deref(){
-                                                                                let rect=egui::Rect::from_min_max(
-                                                                                    egui::pos2(left.right()+theme::SPACE_8,left.top()),
-                                                                                    egui::pos2((left.left()+width).max(left.right()+theme::SPACE_8),left.bottom()));
-                                                                                crate::table::paint_management_text_cell(row,rect,status,status,
-                                                                                    typography::ManagementTableCellRole::Muted,egui::Align2::RIGHT_CENTER,
-                                                                                    (&location_id,"sender-owner"),false);
-                                                                                let _=response.on_disabled_hover_text(status);
-                                                                            }else if !active{
-                                                                                let _=response.on_disabled_hover_text("사용 중지 상태입니다.");
-                                                                            }else if response.changed(){
-                                                                                if checked{selected.insert(location_id.clone());}
-                                                                                else{selected.remove(&location_id);}
-                                                                            }
-                                                                        });
+                                                                    if settings_layout::sender_location_row(line,&location_id,&field(location,"name"),
+                                                                        &mut checked,active,status.as_deref()){
+                                                                        if checked{selected.insert(location_id.clone());}
+                                                                        else{selected.remove(&location_id);}
+                                                                    }
                                                                 });
                                                             }
                                                         });

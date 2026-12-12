@@ -1767,22 +1767,18 @@ impl ProductManager {
                                         .map(|v|field(v,"id").to_owned())
                                         .unwrap_or_default();
                                 }
-                                let variant_cell=cells[1].shrink2(
-                                    Vec2::new(theme::SPACE_4,0.0)
-                                );
                                 if variants.len()>1{
                                     let chosen=variants.iter().find(|v|
                                         field(v,"id")==selected_id.as_str())
                                         .unwrap_or(&variants[0]);
                                     let current_label=option_text(product,chosen);
-                                    crate::table::control_cell(row,("product-variant",product_id),variant_cell,
-                                        variant_cell.intersect(row_clip),Layout::left_to_right(Align::Center),
-                                        !selection_locked,false,|controls|{
+                                    crate::table::product_variant_cell(row,("product-variant",product_id),cells[1],row_clip,
+                                        !selection_locked,|controls,dropdown_width|{
                                             crate::dropdown::management_dropdown(
                                                 controls,
                                                 if current_label.is_empty(){"기본"}
                                                 else{&current_label},
-                                                (variant_cell.width()-theme::SPACE_8).max(1.0),
+                                                dropdown_width,
                                                 true,|choices|{
                                                     for variant in variants{
                                                         let label=option_text(product,variant);
@@ -1813,8 +1809,6 @@ impl ProductManager {
                                     field(v,"id")==selected_id.as_str()
                                 );
                                 for (offset,(tier,_)) in tiers.iter().enumerate(){
-                                    let (price_rect,price_paint_clip)=
-                                        crate::table::money_editor_rects(cells[offset+2],row_clip);
                                     if let Some(variant)=selected_variant{
                                         if self.price_mode {
                                             let key=format!(
@@ -1835,10 +1829,10 @@ impl ProductManager {
                                                     input:original.map(|v|v.to_string())
                                                         .unwrap_or_default()
                                                 });
-                                            crate::table::control_cell(row,("product-price-edit",key.as_str()),
-                                                price_rect,price_paint_clip,Layout::left_to_right(Align::Center),
+                                            crate::table::worksheet_money_cell(row,("product-price-edit",key.as_str()),
+                                                cells[offset+2],row_clip,
                                                 !(other_write_busy||cell_busy||self.price_mode_exit_requested),
-                                                false,|inputs|{
+                                                |inputs|{
                                                     inputs.push_id(
                                                         ("product-price-cell",product_id,
                                                          field(variant,"id"),tier),
@@ -1987,15 +1981,8 @@ impl ProductManager {
                                         })});
                                     }
                                     if let Some(url)=link{
-                                        let action_rect=Rect::from_center_size(
-                                            cells[action_column].center(),Vec2::new(
-                                                (cells[action_column].width()-theme::SPACE_8).max(1.0),
-                                                theme::ACTION_STANDARD_HEIGHT
-                                            )
-                                        );
-                                        crate::table::control_cell(row,("product-table-action",product_id),action_rect,
-                                            action_rect.intersect(row_clip),Layout::left_to_right(Align::Center),
-                                            !saving,false,|actions|{
+                                        crate::table::product_link_cell(row,("product-table-action",product_id),
+                                            cells[action_column],row_clip,!saving,|actions|{
                                                 if crate::button::action(actions,"링크",
                                                     theme::ButtonRole::TableSecondary,true
                                                 ).clicked(){

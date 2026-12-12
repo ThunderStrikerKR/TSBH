@@ -139,3 +139,27 @@ pub(super) fn transfer_error(body:&mut Ui,reserved:f32,error:Option<&str>,busy:b
             else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)});
     }
 }
+
+
+/// Fixed half-row checkbox and owner caption; business selection remains in SettingsView.
+pub(super) fn sender_location_row(line:&mut Ui,id:&str,label:&str,checked:&mut bool,
+    active:bool,status:Option<&str>)->bool{
+    let width=line.available_width();
+    let height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    crate::ui_layout::fixed_row(line,Vec2::new(width,height),
+        Layout::left_to_right(Align::Center),|row|{
+            let (left,response)=crate::ui_layout::fixed_row(row,
+                Vec2::new((width-theme::SPACE_8).max(0.0)*0.5,height),
+                Layout::left_to_right(Align::Center),|cell|{
+                    crate::checkbox::checkbox(cell,checked,label,active&&status.is_none())
+                });
+            if let Some(status)=status{
+                crate::table::sender_location_owner_status(row,left,width,status,(id,"sender-owner"));
+                let _=response.on_disabled_hover_text(status);
+                false
+            }else if !active{
+                let _=response.on_disabled_hover_text("사용 중지 상태입니다.");
+                false
+            }else{response.changed()}
+        }).1
+}

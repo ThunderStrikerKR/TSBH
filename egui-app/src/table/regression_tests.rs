@@ -681,7 +681,7 @@ mod shared_ui_base_113_contract_tests {
             .split("pub(crate) fn management_shortened_data_cell(").next().unwrap();
         assert!(data.contains("paint_management_text_cell_with_state("));
         assert!(data.contains("text,text,role,align,id,false,state)"));
-        let normal=shared.split("pub(crate) fn paint_management_text_cell(").nth(1).unwrap()
+        let normal=shared.split("fn paint_management_text_cell(").nth(1).unwrap()
             .split("fn paint_management_text_cell_with_state(").next().unwrap();
         assert!(normal.contains("paint_management_text_cell_with_state("),"normal cell must delegate to state-aware owner");
         let stateful=shared.split("fn paint_management_text_cell_with_state(").nth(1).unwrap()
@@ -800,4 +800,40 @@ mod shared_table_rendered_geometry_tests{
             }
         }
     }
+}
+
+#[cfg(test)]
+mod owned_caption_tooltip_tests{
+    use crate::typography;
+    use eframe::egui::{self,Rect,Vec2,Sense};
+    #[test]
+    fn actual_form_and_table_captions_are_visible_with_explicit_overflow_policy(){
+        for scale in [1.0_f32,1.25,1.5]{
+            let ctx=crate::ui_test_support::test_context();
+            ctx.set_pixels_per_point(scale);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,500.0));
+            let mut field=Rect::NOTHING;
+            let mut table=Rect::NOTHING;
+            let mut narrow=Rect::NOTHING;
+            let full="반도스탠드 대형 오케스트라 보면대";
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    field=crate::ui_primitives::form_field_label_sized(ui,"판매 상태",180.0).rect;
+                    table=ui.allocate_exact_size(Vec2::new(160.0,36.0),Sense::hover()).0;
+                    crate::table::paint_management_text_cell(ui,table,"판매중","판매중",
+                        typography::ManagementTableCellRole::Status,egui::Align2::LEFT_CENTER,
+                        "caption-status",false);
+                    narrow=ui.allocate_exact_size(Vec2::new(60.0,36.0),Sense::hover()).0;
+                    crate::table::paint_management_text_cell(ui,narrow,full,full,
+                        typography::ManagementTableCellRole::ProductName,egui::Align2::LEFT_CENTER,
+                        "caption-long-product",false);
+                });
+            });
+            crate::ui_test_support::assert_painted_caption(&output,"판매 상태",field);
+            crate::ui_test_support::assert_painted_caption(&output,"판매중",table);
+            let ink=crate::ui_test_support::assert_caption_visibility(&output,full,narrow,true);
+            assert!(ink.width()>narrow.width(),"long product fixture must actually overflow");
+        }
+    }
+
 }

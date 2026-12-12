@@ -2,10 +2,7 @@
 //! combination validity come from the existing Tauri Rust business state and
 //! rules::shipping_manager_view. No preview DB or hard-coded rate is treated as
 //! operational freight. Write actions are a separate migration step.
-use crate::ui_layout::geometry::SharedUiClipExt as _;
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
-use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use crate::{
     category_manager::ProductCategoryPaths,
     cell_navigation,
@@ -13,7 +10,6 @@ use crate::{
     management_queries,
     settings_help, theme, typography,
 };
-use crate::ui_layout::geometry::UiWidthPolicyExt;
 use crate::catalog_query_bridge::registered_product;
 use eframe::egui::{self, Ui};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -1419,35 +1415,9 @@ impl FreightManager {
                 egui::vec2(toolbar_width,theme::INPUT_HEIGHT),
                 egui::Sense::hover()
             );
-            // Dual-master CONFLICT-001=C: align the rightmost toolbar
-            // control with the CARD'S INNER RIGHT EDGE, like Order History.
-            // Do not subtract the table-only 10pt scrollbar gutter here.
-            // Keep the same 12pt separation between left and right tools.
-            let toolbar_content_width=toolbar_rect.width().max(0.0);
-            let bulk_width=500.0_f32.min(toolbar_content_width);
-            let left_width=(toolbar_content_width-bulk_width-theme::SPACE_12).max(0.0);
-            let left_rect=egui::Rect::from_min_size(
-                toolbar_rect.left_top(),
-                egui::vec2(left_width,toolbar_rect.height())
-            );
-            let right_rect=crate::ui_layout::management_toolbar_trailing_rect(
-                toolbar_rect,bulk_width,0.0,toolbar_rect.height()
-            );
-            // The right controls (including optional help) own the full
-            // trailing slot; only the TABLE body/header reserve scroll space.
-            let left_rect=crate::ui_layout::geometry::aligned_rect(left_rect);
-            let right_rect=crate::ui_layout::geometry::aligned_rect(right_rect);
-            let right_controls_rect=right_rect;
-            section.scope_builder(
-                egui::UiBuilder::new()
-                    .id_salt("freight-assignment-search-toolbar")
-                    .aligned_max_rect(left_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                |tools|{
-                    tools.restrict_shared_clip(left_rect);
-                    tools.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,left_rect.width());
-                    crate::ui_layout::geometry::set_fixed_height(tools,left_rect.height());
-                    crate::ui_layout::apply_spacing_role(tools,crate::ui_layout::SpacingRole::ToolbarInput);
+            // CONFLICT-001=C: the shared freight toolbar owns both card-inner slots.
+            crate::ui_layout::freight_assignment_toolbar_slot(section,toolbar_rect,
+                crate::ui_layout::ToolbarPart::Search,true,|tools|{
                     // Search stays at 36pt; the shared 34pt dropdown trigger
                     // is vertically centered within the same 36pt toolbar.
                     
@@ -1529,24 +1499,8 @@ impl FreightManager {
                     *bulk_feedback=None;
                 }
             let previous_group=bulk_group.clone();
-            // Disable at the toolbar scope rather than using nested
-            // add_enabled_ui() scopes. Those nested scopes introduced a
-            // second vertical alignment pass that pushed the combo box
-            // and checkbox below the search control's center line.
-            let mut bulk_builder=egui::UiBuilder::new()
-                .id_salt("freight-assignment-bulk-toolbar")
-                .aligned_max_rect(right_controls_rect)
-                .layout(egui::Layout::right_to_left(egui::Align::Center));
-            if !enabled {
-                bulk_builder=bulk_builder.disabled();
-            }
-            section.scope_builder(bulk_builder,|bulk|{
-                    // Clip to the trailing card-inner slot, not the
-                    // independent table scrollbar gutter.
-                    bulk.restrict_shared_clip(right_rect);
-                    bulk.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,right_controls_rect.width());
-                    crate::ui_layout::geometry::set_fixed_height(bulk,right_controls_rect.height());
-                    crate::ui_layout::apply_spacing_role(bulk,crate::ui_layout::SpacingRole::ToolbarInput);
+            crate::ui_layout::freight_assignment_toolbar_slot(section,toolbar_rect,
+                crate::ui_layout::ToolbarPart::Actions,enabled,|bulk|{
                     // Bulk selection uses the same 34pt split-chevron
                     // trigger as the filter and every product-row selector.
                     

@@ -965,6 +965,18 @@ const compositeContracts = {
   "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
   "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
   "table/mod.rs:worksheet_money_field":{"input::money_field_with_unit":1},
+  "table/mod.rs:sender_location_owner_status":{"paint_management_text_cell":1},
+  "table/mod.rs:product_variant_cell":{"control_cell":1},
+  "table/mod.rs:worksheet_money_cell":{"money_editor_rects":1,"control_cell":1},
+  "table/mod.rs:product_link_cell":{"control_cell":1},
+  "table/mod.rs:export_history_action_cell":{"control_cell":1},
+  "table/mod.rs:history_order_action_cell":{"control_cell":1},
+  "table/mod.rs:history_shipment_action_cell":{"control_cell":1},
+  "settings_view.rs:show_sender_modal":{"settings_layout::sender_location_row":1},
+  "settings_layout.rs:sender_location_row":{"ui_layout::fixed_row":2,"checkbox::checkbox":1,"table::sender_location_owner_status":1},
+  "ui_layout.rs:management_toolbar_slot":{"toolbar_slot":1},
+  "ui_layout.rs:freight_assignment_toolbar_slot":{"toolbar_slot":1,"management_toolbar_trailing_rect":1,"apply_spacing_role":1},
+  "ui_layout.rs:toolbar_slot":{".scope_builder":1,".restrict_shared_clip":1,".apply_shared_width":1,"set_fixed_height":1},
   "table/mod.rs:freight_selector_cell":{"control_cell":1},
   "table/mod.rs:freight_settings_cell":{"control_cell":1},
   "freight_manager.rs:freight_history_table":{"status_notice::management_body_state_overlay":1},
@@ -986,16 +998,16 @@ const compositeContracts = {
   "table/mod.rs:reception_item_value":{"text_fit::cached_reception_product":1,"text_fit::reception_compact_quantity":1,"text_fit::reception_pending_money_marker":1,"paint_editable_cell_text":1},
   "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
   "table/mod.rs:workflow_shipment_header":{"workflow_shipment_freight_x":1},
-  "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1},
+  "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1,"ui_layout::freight_assignment_toolbar_slot":2},
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
   "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
   "table/mod.rs:management_category_cell":{"management_data_content":1,"typography::fit_category_path":1,".galley":2,"overflow_region_tooltip":1},
   "table/mod.rs:management_membership_cell":{"management_data_content":1,"group_product_preview":1,"paint_management_text_cell":1},
   "excel_manager.rs:management_items_table":{"table::management_data_cell":2},
-  "excel_manager.rs:show_page":{"table::management_data_cell":6},
+  "excel_manager.rs:show_page":{"table::management_data_cell":6,"table::export_history_action_cell":1},
   "daily_settlement_manager.rs:report_table":{"table::management_data_cell":1},
-  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2,"table::worksheet_money_text":1,"table::worksheet_money_field":1},
+  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2,"table::worksheet_money_text":1,"table::worksheet_money_field":1,"table::product_variant_cell":1,"table::worksheet_money_cell":1,"table::product_link_cell":1},
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
@@ -1029,7 +1041,7 @@ const compositeContracts = {
   "brand_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "alias_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "workflow_board_ui.rs:workflow_header":{"button::disclosure_at":1},
-  "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1},
+  "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1,"table::history_order_action_cell":1,"table::history_shipment_action_cell":1},
   "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"table::workflow_shipment_freight_width":1,"table::workflow_shipment_freight_x":1},
   // Check the owners as well, so a hollow wrapper cannot satisfy the gate.
   "card/mod.rs:reception_document_viewport":{
@@ -1050,7 +1062,7 @@ const compositeContracts = {
 };
 // Keep existing routing for all unrelated composite contracts.
 const registryCompositionScopes=new Set(Object.keys(compositeContracts).filter(scope=>
-  (scope.startsWith("settings_view.rs:show_")&&!["settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic"].includes(scope))||scope.startsWith("settings_registry.rs:")||
+  (scope.startsWith("settings_view.rs:show_")&&!["settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic","settings_view.rs:show_sender_modal"].includes(scope))||scope.startsWith("settings_registry.rs:")||
   scope==="account_fields.rs:edit_registry_cell"||scope==="table/mod.rs:registry_edit_cell"));
 const dataCellScopes=new Set([
   "excel_manager.rs:management_items_table","excel_manager.rs:show_page",
@@ -1061,6 +1073,10 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "dropdown/mod.rs:management_input_suggestions","ui_layout.rs:fixed_row","ui_layout.rs:fixed_result_viewport",
   "scrollbar/mod.rs:fixed_result_viewport","ui_layout/geometry.rs:fixed_detached_row",
   "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
+  "table/mod.rs:sender_location_owner_status","table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
+  "table/mod.rs:product_link_cell","table/mod.rs:export_history_action_cell",
+  "settings_view.rs:show_sender_modal","settings_layout.rs:sender_location_row",
+  "ui_layout.rs:management_toolbar_slot","ui_layout.rs:freight_assignment_toolbar_slot","ui_layout.rs:toolbar_slot",
   "table/mod.rs:freight_selector_cell","table/mod.rs:freight_settings_cell","freight_manager.rs:freight_history_table",
   "workflow_board_ui.rs:workflow_action_line","composite_workflow.rs:workflow_compact_summary",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
@@ -1081,11 +1097,13 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
   "dropdown/mod.rs:management_input_suggestions":["ui_layout::fixed_result_viewport"],
-  "product_manager.rs:show_catalog_surface":["input::money_field_with_unit","product_price_text"],
+  "product_manager.rs:show_catalog_surface":["input::money_field_with_unit","product_price_text","table::control_cell","table::money_editor_rects"],
+  "excel_manager.rs:show_page":["table::control_cell"],
+  "settings_view.rs:show_sender_modal":["table::paint_management_text_cell","ui_layout::fixed_row"],
   "freight_manager.rs:freight_history_table":[".text"],
   "workflow_board_ui.rs:workflow_action_line":[".galley",".layout_no_wrap","composite_workflow::workflow_compact_money"],
-  "order_history_manager.rs:draw_line":[".interact","button::paint_button_hover","ui_primitives::paint_management_chevron","table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
-  "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview"],
+  "order_history_manager.rs:draw_line":["table::control_cell",".scope_builder",".restrict_shared_clip",".interact","button::paint_button_hover","ui_primitives::paint_management_chevron","table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
+  "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview",".scope_builder",".restrict_shared_clip",".apply_shared_width"],
   "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview",".text"],
   "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
   "settings_view.rs:show_account_transfer":[".spacing_mut",".style_mut",".add_space",".new_child",".scope_builder",".restrict_shared_clip",".apply_shared_width",".with_layout",".horizontal","ui_layout::fixed_row","ui_layout::fixed_result_viewport","ui_layout::fixed_result_viewport_with_stable_rail","popup::modal_body_pair_with_gap","popup::modal_editor_workspace","ui_primitives::section_divider_symmetric",".on_hover_text","theme::role_surface_frame"],
@@ -1837,7 +1855,7 @@ const internalUiFunctions={
   "account_fields.rs":["edit"],
   "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
-  "table/mod.rs":["management_data_content","group_product_preview"],
+  "table/mod.rs":["management_data_content","group_product_preview","paint_management_text_cell"],
   "composite_workflow.rs":["workflow_compact_money"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };

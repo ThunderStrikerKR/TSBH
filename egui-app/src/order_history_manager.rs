@@ -2,7 +2,6 @@
 //! decisions are all projected by existing native Rust rules::history::list_view.
 //! The native egui view owns only date/search presentation, sort, expansion,
 //! clipboard copy and virtualized fixed-height rows.
-use crate::ui_layout::geometry::SharedUiClipExt as _;
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
@@ -544,12 +543,8 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             let copy_ready=row["display"]["trackingCopyReady"]==true;
             // Two independent compact action slots; the data-row click
             // region ends before this cell.
-            let control=columns[6].shrink2(
-                Vec2::new(theme::SPACE_8,theme::SPACE_4)
-            );
-            crate::table::control_cell(ui,("order-history-actions",id),
-                control,area.intersect(control),egui::Layout::left_to_right(Align::Center),
-                true,true,|actions|{
+            crate::table::history_order_action_cell(ui,("order-history-actions",id),
+                columns[6],area,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                     let management_width=HISTORY_ORDER_ACTION_WIDTH;
                     let copy_width=HISTORY_ORDER_COPY_WIDTH;
@@ -623,13 +618,9 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             }
             // Actions live OUTSIDE the compact shipment card. Both actions
             // target this one shipment; the order-level copy remains separate.
-            let actions_rect=crate::ui_layout::geometry::aligned_rect(geometry.actions);
             let memo_text=shipment.map(|s|field(s,"managementMemo")).unwrap_or("");
-            ui.scope_builder(UiBuilder::new()
-                .id_salt(("history-shipment-actions",id,recipient_index,shipment_index))
-                .aligned_max_rect(actions_rect)
-                .layout(egui::Layout::left_to_right(Align::Center)),|actions|{
-                    actions.restrict_shared_clip(actions_rect.intersect(area));
+            crate::table::history_shipment_action_cell(ui,
+                ("history-shipment-actions",id,recipient_index,shipment_index),&geometry,area,|actions|{
                     crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                     let action_width=HISTORY_LOGISTICS_ACTION_WIDTH;
                     let memo_button=crate::button::action_with_min_width(actions,"사용자 메모",
