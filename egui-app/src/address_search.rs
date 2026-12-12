@@ -254,7 +254,7 @@ impl RoadJoins{
         Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone,spaced_number})
     }
 
-    fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,String>)->Result<Option<Query>,String>{
+    fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,ParseFailure>)->Result<Option<Query>,String>{
         let keys=self.standalone.iter().chain(self.candidates.iter().map(|c|&c.name))
             .collect::<BTreeSet<_>>();
         let bindings=(1..=keys.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
@@ -279,6 +279,38 @@ impl RoadJoins{
     }
 }
 
+const QUERY_LIMIT_ERROR:&str="주소 번호 또는 검색어를 더 구체적으로 입력하세요.";
+enum ParseFailure{MultipleNumbers,Other(String)}
+impl From<&str> for ParseFailure{
+    fn from(s:&str)->Self{Self::Other(s.to_owned())}
+}
+impl ParseFailure{
+    fn message(self)->String{
+        match self{Self::MultipleNumbers=>QUERY_LIMIT_ERROR.into(),Self::Other(s)=>s}
+    }
+}
+
+// A whole written building name may have numbers or address-like endings.
+// Never relax a written address number, level, detail or input limit here.
+fn building_literal(base:&str,detail:&str)->bool{
+    if !detail.is_empty()||base.split_whitespace().count()>8||
+        !base.chars().any(char::is_alphabetic)||
+        digit_runs(base).any(|n|n.parse::<u32>().is_err()){return false}
+    let mut possible=false;
+    for t in base.split_whitespace(){
+        if matches!(t,"지하"|"공중"|"수상"|"산")||
+            attached_number().is_match(t)||
+            ["지하","공중","수상","산"].iter().any(|m|t.strip_prefix(*m).is_some_and(|n|number(n).is_some())){
+            return false
+        }
+        possible|=road_word(t)||lot_word(t)||t.bytes().any(|b|b.is_ascii_digit());
+    }
+    possible
+}
+fn numbered_address_terms(base:&str)->bool{
+    base.split_whitespace().any(|t|road_word(t)||lot_word(t)||region_word(t))
+}
+
 struct Query{
     base:String,base_key:String,detail:String,terms:Vec<String>,number:Option<String>,
     number_parts:Option<(u32,u32)>,level:Option<String>,
@@ -286,7 +318,7 @@ struct Query{
     joined_regions:BTreeSet<String>,
 }
 impl Query{
-    fn parse(raw:&str)->Result<(Result<Self,String>,Option<RoadJoins>),String>{
+    fn parse(raw:&str)->Result<(Result<Self,ParseFailure>,Option<RoadJoins>,Option<String>),String>{
         if raw.chars().count()>160||raw.chars().any(char::is_control){return Err("검색어를 확인하세요.".into())}
         let input=raw.trim_start();
         if input.trim().is_empty(){return Err("주소 검색어를 입력하세요.".into())}
@@ -311,13 +343,19 @@ impl Query{
         }else{Self::from_search_terms(base,detail,base,attached)};
         let (terms_base,pair)=spaced.as_ref().map_or((base,None),|(joined,pair)|
             (joined.as_str(),Some(*pair)));
+        let literal=building_literal(base,detail).then(||base.to_owned());
         if let Some(joins)=RoadJoins::prepare(base,detail,terms_base,attached,pair){
-            return Ok((original,Some(joins)))
+            return Ok((original,Some(joins),literal))
         }
-        original.map(|q|(Ok(q),None))
+        match original{
+            Ok(q)=>Ok((Ok(q),None,literal)),
+            Err(ParseFailure::MultipleNumbers) if literal.as_deref().is_some_and(|b|!numbered_address_terms(b))=>
+                Ok((Err(ParseFailure::MultipleNumbers),None,literal)),
+            Err(e)=>Err(e.message()),
+        }
     }
 
-    fn from_search_terms(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,String>{
+    fn from_search_terms(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,ParseFailure>{
         if let Some((joined,regions))=joined_regions(terms_base){
             if let Ok(mut q)=Self::from_base(base,detail,&joined,attached){
                 if q.number_parts.is_some()&&q.explicit_address_context()&&
@@ -344,7 +382,7 @@ impl Query{
             !matches!(self.level.as_deref(),Some("지하"|"공중"|"수상"))
     }
 
-    fn from_base(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,String>{
+    fn from_base(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,ParseFailure>{
         let postal=base.len()==5&&digits(base);
         let mut terms=Vec::new();
         let mut numbers=Vec::new();
@@ -371,7 +409,8 @@ impl Query{
                 }
             }
         }
-        if numbers.len()>1||terms.len()>8{return Err("주소 번호 또는 검색어를 더 구체적으로 입력하세요.".into())}
+        if terms.len()>8{return Err(QUERY_LIMIT_ERROR.into())}
+        if numbers.len()>1{return Err(ParseFailure::MultipleNumbers)}
         terms.sort();terms.dedup();
         let exact_keys=normalized_candidate_keys(base).into_iter().collect();
         let number_parts=numbers.pop();
@@ -456,7 +495,7 @@ impl Search<'_,'_>{
         self.probe_filtered(source,predicate,args,&[])
     }
     fn probe_filtered(&mut self,source:Source,predicate:&str,args:&[String],terms:&[String])->Result<(),String>{
-        let found=self.fetch(source,predicate,args,terms,MAX_ROUTE+1)?;
+        let found=Self::fetch(self.tx,source,predicate,args,terms,MAX_ROUTE+1)?;
         if found.len()>MAX_ROUTE||self.candidates.len()+found.iter().filter(|c|
             !self.candidates.contains_key(&(c.id.clone(),c.related.clone()))).count()>MAX_CANDIDATES{
             self.refine=true;return Ok(())
@@ -470,7 +509,7 @@ impl Search<'_,'_>{
         }
         Ok(())
     }
-    fn fetch(&self,source:Source,predicate:&str,args:&[String],terms:&[String],limit:usize)->Result<Vec<Candidate>,String>{
+    fn fetch(tx:&Transaction<'_>,source:Source,predicate:&str,args:&[String],terms:&[String],limit:usize)->Result<Vec<Candidate>,String>{
         let mut args=args.to_vec();
         let mut filter=String::new();
         let related=if source.related(){"||' '||l.jibun"}else{""};
@@ -493,7 +532,7 @@ impl Search<'_,'_>{
             let building=if source==Source::Building{" AND building<>''"}else{""};
             format!("SELECT {COLS},'' FROM addresses a WHERE active=1{building} AND ({predicate}){filter} LIMIT {limit}")
         };
-        let mut stmt=self.tx.prepare(&sql).map_err(db_error)?;
+        let mut stmt=tx.prepare(&sql).map_err(db_error)?;
         let found=stmt.query_map(rusqlite::params_from_iter(args.iter()),Candidate::from_row)
             .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
         Ok(found)
@@ -514,7 +553,7 @@ impl Search<'_,'_>{
                 args.push(n.to_owned());predicate.push_str(&format!(" AND {LOT_NUMBER}=?{}",args.len()));
             }
         }
-        self.fetch(source,&predicate,&args,filters,limit)
+        Self::fetch(self.tx,source,&predicate,&args,filters,limit)
     }
     fn prefix(&mut self,source:Source,expr:&str,term:&str,number:Option<&str>,exact:bool)->Result<(),String>{
         self.prefix_filtered(source,expr,term,number,exact,&[])
@@ -745,7 +784,7 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
                     predicate.push_str(&format!(" AND substr({col},length(rtrim({col},'0123456789-'))+1)=?3"));
                 }
                 let limit=scoped_end-*work+1;
-                let found=search.fetch(scope_source,&predicate,&args,&filters,limit)?;
+                let found=Search::fetch(search.tx,scope_source,&predicate,&args,&filters,limit)?;
                 if found.len()>=limit{
                     search.refine=true;
                     *work=scoped_end;
@@ -810,7 +849,25 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     }
     Ok(())
 }
-fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),String>{
+// One exact indexed probe, no separate dictionary existence query.
+fn collect_building_literal(tx:&Transaction<'_>,base:&str,
+    ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,refine:&mut bool)->Result<(),String>{
+    let name=key(base);
+    let found=Search::fetch(tx,Source::Building,&format!("{BUILDING}=?1"),
+        std::slice::from_ref(&name),&[],MAX_ROUTE+1)?;
+    if found.len()>MAX_ROUTE{*refine=true;return Ok(())}
+    for c in found{
+        if key(&c.building)==name&&digit_runs(base).eq(digit_runs(&c.building))&&!c.road.is_empty(){
+            if !merge_ranked(ranked,3,c){*refine=true;break}
+        }
+    }
+    Ok(())
+}
+
+fn collect(tx:&Transaction<'_>,q:Option<&Query>,literal:Option<&str>)->Result<(Vec<(u8,Candidate)>,bool),String>{
+    let mut ranked=BTreeMap::<AddressKey,(u8,Candidate)>::new();
+    let mut refine=false;
+    if let Some(q)=q{
     let mut search=Search{tx,query:q,candidates:BTreeMap::new(),refine:false};
     if q.postal{
         search.prefix(Source::Postcode,"postcode",&q.base,None,true)?;
@@ -898,12 +955,16 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
             }
         }else if !exact_found{search.refine=true}
     }
-    let mut ranked=BTreeMap::<AddressKey,(u8,Candidate)>::new();
     // Move accepted candidates out of the bounded probe map. Normal
     // candidates already obey MAX_CANDIDATES, as do expanded matches.
     for (c,score) in std::mem::take(&mut search.candidates).into_values(){
         if let Some(score)=score{
             if !merge_ranked(&mut ranked,score,c){search.refine=true;break}
+        }
+    }
+    if ranked.is_empty(){
+        if let Some(base)=literal{
+            collect_building_literal(tx,base,&mut ranked,&mut search.refine)?;
         }
     }
     let mut work=0;
@@ -913,10 +974,14 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
     if ranked.is_empty()&&!q.postal&&work<MAX_CANDIDATES{
         expanded_search(&mut search,q,true,&mut ranked,&mut work)?;
     }
+    refine=search.refine;
+    }else if let Some(base)=literal{
+        collect_building_literal(tx,base,&mut ranked,&mut refine)?;
+    }
     let mut out=ranked.into_values().collect::<Vec<_>>();
     out.sort_by(|(ar,a),(br,b)| (ar,&a.province,&a.district,a.road_name(),a.id.3,a.id.4,&a.id)
         .cmp(&(br,&b.province,&b.district,b.road_name(),b.id.3,b.id.4,&b.id)));
-    Ok((out,search.refine))
+    Ok((out,refine))
 }
 
 /// One bounded, sorted result owned by the current chooser. Moving the
@@ -938,19 +1003,31 @@ fn search_snapshot(tx:&Transaction<'_>)->Result<(String,String),String>{
 
 /// Called by the shared chooser's existing read-job mechanism, not paint.
 pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
-    let (original,joins)=Query::parse(raw)?;
+    let (original,joins,literal)=Query::parse(raw)?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
     let (data_date,archive_chain)=search_snapshot(&tx)?;
     let resolved=match joins{Some(joins)=>joins.resolve(&tx,&original)?,None=>None};
-    let q=match resolved{Some(q)=>q,None=>original?};
-    let (mut rows,refine)=collect(&tx,&q)?;
+    let parsed=match resolved{Some(q)=>Ok(q),None=>original};
+    let (q,literal)=match parsed{
+        Ok(q)=>{
+            let permitted=!q.postal&&q.level.is_none()&&q.confirmed_road.is_none()&&
+                q.joined_regions.is_empty()&&
+                !(q.number_parts.is_some()&&q.terms.iter().any(|t|road_word(t)||lot_word(t)||region_word(t)));
+            (Some(q),literal.filter(|_|permitted))
+        }
+        Err(ParseFailure::MultipleNumbers) if literal.as_deref().is_some_and(|b|!numbered_address_terms(b))=>
+            (None,literal),
+        Err(e)=>return Err(e.message()),
+    };
+    let (mut rows,refine)=collect(&tx,q.as_ref(),literal.as_deref())?;
+    if q.is_none()&&rows.is_empty()&&!refine{return Err(ParseFailure::MultipleNumbers.message())}
     // Keep the existing scope limitation: a short fragment with no hit
     // is not proof that no address exists.
-    let refine=refine||(!q.postal&&rows.is_empty()&&q.terms.iter().any(|t|t.chars().count()<2));
+    let refine=refine||q.as_ref().is_some_and(|q|!q.postal&&rows.is_empty()&&q.terms.iter().any(|t|t.chars().count()<2));
     // The chooser previously discarded rows without an official road.
     rows.retain(|(_,c)|!c.road.is_empty());
-    Ok(SearchResult{rows,data_date,archive_chain,detail_address:q.detail,refine})
+    Ok(SearchResult{rows,data_date,archive_chain,detail_address:q.map_or_else(String::new,|q|q.detail),refine})
 }
 
 /// A subsequent page only checks the installed snapshot. No candidate
