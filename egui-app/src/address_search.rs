@@ -195,7 +195,6 @@ impl Query{
 }
 #[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
 struct AddressKey(String,String,i64,i64,i64);
-#[derive(Clone)]
 struct Candidate{
     id:AddressKey,road:String,jibun:String,postcode:String,building:String,
     province:String,district:String,town:String,village:String,legal_code:String,
@@ -262,7 +261,8 @@ impl Source{
 }
 const COLS:&str="a.id,a.road_code,a.level,a.main,a.sub,a.road,a.jibun,a.postcode,a.building,a.province,a.district,a.town,a.village,a.legal_code";
 struct Search<'a,'b>{
-    tx:&'a Transaction<'b>,candidates:BTreeMap<(AddressKey,String),Candidate>,refine:bool,
+    tx:&'a Transaction<'b>,query:&'a Query,
+    candidates:BTreeMap<(AddressKey,String),(Candidate,Option<u8>)>,refine:bool,
 }
 impl Search<'_,'_>{
     fn probe(&mut self,source:Source,predicate:&str,args:&[String])->Result<(),String>{
@@ -274,7 +274,13 @@ impl Search<'_,'_>{
             !self.candidates.contains_key(&(c.id.clone(),c.related.clone()))).count()>MAX_CANDIDATES{
             self.refine=true;return Ok(())
         }
-        for c in found{self.candidates.entry((c.id.clone(),c.related.clone())).or_insert(c);}
+        let q=self.query;
+        for c in found{
+            self.candidates.entry((c.id.clone(),c.related.clone())).or_insert_with(||{
+                let score=rank(&c,q);
+                (c,score)
+            });
+        }
         Ok(())
     }
     fn fetch(&self,source:Source,predicate:&str,args:&[String],terms:&[String],limit:usize)->Result<Vec<Candidate>,String>{
@@ -479,7 +485,7 @@ fn expanded_rank(c:&Candidate,q:&Query,source:Source,index:usize,near:bool)->Opt
     if source==Source::Lot&&!c.related.is_empty(){return None}
     other(road).then_some(score)
 }
-fn merge_expanded(ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,score:u8,c:Candidate)->bool{
+fn merge_ranked(ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,score:u8,c:Candidate)->bool{
     if !ranked.contains_key(&c.id)&&ranked.len()>=MAX_CANDIDATES{return false}
     let better=ranked.get(&c.id).is_none_or(|(r,old)|
         (score,c.related.is_empty(),&c.related)<(*r,old.related.is_empty(),&old.related));
@@ -547,7 +553,7 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
                 if accepted{
                     if let Some(score)=expanded_rank(&c,q,source,i,near){
                         scoped_match=true;
-                        if !merge_expanded(ranked,score,c){search.refine=true;return Ok(())}
+                        if !merge_ranked(ranked,score,c){search.refine=true;return Ok(())}
                     }
                 }
             }
@@ -576,7 +582,7 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
                         for c in found{
                             if names.binary_search(&candidate_name(&c,source)).is_err(){continue}
                             if let Some(score)=expanded_rank(&c,q,source,i,near){
-                                if !merge_expanded(ranked,score,c){
+                                if !merge_ranked(ranked,score,c){
                                     search.refine=true;return Ok(())
                                 }
                             }
@@ -590,21 +596,21 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     Ok(())
 }
 fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),String>{
-    let mut search=Search{tx,candidates:BTreeMap::new(),refine:false};
+    let mut search=Search{tx,query:q,candidates:BTreeMap::new(),refine:false};
     if q.postal{
         search.prefix(Source::Postcode,"postcode",&q.base,None,true)?;
     }else{
         // Existing complete address indexes: equality probes only, no
         // change to the verification service's single-match contract.
+        let args=q.exact_keys.iter().cloned().collect::<Vec<_>>();
+        let bindings=(1..=args.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
         for source in [Source::Road,Source::Lot,Source::Related]{
             search.prefix(source,&source.address(false),&q.base,None,true)?;
-            let args=q.exact_keys.iter().cloned().collect::<Vec<_>>();
-            let bindings=(1..=args.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
             search.probe(source,&format!("{} IN ({bindings})",source.address(true)),&args)?;
         }
         // A complete exact-address match needs no broad name/region
         // probes. All three exact and compact sources have been checked.
-        let exact_found=!search.refine&&search.candidates.values().any(|c|rank(c,q).is_some_and(|r|r<=1));
+        let exact_found=!search.refine&&search.candidates.values().any(|(_,score)|score.is_some_and(|r|r<=1));
         if !exact_found&&!q.terms.is_empty(){
             let has_road=q.terms.iter().any(|t|road_word(t));
             for t in &q.terms{
@@ -624,7 +630,7 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
             }
             // Compact suffix probes are only a fallback. Ordinary written
             // road/lot names never need a probe at every character.
-            if !search.candidates.values().any(|c|rank(c,q).is_some()){
+            if !search.candidates.values().any(|(_,score)|score.is_some()){
                 for t in &q.terms{
                     if !(road_word(t)||lot_word(t)){continue}
                     let filters=q.terms.iter().filter(|w|*w!=t).cloned().collect::<Vec<_>>();
@@ -640,7 +646,7 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
             }
             // A bounded region probe is a fallback, not a second nationwide
             // search after an already useful name/number match.
-            if !search.candidates.values().any(|c|rank(c,q).is_some()){
+            if !search.candidates.values().any(|(_,score)|score.is_some()){
                 let explicit=q.terms.iter().find_map(|t|province(t));
                 let region_terms=q.terms.iter().filter(|t|province(t).is_none()&&
                     !road_word(t)&&!lot_word(t)&&t.chars().count()>=2).count();
@@ -678,12 +684,13 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
         }else if !exact_found{search.refine=true}
     }
     let mut ranked=BTreeMap::<AddressKey,(u8,Candidate)>::new();
-    let insert=|out:&mut BTreeMap<AddressKey,(u8,Candidate)>,score:u8,c:&Candidate|{
-        let better=out.get(&c.id).is_none_or(|(r,old)|
-            (score,c.related.is_empty(),&c.related)<(*r,old.related.is_empty(),&old.related));
-        if better{out.insert(c.id.clone(),(score,c.clone()));}
-    };
-    for c in search.candidates.values(){if let Some(r)=rank(c,q){insert(&mut ranked,r,c)}}
+    // Move accepted candidates out of the bounded probe map. Normal
+    // candidates already obey MAX_CANDIDATES, as do expanded matches.
+    for (c,score) in std::mem::take(&mut search.candidates).into_values(){
+        if let Some(score)=score{
+            if !merge_ranked(&mut ranked,score,c){search.refine=true;break}
+        }
+    }
     let mut work=0;
     if ranked.is_empty()&&!q.postal{
         expanded_search(&mut search,q,false,&mut ranked,&mut work)?;
@@ -697,10 +704,9 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
     Ok((out,search.refine))
 }
 
-/// ASR-05 will call this from the existing read-job mechanism, not paint.
+/// Called by the shared chooser's existing read-job mechanism, not paint.
 /// The cursor is bound to the query and installed archive chain, including
 /// same-date official corrections. No live business record is modified.
-#[allow(dead_code)] // Engine is deliberately not wired to UI until ASR-05/06.
 pub(crate) fn search(raw:&str,cursor:Option<&Value>)->Result<Value,String>{
     let q=Query::parse(raw)?;
     let mut conn=open_read()?;
