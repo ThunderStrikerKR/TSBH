@@ -176,8 +176,14 @@ pub fn reception_recipient_fields(
     note: &mut String,
     active: impl Into<crate::highlight::FieldHighlights<5>>,
 ) -> [Response; 5] {
+    reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0
+}
+pub(crate) fn reception_recipient_fields_with_search(
+    ui:&mut Ui,name:&mut String,address:&mut String,mobile:&mut String,phone:&mut String,note:&mut String,
+    active:impl Into<crate::highlight::FieldHighlights<5>>,search:Option<bool>,
+)->([Response;5],bool){
     let active=active.into();
-
+    let mut search_clicked=false;
     fn label_cell(ui: &mut Ui, text: &str, width: f32) -> Response {
         let (rect, response) = ui.shared_allocate_exact_size(
             Vec2::new(width, theme::INPUT_HEIGHT), Sense::hover(),
@@ -190,11 +196,13 @@ pub fn reception_recipient_fields(
         response
     }
 
-    fn row(ui: &mut Ui, label: &str, value: &mut String, active: crate::highlight::FieldHighlights<5>,index:usize) -> Response {
+    fn row(ui: &mut Ui, label: &str, value: &mut String, active: crate::highlight::FieldHighlights<5>,index:usize,search:Option<bool>,clicked:&mut bool) -> Response {
         ui.horizontal(|line| {
             line.spacing_mut().item_spacing.x = theme::RECIPIENT_LABEL_GAP;
             label_cell(line, label, theme::RECIPIENT_LABEL_WIDTH);
-            let width = line.available_width().max(1.0);
+            let budget=line.available_width();
+            let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
+            let width=if search.is_some(){(budget-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0)}else{budget.max(1.0)};
             let role=active.role(index,crate::one_touch::recipient(line,index));
             let edit=reception_recipient_emphasis(line,value,width,false,role,active.editor_owns(index));
             let display=allocate_singleline_field(
@@ -202,14 +210,17 @@ pub fn reception_recipient_fields(
             );
             let hit=reception_recipient_value_hit(line,&display);
             if let Some(role)=role{crate::highlight::field_outline(line,hit.rect,role);}
+            if let Some(enabled)=search{
+                *clicked=crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled,button_width).clicked();
+            }
             hit
         }).inner
     }
 
     let responses=ui.scope(|fields| {
         fields.spacing_mut().item_spacing.y = theme::RECIPIENT_ROW_GAP;
-        let name_response = row(fields, "이름", name, active,0);
-        let address_response = row(fields, "주소", address, active,1);
+        let name_response = row(fields, "이름", name, active,0,None,&mut search_clicked);
+        let address_response = row(fields, "주소", address, active,1,search,&mut search_clicked);
 
         let row_width = fields.available_width()
             .max(theme::RECIPIENT_PHONE_ROW_MIN_WIDTH);
@@ -260,7 +271,7 @@ pub fn reception_recipient_fields(
                     (mobile_input,phone_input)
                 }).inner
             }).inner;
-        let note_response = row(fields, "메시지", note, active,4);
+        let note_response = row(fields, "메시지", note, active,4,None,&mut search_clicked);
         [
             name_response, address_response,
             mobile_response, phone_response, note_response,
@@ -271,7 +282,7 @@ pub fn reception_recipient_fields(
         crate::ui_test_support::record(name,response.rect);
     }
     crate::one_touch::reveal_target(ui,crate::one_touch::Stage::Review,responses[0].rect);
-    responses
+    (responses,search_clicked)
 }
 
 /// One shared action layout for preview and working states. Button clicks

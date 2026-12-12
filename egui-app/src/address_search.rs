@@ -729,3 +729,47 @@ pub(crate) fn search(raw:&str,cursor:Option<&Value>)->Result<Value,String>{
         "nextCursor":next,"requiresRefinement":refine,"complete":!refine,
         "searchScope":scope}))
 }
+
+
+/// Re-read the selected official identity in one current snapshot. The
+/// search result is a choice, not evidence for an automatic analysis.
+pub(crate) fn verify_selection(candidate:&Value,date:&str,chain:&str,form:&str,detail:&str)->Result<Value,String>{
+    let k=&candidate["key"];
+    let id=k["id"].as_str().filter(|s|!s.is_empty()).ok_or("주소 식별 정보 누락")?;
+    let road=k["roadCode"].as_str().ok_or("도로 식별 정보 누락")?;
+    let level=k["level"].as_i64().ok_or("주소 구분 누락")?;
+    let main=k["main"].as_i64().ok_or("주소 본번 누락")?;
+    let sub=k["sub"].as_i64().ok_or("주소 부번 누락")?;
+    let mut conn=open_read()?;
+    let tx=conn.transaction().map_err(db_error)?;
+    if meta(&tx,"date")?.as_deref()!=Some(date)||meta(&tx,"archiveChain")?.as_deref()!=Some(chain){
+        return Err("주소 자료가 변경되었습니다. 다시 검색하세요.".into())
+    }
+    let c=tx.query_row(&format!("SELECT {COLS},'' FROM addresses a WHERE a.id=?1 AND a.road_code=?2 AND a.level=?3 AND a.main=?4 AND a.sub=?5 AND a.active=1"),
+        rusqlite::params![id,road,level,main,sub],Candidate::from_row).map_err(db_error)?;
+    let base=match form{
+        "ROAD"=>c.road.clone(),
+        "LOT"=>c.jibun.clone(),
+        "RELATED"=>{
+            let lot=candidate["matchedJibun"].as_str().filter(|s|!s.is_empty()).ok_or("관련 지번 누락")?;
+            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM related_lots WHERE id=?1 AND road_code=?2 AND level=?3 AND road_main=?4 AND road_sub=?5 AND jibun=?6 AND active=1)",
+                rusqlite::params![id,road,level,main,sub,lot],|r|r.get(0)).map_err(db_error)?;
+            if !exists{return Err("관련 지번이 변경되었습니다. 다시 검색하세요.".into())}
+            lot.to_owned()
+        }
+        _=>return Err("주소 표기를 확인하세요.".into()),
+    };
+    if base.is_empty(){return Err("선택한 기본주소가 없습니다.".into())}
+    let combined=if detail.trim().is_empty(){base.clone()}else{format!("{base} {}",detail.trim())};
+    let code=if c.postcode.len()==5&&digits(&c.postcode){c.postcode.clone()}else{String::new()};
+    let official=if code.is_empty(){Value::Null}else{json!({
+        "roadAddressManagementNo":id,"roadAddress":c.road,"jibunAddress":c.jibun,
+        "postcode":code,"administrativeCode":c.legal_code,"roadCode":road,
+        "buildingName":c.building,"province":c.province,"district":c.district,
+        "town":c.town,"village":c.village,"matchedAddress":base,
+        "detailAddress":detail.trim(),"verifiedAddress":combined,
+        "verifiedAt":chrono::Utc::now().to_rfc3339(),"dataDate":date
+    })};
+    Ok(json!({"baseAddress":base,"detailAddress":detail.trim(),"normalizedAddress":combined,
+        "postcode":code,"officialAddress":official}))
+}

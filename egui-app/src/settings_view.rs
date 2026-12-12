@@ -29,19 +29,18 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
-struct AddressReply{address:String,postcode:String,result:Value}
+use crate::address_search_popup::{AddressSearchPopup,Choice};
 
 enum SenderModalKind{Edit,Transfer{source:String,counts:[usize;3],selected:[bool;3],new_mode:bool,choice:String}}
 struct SenderModal{
-    kind:SenderModalKind,row:Value,query:String,notice:String,
-    pending:Option<Receiver<Result<Value,String>>>,
+    kind:SenderModalKind,row:Value,notice:String,
     location_selection:Option<std::collections::BTreeSet<String>>,
 }
 impl SenderModal{
-    fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,query:String::new(),notice:String::new(),pending:None,location_selection:None}}
+    fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,notice:String::new(),location_selection:None}}
     fn transfer(source:String,counts:[usize;3])->Self{Self{
         kind:SenderModalKind::Transfer{source,counts,selected:counts.map(|n|n>0),new_mode:false,choice:String::new()},
-        row:json!({}),query:String::new(),notice:String::new(),pending:None,location_selection:None,
+        row:json!({}),notice:String::new(),location_selection:None,
     }}
 }
 fn sender_identity(row:&Value)->[String;5]{
@@ -80,7 +79,7 @@ struct DispatchTransfer{
 }
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>}
 struct BusinessModal{
-    row:Value,number_locked:bool,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
+    row:Value,number_locked:bool,error:Option<String>,
 }
 struct DispatchModal{
     row:Value,mode_locked:bool,transfer:Option<DispatchTransfer>,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
@@ -118,9 +117,48 @@ pub struct SettingsView{
     dispatch_usage:Value,
     pub error:Option<String>,
     notice:Option<String>,
-    address_query:String,
-    address_job:crate::latest_job::LatestJob<AddressReply>,
+    address_popup:Option<AddressSearchPopup>,
     address_install_job:crate::latest_job::LatestJob<String>,
+}
+
+fn address_search_field(ui:&mut Ui,row:&mut Value,label:&str)->bool{
+    let mut address=field(row,"address");
+    let (changed,open)=crate::popup::modal_labeled_row(ui,label,|line|{
+        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
+        let response=crate::input::flexible_text_field(line,&mut address,(line.available_width()-width-theme::SPACE_8).max(1.0),"");
+        let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
+        (response.changed(),open)
+    });
+    if changed{row["address"]=json!(address);if let Some(o)=row.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}}
+    open
+}
+fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str)->bool{
+    let mut code=field(row,key);
+    let (changed,open)=crate::popup::modal_labeled_row(ui,"우편번호",|line|{
+        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
+        let input_width=theme::SETTINGS_SENDER_POSTCODE_WIDTH.min((line.available_width()-width-theme::SPACE_8).max(1.0));
+        let response=crate::input::flexible_text_field(line,&mut code,input_width,"");
+        let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
+        (response.changed(),open)
+    });
+    if changed{
+        row[key]=json!(code);
+        if let Some(o)=row.as_object_mut(){o.remove(if key=="senderPostcode"{"senderOfficialAddress"}else{"officialAddress"});}
+    }
+    open
+}
+fn apply_combined_selection(row:&mut Value,result:&Value){
+    row["address"]=result["normalizedAddress"].clone();
+    if row.get("postcode").is_some(){row["postcode"]=result["postcode"].clone();}
+    if row.get("officialAddress").is_some(){row["officialAddress"]=result["officialAddress"].clone();}
+}
+fn apply_sender_selection(row:&mut Value,result:&Value){
+    row["address"]=result["baseAddress"].clone();
+    row["detailAddress"]=result["detailAddress"].clone();
+    row["postcode"]=result["postcode"].clone();
+    let mut evidence=result["officialAddress"].clone();
+    if evidence.is_object(){evidence["verifiedAddress"]=row["address"].clone();evidence["detailAddress"]=json!("");}
+    row["officialAddress"]=evidence;
 }
 fn settings(state:&Value)->&Value{
     state.get("settings").unwrap_or(&Value::Null)
@@ -308,8 +346,7 @@ impl SettingsView{
             folder_picker:None,requested_tab:None,switch_after_save:false,
             reload_confirmation:false,account_transfer:None,sender_modal:None,dispatch_modal:None,business_modal:None,channel_modal:None,
             dispatch_usage_job:crate::latest_job::LatestJob::default(),dispatch_usage_revision:None,dispatch_usage:Value::Null,
-            error:None,notice:None,address_query:String::new(),
-            address_job:crate::latest_job::LatestJob::default(),
+            error:None,notice:None,address_popup:None,
             address_install_job:crate::latest_job::LatestJob::default()
         }
     }
@@ -331,14 +368,14 @@ impl SettingsView{
     }
     pub fn busy(&self)->bool{
         self.loading.pending()||self.saving.is_some()||
-            self.folder_picker.is_some()||self.address_job.pending()||self.account_transfer.is_some()||self.sender_modal.is_some()||self.dispatch_modal.is_some()||self.business_modal.is_some()||self.channel_modal.is_some()
+            self.folder_picker.is_some()||self.address_popup.is_some()||self.account_transfer.is_some()||self.sender_modal.is_some()||self.dispatch_modal.is_some()||self.business_modal.is_some()||self.channel_modal.is_some()
     }
     pub fn read_only(&self)->bool {
         self.loading.required() || self.source.get("readOnly").and_then(Value::as_bool).unwrap_or(true)
     }
     pub fn discard(&mut self){
         self.draft=settings(&self.source).clone();
-        self.address_query.clear();
+        self.address_popup=None;
         self.error=None;
         self.requested_tab=None;
         self.switch_after_save=false;
@@ -356,18 +393,6 @@ impl SettingsView{
         }
         if let Some(Err(error))=self.address_install_job.poll(){
             crate::floating_notice::publish(ctx,"settings.action",crate::floating_notice::Tone::Error,error);
-        }
-        if let Some(answer)=self.address_job.poll(){
-            match answer{
-                Ok(AddressReply{address,postcode,result})=>{
-                    if field(&self.draft,"senderAddress")==address&&field(&self.draft,"senderPostcode")==postcode{
-                        self.draft["senderPostcode"]=result["postcode"].clone();
-                        self.draft["senderOfficialAddress"]=result["officialAddress"].clone();
-                        self.notice=Some("공식 우편번호를 확인했습니다. 설정을 저장하세요.".into());
-                    }
-                },
-                Err(error)=>self.error=Some(error),
-            }
         }
         match self.loading.poll(){
             Some(Ok(state))=>{
@@ -794,18 +819,14 @@ impl SettingsView{
                         self.dispatch_usage_revision=None;self.error=None;self.notice=Some("입출고지 이관이 완료되었습니다.".into());
                         crate::display_format::publish_dispatch_labels(ctx,settings(&self.source));return;
                     }
-                    Ok(address)=>{
-                        if let Some(value)=address["normalizedAddress"].as_str().filter(|s|!s.trim().is_empty()){
-                            modal.row["address"]=json!(value);modal.error=None;
-                        }else{modal.error=Some("주소 검색 결과를 확인하지 못했습니다.".into());}
-                    }
+                    Ok(_)=>modal.error=Some("입출고지 이관 결과를 확인하지 못했습니다.".into()),
                     Err(error)=>modal.error=Some(error),
                 }
             }
         }
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
         let title=if modal.transfer.is_some(){"입출고지 이관"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
-        let busy=modal.pending.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
+        let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(460.0);
         crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
@@ -855,35 +876,8 @@ impl SettingsView{
                                             crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                                         });
                                         if response.changed(){modal.row["name"]=json!(name);modal.error=None;}
-                                        let search_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
-                                        let search=|line:&mut Ui,address:&str|{
-                                            crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,
-                                                cfg!(windows)&&!address.trim().is_empty(),search_width).clicked()
-                                        };
-                                        let lookup=if ui.available_width()>=theme::MODAL_FORM_LABEL_WIDTH+2.0*theme::SPACE_8+2.0*search_width{
-                                            let mut address=field(&modal.row,"address");
-                                            let lookup=crate::popup::modal_labeled_row(ui,"주소",|line|{
-                                                let input_width=(line.available_width()-search_width-theme::SPACE_8).max(1.0);
-                                                let response=crate::input::flexible_text_field(line,&mut address,input_width,"");
-                                                if response.changed(){
-                                                    if field(&modal.row,"address")!=address&&modal.row.get("postcode").is_some(){
-                                                        modal.row["postcode"]=json!("");
-                                                        if let Some(object)=modal.row.as_object_mut(){object.remove("officialAddress");}
-                                                    }
-                                                    modal.row["address"]=json!(&address);
-                                                }
-                                                search(line,&address)
-                                            });
-                                            lookup
-                                        }else{
-                                            edit_input_width(ui,&mut modal.row,"address","주소",f32::INFINITY);
-                                            let address=field(&modal.row,"address");
-                                            search(ui,&address)
-                                        };
-                                        if lookup{
-                                            let address=field(&modal.row,"address");
-                                            let (tx,rx)=mpsc::channel();let ctx=ctx.clone();modal.pending=Some(rx);modal.error=None;
-                                            thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&address,&address,"");let _=tx.send(result);ctx.request_repaint();});
+                                        if address_search_field(ui,&mut modal.row,"주소"){
+                                            self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                         }
                                         let mut mode=field(&modal.row,"mode");
                                         crate::popup::modal_labeled_row(ui,"출고 방식",|line|{
@@ -917,6 +911,10 @@ impl SettingsView{
                 });
                 cancel|=close;
             });
+        if self.address_popup.is_some(){
+            if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_combined_selection(&mut modal.row,&result);modal.error=None;}
+            self.dispatch_modal=Some(modal);return;
+        }
         if cancel&&!busy&&modal.pending.is_none(){return;}
         if apply&&!busy&&modal.pending.is_none(){
             if let Some(request)=request{
@@ -949,7 +947,7 @@ impl SettingsView{
         card(ui,"사업자 관리",|form|{
             form.with_layout(Layout::right_to_left(Align::Center),|actions|{
                 if crate::button::action(actions,"＋ 사업자 추가",ButtonRole::Standard,editable).clicked(){
-                    open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,pending:None,error:None});
+                    open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,error:None});
                 }
             });
             crate::table::registry_table_min_rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
@@ -988,7 +986,7 @@ impl SettingsView{
                         let response=crate::button::action(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&(!active||!current));
                         if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
                         if crate::button::action(actions,"수정",ButtonRole::Standard,editable).clicked(){
-                            open=Some(BusinessModal{row:row.clone(),number_locked:used&&!bando_data_access::business_registration_key(row).is_empty(),pending:None,error:None});
+                            open=Some(BusinessModal{row:row.clone(),number_locked:used&&!bando_data_access::business_registration_key(row).is_empty(),error:None});
                         }
                     });
                 });
@@ -1000,28 +998,6 @@ impl SettingsView{
     pub fn has_business_modal(&self)->bool{self.business_modal.is_some()}
     pub fn show_business_modal(&mut self,ctx:&Context,area:egui::Rect){
         let Some(mut modal)=self.business_modal.take()else{return;};
-        if let Some(rx)=modal.pending.as_ref(){
-            let result=match rx.try_recv(){
-                Ok(result)=>Some(result),
-                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("주소 조회 연결이 중단되었습니다.".into())),
-                Err(mpsc::TryRecvError::Empty)=>None,
-            };
-            if let Some(result)=result{
-                modal.pending=None;
-                match result{
-                    Ok(address)=>{
-                        if let Some(value)=address["normalizedAddress"].as_str().filter(|s|!s.trim().is_empty()){
-                            if field(&modal.row,"address")!=value{
-                                modal.row["address"]=json!(value);
-                                if let Some(fields)=modal.row.as_object_mut(){fields.remove("officialAddress");fields.remove("postcode");}
-                            }
-                            modal.error=None;
-                        }else{modal.error=Some("주소 검색 결과를 확인하지 못했습니다.".into());}
-                    }
-                    Err(error)=>modal.error=Some(error),
-                }
-            }
-        }
         let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
         let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let legacy_catalogs=self.dispatch_usage["legacyCatalogs"].as_array().into_iter().flatten()
@@ -1030,7 +1006,7 @@ impl SettingsView{
         let catalog_locked=settings(&self.source)["businessProfiles"].as_array().into_iter().flatten()
             .any(|r|r["id"]==modal.row["id"]&&r.get("legacyCatalogKey").is_some());
         let title=if field(&modal.row,"id").is_empty(){"사업자 등록"}else{"사업자 수정"};
-        let busy=modal.pending.is_some();let mut cancel=false;let mut apply=false;
+        let busy=self.address_popup.is_some();let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
         crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
@@ -1069,11 +1045,8 @@ impl SettingsView{
                                     }
                                 });
                                 section(form,"주소 및 연락처",|ui|{
-                                    edit_input_width(ui,&mut modal.row,"address","사업장 주소",f32::INFINITY);
-                                    let address=field(&modal.row,"address");
-                                    if crate::button::action(ui,"주소 검색",ButtonRole::Standard,cfg!(windows)&&!address.trim().is_empty()).clicked(){
-                                        let (tx,rx)=mpsc::channel();let ctx=ctx.clone();modal.pending=Some(rx);modal.error=None;
-                                        thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&address,&address,"");let _=tx.send(result);ctx.request_repaint();});
+                                    if address_search_field(ui,&mut modal.row,"사업장 주소"){
+                                        self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                     }
                                     for (key,label) in [("phone","전화번호"),("email","이메일")]{
                                         edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
@@ -1102,13 +1075,17 @@ impl SettingsView{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
                     },|right|{
                         let valid=!field(&modal.row,"name").trim().is_empty()&&bando_data_access::business_registration_error(&rows,&modal.row).is_none();
-                        apply=crate::button::action(right,"적용",ButtonRole::Primary,valid&&!busy&&modal.pending.is_none()).clicked();
+                        apply=crate::button::action(right,"적용",ButtonRole::Primary,valid&&!busy).clicked();
                     });
                 });
                 cancel|=close;
             });
-        if cancel&&!busy&&modal.pending.is_none(){return;}
-        if apply&&!busy&&modal.pending.is_none(){
+        if self.address_popup.is_some(){
+            if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_combined_selection(&mut modal.row,&result);modal.error=None;}
+            self.business_modal=Some(modal);return;
+        }
+        if cancel&&!busy{return;}
+        if apply&&!busy{
             let mut row=modal.row.clone();
             let mut id=field(&row,"id");
             row["name"]=json!(field(&row,"name").trim());
@@ -1389,26 +1366,8 @@ impl SettingsView{
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
     pub fn show_sender_modal(&mut self,ctx:&Context,area:egui::Rect){
         let Some(mut modal)=self.sender_modal.take()else{return;};
-        if let Some(rx)=modal.pending.as_ref(){
-            let answer=match rx.try_recv(){
-                Ok(result)=>Some(result),
-                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("주소 조회 연결이 중단되었습니다.".into())),
-                Err(mpsc::TryRecvError::Empty)=>None,
-            };
-            if let Some(answer)=answer{
-                modal.pending=None;
-                match answer{
-                    Ok(result)=>{
-                        modal.row["postcode"]=result["postcode"].clone();
-                        modal.row["officialAddress"]=result["officialAddress"].clone();
-                        modal.notice="공식 우편번호를 확인했습니다.".into();
-                    }
-                    Err(error)=>modal.notice=error,
-                }
-            }
-        }
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
-        let busy=modal.pending.is_some();
+        let busy=self.address_popup.is_some();
         let title=match &modal.kind{
             SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
             SenderModalKind::Transfer{..}=>"송하인 이관",
@@ -1447,7 +1406,7 @@ impl SettingsView{
                                         section(form,"이관 대상 송하인",|ui|{
                                             if let Some(tab)=crate::button::management_tabs(ui,&[
                                                 ("등록된 송하인 선택",!*new_mode,true),("신규 송하인 등록",*new_mode,true)]){
-                                                if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.query.clear();modal.notice.clear();}
+                                                if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.notice.clear();}
                                             }
                                             let options:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(source.as_str())&&r["active"]!=false&&sender_complete(r)).collect();
                                             let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
@@ -1475,21 +1434,11 @@ impl SettingsView{
                                             }
                                         });
                                         section(form,"주소 정보",|ui|{
-                                            for (key,label) in [("postcode","우편번호"),("address","주소"),("detailAddress","상세주소")]{
-                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
+                                            if postcode_search_field(ui,&mut modal.row,"postcode"){
+                                                self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),Some(&field(&modal.row,"detailAddress")),&modal.row["officialAddress"]));
                                             }
-                                            crate::popup::modal_labeled_row(ui,"주소 검색",|line|{
-                                                let width=line.available_width();
-                                                crate::input::flexible_text_field(line,&mut modal.query,width,"동·호·층 제외");
-                                            });
-                                            if crate::button::action(ui,"공식 우편번호 조회",ButtonRole::Standard,
-                                                cfg!(windows)&&!modal.query.trim().is_empty()&&!field(&modal.row,"address").trim().is_empty()).clicked(){
-                                                let (tx,rx)=mpsc::channel();
-                                                let keyword=modal.query.clone();let address=field(&modal.row,"address");let postcode=field(&modal.row,"postcode");
-                                                let ctx=ctx.clone();
-                                                modal.pending=Some(rx);modal.notice="주소 조회 중…".into();
-                                                thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&keyword,&address,&postcode);let _=tx.send(result);ctx.request_repaint();});
-                                            }
+                                            edit_input_width(ui,&mut modal.row,"address","주소",f32::INFINITY);
+                                            edit_input_width(ui,&mut modal.row,"detailAddress","상세주소",f32::INFINITY);
                                         });
                                         section(form,"연락처 정보",|ui|{
                                             for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
@@ -1497,7 +1446,7 @@ impl SettingsView{
                                             }
                                         });
                                     });
-                                    if old!=modal.row&&editing&&modal.pending.is_none(){modal.notice.clear();}
+                                    if old!=modal.row&&editing{modal.notice.clear();}
                                     let identity=sender_identity(&modal.row);
                                     let id=field(&modal.row,"id");
                                     let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
@@ -1586,14 +1535,18 @@ impl SettingsView{
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
                     },|right|{
-                        let enabled=apply&&!busy&&modal.pending.is_none();
+                        let enabled=apply&&!busy;
                         apply=crate::button::action(right,if title=="송하인 이관"{"이관 적용"}else{"적용"},ButtonRole::Primary,enabled).clicked();
                     });
                 });
                 cancel|=close;
             });
-        if cancel&&!busy&&modal.pending.is_none(){return;}
-        if apply&&!busy&&modal.pending.is_none(){
+        if self.address_popup.is_some(){
+            if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_sender_selection(&mut modal.row,&result);modal.notice="주소를 적용했습니다.".into();}
+            self.sender_modal=Some(modal);return;
+        }
+        if cancel&&!busy{return;}
+        if apply&&!busy{
             let mut next=self.draft.clone();
             let mut registry=rows;
             match modal.kind{
@@ -1654,39 +1607,32 @@ impl SettingsView{
                     crate::popup::modal_form_row_spacing(content);
                     for (key,label,width) in [
                         ("senderName","상호명",theme::SETTINGS_SENDER_NAME_WIDTH),
-                        ("senderPostcode","우편번호",theme::SETTINGS_SENDER_POSTCODE_WIDTH),
                         ("senderAddress","주소",f32::INFINITY),
                         ("senderPhone","전화번호",theme::RECIPIENT_MOBILE_INPUT_WIDTH),
                         ("senderMobile","휴대폰 번호",theme::RECIPIENT_MOBILE_INPUT_WIDTH),
                     ]{
                         edit_input_width(content,&mut self.draft,key,label,width);
+                        if key=="senderName"&&postcode_search_field(content,&mut self.draft,"senderPostcode"){
+                            self.address_popup=Some(AddressSearchPopup::new(&field(&self.draft,"senderAddress"),None,&self.draft["senderOfficialAddress"]));
+                        }
                     }
-                    self.show_sender_address_lookup(content,editable);
                 });
             });
         });
     }
-    fn begin_address_job(&mut self,ctx:&Context,work:impl FnOnce()->Result<AddressReply,String>+Send+'static){
-        self.error=None;self.notice=None;
-        crate::floating_notice::dispatch_pointer(ctx,"settings.action");
-        self.address_job.submit(ctx.clone(),work);
-    }
-    fn show_sender_address_lookup(&mut self,ui:&mut Ui,editable:bool){
-        let enabled=editable&&cfg!(windows)&&!self.address_job.pending();
-        crate::popup::modal_labeled_row(ui,"기본 주소 검색",|line|{
-            let width=line.available_width();
-            crate::input::flexible_text_field(line,&mut self.address_query,width,"동·호·층 제외");
-        });
-        if crate::button::action(ui,"공식 우편번호 조회",ButtonRole::Standard,
-            enabled&&!self.address_query.trim().is_empty()&&!field(&self.draft,"senderAddress").trim().is_empty()).clicked(){
-            let keyword=std::mem::take(&mut self.address_query);
-            let address=field(&self.draft,"senderAddress");
-            let postcode=field(&self.draft,"senderPostcode");
-            self.begin_address_job(ui.ctx(),move||{
-                let result=crate::address_service::lookup_exact_address(&keyword,&address,&postcode)?;
-                Ok(AddressReply{address,postcode,result})
-            });
+    pub fn has_address_popup(&self)->bool{self.address_popup.is_some()}
+    pub fn show_legacy_address_popup(&mut self,ctx:&Context,area:egui::Rect){
+        if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,false){
+            self.draft["senderAddress"]=result["normalizedAddress"].clone();
+            self.draft["senderPostcode"]=result["postcode"].clone();
+            self.draft["senderOfficialAddress"]=result["officialAddress"].clone();
+            self.notice=Some("주소를 적용했습니다. 설정을 저장하세요.".into());
         }
+    }
+    fn take_address_choice(&mut self,ctx:&Context,area:egui::Rect,nested:bool)->Option<Choice>{
+        let result=self.address_popup.as_mut()?.show(ctx,area,nested);
+        if result.is_some(){self.address_popup=None;}
+        result
     }
     fn scale_selector(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>){
         let mut scale=self.draft.get("uiScale").and_then(Value::as_u64)

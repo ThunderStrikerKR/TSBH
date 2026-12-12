@@ -1239,6 +1239,7 @@ pub struct ManualWorkspace {
     edit_text:String,
     focus_editor:bool,
     active_editor_id:Option<egui::Id>,
+    address_popup:Option<(String,String,crate::address_search_popup::AddressSearchPopup)>,
     editor_click_at:Option<egui::Pos2>,
     pending_click_at:Option<egui::Pos2>,
     row_count_text:String,
@@ -1403,7 +1404,7 @@ impl ManualWorkspace {
             assignment_order:Vec::new(),remote_rows:Vec::new(),view_quote:None,
             selected_recipient:0,selected_item:None,selected_field:"name".into(),
             assignment_gesture:ManualAssignmentGesture::default(),
-            edit_text:String::new(),focus_editor:false,active_editor_id:None,
+            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
             shipment_navigation_highlight_until:None,
@@ -1461,7 +1462,9 @@ impl ManualWorkspace {
             || self.item_remove_confirmation.is_some()
     }
 
+    pub(crate) fn address_search_open(&self)->bool{self.address_popup.is_some()}
     fn nested_modal_window_id(&self)->Option<&'static str>{
+        if self.address_popup.is_some(){return Some("shared-address-search");}
         if let Some(detail)=self.item_detail.as_ref(){return Some(detail.top_window_id());}
         if self.add_product_picker.is_some(){return Some("manual-add-product-picker");}
         if self.item_remove_confirmation.is_some(){return Some("reception-item-delete-confirm");}
@@ -2111,7 +2114,7 @@ impl ManualWorkspace {
             }
         }
         let mut open=true;
-        let escape_pressed=crate::overlay::take_modal_escape(ctx);
+        let escape_pressed=self.address_popup.is_none()&&crate::overlay::take_modal_escape(ctx);
         if escape_pressed && self.item_detail.is_some(){
             let busy=self.busy();
             if matches!(self.item_detail.as_mut().and_then(|detail|detail.escape(busy)),Some(item_editor::Event::Closed)){
@@ -2177,6 +2180,7 @@ impl ManualWorkspace {
         let mut source_did_scroll=false;
         let mut navigate_now:Option<CellNavigationKey>=None;
         let mut chosen:Option<(String,Value)>=None;
+        let mut address_search_target=None;
         let mut source_clicked=None;
         let mut clicked_target:Option<ManualCellTarget>=None;
         let mut drop_targets=crate::drag_drop::UniqueDropTarget::<ManualCellTarget>::new();
@@ -2197,7 +2201,7 @@ impl ManualWorkspace {
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     // The status and shipment controls belong to the shared
                     // modal header, not to a separate row above the card body.
-                    let header_busy=self.busy();
+                    let header_busy=self.busy()||self.address_popup.is_some();
                     let header_has_model=self.model.is_some();
                     let (header_row_count,header_unassigned)=
                         self.model.as_ref().map(|model|{
@@ -2294,7 +2298,7 @@ impl ManualWorkspace {
                     // Real dialogs and unrelated mutations keep the existing
                     // disabled presentation. A short shipment resize locks the
                     // same input without fading the retained worksheet snapshot.
-                    let modal_pending=self.product_dialog_open() ||
+                    let modal_pending=self.address_popup.is_some()||self.product_dialog_open() ||
                         self.remove_recipient_pending.is_some() ||
                         self.reset_pending || self.confirm_apply || self.confirm_discard;
                     let resize_locked=!modal_pending && self.busy() && self.action_pending
@@ -2464,11 +2468,13 @@ impl ManualWorkspace {
                                                                     &source_highlight::key(rid,rid,field)
                                                                 )
                                                             );
-                                                            let responses=crate::composite_reception::reception_recipient_fields(
+                                                            let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
                                                                 fields,&mut name,&mut address,
                                                                 &mut mobile,&mut phone,&mut note,
-                                                                active_fields
+                                                                active_fields,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
+                                                                    &&self.edit_text==self.current_value()&&!self.cell_editor_open())
                                                             );
+                                                            if search_clicked{address_search_target=Some((rid.to_owned(),address.clone(),row["officialAddress"].clone()));}
                                                             for (field,response) in recipient_keys
                                                                 .into_iter().zip(responses.into_iter()){
                                                                 let target=ManualCellTarget{row:index,item:None,field:field.to_owned()};
@@ -2842,6 +2848,24 @@ impl ManualWorkspace {
                     );
                 });
             });
+        if let Some((rid,address,official))=address_search_target{
+            self.address_popup=Some((rid,address.clone(),crate::address_search_popup::AddressSearchPopup::new(&address,None,&official)));
+        }
+        if let Some((rid,old,mut chooser))=self.address_popup.take(){
+            let current=!self.busy()&&self.model.as_ref().is_some_and(|model|list(model,"rows").iter()
+                .any(|row|text(row,"id")==rid&&text(row,"address")==old));
+            if current{
+                match chooser.show(ctx,work_area,true){
+                    Some(crate::address_search_popup::Choice::Selected(result))=>{
+                        self.action("set_manual_recipient_field",json!({"cell":{"recipientId":rid,"field":"address"},
+                            "value":result["normalizedAddress"]}),ctx);
+                    }
+                    Some(crate::address_search_popup::Choice::Cancelled)=>{}
+                    None=>self.address_popup=Some((rid,old,chooser)),
+                }
+            }
+            return None;
+        }
         if let Some(navigation)=navigate_now{
             self.assignment_gesture.clear();
             self.move_selection(navigation);
@@ -4083,7 +4107,7 @@ mod manual_workspace_modal_routing_tests {
             assignment_order:Vec::new(),remote_rows:Vec::new(),view_quote:None,
             selected_recipient:0,selected_item:None,selected_field:"name".into(),
             assignment_gesture:ManualAssignmentGesture::default(),
-            edit_text:String::new(),focus_editor:false,active_editor_id:None,
+            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
             shipment_navigation_highlight_until:None,

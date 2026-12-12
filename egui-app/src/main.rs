@@ -14,7 +14,6 @@ mod navigation;
 mod holiday_calendar;
 mod address_service;
 mod address_search;
-#[allow(dead_code)] // Common chooser is connected to business screens in ASR-06.
 mod address_search_popup;
 mod composite_workflow;
 mod composite_client;
@@ -1158,6 +1157,7 @@ struct BandoEgui {
     item_editor:Option<item_editor::ItemEditor>,
     product_picker:Option<(String,String,String,product_manager::ProductManager)>,
     inline_editor:Option<InlineReceptionEditor>,
+    reception_address_popup:Option<(String,u64,String,String,String,crate::address_search_popup::AddressSearchPopup)>,
     inline_validation_focus:Option<(InlineTarget,String)>,
     guided_inline_target:Option<InlineTarget>,
     pending_input_guidance:Option<(String,String,Option<String>,Option<floating_notice::Anchor>)>,
@@ -1306,7 +1306,7 @@ impl BandoEgui {
             manual_workspace: None,
             item_editor:None,
             product_picker:None,
-            inline_editor:None,
+            inline_editor:None,reception_address_popup:None,
             inline_validation_focus:None,
             guided_inline_target:None,
             pending_input_guidance:None,
@@ -1383,7 +1383,7 @@ impl BandoEgui {
         if self.vat_change.is_some(){active.push(ReceptionJob::VatEdit);}
         if self.working_sync.is_some(){active.push(ReceptionJob::WorkingSync);}
         if self.manual_workspace.is_some(){active.push(ReceptionJob::ManualWorkspace);}
-        if self.item_editor.is_some() || self.product_picker.is_some() || self.reception_rate_editor.is_some(){active.push(ReceptionJob::ItemDialog);}
+        if self.item_editor.is_some() || self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some(){active.push(ReceptionJob::ItemDialog);}
         // A changed cell is uncommitted employee input. A clean, unchanged
         // editor may be dismissed by navigation or an approved draft delete;
         // other actions keep their existing edit-focus protection.
@@ -6422,7 +6422,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 ButtonRole::Navigation
                             };
                             if crate::button::action(bar, page.label(), role,
-                                page==self.page || (self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none())
+                                page==self.page || (self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none()
+                                    &&self.reception_address_popup.is_none()
+                                    &&!self.manual_workspace.as_ref().is_some_and(|w|w.address_search_open())
+                                    &&!self.settings_view.as_ref().is_some_and(|v|v.has_address_popup()))
                             ).clicked() {
                                 // Price cells must commit/cancel before leaving,
                                 // and a product modal must not be discarded by nav.
@@ -6729,7 +6732,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.manual_workspace.is_some() ||
             self.edit_history_open || self.workflow_dialog.is_some() ||
             self.vat_dialog.is_some() || self.item_editor.is_some() ||
-            self.product_picker.is_some() || self.reception_rate_editor.is_some()
+            self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some()
     }
 
     fn reception(&mut self, ctx: &egui::Context) {
@@ -9262,6 +9265,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut inline_commit=false;
         let mut inline_cancel=false;
         let mut inline_command:Option<(InlineTarget,String)>=None;
+        let mut address_search_target=None;
         let editable=self.active_id.as_deref()
             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
             .is_some_and(|row|{
@@ -9281,7 +9285,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             && self.working_sync.is_none()
             && self.inline_change.is_none()
             && self.vat_change.is_none()
-            && self.vat_dialog.is_none();
+            && self.vat_dialog.is_none()
+            && self.reception_address_popup.is_none();
         let recipient_nav=self.analysis.as_ref()
             .map(|analysis|reception_service::recipients(analysis))
             .filter(|recipients|!recipients.is_empty())
@@ -9311,6 +9316,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     && self.manual_workspace.is_none()
                                     && self.product_picker.is_none()
                                     && self.item_editor.is_none()
+                                    && self.reception_address_popup.is_none()
                             );
                         }
                     },|ui|{
@@ -9330,13 +9336,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     let active_fields=[
                                         "name","address","mobile","phone","note"
                                     ].map(|field|source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field));
-                                    let responses = crate::composite_reception::reception_recipient_fields(
+                                    let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search(
                                         fields, &mut name, &mut address, &mut mobile,
                                         &mut phone, &mut note, crate::highlight::FieldHighlights::new(
                                             active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
                                             ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
                                                 e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field))),
+                                        Some(cfg!(windows)&&editable&&self.inline_editor.is_none()&&!self.reception_modal_open()
+                                            &&self.reception_job_admission(ReceptionJob::InlineEdit,false)==JobAdmission::Start),
                                     );
+                                    if search_clicked{
+                                        address_search_target=Some((recipient_id.to_owned(),address.clone(),recipient["officialAddress"].clone()));
+                                    }
                                     let values=[
                                         name.as_str(),address.as_str(),mobile.as_str(),
                                         phone.as_str(),note.as_str()
@@ -9400,6 +9411,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 });
             },
         );
+        if let Some((rid,address,official))=address_search_target{
+            if let Some(source)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|d|d.id==id)){
+                self.reception_address_popup=Some((source.id.clone(),source.revision,self.raw_source.clone(),rid,address.clone(),
+                    crate::address_search_popup::AddressSearchPopup::new(&address,None,&official)));
+            }
+        }
         if let Some(index) = next_recipient {
             ui_effects::mark_recipient_navigation(ui.ctx());
             self.selected_recipient = index;
@@ -11463,6 +11480,24 @@ impl eframe::App for BandoEgui {
             self.show_client_chooser(ctx,work_area);
             self.show_retail_channel_chooser(ctx,work_area);
             self.show_manual_workspace(ctx,work_area);
+            if let Some((order,revision,raw,rid,old,mut chooser))=self.reception_address_popup.take(){
+                let current=self.active_id.as_deref()==Some(order.as_str())&&self.raw_source==raw
+                    &&self.drafts.iter().any(|d|d.id==order&&d.revision==revision&&d.raw==raw)
+                    &&!self.active_confirmation_locked()&&!self.active_delete_locked()
+                    &&self.inline_editor.is_none()&&self.inline_change.is_none()
+                    &&self.analysis.as_ref().is_some_and(|a|reception_service::recipients(a).iter().any(|r|
+                        reception_service::text(r,"id")==rid&&reception_service::text(r,"address")==old));
+                if current{
+                    match chooser.show(ctx,work_area,false){
+                        Some(crate::address_search_popup::Choice::Selected(result))=>{
+                            self.start_review_inline_action(InlineTarget{recipient_id:rid,item_id:None,field:"address"},
+                                result["normalizedAddress"].clone(),ctx);
+                        }
+                        Some(crate::address_search_popup::Choice::Cancelled)=>{}
+                        None=>self.reception_address_popup=Some((order,revision,raw,rid,old,chooser)),
+                    }
+                }
+            }
             self.show_item_editor(ctx,work_area);
             self.show_product_picker(ctx,work_area);
             self.show_vat_settings(ctx,work_area);
@@ -11501,6 +11536,8 @@ impl eframe::App for BandoEgui {
                     settings.show_dispatch_modal(ctx,work_area,Arc::clone(&self.gateway));
                 }else if settings.has_sender_modal(){
                     settings.show_sender_modal(ctx,work_area);
+                }else if settings.has_address_popup(){
+                    settings.show_legacy_address_popup(ctx,work_area);
                 }else if settings.has_account_transfer(){
                     settings.show_account_transfer(ctx,work_area,Arc::clone(&self.gateway));
                 }else if settings.has_tab_confirmation(){
@@ -11515,7 +11552,7 @@ impl eframe::App for BandoEgui {
             }
             // Only one settings confirmation can be active at a time.
             if !self.settings_view.as_ref()
-                .is_some_and(|settings|settings.has_channel_modal()||settings.has_business_modal()||settings.has_dispatch_modal()||settings.has_sender_modal()||settings.has_account_transfer()||settings.has_tab_confirmation() ||
+                .is_some_and(|settings|settings.has_channel_modal()||settings.has_business_modal()||settings.has_dispatch_modal()||settings.has_sender_modal()||settings.has_address_popup()||settings.has_account_transfer()||settings.has_tab_confirmation() ||
                     settings.has_reload_confirmation()){
                 self.show_settings_leave_guard(ctx,work_area);
             }

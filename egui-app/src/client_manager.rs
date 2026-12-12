@@ -143,6 +143,7 @@ pub struct ClientManager {
     error:Option<String>,
     changed:bool,
     draft:Option<Value>,
+    address_popup:Option<crate::address_search_popup::AddressSearchPopup>,
     original:Option<Value>,
     expected_client:Value,
     confirm_delete:bool,
@@ -173,7 +174,7 @@ impl ClientManager {
             state:Value::Null,list_cache:Default::default(),ready:false,loading,saving:None,
             search_job:Default::default(),matches:Vec::new(),matches_query:String::new(),search:String::new(),
             sort:None,error:None,changed:false,
-            draft:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
+            draft:None,address_popup:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
             exception_id:String::new(),exception_price:String::new(),
             tag_input:String::new(),tag_notice:None,
             show_messages:false,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),messages:None,excel:crate::product_excel_ui::ProductExcelUi::for_clients(),
@@ -637,7 +638,19 @@ impl ClientManager {
         self.search_tag_editor(ui,draft);
         crate::ui_primitives::section_divider(ui);
         ui.label(typography::section_heading("주소 / 전화번호"));
-        label_edit(ui,draft,"address","주소");
+        let mut address=field(draft,"address").to_owned();
+        let (changed,open)=client_form_row(ui,"주소",|line|{
+            let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
+            let response=crate::input::flexible_text_field(line,&mut address,(line.available_width()-width-theme::SPACE_8).max(1.0),"");
+            let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
+            (response.changed(),open)
+        });
+        if changed{
+            draft["address"]=json!(address);
+            if let Some(o)=draft.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}
+        }
+        if open{self.address_popup=Some(crate::address_search_popup::AddressSearchPopup::new(
+            field(draft,"address"),None,&draft["officialAddress"]));}
         client_form_pair(ui,draft,
             |left,draft|label_edit(left,draft,"phone","전화번호"),
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
@@ -833,7 +846,7 @@ impl ClientManager {
         let mut delete=false;
         let mut close=false;
         let editable=self.editable();
-        let busy=self.saving.is_some();
+        let busy=self.saving.is_some()||self.address_popup.is_some();
         // The default is only a first-open hint. A small viewport during
         // minimize/restore may otherwise leave egui's remembered width small.
         // Use the current safe-area width for both limits on every frame.
@@ -873,6 +886,17 @@ impl ClientManager {
                     );
                 });
             });
+        if self.address_popup.is_some(){
+            if let Some(choice)=self.address_popup.as_mut().and_then(|p|p.show(ctx,work_area,true)){
+                self.address_popup=None;
+                if let crate::address_search_popup::Choice::Selected(result)=choice{
+                    draft["address"]=result["normalizedAddress"].clone();
+                    draft["postcode"]=result["postcode"].clone();
+                    draft["officialAddress"]=result["officialAddress"].clone();
+                }
+            }
+            self.draft=Some(draft);return;
+        }
         if crate::overlay::take_modal_escape(ctx) {
             if self.confirm_delete || self.confirm_discard {
                 self.confirm_delete=false;
