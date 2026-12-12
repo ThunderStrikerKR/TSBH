@@ -1,6 +1,6 @@
 # 전체 사업 범용화 업무추적표
 
-최종 상태 정리: 2026-12-12 (286차 REM 적극 개발 마감 / 285차 REM-04-E-R1~R3 / 284차 REG). 최초 기준일: 2026-12-10. 이 문서는 반도 전용 업무 프로그램을 독립 사업자가 사용할 수 있는 프로그램으로 전환하는 범용화 작업의 단일 추적표다. 인식·학습 추적표와 별개이며, 범용화의 상위 목표와 잔여 업무를 차수 간 유지한다.
+최종 상태 정리: 2026-12-12 (286차 GEN-03 CI 수습 종결 / REM 적극 개발 마감 / 285차 REM-04-E-R1~R3 / 284차 REG). 최초 기준일: 2026-12-10. 이 문서는 반도 전용 업무 프로그램을 독립 사업자가 사용할 수 있는 프로그램으로 전환하는 범용화 작업의 단일 추적표다. 인식·학습 추적표와 별개이며, 범용화의 상위 목표와 잔여 업무를 차수 간 유지한다.
 
 ## 운영 규칙
 
@@ -17,7 +17,7 @@
 |---|---|---|---|
 | GEN-01 | 독립 브랜드 및 프로그램 정체성 | 사용자 보류 | 사용자 결정 필요 |
 | GEN-02 | 복수 사업자·계좌·송하인·판매처 등록 | 소스 반영 | 2-01~2-04; UI-14 및 UI-16 설정 단계의 기존 실행 조건 미확인, B2B 후속 UI-16F~L 개발/기존 CI 수습 종결 범위는 아래 상태표 참조. 실제 업무 연결 GEN-05 |
-| GEN-03 | 가격 등급 범용화 | PATCH / STATIC, CI 수습 PARTIAL | 2-07; 사용자 승인 공통 가격 단계 3~5개 A~E 일괄 소스 반영 및 F 정적 재감사; 실제 실행 미확인 |
+| GEN-03 | 가격 등급 범용화 | 개발 및 기존 CI 수습 CLOSED, 실사용 미확인 | 2-07; A~E 소스 반영/F 정적 재감사, 0e743beb 수정 후 동일 운영 소스 checkpoint 1dcd84a9 10/10 성공 및 기존 검사 이관 실행 확인. 실제 사용자 검수 및 최신 MAIN 전체 CI/배포는 별도 |
 | GEN-04 | 독립 출고지 및 배송 업무 범용화 | 소스 구현 종결 | 265~267차, 2-08~2-11, 2b73a53b; 후속 UI-15 및 UI-16E 기존 실행 조건 별도 미확인. 전체 CI 최종 통과로 간주하지 않음 |
 | GEN-05 | 사업자·판매처별 업무 통합 및 기존 데이터 호환 | 개발/관련 CI 종결, 실사용 보류 | 5/5 소스 반영 및 GEN-05 관련 CI 책임 12/12 증거 확보. 271차 최적화 관련 CI 책임 10/10 증거 확보 및 CI 종결. 기존 실사용 조건 미확정으로 최종 종결 보류 |
 | CAFE24 | 인증·복수 쇼핑몰 및 주문·상품·배송 통합 | 사용자 보류 | docs/cafe24/README.md 연구 결과 유지, 운영 코드 통합 금지. 동일 내부 상품의 복수 판매 경로 공유 원칙 확정, 실제 연동/원격 매핑 상세 승인 보류 |
@@ -249,7 +249,7 @@
 | UI-16J | 기존 확인할 내용 및 예외 선택 연결 | PATCH/STATIC; K~L 후속 연결 완료, 280차 기존 CI 실패 수습 CLOSED, 실제 사용자 검수 미확인 |
 | UI-16K | 기존 주문별 사업자·판매 경로 상시 선택 UI 제거 | PATCH/STATIC; 280차 기존 CI 실패 수습 CLOSED, 실제 사용자 검수 미확인 |
 | UI-16L | 연결·삭제·확정 및 회계 귀속 보호 | 개발/기존 자동 CI CLOSED(c8d86a39, 11/11 및 이전 layout 증거); 실제 사용자 검수 미확인 |
-| GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | A~E PATCH / F STATIC; 원본 자동 CI 4 성공/5 실패/2 취소, 확인된 3개 원인 일괄 수정, 후속 checkpoint 및 사용자 검수 미확인 |
+| GEN-03 후속 | 사용자 정의 공통 가격 단계 3~5개 | 개발/기존 CI 수습 CLOSED (286차); 원본 자동 CI 4 성공/5 실패/2 취소 이력 보존, 0e743beb 수정 후 1dcd84a9 동일 운영 소스 checkpoint 10/10 성공, 사용자 검수 미확인 |
 | ORG-01 | 기존 사업자와 상품군 연결 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
 | ORG-02 | 사업자 기반 카테고리 루트 및 최대 4단계 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 엄격한 4단계 및 동적 루트 초기 펼침 복구 |
 | ORG-03 | 상품 등록 및 소속/분류 독립화 | 개발 CLOSED; 85984b29 관련 기존 CI 성공, Python 외부 통신 실패 별도 보류 / 실사용 미확인; 기존 승인 범위 유지 |
@@ -671,3 +671,12 @@
 - REM-05 사용자 보류 유지: 간편 설정 인터뷰 및 튜토리얼은 별도 승인 전 구현하지 않는다. 카페24 modelCodes 추가 활용은 CAFE24 보류 범위 유지.
 - REM 적극 개발 잔여 0건(REM-01~04 개발 중단/이관, REM-05 사용자 보류). 이는 전체 CLOSED/PASS, 기존 실행 검증 완료 또는 배포 승인 판정이 아니다. 실제 적격 자동 CI 결함 또는 구체적 실사용 결함만 기존 책임 범위에서 대응. 운영 DB 판매 경로 연결 및 실제 인식 호환, 컴파일/Windows/학습 실행, 기존 공통 보안 및 배포 의무 유지. GEN/REG/ORG/CI의 기존 상태와 인식 원장 공식 책임15/25, 조건3/12, 78ID 및 미승인 학습 차단 불변.
 - 두 공식 원장만 단일 [skip ci] 갱신. 운영 소스/DB/검사/CI 설정 변경 0, 신규 검사·기존 검사 반복·추가 빌드·수동 CI·Work 없음.
+
+### 286차 — GEN-03 기존 자동 CI 수습 종결 (2026-12-12)
+
+- 기존 수정 SHA 0e743beb2f925c0bcbe7050892737f4edc336349 직접 push 11 workflow: 성공4/skip7, Windows48700138635 compile job skipped(정적 job2 success), layout48700138767 실제 2단계 success. 보류 실행을 통과로 계산하지 않음. 원본 ac224c72 4성공/5실패/2취소 이력 보존.
+- 후속 기존 정상 checkpoint 783ce8bed08b3e5b03016740ba697135ac4b05c7 및 1dcd84a9aceab31f96ab705ec0ccf6251a11a88e 각각 10/10 success. 0e743beb→1dcd84a9 ahead5/behind0, 변경은 CI workflow/action 및 문서 9파일뿐, 운영 Rust/fixture/DB/의존성 변경 없음. 기존 CT-01-D/CT-02 이관 책임 기록과 일치. 후속 1dcd84a9의 Windows48704123862 compile149712345350 실제 컴파일/공통 렌더링/업무 validator/workbook/SQLite 및 백업 성공, release skipped; cell48704123963 job149710830481 실제 테스트 성공; unused48704123882 양 OS 성공; interaction48704123870 양 job 성공; layout48704123845 2단계 성공. 최초 실패 5개 책임 모두 성공 증거 확보. 출력48704123868 job149710829409의 독립 output/3도메인/가격·운임·VAT·workflow 및 이관된 Linux receipt boundary success. 보안48704123864 Python 포함 5 job success, release projection48704123871 success. 기존 검사 이관 후 실제 실행을 확인했으며 기존 성공 검사 재실행 없음.
+- 실제 원본 로그: Windows rendered_detail_price_fields_match_half_width_sale_status, price_history_matches_actual_delta_and_is_immutable, product_and_price_reject_bad_candidate 및 Excel 관련 기존 검사 성공. Cell price_grid_keyboard_navigation_uses_explicit_rows_and_columns 성공. Output rules_dispatches_actual_price_resolution, one_price_change_changes_only_that_product_and_keeps_legacy_metadata, passive_catalog_reprice_keeps_frozen_shipments_at_original_price 등 성공. GEN-03에 대한 기존 3개 실패 원인 수습 CLOSED; A~E 개발/F 정적 재감사 완료 및 추가 개발 중단. 사용자 4/5단계 실제 조작이나 전체 최신 운영 검증으로 확대 금지.
+- 이후 별도 REM/ORG 등 운영 변경 포함 checkpoint 161f1285 및 3c246320에서 실제 Windows compile/interaction/unused/cell 성공도 확인. 후자의 output48748760960 및 release projection48748760875 실패 원본은 output/messages.rs:166의 E0432 bando_data_access 참조, rules/sales_channel_decision.rs:17의 E0433 direct_shipment_policy 독립 테스트 연결 누락. 기존 GEN-03 실패 원인과 별개이며 후속 해당 책임 미종결. 이 범위에서 소스 수정이나 REM 재개 없음; 별도 유지관리에서 기존 실제 결함만 대응. 최신 전체 CI PASS 또는 배포 가능 판정 금지.
+- 공통 Python 보안: ORG 시점 48726422788 외부 통신 실패 이후 161f1285 run48740859301 Python149832513995 실제 scanner success(로그 No known vulnerabilities found), 3c246320 run48748761003 Python149858944186 및 Rust3/XLSX job 모두 success. 3c246320→기준 MAIN 5e528fa4cfb8088da163f5a875afd8b7ad5e828e 비교에서 의존성/lockfile/보안 검사 변경 없음. 기존 외부 통신 실패의 후속 성공 증거 확보, 당시 미완료 확인 회수 종결; 배포 전 최신 적격 보안 gate 자체는 그대로 유지. 이후 defer skip은 PASS가 아님.
+- 최종: GEN-03 개발 및 기존 CI 수습 종결, 실제 사용자 검수 보류. GEN-01/REM-05/CAFE24 사용자 보류, GEN-02/04 기존 실사용, GEN-05 기존 실사용 2건, ORG/REG/REM 및 인식 계열 이관 상태 보호. 본 문서만 [skip ci] 갱신. 신규 검사/추가 빌드/수동 CI/운영 소스·DB·CI 설정 변경/Work 없음.
