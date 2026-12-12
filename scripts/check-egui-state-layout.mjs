@@ -62,7 +62,7 @@ function scan(source) {
     return out.join(" ");
   };
   const tests=[],safe=[],guards=[];
-  const safeNames=new Set(["fixed_row","fixed_status_slot","fixed_result_viewport","context_menu","on_hover_ui","on_hover_ui_at_pointer"]);
+  const safeNames=new Set(["fixed_row","fixed_status_slot","fixed_result_viewport","fixed_form_region","context_menu","on_hover_ui","on_hover_ui_at_pointer"]);
   for(let j=0;j<v.length;j++){
     if(tokens[j].kind==="literal")continue;
     if(v[j]==="#"&&norm(j,j+7)==="# [ cfg ( test ) ]"){
@@ -117,7 +117,7 @@ export function scanContentSizing(source,file){
   }
   const tests=[],fixed=[],functions=[];
   const norm=(a,b)=>v.slice(a,b).join(" ");
-  const fixedNames=new Set(["fixed_result_viewport","fixed_result_viewport_with_stable_rail","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
+  const fixedNames=new Set(["fixed_result_viewport","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
   const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&
     (v[i-2]==="ui_layout"||(v[i-2]==="scrollbar"&&v[i]==="fixed_result_viewport"))&&v[i+1]==="("&&pairs.has(i+1);
   for(let i=0;i<v.length;i++){
@@ -127,7 +127,7 @@ export function scanContentSizing(source,file){
       while(j<v.length&&v[j]!=="{"&&v[j]!==";")j++;
       if(v[j]==="{"&&pairs.has(j))tests.push([i,pairs.get(j)]);
     }
-    if(isFixed(i))fixed.push([i+1,pairs.get(i+1)]);
+    if(isFixed(i)||(v[i-1]==="."&&v[i]==="fixed_form_region"&&v[i+1]==="("&&pairs.has(i+1)))fixed.push([i+1,pairs.get(i+1)]);
     if(v[i]==="fn"&&v[i+1]){
       let j=i+2;
       while(j<v.length&&v[j]!=="{"&&v[j]!==";"){
@@ -171,10 +171,15 @@ export function scanContentSizing(source,file){
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal"||inside(tests,i)||v[i+1]!=="("||!pairs.has(i+1))continue;
     const end=pairs.get(i+1);
-    if(isFixed(i)&&["fixed_result_viewport","fixed_result_viewport_with_stable_rail"].includes(v[i])){
+    if(isFixed(i)&&v[i]==="fixed_result_viewport"){
       const height=args(i+1)[2];
       if(height&&/\.\s+(?:len|count|lines)\s+\(/.test(norm(...height)))
         report(i,end,"viewport height must not depend on content count");
+    }
+    if(v[i-1]==="."&&v[i]==="fixed_form_region"){
+      const height=args(i+1)[1];
+      if(height&&/\.\s+(?:len|count|lines)\s+\(/.test(norm(...height)))
+        report(i,end,"fixed form height must not depend on content count");
     }
     if(owners.has(file)||inside(fixed,i))continue;
     if(v[i]==="preview_surface_frame"&&v[i-1]==="::"&&v[i-2]==="card"){
@@ -276,6 +281,8 @@ function selfTest(){
     ['#[cfg(test)] mod tests{fn t(){card::preview_surface_frame().show(ui,|body|{});}}',0],
     ['fn render(){crate::ui_layout::fixed_row(ui,size,layout,|body|{crate::scrollbar::scroll_area(axes).show(body,|list|{});});}',0],
     ['fn render(){workspace.scroll_region("body",h,|ui|{ui.label("fixed_result_viewport");});}',1],
+    ['fn render(){workspace.fixed_form_region("body",h,|ui|{ui.label(value);});}',0],
+    ['fn render(){workspace.fixed_form_region("body",rows.len() as f32,|ui|{ui.label(value);});}',1],
   ];
   for(const [source,count] of contentCases)assert.equal(scanContentSizing(source,"new_screen.rs").length,count,source);
   const sizingHit=scanContentSizing(contentCases[0][0],"new_screen.rs");

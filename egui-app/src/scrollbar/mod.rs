@@ -1,6 +1,7 @@
 //! Native scroll construction, rail style and common viewport height policy.
 use eframe::egui::{self,Ui};
 use crate::theme::scroll_rail_geometry;
+use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
 /// Common native scroll construction. Screen-specific IDs, bounds and shrink
 /// behavior are applied by the caller; shared role policies build on this.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,13 +20,42 @@ pub(crate) fn scroll_area(axes:ScrollAxes)->egui::ScrollArea{
 pub(crate) fn fixed_result_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->(egui::Rect,R){
+    let (rect,output)=fixed_native_viewport(ui,id,height,render);
+    (rect,output.inner)
+}
+
+// Preserve the same native scroll ID, fixed footprint and height for lists
+// and forms. Only forms reserve the complete Standard rail budget.
+fn fixed_native_viewport<R>(
+    ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
+)->(egui::Rect,egui::containers::scroll_area::ScrollAreaOutput<R>){
     let width=ui.available_width();
     crate::ui_layout::geometry::fixed_detached_row(ui,egui::Vec2::new(width,height),egui::Layout::top_down(egui::Align::Min),|pane|{
         crate::ui_layout::geometry::reserve_min_height(pane,height);
         scroll_area(ScrollAxes::Vertical).id_salt(id)
             .max_height(height).auto_shrink([false,false])
-            .show(pane,render).inner
+            .show(pane,render)
     })
+}
+
+/// Fixed input form: reserve the complete rail before native layout, even
+/// while it is absent or animating. The caller cannot omit the width policy.
+pub(crate) fn fixed_form_viewport<R>(
+    ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
+)->R{
+    apply_management_scroll_role(ui,ManagementScrollRole::Standard);
+    let rail=scroll_rail_geometry(ManagementScrollRole::Standard);
+    let reserved=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-crate::theme::SPACE_4).max(1.0);
+    #[cfg(test)]
+    let start=crate::ui_test_support::form_trace_start();
+    let (_outer,output)=fixed_native_viewport(ui,id,height,|body|{
+        let width=reserved.min((body.available_width()-crate::theme::SPACE_4).max(1.0));
+        body.apply_shared_width(CardWidthPolicy::Bounded,width);
+        render(body)
+    });
+    #[cfg(test)]
+    crate::ui_test_support::record_form_viewport(start,_outer,output.inner_rect,ui.layer_id());
+    output.inner
 }
 
 // Native scrollbars inherit the shared theme widget-state palette. Only rail

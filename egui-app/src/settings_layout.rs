@@ -38,7 +38,7 @@ impl TransferRole{
 }
 
 pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,busy:bool,
-    render:impl FnOnce(&mut Ui,f32)->Option<R>,
+    render:impl FnOnce(&mut Ui)->Option<R>,
 )->(bool,Option<R>){
     let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
     let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
@@ -51,9 +51,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
         .show(ctx,|ui|{
             ui.apply_shared_width(CardWidthPolicy::Fixed,width);
             let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                let (_,result)=workspace.body_region(|host|
-                    crate::ui_layout::fixed_result_viewport_with_stable_rail(host,body,height,render));
-                apply=result;
+                apply=workspace.fixed_form_region(body,height,render);
                 workspace.footer(|left|{
                     if crate::button::action(left,"취소",theme::ButtonRole::Standard,!busy).clicked(){cancel=true;}
                 },|right|{
@@ -65,14 +63,8 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
     (cancel,apply)
 }
 
-fn transfer_content_width(ui:&Ui,reserved:f32)->f32{
-    reserved.min((ui.available_width()-theme::SPACE_4).max(1.0))
-}
-
-pub(super) fn transfer_form<R>(body:&mut Ui,reserved:f32,enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
+pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
     body.add_enabled_ui(enabled,|form|{
-        let width=transfer_content_width(form,reserved);
-        form.apply_shared_width(CardWidthPolicy::Bounded,width);
         crate::popup::modal_master_controlled_spacing(form);
         draw(form)
     }).inner
@@ -170,8 +162,8 @@ pub(super) fn transfer_status(ui:&mut Ui,status:&str,state:theme::TextState){
     crate::ui_primitives::overflow_tooltip(response,overflow,status);
 }
 
-pub(super) fn transfer_error(body:&mut Ui,reserved:f32,error:Option<&str>,busy:bool){
-    let width=transfer_content_width(body,reserved);
+pub(super) fn transfer_error(body:&mut Ui,error:Option<&str>,busy:bool){
+    let width=body.available_width();
     let message=error.or(if busy{Some("처리 중…")}else{None});
     if message.is_some_and(|text|!text.trim().is_empty()){
         crate::ui_layout::fixed_status_slot(body,width,42.0,message,message,

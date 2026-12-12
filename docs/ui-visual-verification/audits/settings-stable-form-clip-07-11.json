@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "settings-stable-form-clip-07-11",
+  "screen": "설정 등록/수정 및 이전/이관 고정 스크롤 폼",
+  "files": [
+    "egui-app/src/scrollbar/mod.rs",
+    "egui-app/src/ui_layout.rs",
+    "egui-app/src/popup/mod.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/ui_test_support.rs",
+    "egui-app/src/scrollbar/regression_tests.rs",
+    "egui-app/src/ui_regressions.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "사용자 기존 사업자 수정 화면에서 스크롤바와 입력창 클리핑 확인. 수정 소스의 Windows 1920×1080 및 1500px 이하, 배율, 스크롤바 생성/해제와 마지막 입력 및 하단 버튼, 중첩 주소 검색 및 실제 입력 조작 미확인. 원본 운영 화면의 개인정보는 저장하지 않음.",
+  "releaseDecision": "NOT_APPROVED"
+}

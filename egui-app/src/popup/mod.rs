@@ -302,7 +302,14 @@ impl ModalEditorWorkspace<'_> {
         region.inner
     }
 
-    /// Ordinary single-pane forms use one bounded body scrollbar.
+    /// Fixed-height input forms own the complete Standard rail budget.
+    /// Lists and compound viewports retain body_region and their own roles.
+    pub(crate) fn fixed_form_region<R>(&mut self,id:&str,height:f32,contents:impl FnOnce(&mut Ui)->R)->R{
+        self.body_region(|host|crate::scrollbar::fixed_form_viewport(host,id,height,contents))
+    }
+
+    /// Existing naturally-sized scroll body for forms and viewers. Do not
+    /// substitute this for a fixed input form.
     pub(crate) fn scroll_region<R>(&mut self,id:&str,max_height:f32,contents:impl FnOnce(&mut Ui)->R)->R{
         self.body_region(|host|{
             scroll_area(ScrollAxes::Vertical).id_salt(id)

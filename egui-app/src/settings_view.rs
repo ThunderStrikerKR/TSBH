@@ -816,8 +816,8 @@ impl SettingsView{
         let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
         if let Some(transfer)=modal.transfer.as_mut(){
             let role=settings_layout::TransferRole::Dispatch;
-            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
-                let result=settings_layout::transfer_form(body,content_width,!busy,|form|{
+            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body|{
+                let result=settings_layout::transfer_form(body,!busy,|form|{
                     settings_layout::transfer_summary(form,role,&field(&modal.row,"address"),&field(&modal.row,"name"));
                     let counts=std::array::from_fn(|i|transfer.counts[i]);
                     settings_layout::transfer_choices(form,role,counts,&mut transfer.selected,
@@ -838,7 +838,7 @@ impl SettingsView{
                             "counts":transfer.counts,"selected":transfer.selected}))
                     }else{None}
                 });
-                settings_layout::transfer_error(body,content_width,modal.error.as_deref(),busy);
+                settings_layout::transfer_error(body,modal.error.as_deref(),busy);
                 result
             });
             cancel=closed;apply=chosen.is_some();request=chosen;
@@ -851,8 +851,7 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        workspace.body_region(|host|{
-                            crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
+                        workspace.fixed_form_region("dispatch-editor-body",height,|body|{
                                 body.add_enabled_ui(!busy,|form|{
                                     section(form,"입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
@@ -880,7 +879,6 @@ impl SettingsView{
                                 let status_width=body.available_width();
                                 let _=crate::ui_layout::fixed_status_slot(body,status_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
                                     theme::message_ink(theme::MessageInkRole::Danger));
-                            });
                         });
                         workspace.footer(|left|{
                             if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -995,8 +993,7 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                    workspace.body_region(|host|{
-                        crate::ui_layout::fixed_result_viewport(host,"business-editor-body",height,|body|{
+                    workspace.fixed_form_region("business-editor-body",height,|body|{
                             body.add_enabled_ui(!busy,|form|{
                                 section(form,"사업자 정보",|ui|{
                                     edit_input_width(ui,&mut modal.row,"name","상호명",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
@@ -1049,7 +1046,6 @@ impl SettingsView{
                             let width=body.available_width();
                             let _=crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
                                 theme::message_ink(theme::MessageInkRole::Danger));
-                        });
                     });
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -1149,8 +1145,7 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
-                    workspace.body_region(|host|{
-                        crate::ui_layout::fixed_result_viewport(host,"channel-editor-body",height,|body|{
+                    workspace.fixed_form_region("channel-editor-body",height,|body|{
                             let before=modal.row.clone();
                             section(body,"판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
@@ -1205,7 +1200,6 @@ impl SettingsView{
                             let status=validation.or(modal.error.as_deref());
                             let width=body.available_width();
                             let _=crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,theme::message_ink(theme::MessageInkRole::Danger));
-                        });
                     });
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,true).clicked(){cancel=true;}
@@ -1380,8 +1374,8 @@ impl SettingsView{
         let mut cancel=false;let mut apply=false;let mut target=None;
         if let SenderModalKind::Transfer{source,counts,selected,new_mode,choice}=&mut modal.kind{
             let role=settings_layout::TransferRole::Sender;
-            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
-                settings_layout::transfer_form(body,content_width,!busy,|form|{
+            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body|{
+                settings_layout::transfer_form(body,!busy,|form|{
                     let original=rows.iter().find(|r|r["id"].as_str()==Some(source.as_str())).unwrap_or(&Value::Null);
                     settings_layout::transfer_summary(form,role,&sender_address(original),&sender_caption(original));
                     settings_layout::transfer_choices(form,role,*counts,selected,["사업자","판매 경로","출고지"]);
@@ -1444,8 +1438,7 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        workspace.body_region(|host|{
-                            crate::ui_layout::fixed_result_viewport(host,"sender-editor-body",height,|body|{
+                        workspace.fixed_form_region("sender-editor-body",height,|body|{
                                     body.add_enabled_ui(!busy,|form|{
                                         let old=modal.row.clone();
                                         self.sender_fields(form,&mut modal.row);
@@ -1491,7 +1484,6 @@ impl SettingsView{
                                         let width=form.available_width();
                                         let _=crate::ui_layout::fixed_status_slot(form,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
                                     });
-                                });
                         });
                         workspace.footer(|left|{
                             if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -1781,9 +1773,9 @@ impl SettingsView{
             bando_data_access::account_identity(a).is_some_and(|key|Some(key)!=source_identity);
         let busy=transfer.pending.is_some();
         let role=settings_layout::TransferRole::Account;
-        let (cancel,apply)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
+        let (cancel,apply)=settings_layout::transfer_dialog(ctx,area,role,busy,|body|{
             let mut apply=None;
-            settings_layout::transfer_form(body,content_width,!busy&&transfer.counts.is_some(),|form|{
+            settings_layout::transfer_form(body,!busy&&transfer.counts.is_some(),|form|{
                 let number=field(source,"number");
                 let identity=format!("{} / {}",field(source,"bank"),field(source,"holder"));
                 settings_layout::transfer_summary(form,role,&identity,&number);
@@ -1887,7 +1879,7 @@ impl SettingsView{
                     apply=Some(request);
                 }
             });
-            settings_layout::transfer_error(body,content_width,transfer.error.as_deref(),busy);
+            settings_layout::transfer_error(body,transfer.error.as_deref(),busy);
             apply
         });
         if cancel&&!busy{return;}
@@ -2164,6 +2156,34 @@ impl SettingsView {
         page.dispatch_usage=json!({"revision":1,"locations":usage("location",6),
             "businesses":usage("business",5),"channels":usage("channel",2)});
         page
+    }
+
+    pub(crate) fn geometry_open_scroll_form(&mut self,kind:usize){
+        match kind{
+            0=>{
+                self.dispatch_usage["legacyCatalogs"]=json!([{"id":"legacy-geometry-0","name":"합성 상품군"}]);
+                self.business_modal=Some(BusinessModal{row:self.draft["businessProfiles"][0].clone(),number_locked:false,error:None});
+            },
+            1=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
+            2=>self.sender_modal=Some(SenderModal::edit(self.draft["senderProfiles"][0].clone())),
+            3=>self.channel_modal=Some(ChannelModal{row:self.draft["salesChannels"][0].clone(),other_platform:false,business_locked:false,error:None}),
+            4=>self.account_transfer=Some(AccountTransfer{source:"account-0".into(),revision:1,counts:Some([2,1,1]),
+                selected:[true;3],new_mode:true,input:json!({}),choice:String::new(),error:None,pending:None}),
+            5=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,
+                transfer:Some(DispatchTransfer{source:"location-0".into(),revision:1,counts:[1,2,1,1,1,0],
+                    selected:[true;5],choice:String::new()}),pending:None,error:None}),
+            6=>self.sender_modal=Some(SenderModal{kind:SenderModalKind::Transfer{source:"sender-0".into(),
+                counts:[1,2,1],selected:[true;3],new_mode:true,choice:String::new()},
+                row:json!({}),notice:String::new(),location_selection:None}),
+            _=>unreachable!(),
+        }
+    }
+    pub(crate) fn geometry_draw_scroll_form(&mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>){
+        self.show_business_modal(ctx,area);
+        self.show_dispatch_modal(ctx,area,Arc::clone(&gateway));
+        self.show_sender_modal(ctx,area);
+        self.show_channel_modal(ctx,area);
+        self.show_account_transfer(ctx,area,gateway);
     }
 
     pub(crate) fn geometry_begin_read(&mut self)->Box<dyn FnOnce(Result<usize,String>)>{

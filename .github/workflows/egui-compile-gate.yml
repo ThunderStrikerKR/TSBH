@@ -361,7 +361,10 @@ jobs:
             'button::regression_tests::shared_button_rendered_geometry_tests::registry_action_intrinsic_width_matches_native_button',
             'table::regression_tests::shared_table_rendered_geometry_tests::registry_action_minimum_preserves_data_columns',
             'ui_test_support::shared_component_screen_trace_tests::registry_action_detector_rejects_clipped_surface_and_hit',
-            'ui_regressions::general_screen_geometry_tests::actual_settings_registry_actions_remain_complete'
+            'ui_regressions::general_screen_geometry_tests::actual_settings_registry_actions_remain_complete',
+            'scrollbar::regression_tests::shared_scrollbar_rendered_geometry_tests::stable_form_rail_preserves_native_width_during_transitions',
+            'ui_test_support::shared_component_screen_trace_tests::stable_form_detector_rejects_rail_overlap_and_horizontal_clip',
+            'ui_regressions::general_screen_geometry_tests::actual_settings_scroll_forms_reserve_rail_space'
           )
           foreach ($test in $requiredRegistryTests) {
             if ($listed -notcontains "$($test): test") { $failed += "$test (missing mandatory clipping regression)" }

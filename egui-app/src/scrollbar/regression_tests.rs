@@ -46,6 +46,68 @@ mod shared_scrollbar_rendered_geometry_tests{
     use crate::ui_test_support::{test_context,assert_geometry_value,assert_rect_geometry,assert_rect_inside};
 
     #[test]
+    fn stable_form_rail_preserves_native_width_during_transitions(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_painted_caption};
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,600.0));
+            let mut baseline:Option<Rect>=None;
+            for tall in [false,true,false]{
+                for frame in 0..8{
+                    let mut field=String::new();
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),
+                        time:Some(ctx.input(|i|i.time)+0.05),predicted_dt:0.05,..Default::default()},|ctx|{
+                        begin_component_geometry();
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            scrollbar::fixed_form_viewport(ui,"stable-form-transition",200.0,|body|{
+                                let width=body.available_width();
+                                crate::input::flexible_text_field(body,&mut field,width,"합성 입력");
+                                let width=body.available_width();
+                                crate::button::action_with_min_width(body,"주소 검색",crate::theme::ButtonRole::Standard,true,width);
+                                if tall{body.allocate_exact_size(Vec2::new(1.0,650.0),Sense::hover());}
+                            });
+                        });
+                    });
+                    let samples=finish_component_geometry(screen);
+                    assert_eq!(assert_form_controls(&samples,0.5),2,"native input and button must remain visible");
+                    let field=samples.iter().find(|s|s.role=="input"&&s.form.is_some()).expect("native input sample");
+                    let button=samples.iter().find(|s|s.role=="button"&&s.form.is_some()).expect("native action sample");
+                    if let Some(old)=baseline{assert_rect_geometry("stable form input",field.rect,old,0.5);}
+                    else{baseline=Some(field.rect);}
+                    assert_geometry_value("form","action right",button.rect.right(),field.rect.right(),0.5);
+                    assert_painted_caption(&output,"주소 검색",button.rect);
+                    let form=field.form.unwrap();
+                    if frame==7{
+                        let reserved=form.outer.right()-form.inner.right();
+                        if tall{
+                            assert_geometry_value("form","native rail reserved",reserved,18.0,1.0);
+                            let mut rails=Vec::new();
+                            fn collect(shape:&egui::Shape,clip:Rect,inner:Rect,rails:&mut Vec<(Rect,Rect)>){
+                                match shape{
+                                    egui::Shape::Rect(r) if r.rect.left()>=inner.right()-0.5
+                                        &&r.rect.width()>0.0&&r.rect.width()<=20.0
+                                        &&r.rect.height()>=40.0=>rails.push((r.rect,clip)),
+                                    egui::Shape::Vec(shapes)=>for s in shapes{collect(s,clip,inner,rails);},
+                                    _=>{}
+                                }
+                            }
+                            for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,form.inner,&mut rails);}
+                            assert!(!rails.is_empty(),"overflowing form must paint a native rail");
+                            for (rail,clip) in rails{
+                                assert_rect_inside("form rail",rail,form.outer,1.0);
+                                assert_rect_inside("form rail paint",rail,clip,1.0);
+                                assert!(rail.left()>=field.rect.right()+crate::theme::SPACE_4-0.5);
+                            }
+                        }else{
+                            assert_geometry_value("form","hidden rail",reserved,0.0,1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn native_vertical_rail_reserves_role_width_and_preserves_viewport_on_scroll(){
         for role in [scrollbar::ManagementScrollRole::Standard,scrollbar::ManagementScrollRole::Table]{
             let ctx=test_context();

@@ -431,6 +431,12 @@ pub(crate) struct ComponentGeometry{
     pub minimum_height:Option<f32>,
     hit:Option<ControlHit>,
     pub registry:Option<RegistryActionGeometry>,
+    pub form:Option<FormViewportGeometry>,
+}
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct FormViewportGeometry{
+    pub outer:Rect,
+    pub inner:Rect,
 }
 #[derive(Clone,Copy,Debug)]
 pub(crate) struct RegistryActionGeometry{
@@ -456,7 +462,7 @@ pub(crate) fn begin_component_geometry(){
 pub(crate) fn record_component_geometry(role:&'static str,rect:Rect,clip:Rect,minimum_height:Option<f32>){
     COMPONENT_TRACE.with(|trace|{
         if let Some(samples)=trace.borrow_mut().as_mut(){
-            samples.push(ComponentGeometry{role,rect,clip,minimum_height,hit:None,registry:None});
+            samples.push(ComponentGeometry{role,rect,clip,minimum_height,hit:None,registry:None,form:None});
         }
     });
 }
@@ -464,7 +470,7 @@ pub(crate) fn record_component_geometry(role:&'static str,rect:Rect,clip:Rect,mi
 pub(crate) fn record_control_response(role:&'static str,response:&egui::Response,clip:Rect,minimum_height:Option<f32>){
     COMPONENT_TRACE.with(|trace|{
         if let Some(samples)=trace.borrow_mut().as_mut(){
-            samples.push(ComponentGeometry{role,rect:response.rect,clip,minimum_height,registry:None,
+            samples.push(ComponentGeometry{role,rect:response.rect,clip,minimum_height,registry:None,form:None,
                 hit:Some(ControlHit{id:response.id,layer:response.layer_id,
                     rect:response.interact_rect,enabled:response.enabled()&&(response.sense.senses_click()||response.sense.senses_drag()),clicked:response.clicked()})});
         }
@@ -532,6 +538,59 @@ pub(crate) fn assert_registry_actions(output:&egui::FullOutput,samples:&[Compone
     }
     visible
 }
+/// Mark native response samples inside this form, excluding header/footer
+/// and controls on a different popup layer. Nested list controls remain
+/// subject to the outer horizontal bound.
+pub(crate) fn form_trace_start()->Option<usize>{
+    COMPONENT_TRACE.with(|trace|trace.borrow().as_ref().map(Vec::len))
+}
+pub(crate) fn record_form_viewport(start:Option<usize>,outer:Rect,inner:Rect,layer:egui::LayerId){
+    if let Some(start)=start{
+        COMPONENT_TRACE.with(|trace|{
+            if let Some(samples)=trace.borrow_mut().as_mut(){
+                for sample in &mut samples[start..]{
+                    if sample.hit.is_some_and(|hit|hit.layer==layer){
+                        sample.form=Some(FormViewportGeometry{outer,inner});
+                    }
+                }
+                samples.push(ComponentGeometry{role:"stable form viewport",rect:inner,clip:outer,
+                    minimum_height:None,hit:None,registry:None,form:Some(FormViewportGeometry{outer,inner})});
+            }
+        });
+    }
+}
+fn assert_form_control_bounds(sample:&ComponentGeometry,tolerance:f32)->bool{
+    let form=sample.form.expect("form owner");
+    // Check the independently measured outer slot and actual native inner
+    // rectangle, not an already clipped intersection or reported budget.
+    let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
+    let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
+        .min(form.inner.right()-theme::SPACE_4);
+    assert!(sample.rect.is_positive()&&sample.rect.left()>=form.inner.left()-tolerance
+        &&sample.rect.right()<=right+tolerance,
+        "{}: form control {:?} crosses reserved rail boundary {right}",sample.role,sample.rect);
+    // Vertical scrolling (including a nested list) can hide controls.
+    // Horizontal containment is still required for every such control.
+    let top=form.inner.top().max(sample.clip.top());
+    let bottom=form.inner.bottom().min(sample.clip.bottom());
+    if sample.rect.top()<top-tolerance||sample.rect.bottom()>bottom+tolerance{return false;}
+    assert_rect_inside(sample.role,sample.rect,sample.clip,tolerance);
+    let hit=sample.hit.expect("native control response");
+    if hit.enabled{
+        assert_rect_inside(sample.role,sample.rect,hit.rect,tolerance);
+        assert_rect_inside(sample.role,hit.rect,sample.rect,tolerance);
+    }
+    true
+}
+pub(crate) fn assert_form_controls(samples:&[ComponentGeometry],tolerance:f32)->usize{
+    let mut visible=0;
+    for sample in samples.iter().filter(|s|s.form.is_some()){
+        let form=sample.form.unwrap();
+        assert_rect_inside("native form viewport",form.inner,form.outer,tolerance);
+        if sample.hit.is_some()&&assert_form_control_bounds(sample,tolerance){visible+=1;}
+    }
+    visible
+}
 /// Only independently interactive controls on the SAME layer may conflict.
 /// Container geometry is not a hit target; cross-layer popup overlap is
 /// intentional and checked separately by modal input-routing regressions.
@@ -593,10 +652,30 @@ pub(crate) fn assert_component_roles(samples:&[ComponentGeometry],required:&[&st
 mod shared_component_screen_trace_tests{
     use super::*;
     fn hit_sample(role:&'static str,id:&str,rect:Rect,layer:egui::Order,enabled:bool,clicked:bool)->ComponentGeometry{
-        ComponentGeometry{role,rect,clip:rect,minimum_height:None,registry:None,
+        ComponentGeometry{role,rect,clip:rect,minimum_height:None,registry:None,form:None,
             hit:Some(ControlHit{id:egui::Id::new(id),layer:egui::LayerId::new(layer,egui::Id::new("hit-layer")),
                 rect,enabled,clicked})}
     }
+    #[test]
+    fn stable_form_detector_rejects_rail_overlap_and_horizontal_clip(){
+        let outer=Rect::from_min_size(egui::pos2(20.0,20.0),egui::vec2(300.0,200.0));
+        let inner=outer.with_max_x(outer.right()-18.0);
+        let rect=Rect::from_min_max(egui::pos2(30.0,30.0),egui::pos2(outer.right()-22.0,66.0));
+        let mut good=hit_sample("input","form",rect,egui::Order::Middle,true,false);
+        good.clip=inner;good.form=Some(FormViewportGeometry{outer,inner});
+        assert!(assert_form_control_bounds(&good,0.25));
+        let mut overflow=good;overflow.rect=rect.with_max_x(rect.right()+1.0);
+        assert!(std::panic::catch_unwind(||assert_form_control_bounds(&overflow,0.25)).is_err());
+        let mut clipped=good;clipped.clip=inner.with_max_x(rect.right()-1.0);
+        assert!(std::panic::catch_unwind(||assert_form_control_bounds(&clipped,0.25)).is_err());
+        let mut hit=good;hit.hit.as_mut().unwrap().rect=rect.with_max_x(rect.right()-1.0);
+        assert!(std::panic::catch_unwind(||assert_form_control_bounds(&hit,0.25)).is_err());
+        let mut offscreen=good;offscreen.rect=rect.translate(egui::vec2(0.0,-150.0));
+        assert!(!assert_form_control_bounds(&offscreen,0.25));
+        offscreen.rect=offscreen.rect.with_max_x(rect.right()+1.0);
+        assert!(std::panic::catch_unwind(||assert_form_control_bounds(&offscreen,0.25)).is_err());
+    }
+
     #[test]
     fn hit_detector_distinguishes_intentional_layer_overlap_disabled_and_adjacent_controls(){
         let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.0,300.0));

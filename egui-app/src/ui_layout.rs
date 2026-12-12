@@ -219,16 +219,6 @@ pub(crate) fn fixed_result_viewport<R>(
     crate::scrollbar::fixed_result_viewport(ui,id,height,render)
 }
 
-/// Fixed body and stable content-width budget for a Standard solid rail.
-pub(crate) fn fixed_result_viewport_with_stable_rail<R>(
-    ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui,f32)->R
-)->(Rect,R){
-    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
-    let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
-    let width=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4).max(1.0);
-    fixed_result_viewport(ui,id,height,|body|render(body,width))
-}
-
 /// Keep a trailing result in the original row, but draw it after the
 /// following interactive controls have updated the same state.
 pub(crate) fn fixed_row_with_deferred_trailing<S>(

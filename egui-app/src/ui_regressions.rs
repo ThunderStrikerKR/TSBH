@@ -1400,6 +1400,76 @@ pub(crate) mod general_screen_geometry_tests {
         measured
     }
     #[test]
+    fn actual_settings_scroll_forms_reserve_rail_space(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
+        for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0)]{
+            for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+                let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),1,2,false);
+                page.geometry_open_scroll_form(kind);
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,height));
+                let area=screen.shrink(12.0);
+                let mut target=None;
+                let mut baseline:Vec<(&str,f32,f32)>=Vec::new();
+                let mut reached=Vec::new();
+                let mut footer=None;
+                for frame in 0..20{
+                    let events=target.map_or_else(Vec::new,|pos|vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
+                            delta:egui::vec2(0.0,-120.0),modifiers:egui::Modifiers::NONE}
+                    ]);
+                    let _output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.05),
+                        predicted_dt:0.05,events,..Default::default()},|ctx|{
+                        begin_component_geometry();
+                        egui::CentralPanel::default().show(ctx,|_|{});
+                        page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+                    });
+                    let samples=finish_component_geometry(screen);
+                    if frame<2{continue;}
+                    let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
+                    assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
+                    let form=forms[0].form.expect("native form bounds");
+                    let controls=samples.iter().filter(|s|s.form.is_some()
+                        &&matches!(s.role,"input"|"dropdown"|"button")).collect::<Vec<_>>();
+                    assert!(controls.iter().filter(|s|s.role=="input").count()>=min_inputs,
+                        "settings form {kind} has missing native inputs");
+                    assert!(controls.iter().filter(|s|s.role=="dropdown").count()>=min_dropdowns,
+                        "settings form {kind} has missing native selectors");
+                    assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
+                    assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
+                    if baseline.is_empty(){
+                        baseline=controls.iter().map(|s|(s.role,s.rect.left(),s.rect.right())).collect();
+                        reached=vec![false;controls.len()];
+                    }
+                    assert_eq!(controls.len(),baseline.len(),"settings form {kind} changed its control set while scrolling");
+                    for (index,control) in controls.iter().enumerate(){
+                        let (role,left,right)=baseline[index];
+                        assert_eq!(control.role,role);
+                        assert!((control.rect.left()-left).abs()<=0.5&&(control.rect.right()-right).abs()<=0.5,
+                            "settings form {kind}: {role} changed horizontal geometry during scroll");
+                        if form.inner.expand(0.5).contains_rect(control.rect)
+                            &&control.clip.expand(0.5).contains_rect(control.rect){
+                            reached[index]=true;
+                        }
+                    }
+                    let current_footer=samples.iter().rev().find(|s|s.role=="popup")
+                        .expect("fixed modal footer").rect;
+                    if let Some(old)=footer{assert_rect_geometry("fixed form footer",current_footer,old,0.5);}
+                    else{footer=Some(current_footer);}
+                    if reached.iter().all(|v|*v){break;}
+                    // Drive the real outer native scrollbar; keep the pointer
+                    // near the top-left, away from the nested sender list.
+                    target=Some(egui::pos2(form.inner.left()+4.0,form.inner.top()+10.0));
+                }
+                assert!(!reached.is_empty()&&reached.iter().all(|v|*v),
+                    "settings form {kind}: some real inputs/actions cannot be reached by scrolling");
+            }
+        }
+    }
+
+    #[test]
     fn actual_settings_registry_actions_remain_complete(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
