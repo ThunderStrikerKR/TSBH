@@ -795,3 +795,7 @@
 ### 288차 — ACC-04 설정 공통 저장 버튼 활성 조건 (2026-12-12, 사용자 승인)
 - 기준 MAIN 6efb82063bc7f6e249a8c879f8955f844efea4d5. SettingsView::save_bar의 기존 읽기 전용/작업 진행 중 차단 조건에 self.dirty() 추가. 기존 dirty는 loaded 및 canonical/diff 결과를 재사용하므로 변경 없음/원래 값 복원/저장 성공 후 비활성, 실제 변경 있고 저장 가능할 때 활성. 공통 버튼이 호출되는 설정 화면에 동일 적용.
 - 저장 함수/CAS/diff/저장 후 이동 확인/개별 팝업의 적용 버튼/UI 배율 즉시 저장 및 기타 시스템 기능은 변경하지 않음. 신규 상태/컴포넌트 없음. ACC-04 PATCH/STATIC, 실제 Windows 및 컴파일/후속 CI 미확인. 신규 검사/추가 빌드/수동 CI/Work 없음. MAIN 공동 사용, 단일 [ci defer].
+
+### 288차 — ACC-05 선택 수량의 동일 pass 갱신 및 계좌 관리 구현 마감 (2026-12-12, 사용자 승인)
+- 기준 MAIN 9298151aba955446f99c9d2d8bb633da3b6790ad. 기존 전체 선택 36pt toolbar에서 우측 결과 영역을 detached child Ui로 확보하고, 개별 checkbox 처리 후 최종 selected/counts 합계를 동일 pass에 기존 typography/우측 정렬/4pt 간격으로 출력. 기존 fixed_row 및 공통 정렬/clip 재사용, 추가 공간/상태/컴포넌트/재렌더 요청 없음. 전체/개별 선택 매핑, 비활성 0개, legacy 조건, 적용 요청/저장 계약 불변. 전체 선택 checkbox 자체의 native 표시 갱신은 기존 repaint 정책 유지.
+- ACC-01~05 및 A01/A03/A04 구현 범위 마감(PATCH), ACC-06 STATIC. A02 자동 기존 계좌 사용 유지 확정. A05 실제 Windows 레이아웃/스크롤/키보드 및 ACC-01~05 실제 동작, 컴파일/후속 CI 확인은 미종결이며 PASS로 보고하지 않음. 신규 검사/추가 빌드/수동 CI/Work 없음. MAIN 공동 사용, 단일 [ci defer].

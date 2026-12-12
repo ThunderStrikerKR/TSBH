@@ -2121,17 +2121,21 @@ impl SettingsView{
                                         let all_available=counts.iter().any(|n|*n>0);
                                         let mut all=all_available&&counts.iter().zip(transfer.selected).all(|(n,s)|*n==0||s);
                                         let toolbar_width=content.available_width();
-                                        crate::ui_layout::fixed_row(content,Vec2::new(toolbar_width,theme::INPUT_HEIGHT),
+                                        let (_,mut result)=crate::ui_layout::fixed_row(content,Vec2::new(toolbar_width,theme::INPUT_HEIGHT),
                                             Layout::left_to_right(Align::Center),|toolbar|{
                                                 if crate::checkbox::checkbox(toolbar,&mut all,"전체 선택",all_available).changed(){
                                                     transfer.selected=counts.map(|n|all&&n>0);
                                                 }
-                                                let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
-                                                toolbar.with_layout(Layout::right_to_left(Align::Center),|result|{
-                                                    result.spacing_mut().item_spacing.x=theme::SPACE_4;
-                                                    result.label(typography::body("선택됨"));
-                                                    result.label(typography::subsection_heading(&format!("{total}개")));
-                                                });
+                                                // Reserve the original result area without painting a stale total.
+                                                use crate::ui_layout::geometry::{AlignedUiBuilderExt as _,SharedUiClipExt as _};
+                                                let rect=crate::ui_layout::geometry::aligned_rect(toolbar.available_rect_before_wrap());
+                                                let mut result=toolbar.new_child(egui::UiBuilder::new()
+                                                    .id_salt("account-transfer-selection-total")
+                                                    .aligned_max_rect(rect)
+                                                    .layout(Layout::right_to_left(Align::Center)));
+                                                result.restrict_shared_clip(rect.intersect(toolbar.clip_rect()));
+                                                result.spacing_mut().item_spacing.x=theme::SPACE_4;
+                                                result
                                             });
                                         let legacy=bando_data_access::has_unresolved_legacy_accounts(&self.draft);
                                         let draw=|ui:&mut Ui,selected:&mut [bool;4],i:usize,label:&str|{
@@ -2164,6 +2168,10 @@ impl SettingsView{
                                                         if legacy{draw(right,selected,3,"미정리 기존 추천 계좌");}
                                                     });
                                             });
+                                        // Compute and paint the result only after every selection control has run.
+                                        let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
+                                        result.label(typography::body("선택됨"));
+                                        result.label(typography::subsection_heading(&format!("{total}개")));
                                         content.label(typography::caption("기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다."));
                                     });
                                     crate::ui_primitives::section_divider_symmetric(form,theme::SPACE_16);
