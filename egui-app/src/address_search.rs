@@ -6,7 +6,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::sync::OnceLock;
 
-const VERSION:&str="2";
+const VERSION:&str="3";
 const VERSION_KEY:&str="userAddressSearchVersion";
 const PAGE:usize=30;
 const MAX_ROUTE:usize=2048;
@@ -37,12 +37,13 @@ pub(crate) fn install_indexes(tx:&Transaction<'_>)->Result<(),String>{
          CREATE INDEX IF NOT EXISTS user_address_building ON addresses({BUILDING}) WHERE active=1 AND building<>'';
          CREATE INDEX IF NOT EXISTS user_address_postcode ON addresses(postcode) WHERE active=1;"))
         .map_err(db_error)?;
-    install_name_index(tx)?;
+    let rebuild=meta(tx,VERSION_KEY)?.as_deref()!=Some("2");
+    install_name_index(tx,rebuild)?;
     set_meta(tx,VERSION_KEY,VERSION)
 }
 
 // Derived distinct names only. The existing indexes resolve actual addresses.
-fn install_name_index(tx:&Transaction<'_>)->Result<(),String>{
+fn install_name_index(tx:&Transaction<'_>,rebuild:bool)->Result<(),String>{
     tx.execute_batch("CREATE TABLE IF NOT EXISTS user_address_names(
         kind INTEGER NOT NULL,name TEXT NOT NULL,PRIMARY KEY(kind,name)) WITHOUT ROWID;")
         .map_err(db_error)?;
@@ -65,24 +66,63 @@ fn install_name_index(tx:&Transaction<'_>)->Result<(),String>{
             SELECT {kind},{new} WHERE {new_active} AND {new}<>'' ON CONFLICT(kind,name) DO NOTHING;");
         let remove=format!("DELETE FROM user_address_names WHERE kind={kind} AND name={old}
             AND {old_active} AND NOT EXISTS(SELECT 1 FROM {table} WHERE {active} AND {expr}={old});");
-        // Use the existing name index to remove names only after their
-        // last active source row disappears; no counters or daily rebuild.
+        let columns=match source{
+            Source::Road=>"road,province,district,town,level,main,sub",
+            Source::Lot|Source::Related=>"jibun",
+            Source::Building=>"building",
+            Source::Postcode=>unreachable!(),
+        };
+        let changed=columns.split(',').map(|c|format!("OLD.{c} IS NOT NEW.{c}"))
+            .collect::<Vec<_>>().join(" OR ");
+        let seed=if rebuild{format!("DELETE FROM user_address_names WHERE kind={kind};
+            INSERT INTO user_address_names(kind,name)
+                SELECT DISTINCT {kind},{expr} FROM {table} WHERE {active} AND {expr}<>'';")}else{String::new()};
+        // CASE guarantees that unrelated changes never evaluate the name
+        // expressions. The v2 migration replaces only trigger definitions.
         tx.execute_batch(&format!(
             "DROP TRIGGER IF EXISTS user_names_{kind}_insert;
              DROP TRIGGER IF EXISTS user_names_{kind}_update;
              DROP TRIGGER IF EXISTS user_names_{kind}_delete;
-             DELETE FROM user_address_names WHERE kind={kind};
-             INSERT INTO user_address_names(kind,name)
-                SELECT DISTINCT {kind},{expr} FROM {table} WHERE {active} AND {expr}<>'';
+             {seed}
              CREATE TRIGGER user_names_{kind}_insert AFTER INSERT ON {table}
                 WHEN {new_active} BEGIN {add} END;
              CREATE TRIGGER user_names_{kind}_delete AFTER DELETE ON {table}
                 WHEN {old_active} BEGIN {remove} END;
              CREATE TRIGGER user_names_{kind}_update AFTER UPDATE ON {table}
-                WHEN OLD.active IS NOT NEW.active OR ({old}) IS NOT ({new})
+                WHEN CASE WHEN OLD.active IS NOT NEW.active THEN 1
+                    WHEN {changed} THEN ({old}) IS NOT ({new}) ELSE 0 END
                 BEGIN {remove} {add} END;"))
             .map_err(db_error)?;
     }
+    Ok(())
+}
+// Only the optional user-search schema may be discarded during recovery.
+pub(crate) fn installed_objects(conn:&Connection)->Result<bool,String>{
+    Ok(matches!(meta(conn,VERSION_KEY)?.as_deref(),Some("1"|"2"|"3")))
+}
+pub(crate) fn recoverable_write_error(error:&rusqlite::Error)->bool{
+    // No guessing from the public, translated error. Limit the retry to
+    // SQL/constraint errors naming one of our objects or the JSON expression
+    // used solely by user lot-name indexes. System errors never qualify.
+    let rusqlite::Error::SqliteFailure(code,Some(message))=error else{return false};
+    let primary=code.extended_code&255;
+    (primary==1||primary==19)&&(
+        message.contains("user_address_")||message.contains("user_related_lot")||
+        message.contains("user_names_")||(primary==1&&message=="malformed JSON"))
+}
+pub(crate) fn remove_optional_objects(tx:&Transaction<'_>)->Result<(),String>{
+    for kind in 0..4{
+        for event in ["insert","update","delete"]{
+            tx.execute_batch(&format!("DROP TRIGGER IF EXISTS user_names_{kind}_{event};")).map_err(db_error)?;
+        }
+    }
+    tx.execute_batch("DROP INDEX IF EXISTS user_address_road;
+        DROP INDEX IF EXISTS user_address_lot;
+        DROP INDEX IF EXISTS user_related_lot;
+        DROP INDEX IF EXISTS user_address_building;
+        DROP INDEX IF EXISTS user_address_postcode;
+        DROP TABLE IF EXISTS user_address_names;").map_err(db_error)?;
+    tx.execute("DELETE FROM metadata WHERE key=?1",[VERSION_KEY]).map_err(db_error)?;
     Ok(())
 }
 // Match SQLite's built-in lower() (ASCII case folding).
@@ -229,6 +269,15 @@ impl Search<'_,'_>{
         self.probe_filtered(source,predicate,args,&[])
     }
     fn probe_filtered(&mut self,source:Source,predicate:&str,args:&[String],terms:&[String])->Result<(),String>{
+        let found=self.fetch(source,predicate,args,terms,MAX_ROUTE+1)?;
+        if found.len()>MAX_ROUTE||self.candidates.len()+found.iter().filter(|c|
+            !self.candidates.contains_key(&(c.id.clone(),c.related.clone()))).count()>MAX_CANDIDATES{
+            self.refine=true;return Ok(())
+        }
+        for c in found{self.candidates.entry((c.id.clone(),c.related.clone())).or_insert(c);}
+        Ok(())
+    }
+    fn fetch(&self,source:Source,predicate:&str,args:&[String],terms:&[String],limit:usize)->Result<Vec<Candidate>,String>{
         let mut args=args.to_vec();
         let mut filter=String::new();
         let related=if source.related(){"||' '||l.jibun"}else{""};
@@ -246,25 +295,19 @@ impl Search<'_,'_>{
             format!("SELECT {COLS},l.jibun FROM
                 (SELECT * FROM related_lots WHERE active=1 AND ({predicate})) l
                 JOIN addresses a ON a.id=l.id AND a.road_code=l.road_code AND a.level=l.level
-                    AND a.main=l.road_main AND a.sub=l.road_sub WHERE a.active=1{filter} LIMIT {}",MAX_ROUTE+1)
+                    AND a.main=l.road_main AND a.sub=l.road_sub WHERE a.active=1{filter} LIMIT {limit}")
         }else{
             let building=if source==Source::Building{" AND building<>''"}else{""};
-            format!("SELECT {COLS},'' FROM addresses a WHERE active=1{building} AND ({predicate}){filter} LIMIT {}",MAX_ROUTE+1)
+            format!("SELECT {COLS},'' FROM addresses a WHERE active=1{building} AND ({predicate}){filter} LIMIT {limit}")
         };
         let mut stmt=self.tx.prepare(&sql).map_err(db_error)?;
         let found=stmt.query_map(rusqlite::params_from_iter(args.iter()),Candidate::from_row)
             .map_err(db_error)?.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)?;
-        // Never score an arbitrary truncated index scan as a complete result.
-        if found.len()>MAX_ROUTE||self.candidates.len()+found.iter().filter(|c|
-            !self.candidates.contains_key(&(c.id.clone(),c.related.clone()))).count()>MAX_CANDIDATES{
-            self.refine=true;return Ok(())
-        }
-        for c in found{self.candidates.entry((c.id.clone(),c.related.clone())).or_insert(c);}
-        Ok(())
+        Ok(found)
     }
     // One indexed IN probe for the discovered spellings.
-    fn names(&mut self,source:Source,names:&[String],number:Option<&str>,filters:&[String])->Result<(),String>{
-        if names.is_empty(){return Ok(())}
+    fn names(&self,source:Source,names:&[String],number:Option<&str>,filters:&[String],limit:usize)->Result<Vec<Candidate>,String>{
+        if names.is_empty(){return Ok(Vec::new())}
         let mut args=names.to_vec();
         let expr=source.name();
         let bindings=(1..=args.len()).map(|i|format!("?{i}")).collect::<Vec<_>>().join(",");
@@ -278,7 +321,7 @@ impl Search<'_,'_>{
                 args.push(n.to_owned());predicate.push_str(&format!(" AND {LOT_NUMBER}=?{}",args.len()));
             }
         }
-        self.probe_filtered(source,&predicate,&args,filters)
+        self.fetch(source,&predicate,&args,filters,limit)
     }
     fn prefix(&mut self,source:Source,expr:&str,term:&str,number:Option<&str>,exact:bool)->Result<(),String>{
         self.prefix_filtered(source,expr,term,number,exact,&[])
@@ -400,48 +443,51 @@ fn one_edit(a:&str,b:&str)->bool{
     let y=b.chars().map(|v|v as u32).collect::<Vec<_>>();
     edit_distance(&x,&y)==1&&edit_distance(&jamo(a),&jamo(b))<=2
 }
-fn vocabulary(tx:&Transaction<'_>,source:Source,term:&str,near:bool)->Result<(Vec<String>,bool),String>{
-    let mut names=Vec::new();
+// Names are read in key order, in batches, without treating the batch
+// size as the total number of matches. Work is capped separately.
+fn vocabulary(tx:&Transaction<'_>,source:Source,term:&str,near:bool,after:&str,limit:usize)->Result<Vec<String>,String>{
     let len=term.chars().count();
-    // A single edit in a word of >=3 characters leaves at least one edge
-    // unchanged. First-syllable typos are no longer excluded by prefix.
-    let sql=if near{"SELECT name FROM user_address_names WHERE kind=?1 AND
-        length(name) BETWEEN ?2 AND ?3 AND (substr(name,1,1)=?4 OR substr(name,-1)=?5) ORDER BY name"}
-        else{"SELECT name FROM user_address_names WHERE kind=?1 AND instr(name,?2)>0 ORDER BY name"};
+    let sql=if near{"SELECT name FROM user_address_names WHERE kind=?1 AND name>?2 AND
+        length(name) BETWEEN ?3 AND ?4 AND (substr(name,1,1)=?5 OR substr(name,-1)=?6)
+        ORDER BY name LIMIT ?7"}
+        else{"SELECT name FROM user_address_names WHERE kind=?1 AND name>?2 AND instr(name,?3)>0 ORDER BY name LIMIT ?4"};
     let mut stmt=tx.prepare(sql).map_err(db_error)?;
     let mut rows=if near{
         let first=term.chars().next().ok_or("검색어 오류")?.to_string();
         let last=term.chars().next_back().ok_or("검색어 오류")?.to_string();
-        stmt.query(rusqlite::params![source.kind(),len.saturating_sub(1) as i64,(len+1) as i64,first,last])
-    }else{stmt.query(rusqlite::params![source.kind(),term])}.map_err(db_error)?;
-    while let Some(row)=rows.next().map_err(db_error)?{
-        let name:String=row.get(0).map_err(db_error)?;
-        if near&&!one_edit(term,&name){continue}
-        names.push(name);
-        if names.len()>MAX_NAMES{return Ok((Vec::new(),true))}
-    }
-    Ok((names,false))
+        stmt.query(rusqlite::params![source.kind(),after,len.saturating_sub(1) as i64,(len+1) as i64,first,last,limit as i64])
+    }else{stmt.query(rusqlite::params![source.kind(),after,term,limit as i64])}.map_err(db_error)?;
+    let mut names=Vec::new();
+    while let Some(row)=rows.next().map_err(db_error)?{names.push(row.get(0).map_err(db_error)?);}
+    Ok(names)
 }
-fn expanded_rank(c:&Candidate,q:&Query,source:Source,index:usize,name:&str,near:bool)->Option<u8>{
-    let t=&q.terms[index];
-    if name.is_empty()||name==t{return None}
-    if near{if !one_edit(t,name){return None}}else if !name.contains(t){return None}
+fn candidate_name(c:&Candidate,source:Source)->String{
+    key(match source{Source::Road=>c.road_name(),Source::Lot|Source::Related=>c.lot_name(),
+        Source::Building=>&c.building,Source::Postcode=>""})
+}
+fn expanded_rank(c:&Candidate,q:&Query,source:Source,index:usize,near:bool)->Option<u8>{
+    let score=if near{6}else{5};
+    // The name has already passed the partial or edit-distance check.
+    let other=|road|q.terms.iter().enumerate().all(|(i,w)|i==index||term_match_on(c,w,road));
     if source==Source::Building{
-        if q.number.is_some()||q.level.is_some(){return None}
-        if !q.terms.iter().enumerate().all(|(i,w)|i==index||
-            term_match_on(c,w,true)||term_match_on(c,w,false)){return None}
-        return Some(if near{6}else{5})
+        return (q.number.is_none()&&q.level.is_none()&&(other(true)||other(false))).then_some(score)
     }
     let road=source==Source::Road;
     let (r,l)=number_matches(c,q);
     if !(if road{r}else{l}){return None}
     if source==Source::Related&&c.related.is_empty(){return None}
     if source==Source::Lot&&!c.related.is_empty(){return None}
-    if !q.terms.iter().enumerate().all(|(i,w)|i==index||term_match_on(c,w,road)){return None}
-    Some(if near{6}else{5})
+    other(road).then_some(score)
+}
+fn merge_expanded(ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,score:u8,c:Candidate)->bool{
+    if !ranked.contains_key(&c.id)&&ranked.len()>=MAX_CANDIDATES{return false}
+    let better=ranked.get(&c.id).is_none_or(|(r,old)|
+        (score,c.related.is_empty(),&c.related)<(*r,old.related.is_empty(),&old.related));
+    if better{ranked.insert(c.id.clone(),(score,c));}
+    true
 }
 fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
-    ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>)->Result<(),String>{
+    ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,work:&mut usize)->Result<(),String>{
     let explicit_road=q.terms.iter().any(|t|road_word(t));
     for (i,t) in q.terms.iter().enumerate(){
         let len=t.chars().count();
@@ -454,19 +500,90 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
             if q.number.is_some()&&source==Source::Building{continue}
             if near&&source!=Source::Building&&q.number.is_none(){continue}
             if near&&lot_word(t)&&source==Source::Road{continue}
-            let (names,limited)=vocabulary(search.tx,source,t,near)?;
-            if limited{search.refine=true;continue}
-            if names.is_empty(){continue}
-            search.names(source,&names,q.number.as_deref(),&filters)?;
-            for c in search.candidates.values(){
-                let name=key(match source{Source::Road=>c.road_name(),Source::Lot|Source::Related=>c.lot_name(),
-                    Source::Building=>&c.building,Source::Postcode=>""});
-                if names.binary_search(&name).is_err(){continue}
-                if let Some(score)=expanded_rank(c,q,source,i,&name,near){
-                    let better=ranked.get(&c.id).is_none_or(|(r,old)|
-                        (score,c.related.is_empty(),&c.related)<(*r,old.related.is_empty(),&old.related));
-                    if better{ranked.insert(c.id.clone(),(score,c.clone()));}
+            // Try bounded regional candidates first. The supplied other
+            // term must match a real administrative token, not a typo.
+            let mut scoped=BTreeMap::new();
+            let mut prefixes=BTreeSet::new();
+            for term in &filters{
+                if term.chars().count()<2||road_word(term){continue}
+                // Without a number, a broad region scan would discard the
+                // very candidate set the dictionary can retrieve cheaply.
+                if q.number.is_none(){continue}
+                prefixes.extend(normalized_candidate_keys(term));
+            }
+            let scope_source=if source==Source::Building{Source::Road}else{source};
+            let scoped_end=(*work+MAX_ROUTE).min(MAX_CANDIDATES);
+            for p in prefixes{
+                if *work>=scoped_end{search.refine=true;break}
+                let col=if scope_source==Source::Road{"road"}else{"jibun"};
+                let expr=scope_source.address(true);
+                let mut args=vec![p.clone(),format!("{p}\u{10ffff}")];
+                let mut predicate=format!("{expr}>=?1 AND {expr}<?2");
+                if let Some(n)=q.number.as_deref(){
+                    args.push(n.to_owned());
+                    predicate.push_str(&format!(" AND substr({col},length(rtrim({col},'0123456789-'))+1)=?3"));
                 }
+                let limit=scoped_end-*work+1;
+                let found=search.fetch(scope_source,&predicate,&args,&filters,limit)?;
+                if found.len()>=limit{
+                    search.refine=true;
+                    *work=scoped_end;
+                    break
+                }
+                *work+=found.len();
+                for c in found{
+                    if filters.iter().any(|w|region_match(&c,w,scope_source==Source::Road)){
+                        scoped.entry((c.id.clone(),c.related.clone())).or_insert(c);
+                    }
+                }
+            }
+            // One similarity decision per distinct name in this scoped route.
+            let mut checked=BTreeMap::<String,bool>::new();
+            let mut scoped_match=false;
+            for c in scoped.into_values(){
+                let name=candidate_name(&c,source);
+                let accepted=*checked.entry(name.clone()).or_insert_with(||
+                    name!=*t&&!name.is_empty()&&(if near{one_edit(t,&name)}else{name.contains(t)}));
+                if accepted{
+                    if let Some(score)=expanded_rank(&c,q,source,i,near){
+                        scoped_match=true;
+                        if !merge_expanded(ranked,score,c){search.refine=true;return Ok(())}
+                    }
+                }
+            }
+            // A scoped hit is useful, but does not prove that all alternate
+            // regional spellings were covered. Keep the limitation explicit.
+            if scoped_match{search.refine=true;continue}
+            let mut after=String::new();
+            loop{
+                if *work>=MAX_CANDIDATES{search.refine=true;return Ok(())}
+                let batch=(MAX_CANDIDATES-*work).min(MAX_NAMES);
+                let names=vocabulary(search.tx,source,t,near,&after,batch)?;
+                let n=names.len();
+                if n==0{break}
+                after=names.last().unwrap().clone();
+                *work+=n;
+                let names=names.into_iter().filter(|name|name!=t&&
+                    *checked.entry(name.clone()).or_insert_with(||!near||one_edit(t,name))).collect::<Vec<_>>();
+                if !names.is_empty(){
+                    let limit=MAX_CANDIDATES-*work+1;
+                    let found=search.names(source,&names,q.number.as_deref(),&filters,limit)?;
+                    if found.len()>=limit{
+                        search.refine=true;
+                        *work=(*work+found.len()).min(MAX_CANDIDATES);
+                    }else{
+                        *work+=found.len();
+                        for c in found{
+                            if names.binary_search(&candidate_name(&c,source)).is_err(){continue}
+                            if let Some(score)=expanded_rank(&c,q,source,i,near){
+                                if !merge_expanded(ranked,score,c){
+                                    search.refine=true;return Ok(())
+                                }
+                            }
+                        }
+                    }
+                }
+                if n<batch{break}
             }
         }
     }
@@ -567,11 +684,12 @@ fn collect(tx:&Transaction<'_>,q:&Query)->Result<(Vec<(u8,Candidate)>,bool),Stri
         if better{out.insert(c.id.clone(),(score,c.clone()));}
     };
     for c in search.candidates.values(){if let Some(r)=rank(c,q){insert(&mut ranked,r,c)}}
+    let mut work=0;
     if ranked.is_empty()&&!q.postal{
-        expanded_search(&mut search,q,false,&mut ranked)?;
+        expanded_search(&mut search,q,false,&mut ranked,&mut work)?;
     }
-    if ranked.is_empty()&&!q.postal{
-        expanded_search(&mut search,q,true,&mut ranked)?;
+    if ranked.is_empty()&&!q.postal&&work<MAX_CANDIDATES{
+        expanded_search(&mut search,q,true,&mut ranked,&mut work)?;
     }
     let mut out=ranked.into_values().collect::<Vec<_>>();
     out.sort_by(|(ar,a),(br,b)| (ar,&a.province,&a.district,a.road_name(),a.id.3,a.id.4,&a.id)

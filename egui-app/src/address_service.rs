@@ -223,14 +223,14 @@ fn decode(bytes:&[u8],utf8:bool)->Result<String,String>{
     Err("이 환경에서는 CP949 원본 변환을 지원하지 않습니다.".into())
 }
 // Report completed TXT records and actual consumed bytes, without a second full scan.
-struct ImportProgress{records:u64,bytes:u64,total:u64}
+struct ImportProgress{records:u64,bytes:u64,total:u64,search_write_error:Option<String>}
 impl ImportProgress{
     fn report(&self){
         let percent=(self.bytes.saturating_mul(100)/self.total.max(1)).min(99);
         show_status(format!("주소 데이터베이스 반영 중 · 주소·관련지번 {}건 처리 / 원본 읽기 {}%",self.records,percent));
     }
 }
-fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnMut(&[&str])->Result<(),String>)->Result<u64,String>{
+fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnMut(&[&str],&mut Option<String>)->Result<(),String>)->Result<u64,String>{
     let mut reader=BufReader::new(File::open(file).map_err(io_error)?);
     let mut bytes=Vec::new();let mut count=0;
     // The official raw TXT uses CP949; UTF-8 is accepted with a BOM.
@@ -249,7 +249,7 @@ fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnM
         let mut fields:Vec<_>=line.trim_start_matches('\u{feff}').split('|').collect();
         if fields.len()==width+1&&fields.last()==Some(&""){fields.pop();}
         if fields.len()!=width{return Err("공식 주소 TXT 필드 수가 일치하지 않습니다.".into());}
-        consume(&fields)?;count+=1;progress.records+=1;
+        consume(&fields,&mut progress.search_write_error)?;count+=1;progress.records+=1;
         if progress.records%10_000==0{progress.report();}
     }
     progress.report();
@@ -257,6 +257,10 @@ fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnM
 }
 fn active(code:&str,full:bool)->Result<i32,String>{
     match code{"" if full=>Ok(1),"31"|"34"=>Ok(1),"63" if !full=>Ok(0),_=>Err("공식 주소 이동사유코드를 확인하세요.".into())}
+}
+fn address_write_error(error:rusqlite::Error,slot:&mut Option<String>)->String{
+    if crate::address_search::recoverable_write_error(&error){*slot=Some(error.to_string());}
+    db_error(error)
 }
 fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress)->Result<(u64,i64),String>{
     let mut stmt=tx.prepare_cached("INSERT INTO addresses VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
@@ -266,16 +270,16 @@ fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgre
       WHERE (addresses.road,addresses.jibun,addresses.postcode,addresses.legal_code,addresses.province,addresses.district,
       addresses.town,addresses.village,addresses.building,addresses.active) IS NOT
       (excluded.road,excluded.jibun,excluded.postcode,excluded.legal_code,excluded.province,excluded.district,
-      excluded.town,excluded.village,excluded.building,excluded.active)").map_err(db_error)?;
-    let mut retire=tx.prepare_cached("UPDATE addresses SET active=0 WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
+      excluded.town,excluded.village,excluded.building,excluded.active)").map_err(|e|address_write_error(e,&mut progress.search_write_error))?;
+    let mut retire=tx.prepare_cached("UPDATE addresses SET active=0 WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5 AND active=1").map_err(|e|address_write_error(e,&mut progress.search_write_error))?;
     let mut prior=tx.prepare_cached("SELECT 1 FROM addresses WHERE id=?1 AND road_code=?2 AND level=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
     let mut delta=0i64;
-    let count=rows(file,24,progress,|f|{
+    let count=rows(file,24,progress,|f,write_error|{
         if !digits(f[0])||f[0].len()>26||f[9].len()!=12||!digits(f[9]){return Err("도로명주소 식별키 오류".into());}
         let level=number(f[11])?;let main=number(f[12])?;let sub=number(f[13])?;
         let state=active(f[20],full)?;
         if state==0{
-            delta-=retire.execute(params![f[0],f[9],level,main,sub]).map_err(db_error)? as i64;
+            delta-=retire.execute(params![f[0],f[9],level,main,sub]).map_err(|e|address_write_error(e,write_error))? as i64;
             return Ok(());
         }
         if f[1].len()!=10||!digits(f[1])||f[2].is_empty()||f[10].is_empty()||(!f[16].is_empty()&&!postal(f[16])){
@@ -285,7 +289,7 @@ fn addresses(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgre
         let jibun=lot_text(f,number(f[6])?,number(f[7])?,number(f[8])?)?;
         let building=if f[22].is_empty(){f[21]}else{f[22]};
         if !full&&prior.query_row(params![f[0],f[9],level,main,sub],|r|r.get::<_,i32>(0)).optional().map_err(db_error)?.is_none(){delta+=1;}
-        stmt.execute(params![f[0],f[9],level,main,sub,road,jibun,f[16],f[1],f[2],f[3],f[4],f[5],building,state]).map_err(db_error)?;
+        stmt.execute(params![f[0],f[9],level,main,sub,road,jibun,f[16],f[1],f[2],f[3],f[4],f[5],building,state]).map_err(|e|address_write_error(e,write_error))?;
         Ok(())
     })?;
     Ok((count,delta))
@@ -295,19 +299,19 @@ fn related(tx:&Transaction<'_>,file:&Path,full:bool,progress:&mut ImportProgress
       ON CONFLICT(id,legal_code,mountain,main,sub) DO UPDATE SET road_code=excluded.road_code,
       level=excluded.level,road_main=excluded.road_main,road_sub=excluded.road_sub,jibun=excluded.jibun,active=excluded.active
       WHERE (related_lots.road_code,related_lots.level,related_lots.road_main,related_lots.road_sub,related_lots.jibun,related_lots.active)
-      IS NOT (excluded.road_code,excluded.level,excluded.road_main,excluded.road_sub,excluded.jibun,excluded.active)").map_err(db_error)?;
-    let mut retire=tx.prepare_cached("UPDATE related_lots SET active=0 WHERE id=?1 AND legal_code=?2 AND mountain=?3 AND main=?4 AND sub=?5 AND active=1").map_err(db_error)?;
-    rows(file,14,progress,|f|{
+      IS NOT (excluded.road_code,excluded.level,excluded.road_main,excluded.road_sub,excluded.jibun,excluded.active)").map_err(|e|address_write_error(e,&mut progress.search_write_error))?;
+    let mut retire=tx.prepare_cached("UPDATE related_lots SET active=0 WHERE id=?1 AND legal_code=?2 AND mountain=?3 AND main=?4 AND sub=?5 AND active=1").map_err(|e|address_write_error(e,&mut progress.search_write_error))?;
+    rows(file,14,progress,|f,write_error|{
         if !digits(f[0])||f[0].len()>26||f[1].len()!=10||!digits(f[1]){return Err("관련지번 식별키 오류".into());}
         let mountain=number(f[6])?;let main=number(f[7])?;let sub=number(f[8])?;
         let state=active(f[13],full)?;
         if state==0{
-            retire.execute(params![f[0],f[1],mountain,main,sub]).map_err(db_error)?;
+            retire.execute(params![f[0],f[1],mountain,main,sub]).map_err(|e|address_write_error(e,write_error))?;
             return Ok(());
         }
         if f[9].len()!=12||!digits(f[9]){return Err("관련지번 도로명코드 오류".into());}
         let jibun=lot_text(f,mountain,main,sub)?;
-        stmt.execute(params![f[0],f[1],mountain,main,sub,f[9],number(f[10])?,number(f[11])?,number(f[12])?,jibun,state]).map_err(db_error)?;
+        stmt.execute(params![f[0],f[1],mountain,main,sub,f[9],number(f[10])?,number(f[11])?,number(f[12])?,jibun,state]).map_err(|e|address_write_error(e,write_error))?;
         Ok(())
     })
 }
@@ -1151,9 +1155,9 @@ fn installed()->Option<(String,String)>{
     let conn=open_read().ok()?;
     Some((meta(&conn,"date").ok()??,meta(&conn,"archiveChain").ok().flatten().unwrap_or_default()))
 }
-fn synchronize_inner(allow_install:bool)->Result<(),String>{
+fn synchronize_inner(allow_install:bool)->Result<Option<String>,String>{
     let current=installed();
-    if current.is_none()&&!allow_install{return Ok(());}
+    if current.is_none()&&!allow_install{return Ok(None);}
     let client=http()?;let assets=manifest(&client)?;
     let latest=assets.last().ok_or("주소 배포 자료 없음")?;
     if let Some((day,_))=&current{
@@ -1162,12 +1166,12 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
     let start=current.as_ref().and_then(|(day,old_chain)|{
         assets.iter().position(|a|&a.day==day).filter(|i|chain(&assets[..=*i])==*old_chain).map(|i|i+1)
     }).unwrap_or(0);
-    if start==assets.len(){return upgrade_search_indexes();}
+    if start==assets.len(){upgrade_search_indexes()?;return Ok(None);}
     let db=path()?;let parent=db.parent().ok_or("주소 DB 경로 오류")?;
     let stage_path=parent.join(format!("stage-{}",uuid::Uuid::new_v4()));
     fs::create_dir(&stage_path).map_err(io_error)?;
     let stage=Stage(stage_path);
-    let mut progress=ImportProgress{records:0,bytes:0,total:0};
+    let mut progress=ImportProgress{records:0,bytes:0,total:0,search_write_error:None};
     for (i,item) in assets.iter().enumerate().skip(start){
         show_status(format!("주소 자료 다운로드·압축 해제 중 ({}/{})",i-start+1,assets.len()-start));
         progress.total+=fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
@@ -1183,15 +1187,38 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
         Some(target)=>open_write_at(target)?,
         None=>open_write()?,
     };
+    let optional_installed=replacement.is_none()&&crate::address_search::installed_objects(&conn)?;
+    // Reuse the existing import path and already downloaded archives.
+    let apply=|tx:&Transaction<'_>,progress:&mut ImportProgress|->Result<(),String>{
+        for (i,item) in assets.iter().enumerate().skip(start){
+            let folder=stage.0.join(i.to_string());
+            if i==0{install_full(tx,&folder,&item.day,progress)?;}else{apply_daily(tx,&folder,progress)?;}
+        }
+        ensure_search_indexes(tx)?;
+        show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
+        set_meta(tx,"archiveChain",&chain(&assets))
+    };
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
-    for (i,item) in assets.iter().enumerate().skip(start){
-        let folder=stage.0.join(i.to_string());
-        if i==0{install_full(&tx,&folder,&item.day,&mut progress)?;}else{apply_daily(&tx,&folder,&mut progress)?;}
-    }
-    ensure_search_indexes(&tx)?;
-    show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
-    set_meta(&tx,"archiveChain",&chain(&assets))?;
-    tx.commit().map_err(db_error)?;
+    let recovered=match apply(&tx,&mut progress){
+        Ok(())=>{tx.commit().map_err(db_error)?;None}
+        Err(original)=>{
+            let cause=progress.search_write_error.take();
+            tx.rollback().map_err(|e|format!("{original} / 롤백 실패: {}",db_error(e)))?;
+            let Some(cause)=cause.filter(|_|optional_installed)else{return Err(original)};
+            show_status("사용자 주소 검색 구조 오류 / 공식 주소 자료 재반영 중".into());
+            progress.records=0;progress.bytes=0;
+            let retry=(||->Result<(),String>{
+                let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;
+                crate::address_search::remove_optional_objects(&tx)?;
+                apply(&tx,&mut progress)?;
+                tx.commit().map_err(db_error)
+            })();
+            if let Err(error)=retry{
+                return Err(format!("{original} / 검색 구조 오류: {cause} / 공식 주소 재반영 실패: {error}"))
+            }
+            Some(format!("공식 주소 갱신 완료 / 사용자 주소 검색 복구 필요: {cause}"))
+        }
+    };
     if let Some(target)=replacement{
         // The active slot is untouched until every archive and index has
         // committed. Enable concurrent reads before publishing the selector.
@@ -1202,18 +1229,22 @@ fn synchronize_inner(allow_install:bool)->Result<(),String>{
         // Retain the former slot until the next full replacement; existing
         // readers can finish without file rename or deletion underneath them.
     }
-    Ok(())
+    Ok(recovered)
 }
 pub(crate) fn synchronize(allow_install:bool)->Result<String,String>{
     let _guard=SYNC_LOCK.try_lock().map_err(|_|"주소 데이터 작업이 이미 진행 중입니다.")?;
     if cfg!(test){return Err("자동 검증 환경에서는 주소 DB를 사용하지 않습니다.".into());}
     show_status("주소 데이터 배포 상태 확인 중".into());
     let result=synchronize_inner(allow_install);
-    let search_error=if result.is_ok()&&installed().is_some(){upgrade_user_search_indexes().err()}else{None};
+    let search_error=if matches!(&result,Ok(None))&&installed().is_some(){upgrade_user_search_indexes().err()}else{None};
     let local=status().unwrap_or_else(|_|"정상 설치된 주소 데이터 없음".into());
     match result{
-        Ok(())=>{
-            let local=match search_error{Some(error)=>format!("{local} / 사용자 주소 검색 준비 실패: {error}"),None=>local};
+        Ok(recovered)=>{
+            let local=match (recovered,search_error){
+                (Some(note),_)=>format!("{local} / {note}"),
+                (_,Some(error))=>format!("{local} / 사용자 주소 검색 준비 실패: {error}"),
+                _=>local,
+            };
             show_status(local.clone());Ok(local)
         },
         Err(error)=>{show_status(format!("{local} / {error}"));Err(error)}
