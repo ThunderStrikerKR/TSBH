@@ -753,13 +753,17 @@ fn near_address_review(tx:&Transaction<'_>,base:&str,address:&str,end:usize,post
 
 // The existing recognizer owns the address and recipient relationship.
 // Only an independently assigned single address is eligible for enrichment.
-fn recognized_base(row:&Value)->Option<(&str,usize)>{
+fn recognition_address_eligible(row:&Value)->bool{
     let address=field(row,"address");
-    if address.trim().is_empty()||address.chars().count()>240||address.chars().any(char::is_control)
-        ||row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode"))
-        ||row["officialAddress"].is_object()||row["remoteDelivery"]["manual"]==true
-        ||matches!(row["sourceMaterialStates"]["address"].as_str(),
-            Some("MISSING"|"UNASSIGNED"|"UNRESOLVED"|"INCOMPLETE")){return None;}
+    !address.trim().is_empty()&&address.chars().count()<=240&&!address.chars().any(char::is_control)
+        &&!row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode"))
+        &&!row["officialAddress"].is_object()&&row["remoteDelivery"]["manual"]!=true
+        &&!matches!(row["sourceMaterialStates"]["address"].as_str(),
+            Some("MISSING"|"UNASSIGNED"|"UNRESOLVED"|"INCOMPLETE"))
+}
+fn recognized_base(row:&Value)->Option<(&str,usize)>{
+    if !recognition_address_eligible(row){return None;}
+    let address=field(row,"address");
     let mut candidates=row["candidates"].as_array()?.iter().filter(|c|c["field"]=="address");
     let candidate=candidates.next()?;
     if candidates.next().is_some()||normalize(field(candidate,"value"))!=normalize(address){return None;}
@@ -768,6 +772,71 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
     if sources.next().is_some()||source["recipientId"]!=row["id"]
         ||source["start"].as_u64().zip(source["end"].as_u64()).is_none_or(|(a,b)|a>=b){return None;}
     address_base(row)
+}
+// A local core proof is an already selected base/detail relationship,
+// not a new ownership decision. Check its original-coordinate references
+// and the exact projected address before using it for directory lookup.
+fn recognized_multiline_base<'a>(row:&'a Value,proof:&Value,recognition:&Value,raw:&str)->Option<(&'a str,usize)>{
+    if !recognition_address_eligible(row)||proof["recipientId"]!=row["id"]||proof["postcodeConflict"]!=false{return None;}
+    let owner=field(row,"id");
+    if owner.is_empty(){return None;}
+    let details=proof["details"].as_array().filter(|v|!v.is_empty())?;
+    let candidates=row["candidates"].as_array()?;
+    let sources=row["sources"].as_array()?;
+    let all=recognition["candidates"].as_array()?;
+    let count=details.len().checked_add(1)?;
+    if candidates.iter().filter(|v|v["field"]=="address").count()!=count
+        ||sources.iter().filter(|v|v["field"]=="address").count()!=count
+        ||all.iter().filter(|v|v["kind"]=="address"&&v["recipientId"]==row["id"]).count()!=count{return None;}
+    let mut values=Vec::with_capacity(count);
+    let mut units=raw.encode_utf16();
+    let mut last_end=0usize;
+    for reference in std::iter::once(&proof["base"]).chain(details){
+        let id=reference["id"].as_str().filter(|s|!s.is_empty())?;
+        let unique=|v:&Value|v["id"].as_str()==Some(id);
+        let mut matches=candidates.iter().filter(|v|unique(v)&&v["field"]=="address");
+        let candidate=matches.next()?;
+        if matches.next().is_some(){return None;}
+        let start=usize::try_from(candidate["start"].as_u64()?).ok()?;
+        let end=usize::try_from(candidate["end"].as_u64()?).ok()?;
+        if start<last_end||end<=start{return None;}
+        let mut matches=all.iter().filter(|v|unique(v));
+        let original=matches.next()?;
+        if matches.next().is_some()||original["kind"]!="address"||original["recipientId"]!=row["id"]
+            ||original["start"]!=candidate["start"]||original["end"]!=candidate["end"]
+            ||original["value"]!=candidate["value"]{return None;}
+        let mut matches=sources.iter().filter(|v|v["field"]=="address"&&
+            v["start"]==candidate["start"]&&v["end"]==candidate["end"]);
+        let source=matches.next()?;
+        if matches.next().is_some()||source["recipientId"]!=row["id"]||source["targetId"]!=row["id"]
+            ||source["text"]!=original["text"]{return None;}
+        let text=source["text"].as_str()?;
+        let value=candidate["value"].as_str().filter(|v|!v.trim().is_empty())?;
+        // Preserve the exact original range (including supplementary
+        // Unicode characters); advance once through the ordered UTF-16
+        // spans, with no second geometry index.
+        if text.encode_utf16().count()!=end-start||
+            !units.by_ref().skip(start-last_end).take(end-start).eq(text.encode_utf16())
+            ||value!=text{return None;}
+        last_end=end;
+        values.push(value);
+    }
+    let address=field(row,"address");
+    if values.join(" ")!=address{return None;}
+    let detail=field(&row["addressParts"],"detail");
+    if detail.is_empty(){return None;}
+    let base=address.strip_suffix(detail)?.trim_end();
+    let end=base_boundary(base,address)?;
+    let first=*values.first()?;
+    // The first selected source must contain the whole base. Its inline
+    // suffix (if any) still passes the existing conservative boundary
+    // checks; only the separately proven detail rows may bypass the
+    // legacy heuristic about a lot-looking numeric unit.
+    let inline=first.strip_prefix(base)?.trim_start();
+    let first_row=json!({"address":first,"addressParts":{"detail":inline}});
+    let (checked,checked_end)=address_base(&first_row)?;
+    if checked!=base||checked_end!=end{return None;}
+    Some((base,end))
 }
 // Share the same conservative base/detail boundary for recognized and
 // explicitly edited delivery addresses. Ownership is decided by the caller.
@@ -945,10 +1014,28 @@ pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Opt
 
 // The caller is already on a reception worker. Reuse one read transaction
 // and bounded indexed lookups on the last committed database snapshot.
-pub(crate) fn enrich_recognition(recognition:&mut Value)->bool{
+pub(crate) fn enrich_recognition(recognition:&mut Value,raw:&str,proofs:Option<&Value>)->bool{
     if cfg!(test)||!cfg!(windows)||recognition["recognitionComplete"]==false{return false;}
+    // Store offsets into the unchanged row values, not a second address
+    // copy. All eligibility checks finish before opening the snapshot.
+    let mut bases=BTreeMap::<String,usize>::new();
+    for row in recognition["recipients"].as_array().into_iter().flatten(){
+        let id=field(row,"id");
+        if id.is_empty(){continue;}
+        let proof=if let Some(proofs)=proofs{
+            let mut matching=proofs.as_array().into_iter().flatten()
+                .filter(|p|p["recipientId"]==row["id"]);
+            let Some(proof)=matching.next()else{continue;};
+            if matching.next().is_some()||proof["postcodeConflict"]!=false{continue;}
+            Some(proof)
+        }else{None};
+        let base=recognized_base(row).or_else(||proof.and_then(|p|
+            recognized_multiline_base(row,p,recognition,raw)));
+        if let Some((_,end))=base{bases.insert(id.to_owned(),end);}
+    }
+    if bases.is_empty(){return false;}
     let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
-    enrich_rows(rows,None)
+    enrich_rows(rows,None,Some(&bases))
 }
 
 // The edit reducer has already invalidated the previous address metadata.
@@ -963,12 +1050,13 @@ pub(crate) fn enrich_manual_edits(order:&Value,previous:&Value,next:&mut Value){
             previous["rows"].as_array().into_iter().flatten().find(|old|field(old,"id")==id)
                 .is_none_or(|old|field(old,"address")!=field(row,"address")||field(old,"postcode")!=field(row,"postcode"))
     }).map(|row|field(row,"id").to_owned()).collect::<std::collections::BTreeSet<_>>();
-    if !changed.is_empty(){enrich_rows(rows,Some(&changed));}
+    if !changed.is_empty(){enrich_rows(rows,Some(&changed),None);}
 }
 
-fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<String>>)->bool{
+fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<String>>,
+    auto_bases:Option<&BTreeMap<String,usize>>)->bool{
     let base_for=|row:&Value|manual_ids.is_none_or(|ids|ids.contains(field(row,"id")));
-    if !rows.iter().any(|row|base_for(row)&&if manual_ids.is_some(){address_base(row).is_some()}else{recognized_base(row).is_some()}){return false;}
+    if auto_bases.is_none()&&!rows.iter().any(|row|base_for(row)&&address_base(row).is_some()){return false;}
     let Ok(mut conn)=open_read()else{return false;};
     if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
     let Ok(tx)=conn.transaction()else{return false;};
@@ -978,7 +1066,10 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
     let mut changed=false;
     for row in rows{
         if !base_for(row){continue;}
-        let base=if manual_ids.is_some(){address_base(row)}else{recognized_base(row)};
+        let base=if manual_ids.is_some(){address_base(row)}else{
+            auto_bases.and_then(|bases|bases.get(field(row,"id"))).and_then(|&end|
+                field(row,"address").get(..end).map(|base|(base,end)))
+        };
         let Some((base,end))=base else{continue;};
         let address=field(row,"address");
         let postcode=field(row,"postcode");
@@ -1030,6 +1121,23 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
         // completeness rules or approve a source/material ambiguity.
         if assessment["valid"]!=true{continue;}
         let mut official=result["officialAddress"].clone();
+        // Use the same completeness gate, but parse administrative
+        // parts from the confirmed base only. The already selected
+        // suffix must not be interpreted as a second town or lot.
+        let auto_parts=if manual_ids.is_none(){
+            let matched=field(&official,"matchedAddress");
+            let suffix=&address[end..];
+            if !suffix.trim().is_empty(){
+                if normalized.strip_prefix(matched)!=Some(suffix)
+                    ||field(&official,"detailAddress")!=suffix.trim_start(){continue;}
+                let Ok(base_assessment)=crate::gateway::rules::execute("assess_delivery_address",json!({"value":matched}))else{continue;};
+                if base_assessment["valid"]!=true||!base_assessment["addressParts"].is_object()
+                    ||!field(&base_assessment["addressParts"],"detail").is_empty(){continue;}
+                let mut parts=base_assessment["addressParts"].clone();
+                parts["detail"]=json!(suffix.trim_start());
+                Some(parts)
+            }else{Some(assessment["addressParts"].clone())}
+        }else{None};
         // An employee correction is already a learning-relevant value.
         // Do not replace that text with directory formatting automatically.
         if manual_ids.is_some(){
@@ -1037,7 +1145,7 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
         }else{
             official["verifiedAddress"]=json!(normalized);
             row["address"]=json!(normalized);
-            row["addressParts"]=assessment["addressParts"].clone();
+            row["addressParts"]=auto_parts.expect("automatic address parts");
             row["addressStatus"]=assessment["addressStatus"].clone();
         }
         row["postcode"]=result["postcode"].clone();
