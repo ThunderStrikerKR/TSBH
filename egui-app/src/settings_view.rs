@@ -2083,7 +2083,7 @@ impl SettingsView{
                                     // an editor. Keep its account number as the primary value.
                                     form.scope(|content|{
                                         crate::popup::modal_form_row_spacing(content);
-                                        crate::settings_help::heading(content,"이전할 기존 계좌");
+                                        crate::settings_help::heading(content,"선택한 기존 계좌");
                                         content.add_space(theme::SPACE_4);
                                         let width=content.available_width();
                                         let number=field(source,"number");
