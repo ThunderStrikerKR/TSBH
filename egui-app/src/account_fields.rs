@@ -1,0 +1,89 @@
+//! Presentation-only account editors. CMS institutions and candidate patterns:
+//! supplied KFTC 2026-05-08 document (pp. 1-13, 22). Display separators use
+//! corroborated examples or explicit formats, never account validity checks.
+use eframe::egui::{Response,Ui};
+use serde_json::json;
+
+const INSTITUTIONS:&[(&str,&str)]=&[
+    ("KDB산업은행","산업 KDB"),("IBK기업은행","기업 IBK"),("KB국민은행","국민 KB"),
+    ("신한은행","신한 조흥"),("우리은행","우리 상업 한일 평화"),("하나은행","하나 KEB 외환"),
+    ("NH농협은행","농협 NH 농협은행"),("지역농축협","농협 농축협 농협중앙회 단위농협"),
+    ("수협은행","수협 SH"),("수협중앙회","수협"),("SC제일은행","제일 SC 스탠다드차타드"),
+    ("한국씨티은행","씨티 시티"),("iM뱅크","대구 아이엠 IM"),("부산은행","부산 BNK"),
+    ("광주은행","광주"),("제주은행","제주"),("전북은행","전북 JB"),("경남은행","경남 BNK"),
+    ("새마을금고","새마을 MG"),("신협","신협 신용협동조합"),("상호저축은행","저축은행"),
+    ("HSBC은행","HSBC"),("도이치은행","도이치"),("제이피모간체이스은행","JP모간 JPMorgan"),
+    ("BOA은행","BOA"),("비엔피파리바은행","BNP"),("산림조합중앙회","산림조합"),
+    ("우체국","우정사업본부"),("케이뱅크","K뱅크 Kbank 케이"),("카카오뱅크","카카오"),("토스뱅크","토스"),
+    ("유안타증권","유안타"),("KB증권","KB"),("미래에셋증권","미래에셋 대우"),
+    ("삼성증권","삼성"),("한국투자증권","한투 한국투자"),("NH투자증권","농협 NH"),
+    ("교보증권","교보"),("iM증권","아이엠 하이투자"),("현대차증권","현대차"),
+    ("키움증권","키움"),("LS투자증권","엘에스 이베스트"),("SK증권","SK"),("대신증권","대신"),
+    ("한화투자증권","한화"),("하나증권","하나"),("신한투자증권","신한"),
+    ("DB금융투자","DB"),("유진투자증권","유진"),("메리츠증권","메리츠"),
+    ("카카오페이증권","카카오"),("부국증권","부국"),("신영증권","신영"),
+    ("케이프투자증권","케이프"),("우리투자증권","우리"),
+];
+fn normalized(value:&str)->String{
+    value.chars().filter(|c|!c.is_whitespace()).collect::<String>().to_lowercase()
+}
+fn suggestions(value:&str)->Vec<&'static str>{
+    let query=normalized(value);
+    if query.is_empty(){return vec![];}
+    INSTITUTIONS.iter().filter(|(name,aliases)|
+        normalized(name).contains(&query)||aliases.split_whitespace().any(|alias|normalized(alias).contains(&query))
+    ).map(|(name,_)|*name).take(7).collect()
+}
+fn display_format(bank:&str,number:&str)->Option<String>{
+    if number.is_empty()||!number.bytes().all(|b|b.is_ascii_digit()){return None;}
+    let (bank_key,_)=bando_data_access::account_identity(&json!({"bank":bank,"number":number}))?;
+    let groups:&[usize]=match (bank_key.as_str(),number.len()){
+        ("sc제일은행",11)=>&[3,2,6],
+        ("우리은행",13)=>&[4,3,6],
+        ("우리은행",11)=>&[3,2,6],
+        ("케이뱅크",12)=>&[3,3,6],
+        ("카카오뱅크",13)=>&[4,2,7],
+        ("신한은행",12) if number[..3].parse::<u16>().is_ok_and(|n|(100..=161).contains(&n))=>&[3,3,6],
+        ("기업은행",14) if matches!(&number[9..11],"01"|"02"|"03"|"04"|"06"|"07"|"13")=>&[3,6,2,3],
+        ("농협은행",11)=>&[3,2,6],
+        ("지역농축협"|"농협중앙회",13) if matches!(&number[..3],"351"|"352"|"355"|"356")
+            &&matches!(&number[12..],"3"|"4"|"5")=>&[3,4,4,2],
+        ("제주은행",10)=>&[2,2,6],
+        ("전북은행",12)=>&[3,2,7],
+        ("경남은행",12)=>&[3,2,7],
+        ("우체국",14)=>&[6,2,6],
+        _=>return None,
+    };
+    if groups.iter().sum::<usize>()!=number.len(){return None;}
+    let mut offset=0;
+    Some(groups.iter().map(|&size|{
+        let part=&number[offset..offset+size];
+        offset+=size;
+        part
+    }).collect::<Vec<_>>().join("-"))
+}
+
+pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool)->Response{
+    let mut response=if inline{crate::input::registry_text_field(ui,current,width)}
+        else{crate::input::flexible_text_field(ui,current,width,"")};
+    if key=="bank"{
+        let candidates=suggestions(current);
+        crate::dropdown::management_input_suggestions(&mut response,current,&candidates);
+    }else if key=="number"{
+        // Only an edited field may be formatted, not an untouched account.
+        let id=response.id.with("account-number-edited");
+        let ctx=ui.ctx();
+        let pending=ctx.data(|data|data.get_temp::<bool>(id).unwrap_or(false));
+        if response.enabled()&&(pending||response.changed())&&response.lost_focus(){
+            if let Some(formatted)=display_format(bank,current){
+                if *current!=formatted{*current=formatted;response.mark_changed();}
+            }
+            ctx.data_mut(|data|data.insert_temp(id,false));
+        }else if response.enabled()&&response.changed(){
+            ctx.data_mut(|data|data.insert_temp(id,true));
+        }else if !response.enabled(){
+            ctx.data_mut(|data|data.insert_temp(id,false));
+        }
+    }
+    response
+}

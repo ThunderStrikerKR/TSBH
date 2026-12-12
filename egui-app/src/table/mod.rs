@@ -283,14 +283,20 @@ pub(crate) fn show<R>(
 pub(crate) struct RegistryColumns<const N:usize>{
     base:[f32;N],
     stretch:usize,
+    left_text_headings:bool,
     redistribution:Option<([f32;N],usize,f32)>,
 }
 impl<const N:usize> From<[f32;N]> for RegistryColumns<N>{
-    fn from(base:[f32;N])->Self{Self{base,stretch:1,redistribution:None}}
+    fn from(base:[f32;N])->Self{Self{base,stretch:1,left_text_headings:false,redistribution:None}}
 }
 impl<const N:usize> RegistryColumns<N>{
     pub(crate) fn balanced_text(base:[f32;N],stretch:usize)->Self{
-        Self{base,stretch:stretch.clamp(1,N),redistribution:None}
+        Self{base,stretch:stretch.clamp(1,N),left_text_headings:false,redistribution:None}
+    }
+    /// Align leading text headings to their editable cells without changing other registries.
+    pub(crate) fn left_text_headings(mut self)->Self{
+        self.left_text_headings=true;
+        self
     }
     /// Retain each specified fraction of its resolved width and transfer
     /// the released space to one column. Fixed columns use a scale of 1.
@@ -402,7 +408,7 @@ fn registry_table_inner<const N:usize>(
         crate::table::header_columns(ui,layout.header_rect,layout.header_content_rect,&cells,gap,|ui,area|{
             for (i,cell) in cells.iter().enumerate(){
                 crate::table::heading(ui,*cell,area,cell.intersect(area),
-                    if i==0{crate::table::HeadingAlign::Left(theme::SPACE_8)}
+                    if i==0||(columns.left_text_headings&&i<columns.stretch){crate::table::HeadingAlign::Left(theme::SPACE_8)}
                     else{crate::table::HeadingAlign::Center{min_left:None}},
                     typography::management_table_header_galley(ui,labels[i]),None);
             }

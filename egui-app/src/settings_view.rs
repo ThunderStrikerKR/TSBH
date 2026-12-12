@@ -7,6 +7,8 @@ use crate::ui_layout::geometry::UiWidthPolicyExt;
 use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
+#[path="account_fields.rs"]
+mod account_fields;
 
 #[derive(Copy,Clone,Eq,PartialEq)]
 pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
@@ -288,7 +290,7 @@ fn settings_save_reserve()->f32{
 }
 fn account_table_columns()->[f32;4]{
     let [bank,number,holder]=theme::SETTINGS_ACCOUNT_FIELD_WIDTHS;
-    [bank,number,holder,theme::PRODUCT_TABLE_ACTION_WIDTH+100.0]
+    [bank,number,holder,theme::SETTINGS_ACCOUNT_ACTION_COLUMN_WIDTH]
 }
 // Keep ten account slots regardless of list length or window width.
 const ACCOUNT_VISIBLE_ROWS:usize=10;
@@ -1852,6 +1854,9 @@ impl SettingsView{
         }
     }
     fn show_accounts(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+        ui.scope(|ui|{
+        let width=ui.available_width().min(theme::SETTINGS_ACCOUNT_CARD_MAX_WIDTH);
+        ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
         crate::card::measured_management_section_card(ui,|card|{
             card.add_enabled_ui(editable,|form|{
                 crate::popup::modal_form_row_spacing(form);
@@ -1874,8 +1879,8 @@ impl SettingsView{
                 crate::ui_primitives::section_divider(form);
                 crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 self.show_account_rows(form,ACCOUNT_VISIBLE_ROWS,Arc::clone(&gateway));
-
             });
+        });
         });
     }
     /// One account per compact registry row. The common table owns the
@@ -1907,7 +1912,7 @@ impl SettingsView{
         let count=accounts.len();
         let _account_viewport=crate::table::registry_table_min_rows(
             ui,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
-            crate::table::RegistryColumns::balanced_text(account_table_columns(),3),
+            crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
             visible,count,|_|false,|row,cells,index,_|{
                 let account=&mut accounts[index];
                 let id=field(account,"id");
@@ -1916,24 +1921,25 @@ impl SettingsView{
                     let edit_rect=cell.shrink2(Vec2::new(theme::SPACE_2,
                         (cell.height()-theme::INPUT_HEIGHT).max(0.0)/2.0));
                     let mut current=field(account,key);
+                    let bank=field(account,"bank");
                     let clip=row.clip_rect().intersect(cell);
                     let enabled=row.is_enabled();
                     let response=crate::table::control_cell(row,(&id,key),edit_rect,clip,
                         Layout::left_to_right(Align::Center),enabled,true,|editor|{
-                            crate::input::flexible_text_field(editor,&mut current,edit_rect.width(),"")
+                            account_fields::edit(editor,key,&bank,&mut current,edit_rect.width(),true)
                         });
                     if response.changed(){account[key]=json!(current);}
                 }
                 crate::table::registry_actions(row,cells[3],|actions|{
                     let reason=deletion_reason(&id);
-                    let response=crate::button::action(actions,"계좌 삭제",ButtonRole::Danger,reason.is_none());
+                    let response=crate::button::action_with_min_width(actions,"삭제",ButtonRole::Danger,reason.is_none(),theme::SETTINGS_ACCOUNT_ACTION_BUTTON_WIDTH);
                     if let Some(reason)=reason{
                         let _=response.on_disabled_hover_text(reason);
                     }else if response.clicked(){
                         delete=Some(index);
                     }
                     let linked=deletion_reason(&id).is_some();
-                    let action=crate::button::action(actions,"이관",ButtonRole::Standard,linked&&clean);
+                    let action=crate::button::action_with_min_width(actions,"이관",ButtonRole::Standard,linked&&clean,theme::SETTINGS_ACCOUNT_ACTION_BUTTON_WIDTH);
                     if action.clicked(){transfer=Some(id.clone());}
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이관하세요."}else{"이관할 계좌 연결이 없습니다."});}
                 });
@@ -2042,7 +2048,13 @@ impl SettingsView{
                                         }
                                         content.add_enabled_ui(transfer.new_mode,|fields|{
                                             for (key,label) in [("bank","은행명"),("number","계좌번호"),("holder","예금주")]{
-                                                edit_input_width(fields,&mut transfer.input,key,label,f32::INFINITY);
+                                                let mut current=field(&transfer.input,key);
+                                                let bank=field(&transfer.input,"bank");
+                                                let response=crate::popup::modal_labeled_row(fields,label,|line|{
+                                                    let width=line.available_width();
+                                                    account_fields::edit(line,key,&bank,&mut current,width,false)
+                                                });
+                                                if response.changed(){transfer.input[key]=json!(current);}
                                             }
                                         });
                                         if transfer.new_mode&&old!=transfer.input{transfer.choice.clear();transfer.error=None;}

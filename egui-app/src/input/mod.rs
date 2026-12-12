@@ -636,6 +636,20 @@ pub(crate) fn flexible_text_field(
     allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None)
 }
 
+/// Editable registry cell: the grid already supplies the resting border.
+pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
+    let width=form_field_width(ui,width);
+    let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
+        typography::form_input_text_margin()).frame(false);
+    let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
+    if response.enabled(){
+        if let Some(role)=(crate::highlight::States{focused:response.has_focus(),hovered:response.hovered(),..Default::default()}).resolve(){
+            crate::highlight::field_outline(ui,response.rect,role);
+        }
+    }
+    response
+}
+
 /// Shared date text field used inside the management date-group master.
 /// The caller owns navigation, parsing and validation; this component owns
 /// the centered, frameless editor, proportional date face and caret margin.
