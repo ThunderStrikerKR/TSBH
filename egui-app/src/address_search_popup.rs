@@ -1,6 +1,6 @@
 //! Shared, explicitly invoked address chooser. Owns only temporary UI state.
 //! The caller retains the edit draft and must validate the selection before
-//! applying it. ASR-06 connects the callers; this module never saves a record.
+//! applying it. The shared chooser never saves a business record.
 use crate::{button,highlight,input,overlay,popup,theme,typography,ui_layout};
 use crate::latest_job::LatestJob;
 use crate::address_search::{self,Candidate,SearchResult,PAGE};
@@ -39,7 +39,6 @@ pub(crate) struct AddressSearchPopup{
     archive_chain:String,
     detail_address:String,
     refine:bool,
-    searched:bool,
     error:Option<String>,
     focus_search:bool,
     composing:bool,
@@ -62,14 +61,14 @@ impl AddressSearchPopup{
             job:LatestJob::default(),request:None,
             due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
             visible_count:0,selected:None,data_date:String::new(),archive_chain:String::new(),
-            detail_address:String::new(),refine:false,searched:false,error:None,
+            detail_address:String::new(),refine:false,error:None,
             focus_search:true,composing:false,scroll_selected:false,list_epoch:0}
     }
     fn reset_results(&mut self){
         self.job.invalidate();
         self.request=None;self.due=None;self.items=Vec::new();self.visible_count=0;self.selected=None;
         self.data_date.clear();self.archive_chain.clear();self.query_detail.clear();self.detail_address.clear();
-        self.refine=false;self.searched=false;self.error=None;self.scroll_selected=false;
+        self.refine=false;self.error=None;self.scroll_selected=false;
         self.form="ROAD".into();self.verified=None;
         self.list_epoch=self.list_epoch.wrapping_add(1);
     }
@@ -78,7 +77,7 @@ impl AddressSearchPopup{
         if !self.query.trim().is_empty(){self.due=Some(Instant::now()+DEBOUNCE);}
     }
     fn search_now(&mut self,ctx:&Context){
-        if self.query.trim().is_empty()||self.job.pending(){return}
+        if self.selection_locked()||self.query.trim().is_empty()||self.job.pending(){return}
         self.reset_results();
         self.submit(ctx);
     }
@@ -89,7 +88,7 @@ impl AddressSearchPopup{
         self.job.submit(ctx.clone(),move||address_search::search(&query).map(Answer::Search));
     }
     fn more(&mut self,ctx:&Context){
-        if self.job.pending()||self.due.is_some()||self.visible_count>=self.items.len(){return}
+        if self.selection_locked()||self.job.pending()||self.due.is_some()||self.visible_count>=self.items.len(){return}
         let date=self.data_date.clone();
         let chain=self.archive_chain.clone();
         self.request=Some(Request::More);
@@ -112,7 +111,6 @@ impl AddressSearchPopup{
                 self.items=result.rows;
                 self.visible_count=PAGE.min(self.items.len());
                 self.refine=result.refine;
-                self.searched=true;
             }
             (Request::More,Ok(Answer::MoreConfirmed))=>{
                 self.visible_count=(self.visible_count+PAGE).min(self.items.len());
@@ -140,7 +138,7 @@ impl AddressSearchPopup{
                 else{"주소 검색 중…".into()}
         }
         if self.due.is_some(){return "주소 검색 중…".into()}
-        if !self.searched{return "도로명, 지번, 건물명 또는 우편번호를 입력하세요.".into()}
+        if self.data_date.is_empty(){return "도로명, 지번, 건물명 또는 우편번호를 입력하세요.".into()}
         if self.refine{
             return if self.items.is_empty(){"지역명이나 건물번호를 추가해 주세요.".into()}
                 else{format!("{}건 표시 / 검색 범위를 좁히면 더 정확하게 찾을 수 있습니다.",self.visible_count)}
@@ -166,10 +164,13 @@ impl AddressSearchPopup{
             .max_by_key(|(len,_)|*len)
             .map(|(_,tail)|tail.trim().to_owned()).unwrap_or_default()
     }
+    fn selection_locked(&self)->bool{
+        self.request==Some(Request::Verify)||self.verified.is_some()
+    }
     fn selectable(&self)->bool{
         self.selected.is_some_and(|i|i<self.visible_count)&&self.due.is_none()&&
             !self.job.pending()&&self.error.is_none()&&!self.data_date.is_empty()
-            &&self.verified.is_none()
+            &&!self.selection_locked()
     }
     fn choose(&mut self,ctx:&Context){
         if !self.selectable(){return}
@@ -181,7 +182,7 @@ impl AddressSearchPopup{
         self.job.submit(ctx.clone(),move||address_search::verify_selection(&candidate,&date,&chain,&form,&detail).map(Answer::Verified));
     }
     fn select(&mut self,index:usize){
-        if self.selected==Some(index){return}
+        if self.selection_locked()||self.selected==Some(index){return}
         if index>=self.visible_count{return}
         let Some((_,item))=self.items.get(index)else{return};
         self.detail_address=if self.selected.is_none(){self.initial_detail(item)}else{String::new()};
@@ -190,7 +191,7 @@ impl AddressSearchPopup{
     }
     fn selection_controls(&mut self,ui:&mut Ui,detail_id:Id,ime_guard:bool,focus_detail:bool){
         let item=self.selected.and_then(|i|self.items.get(i)).map(|(_,item)|item);
-        let editable=item.is_some()&&self.request!=Some(Request::Verify)&&self.verified.is_none();
+        let editable=item.is_some()&&!self.selection_locked();
         let mut choices=vec![("ROAD","도로명주소")];
         if let Some(item)=item{
             if !item.jibun.is_empty(){choices.push(("LOT","지번주소"));}
@@ -232,7 +233,7 @@ impl AddressSearchPopup{
     }
     fn cancel(&mut self)->Choice{self.reset_results();Choice::Cancelled}
     fn navigate(&mut self,down:bool){
-        if self.visible_count==0{return}
+        if self.selection_locked()||self.visible_count==0{return}
         let last=self.visible_count-1;
         self.select(match (self.selected,down){
             (None,true)=>0,(None,false)=>last,
@@ -274,17 +275,24 @@ impl AddressSearchPopup{
                         let mut immediate=false;
                         let mut step=None;
                         let mut result_enter=false;
-                        let focused_result=ctx.memory(|m|(0..self.visible_count).find(|&i|
-                            m.has_focus(result_id(self.list_epoch,i))));
+                        let key_epoch=self.list_epoch;
+                        // Scan result focus only on a relevant keyboard event.
+                        // Text/IME, left/right, Tab and undo stay native.
+                        let handle_keys=!guard&&!detail_focused&&!self.selection_locked()
+                            &&!egui::Popup::is_any_open(ctx)&&ctx.input(|i|{
+                                !i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|
+                                    egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_)))
+                                &&i.events.iter().any(|e|matches!(e,
+                                    egui::Event::Key{key:egui::Key::ArrowDown|egui::Key::ArrowUp|egui::Key::Enter,
+                                        pressed:true,modifiers,..} if *modifiers==egui::Modifiers::NONE))
+                            });
+                        let focused_result=if handle_keys{
+                            ctx.memory(|m|(0..self.visible_count).find(|&i|
+                                m.has_focus(result_id(key_epoch,i))))
+                        }else{None};
                         let result_focused=focused_result.is_some();
-                        // Don't process Enter or direction keys on a text
-                        // modification/IME pass. Left/right, Tab and undo
-                        // remain native editor operations.
-                        if !guard&&!detail_focused&&self.request!=Some(Request::Verify)
-                            &&(focused||result_focused)&&!egui::Popup::is_any_open(ctx){
+                        if handle_keys&&(focused||result_focused){
                             ctx.input_mut(|i|{
-                                if i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|
-                                    egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_))){return}
                                 i.events.retain(|event|{
                                     let egui::Event::Key{key,pressed:true,modifiers,..}=event else{return true};
                                     if *modifiers!=egui::Modifiers::NONE{return true}
@@ -304,7 +312,7 @@ impl AddressSearchPopup{
                             Layout::left_to_right(Align::Center),|row|{
                             row.spacing_mut().item_spacing.x=theme::SPACE_8;
                             let input_width=(row.available_width()-search_width-theme::SPACE_8).max(1.0);
-                            let response=row.add_enabled_ui(self.request!=Some(Request::Verify),|row|
+                            let response=row.add_enabled_ui(!self.selection_locked(),|row|
                                 input::suggestion_text_field_with_hint(row,&mut self.query,input_width,
                                     false,editor_id,guard,HINT)).inner;
                             if self.focus_search{response.request_focus();self.focus_search=false;}
@@ -312,20 +320,24 @@ impl AddressSearchPopup{
                                 self.changed();step=None;result_enter=false;
                             }
                             if button::action_with_min_width(row,"검색",theme::ButtonRole::Standard,
-                                !self.query.trim().is_empty()&&!guard&&!self.job.pending(),search_width).clicked(){immediate=true;}
+                                !self.selection_locked()&&!self.query.trim().is_empty()&&!guard&&!self.job.pending(),search_width).clicked(){immediate=true;}
                         });
                         if immediate&&!guard{self.search_now(ctx);}
                         self.tick(ctx,guard);
                         // Poll after editing/invalidation so an old result
                         // cannot be rendered or selected on a new query.
                         self.poll();
-                        if let Some(down)=step.filter(|_|self.request!=Some(Request::Verify)){
-                            if let Some(i)=focused_result{self.select(i);}
-                            self.navigate(down);
-                        }
-                        if result_enter&&self.request!=Some(Request::Verify){
-                            if let Some(i)=focused_result{self.select(i);}
-                        }
+                        // A reset or completed verification invalidates any
+                        // navigation captured before the poll.
+                        if key_epoch==self.list_epoch&&!self.selection_locked(){
+                            if let Some(down)=step{
+                                if let Some(i)=focused_result{self.select(i);}
+                                self.navigate(down);
+                            }
+                            if result_enter{
+                                if let Some(i)=focused_result{self.select(i);}
+                            }
+                        }else{result_enter=false;}
                         body.add_space(theme::SPACE_8);
                         let status=self.status();
                         let status_width=body.available_width();
@@ -340,7 +352,7 @@ impl AddressSearchPopup{
                                 Some(&status),Some(&status),ink);
                             row.add_space(theme::SPACE_8);
                             if self.visible_count<self.items.len()&&button::action_with_min_width(row,"더 보기",
-                                theme::ButtonRole::Standard,!self.job.pending()&&self.due.is_none(),
+                                theme::ButtonRole::Standard,!self.selection_locked()&&!self.job.pending()&&self.due.is_none(),
                                 more_width).clicked(){self.more(ctx);}
                         });
                         body.add_space(theme::SPACE_8);
@@ -348,6 +360,7 @@ impl AddressSearchPopup{
                         let list_height=(body_height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-
                             3.0*theme::SPACE_8-form_height).max(1.0);
                         let epoch=self.list_epoch;
+                        let selection_locked=self.selection_locked();
                         let mut clicked=None;
                         body.push_id(epoch,|body|{
                             ui_layout::fixed_result_viewport(body,"address-results",list_height,|list|{
@@ -355,10 +368,10 @@ impl AddressSearchPopup{
                                     let id=result_id(epoch,index);
                                     let selected=self.selected==Some(index);
                                     let response=result_row(list,id,item,*score,selected);
-                                    if response.clicked()&&self.request!=Some(Request::Verify)&&self.verified.is_none(){
+                                    if response.clicked()&&!selection_locked{
                                         clicked=Some(index);response.request_focus();
                                     }
-                                    if selected&&self.scroll_selected{
+                                    if selected&&self.scroll_selected&&!selection_locked{
                                         response.request_focus();
                                         response.scroll_to_me(Some(Align::Center));
                                         self.scroll_selected=false;
