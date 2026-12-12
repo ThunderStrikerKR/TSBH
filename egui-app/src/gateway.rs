@@ -592,9 +592,13 @@ fn verify_learning_revision(business:&std::path::Path,revision:u64)->Result<(),S
     if current!=revision{return Err("학습 원본 변경: 진단 보류".into());}
     Ok(())
 }
-fn analyze_local_order(mut payload:Value,evidence:Option<Value>)->Result<Value,String>{
+fn analyze_local_order(mut payload:Value,evidence:Option<Value>,capture_address_enrichment:bool)->Result<Value,String>{
     if let Some(input)=payload.as_object_mut(){
         input.remove("officialAddressEvidence");
+        input.remove("includeLocalAddressEnrichment");
+        if capture_address_enrichment&&cfg!(windows)&&!cfg!(test){
+            input.insert("includeLocalAddressEnrichment".into(),Value::Bool(true));
+        }
         if let Some(value)=evidence.as_ref(){
             input.insert("officialAddressEvidence".into(),value.clone());
         }
@@ -608,10 +612,12 @@ fn analyze_local_order(mut payload:Value,evidence:Option<Value>)->Result<Value,S
 }
 impl BandoGateway for LocalGateway {
     fn analyze_reception_order(&self,payload:Value,frozen_address_evidence:Option<&Value>)->Result<Value,String>{
-        match frozen_address_evidence{
-            Some(value)=>analyze_local_order(payload,(!value.is_null()).then(||value.clone())),
-            None=>self.execute(ReadOperation::AnalyzeOrder,payload),
-        }
+        let evidence=match frozen_address_evidence{
+            Some(value)=>(!value.is_null()).then(||value.clone()),
+            None=>payload.get("raw").and_then(Value::as_str)
+                .and_then(crate::address_service::official_source_evidence),
+        };
+        analyze_local_order(payload,evidence,true)
     }
 
     fn reception_metadata(&self,known:Option<u64>)
@@ -1323,7 +1329,7 @@ impl BandoGateway for LocalGateway {
             ReadOperation::AnalyzeOrder => {
                 let evidence=payload.get("raw").and_then(Value::as_str)
                     .and_then(crate::address_service::official_source_evidence);
-                analyze_local_order(payload,evidence)
+                analyze_local_order(payload,evidence,false)
             }
             ReadOperation::ResolveRetailUnitPrice
             | ReadOperation::ResolveRemoteDeliveryArea
