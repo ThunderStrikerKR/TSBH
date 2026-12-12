@@ -1337,9 +1337,17 @@ pub(crate) fn modal_body_pair<S>(
     ui:&mut Ui,state:&mut S,minimum_pane_width:f32,
     left:impl FnOnce(&mut Ui,&mut S),right:impl FnOnce(&mut Ui,&mut S),
 ){
-    if ui.available_width()>=2.0*minimum_pane_width+theme::MODAL_MASTER_WORKSPACE_GAP{
+    modal_body_pair_with_gap(ui,state,minimum_pane_width,theme::MODAL_MASTER_WORKSPACE_GAP,left,right);
+}
+
+/// Same responsive modal pair, with an explicit shared spacing token for the gap.
+pub(crate) fn modal_body_pair_with_gap<S>(
+    ui:&mut Ui,state:&mut S,minimum_pane_width:f32,gap:f32,
+    left:impl FnOnce(&mut Ui,&mut S),right:impl FnOnce(&mut Ui,&mut S),
+){
+    if ui.available_width()>=2.0*minimum_pane_width+gap{
         ui.scope(|pair|{
-            pair.spacing_mut().item_spacing.x=theme::MODAL_MASTER_WORKSPACE_GAP;
+            pair.spacing_mut().item_spacing.x=gap;
             pair.columns(2,|cols|{
                 left(&mut cols[0],state);
                 right(&mut cols[1],state);

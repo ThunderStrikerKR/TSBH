@@ -2071,11 +2071,14 @@ impl SettingsView{
                     workspace.body_region(|host|{
                         // Reserve a native solid rail outside the form's content.
                         crate::scrollbar::apply_management_scroll_role(host,crate::scrollbar::ManagementScrollRole::Standard);
+                        let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
+                        // Keep the content width stable whether the native rail is visible or not.
+                        let content_width=(host.available_width()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4).max(1.0);
                         crate::ui_layout::fixed_result_viewport(host,"account-transfer-body",height,|body|{
                                 body.add_enabled_ui(!busy&&transfer.counts.is_some(),|form|{
                                     // Standard solid rail supplies 4pt inner margin. Keep an
                                     // additional 4pt content gutter so controls never touch it.
-                                    let form_width=(form.available_width()-theme::SPACE_4).max(1.0);
+                                    let form_width=content_width.min((form.available_width()-theme::SPACE_4).max(1.0));
                                     form.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,form_width);
                                     // Stage boundaries own their exact spacing, while each form keeps native row spacing.
                                     form.spacing_mut().item_spacing.y=0.0;
@@ -2115,9 +2118,9 @@ impl SettingsView{
                                                 }
                                                 let total:usize=counts.iter().zip(transfer.selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
                                                 toolbar.with_layout(Layout::right_to_left(Align::Center),|result|{
-                                                    result.label(typography::body("선택"));
+                                                    result.spacing_mut().item_spacing.x=theme::SPACE_4;
+                                                    result.label(typography::body("선택됨"));
                                                     result.label(typography::subsection_heading(&format!("{total}개")));
-                                                    result.label(typography::body("총"));
                                                 });
                                             });
                                         let legacy=bando_data_access::has_unresolved_legacy_accounts(&self.draft);
@@ -2141,7 +2144,7 @@ impl SettingsView{
                                                 let width=group.available_width();
                                                 group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                                                 group.spacing_mut().item_spacing.y=0.0;
-                                                crate::popup::modal_body_pair(group,&mut transfer.selected,214.0,
+                                                crate::popup::modal_body_pair_with_gap(group,&mut transfer.selected,214.0,theme::SPACE_24,
                                                     |left,selected|{
                                                         draw(left,selected,0,"사업자");
                                                         draw(left,selected,2,"거래처");
@@ -2158,22 +2161,16 @@ impl SettingsView{
                                     let mut existing=None;
                                     form.scope(|content|{
                                         crate::popup::modal_form_row_spacing(content);
-                                        crate::settings_help::heading(content,"이전 대상 계좌");
+                                        crate::settings_help::heading(content,"변경할 계좌");
                                         content.add_space(theme::SPACE_4);
                                         if let Some(tab)=crate::button::management_tabs(content,&[
                                             ("등록된 계좌 선택",!transfer.new_mode,true),("신규 계좌 등록",transfer.new_mode,true)
                                         ]){
                                             if transfer.new_mode!=(tab==1){transfer.new_mode=tab==1;transfer.choice.clear();transfer.input=json!({});transfer.error=None;}
                                         }
-                                        // Both tabs reserve the same four-row footprint: three
-                                        // new-account inputs and a possible duplicate selector.
-                                        // Empty space is not a disabled input or a second preview.
-                                        let slot_width=content.available_width();
-                                        // Include the status in the reserved slot, so it
-                                        // follows the active controls rather than the blank space.
-                                        let slot_height=4.0*(theme::INPUT_HEIGHT+theme::SPACING)+theme::SPACING+54.0;
-                                        let (_, (new_ok,existing_account))=crate::ui_layout::fixed_row(
-                                            content,Vec2::new(slot_width,slot_height),Layout::top_down(Align::Min),|fields|{
+                                        // The outer viewport reserves the modal height. Only
+                                        // actual controls/messages contribute to scroll extent.
+                                        let (new_ok,existing_account)=content.scope(|fields|{
                                         crate::popup::modal_form_row_spacing(fields);
                                         let old=transfer.input.clone();
                                         if !transfer.new_mode{
@@ -2228,19 +2225,16 @@ impl SettingsView{
                                         else if auto{"이미 등록된 계좌입니다. 신규 등록 없이 사용합니다.".into()}
                                         else if matching.len()>1{"동일한 계좌가 여러 개 있습니다. 등록 계좌를 직접 선택하세요.".into()}
                                         else{format!("등록된 예금주: {}. 등록된 계좌를 선택하거나 입력값을 수정하세요.",field(matching[0],"holder"))};
-                                    // The message follows the selector or editable
-                                    // form. The remaining slot is deliberately unpainted.
-                                    let status_width=fields.available_width();
-                                    crate::ui_layout::fixed_row(fields,Vec2::new(status_width,54.0),Layout::top_down(Align::Min),|slot|{
-                                        if !status.is_empty(){
-                                            let state=if self_match{theme::TextState::Error}
-                                                else if transfer.new_mode&&complete&&!valid_new&&!valid_existing{theme::TextState::ActionRequired}
-                                                else{theme::TextState::Normal};
-                                            slot.label(typography::caption_with_state(&status,state)).on_hover_text(&status);
-                                        }
-                                    });
+                                    // A message belongs to the visible form; absent
+                                    // messages must not create invisible scrollable rows.
+                                    if !status.is_empty(){
+                                        let state=if self_match{theme::TextState::Error}
+                                            else if transfer.new_mode&&complete&&!valid_new&&!valid_existing{theme::TextState::ActionRequired}
+                                            else{theme::TextState::Normal};
+                                        fields.label(typography::caption_with_state(&status,state)).on_hover_text(&status);
+                                    }
                                     (valid_new,existing.filter(|_|valid_existing))
-                                        });
+                                        }).inner;
                                         valid_new=new_ok;
                                         existing=existing_account;
                                     });
@@ -2252,11 +2246,13 @@ impl SettingsView{
                                         apply=Some(request);
                                     }
                                 });
-                                let error_width=(body.available_width()-theme::SPACE_4).max(1.0);
+                                let error_width=content_width.min((body.available_width()-theme::SPACE_4).max(1.0));
                                 let message=transfer.error.as_deref().or(if busy{Some("처리 중…")}else{None});
-                                crate::ui_layout::fixed_status_slot(body,error_width,42.0,message,message,
-                                    if transfer.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
-                                    else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)});
+                                if message.is_some_and(|text|!text.trim().is_empty()){
+                                    crate::ui_layout::fixed_status_slot(body,error_width,42.0,message,message,
+                                        if transfer.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
+                                        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)});
+                                }
                             });
                     });
                     workspace.footer(|left|{
