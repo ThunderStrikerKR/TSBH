@@ -412,23 +412,110 @@ const retired = [
 // Inline cfg(test) probes remain visible; they cannot hide subsequent code.
 function productionTokens(source){
   const tokens=tokenizeRust(source);
-  const v=tokens.map(t=>t.kind==="literal"?"<literal>":t.v);
-  const out=[];
+  const v=tokens.map(t=>t.kind==="literal"?"<literal>":t.v.replace(/^r#/,""));
+  const out=[];let testPairs;
   for(let i=0;i<tokens.length;i++){
-    if(v.slice(i,i+7).join(" ")==="# [ cfg ( test ) ]" &&
-       ["mod","fn"].includes(v[i+7])){
-      let k=i+8;
-      while(k<v.length && v[k]!=="{" && v[k]!==";")k++;
-      if(v[k]==="{"){
-        let depth=1;k++;
-        while(k<v.length&&depth){if(v[k]==="{")depth++;if(v[k]==="}")depth--;k++;}
-        if(depth)throw Error("Unclosed cfg(test) item");
-        i=k-1;continue;
+    if(v.slice(i,i+7).join(" ")==="# [ cfg ( test ) ]"){
+      let j=i+7;
+      // Explicit test-only visibility and adjacent attributes are not
+      // production exports. Keep inline test probes/let statements visible.
+      while(v[j]==="#"&&v[j+1]==="["){
+        let depth=1;j+=2;
+        while(j<v.length&&depth){if(v[j]==="[")depth++;if(v[j]==="]")depth--;j++;}
+      }
+      if(v[j]==="pub"){
+        j++;if(v[j]==="("){while(j<v.length&&v[j]!==")")j++;j++;}
+      }
+      while(["async","unsafe","extern"].includes(v[j])||
+        (v[j]==="const"&&v[j+1]==="fn")){j++;if(v[j]==="<literal>")j++;}
+      if(["mod","fn","const","use"].includes(v[j])){
+        const kind=v[j];let k=j+1;
+        if(["const","use"].includes(kind)){
+          testPairs??=delimiterPairs(v);
+          while(k<v.length&&v[k]!==";"){k=testPairs.has(k)?testPairs.get(k)+1:k+1;}
+          if(v[k]===";"){i=k;continue;}
+        }else{
+          while(k<v.length&&v[k]!=="{"&&v[k]!==";")k++;
+          if(v[k]==="{"){
+            let depth=1;k++;
+            while(k<v.length&&depth){if(v[k]==="{")depth++;if(v[k]==="}")depth--;k++;}
+            if(depth)throw Error("Unclosed cfg(test) item");
+            i=k-1;continue;
+          }
+        }
       }
     }
     out.push({...tokens[i],v:v[i]});
   }
   return out;
+}
+
+// The same delimiter matching used in the existing glob/state layout audits.
+// Keep pairs forward-only so range scans skip nested calls and literals.
+function delimiterPairs(v){
+  const pairs=new Map(),stack=[];
+  for(let i=0;i<v.length;i++){
+    if(["(","[","{"].includes(v[i]))stack.push(i);
+    else if([")","]","}"].includes(v[i])){
+      const open=stack.pop();
+      if(open!==undefined&&{"(":")","[":"]","{":"}"}[v[open]]===v[i])pairs.set(open,i);
+    }
+  }
+  return pairs;
+}
+function afterAngles(v,pairs,start){
+  if(v[start]!=="<")return -1;
+  let depth=1;
+  for(let i=start+1;i<v.length;i++){
+    if(pairs.has(i)){i=pairs.get(i);continue;}
+    if(v[i]==="<")depth++;
+    if(v[i]===">"&&v[i-1]!=="-"&&--depth===0)return i+1;
+    if(v[i]===";")break;
+  }
+  return -1;
+}
+// name ( ... ) and name :: <T> ( ... ) have the same call ownership.
+function callOpen(v,pairs,next){
+  if(v[next]==="::"&&v[next+1]==="<")next=afterAngles(v,pairs,next+1);
+  return v[next]==="("&&pairs.has(next)?next:-1;
+}
+function functionScopes(v,pairs){
+  const bodies=new Map();
+  for(let i=0;i<v.length;i++){
+    if(v[i]!=="fn"||!/^(?:r#)?[A-Za-z_]\w*$/.test(v[i+1]??""))continue;
+    let j=i+2;
+    if(v[j]==="<")j=afterAngles(v,pairs,j);
+    if(j<0||v[j]!=="("||!pairs.has(j))continue;
+    j=pairs.get(j)+1;
+    // Skip nested types and const generic arguments in the signature.
+    for(;j<v.length&&v[j]!==";";j++){
+      if(v[j]==="<"){const end=afterAngles(v,pairs,j);if(end<0)break;j=end-1;continue;}
+      if(v[j]==="{"&&pairs.has(j)){bodies.set(j,{name:v[i+1],end:pairs.get(j)});break;}
+      if(pairs.has(j))j=pairs.get(j);
+    }
+  }
+  const scopes=[],active=[];
+  for(let i=0;i<v.length;i++){
+    while(active.length&&i>active.at(-1).end)active.pop();
+    if(bodies.has(i))active.push(bodies.get(i));
+    scopes.push(active.at(-1)?.name??"");
+  }
+  return scopes;
+}
+// Only the fixed positional prefix is inspected; do not split closure
+// parameter commas or interpret arbitrary Rust expressions as geometry.
+function callPrefix(v,pairs,open,count){
+  const args=[];let start=open+1;
+  for(let i=start;i<=pairs.get(open)&&args.length<count;i++){
+    if(pairs.has(i)){i=pairs.get(i);continue;}
+    if(v[i]==="::"&&v[i+1]==="<"){
+      const end=afterAngles(v,pairs,i+1);if(end>0){i=end-1;continue;}
+    }
+    if(v[i]===","||i===pairs.get(open)){
+      args.push(v.slice(start,i).join(" "));start=i+1;
+    }
+  }
+  return {args,next:start};
 }
 
 // Context methods use a non-reentrant lock. A callback may operate on its
@@ -1120,31 +1207,67 @@ const compositeRawBans = {
   "main.rs:message_section":["scroll_area","scrollbar::scroll_area",".set_clip_rect",".restrict_shared_clip",".scope_builder"]
 };
 
+// The approved control roles must receive the full owner-produced geometry.
+const ownedRoleEntries={
+  product_variant_cell:{owner:"table",scope:"product_manager.rs:show_catalog_surface",args:{2:"cells [ 1 ]",3:"row_clip"},prefix:5},
+  worksheet_money_cell:{owner:"table",scope:"product_manager.rs:show_catalog_surface",args:{2:"cells [ offset + 2 ]",3:"row_clip"},prefix:5},
+  product_link_cell:{owner:"table",scope:"product_manager.rs:show_catalog_surface",args:{2:"cells [ action_column ]",3:"row_clip"},prefix:5},
+  export_history_action_cell:{owner:"table",scope:"excel_manager.rs:show_page",args:{2:"cells [ 3 ]"},prefix:3},
+  history_order_action_cell:{owner:"table",scope:"order_history_manager.rs:draw_line",args:{2:"columns [ 6 ]",3:"area"},prefix:4},
+  history_shipment_action_cell:{owner:"table",scope:"order_history_manager.rs:draw_line",args:{2:"& geometry",3:"area"},prefix:4},
+  freight_assignment_toolbar_slot:{owner:"ui_layout",scope:"freight_manager.rs:show_groups",args:{1:"toolbar_rect"},prefix:4},
+  sender_location_row:{owner:"settings_layout",scope:"settings_view.rs:show_sender_modal"},
+  sender_location_owner_status:{owner:"table",scope:"settings_layout.rs:sender_location_row"},
+};
+const roleOwnerFiles={table:"table/mod.rs",ui_layout:"ui_layout.rs",settings_layout:"settings_layout.rs"};
+function testOnlyUiFile(file){
+  return /(?:^|\/)(?:tests|regression_tests|ui_regressions|ui_test_support|test_workspace_init|[^/]+_tests)\.rs$/.test(file);
+}
+function roleEntry(v,i){
+  return Object.hasOwn(ownedRoleEntries,v[i])?ownedRoleEntries[v[i]]:null;
+}
 export function auditComposite(source,file,requireCalls=false,review=null){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v);
-  const hits=[],seen=new Map();
+  const hits=[],seen=new Map(),toolbarParts=new Set();
+  const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
   const flag=(i,rule)=>hits.push({line:tokens[i]?.line||1,rule});
   const match=(i,name)=>{
-    if(name.startsWith("."))return v[i]==="."&&v[i+1]===name.slice(1)&&v[i+2]==="(";
+    if(name.startsWith("."))return v[i]==="."&&v[i+1]===name.slice(1)&&callOpen(v,pairs,i+2)>=0;
     if(name.includes("::")){
       const [owner,call]=name.split("::");
-      return v[i]===owner&&v[i+1]==="::"&&v[i+2]===call&&v[i+3]==="(";
+      return v[i]===owner&&v[i+1]==="::"&&v[i+2]===call&&callOpen(v,pairs,i+3)>=0;
     }
-    return v[i]===name&&v[i+1]==="("&&!["fn",".","::"].includes(v[i-1]);
+    return v[i]===name&&callOpen(v,pairs,i+1)>=0&&!["fn",".","::"].includes(v[i-1]);
   };
-  let fn="";
   for(let i=0;i<v.length;i++){
-    if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
-    const scope=file+":"+fn;
+    const scope=file+":"+scopes[i];
+    const open=callOpen(v,pairs,i+3);
     if(dataCellScopes.has(scope)&&v[i]==="table"&&v[i+1]==="::"&&
-      ["management_data_cell","management_status_cell","management_shortened_data_cell","management_category_cell","management_membership_cell"].includes(v[i+2])&&v[i+3]==="("){
-      const args=v.slice(i+4,i+17).join(" ");
-      const completeCell=scope==="daily_settlement_manager.rs:report_table"
-        ? /^row , \* cell ,/.test(args)
+      ["management_data_cell","management_status_cell","management_shortened_data_cell","management_category_cell","management_membership_cell"].includes(v[i+2])&&open>=0){
+      const [row,cell]=callPrefix(v,pairs,open,2).args;
+      const completeCell=row==="row"&&(scope==="daily_settlement_manager.rs:report_table"
+        ? cell==="* cell"
         : scope==="freight_manager.rs:show_history"
-          ? /^row , cells \[ (?:[0-9]+|column) \] ,/.test(args)
-          : /^row , cells \[ (?:[0-9]+|offset \+ 2|action_column) \] ,/.test(args);
+          ? /^cells \[ (?:[0-9]+|column) \]$/.test(cell??"")
+          : /^cells \[ (?:[0-9]+|offset \+ 2|action_column) \]$/.test(cell??""));
       if(!completeCell)flag(i,"management data cell must receive the complete column rectangle: "+scope);
+    }
+    const role=roleEntry(v,i);
+    if(role&&!testOnlyUiFile(file)&&file!==roleOwnerFiles[role.owner]){
+      const roleOpen=callOpen(v,pairs,i+1);
+      if(v[i-2]!==role.owner||v[i-1]!=="::"||roleOpen<0){
+        flag(i,"owned role requires direct "+role.owner+"::"+v[i]+" call; no imported or aliased entry");
+      }else if(scope===role.scope&&role.args){
+        const args=callPrefix(v,pairs,roleOpen,role.prefix).args;
+        for(const [index,want] of Object.entries(role.args))
+          if(args[index]!==want)flag(i,"owned role must receive full geometry: "+scope+" "+v[i]+" argument "+index);
+        if(v[i]==="freight_assignment_toolbar_slot"){
+          const part=args[2];
+          if(!["crate :: ui_layout :: ToolbarPart :: Search","crate :: ui_layout :: ToolbarPart :: Actions"].includes(part)||
+            toolbarParts.has(part))flag(i,"freight toolbar requires distinct Search and Actions roles");
+          else toolbarParts.add(part);
+        }
+      }
     }
     for(const name of Object.keys(compositeContracts[scope]||{})){
       if(match(i,name)){
@@ -1194,7 +1317,25 @@ function compositeSelfTest(){
   assert.equal(auditComposite("fn render(){/* card::source_document_frame(); */ let s=\"source_document_frame\";}","new_screen.rs").length,0);
   assert.equal(auditComposite("fn message_section(){ui.scope_builder(a,b);}","main.rs").length,1);
   assert.equal(auditComposite("fn source_section(){ui.scope_builder(a,b);}","main.rs").length,0);
-  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",12);
+  // These are extensions of the existing ownership self-test, not a
+  // separate validation job. A nested function must not steal its parent.
+  assert.equal(auditComposite(good.replace("button::remove_at();","fn local(){} button::remove_at();"),file,true).length,0);
+  assert.equal(auditComposite(good.replace("button::remove_at();","fn local(){button::remove_at();}"),file,true).length,1);
+  assert.equal(auditComposite("fn unrelated(){fn local(){}} fn message_section(){fn helper(){} ui.scope_builder(a,b);}","main.rs").length,1);
+  const roleSource="fn show_catalog_surface(){table::product_variant_cell(row,id,cells[1],row_clip,true,|ui,w|{});}";
+  const ownershipHits=source=>auditComposite(source,"product_manager.rs").filter(hit=>hit.rule.startsWith("owned role"));
+  assert.equal(ownershipHits(roleSource).length,0);
+  assert.equal(ownershipHits(roleSource.replace("product_variant_cell(","product_variant_cell::<R>(")).length,0);
+  assert.equal(ownershipHits(roleSource.replace("cells[1]","cells[1].shrink2(inset)")).length,1);
+  assert.equal(ownershipHits(roleSource.replace("row_clip","row_clip.intersect(other)")).length,1);
+  assert.equal(ownershipHits(roleSource.replace("table::product_variant_cell","t::product_variant_cell")).length,1);
+  assert.equal(ownershipHits("use crate::table::{product_variant_cell as slot}; "+roleSource).length,1);
+  const toolbarSource="fn show_groups(){ui_layout::freight_assignment_toolbar_slot(ui,toolbar_rect,crate::ui_layout::ToolbarPart::Search,true,|ui|{});ui_layout::freight_assignment_toolbar_slot(ui,toolbar_rect,crate::ui_layout::ToolbarPart::Actions,true,|ui|{});}";
+  const toolbarHits=source=>auditComposite(source,"freight_manager.rs").filter(hit=>hit.rule.startsWith("owned role")||hit.rule.startsWith("freight toolbar"));
+  assert.equal(toolbarHits(toolbarSource).length,0);
+  assert.equal(toolbarHits(toolbarSource.replace("ToolbarPart::Actions","ToolbarPart::Search")).length,1);
+  assert.equal(toolbarHits(toolbarSource.replace("toolbar_rect","toolbar_rect.shrink2(inset)")).length,1);
+  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",24);
 }
 
 function selfTest(){
@@ -1538,16 +1679,45 @@ export function auditManagedLayout(source,file){
   if(file==="popup/mod.rs")return [];
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),hits=[];
   const entries=new Set(["modal_form_stack","show_management_menu"]);
+  const pairs=delimiterPairs(v);
   const forbidden=new Set(["spacing_mut","style_mut","visuals_mut","set_style",
     "set_min_width","set_max_width","set_width","set_min_height","set_max_height","set_height",
     "add_space","set_clip_rect","set_opacity","multiply_opacity","set_visuals"]);
   for(let i=0;i<v.length-1;i++){
-    if(!entries.has(v[i])||v[i+1]!=="("||v[i-1]==="fn")continue;
-    let depth=1,end=i+2;
-    for(;end<v.length&&depth;end++){if(v[end]==="(")depth++;else if(v[end]===")")depth--;}
-    for(let j=i+2;j<end-1;j++){
+    if(!entries.has(v[i])||v[i-1]==="fn")continue;
+    const open=callOpen(v,pairs,i+1);
+    if(open<0)continue;
+    for(let j=open+1;j<pairs.get(open);j++){
       if(v[j]==="."&&forbidden.has(v[j+1])&&v[j+2]==="(")
         hits.push({line:tokens[j].line,rule:"managed layout override: "+v[j+1]+"; use a shared role"});
+    }
+  }
+  // The approved role callbacks may render controls and handle events,
+  // but not replace their owner's geometry. Retain the old form/menu
+  // checks above, and exclude the owning implementation itself.
+  const roleForbidden=new Set([...forbidden,"apply_shared_width","restrict_shared_clip",
+    "use_owner_pane_clip","scope_builder","new_child","with_layout","horizontal","vertical",
+    "set_fixed_height","reserve_min_height","reserve_min_size","apply_spacing_role"]);
+  if(!testOnlyUiFile(file)){
+    for(let i=0;i<v.length;i++){
+      const role=roleEntry(v,i);
+      if(!role?.prefix||file===roleOwnerFiles[role.owner]||
+         v[i-2]!==role.owner||v[i-1]!=="::")continue;
+      const open=callOpen(v,pairs,i+1);
+      if(open<0)continue;
+      const {next}=callPrefix(v,pairs,open,role.prefix);
+      let toolbarSpacingSeen=false;
+      for(let j=next;j<pairs.get(open);j++){
+        const layoutFunction=["set_fixed_height","reserve_min_height","reserve_min_size","apply_spacing_role"].includes(v[j]);
+        if(!roleForbidden.has(v[j])||(![".","::"].includes(v[j-1])&&!layoutFunction)||
+           v[j-1]==="fn"||callOpen(v,pairs,j+1)<0)continue;
+        const allowedHistorySpacing=file==="order_history_manager.rs"&&
+          ["history_order_action_cell","history_shipment_action_cell"].includes(v[i])&&
+          v[j]==="apply_spacing_role"&&v[j-2]==="ui_layout"&&!toolbarSpacingSeen&&
+          v.slice(j+1,j+11).join(" ")==="( actions , crate :: ui_layout :: SpacingRole :: Toolbar"&&v[j+11]===")";
+        if(allowedHistorySpacing){toolbarSpacingSeen=true;continue;}
+        hits.push({line:tokens[j].line,rule:"owned role layout override: "+v[j]+" in "+v[i]});
+      }
     }
   }
   // Native scrollbar style is assigned only by owning infrastructure.
@@ -1599,6 +1769,20 @@ function managedLayoutSelfTest(){
   assert.equal(auditManagedLayout("fn show(){show_menu(a,b,c);}","freight_manager.rs").length,2);
   assert.equal(audit("fn show(){ui.spacing_mut().scroll=custom;}").length,1);
   assert.equal(audit("fn show(){crate::scrollbar::apply_management_scroll_role(ui,role);}").length,0);
+  assert.equal(audit("fn show(){modal_form_stack::<R>(ui,|form|{form.section(title,|ui|{ui.add_space(4.0);});});}").length,1);
+  const variant="fn show(){table::product_variant_cell(row,id,cells[1],row_clip,true,|ui,w|{dropdown::management_dropdown(ui,label,w,true,|menu|{});});}";
+  assert.equal(audit(variant).length,0);
+  assert.equal(audit(variant.replace("dropdown::","ui.apply_shared_width(policy,w);dropdown::")).length,1);
+  assert.equal(audit(variant.replace("dropdown::","Ui::set_width(ui,w);dropdown::")).length,1);
+  assert.equal(audit(variant.replace("dropdown::","ui.restrict_shared_clip(rect);dropdown::")).length,1);
+  assert.equal(audit(variant.replace("dropdown::","ui.scope_builder(builder,|child|{});dropdown::")).length,1);
+  assert.equal(audit(variant.replace("dropdown::","ui.spacing_mut().item_spacing.x=2.0;dropdown::")).length,1);
+  assert.equal(audit(variant.replace("dropdown::","/* ui.add_space(4.0); */ dropdown::")).length,0);
+  const history="fn draw_line(){table::history_order_action_cell(ui,id,columns[6],area,|actions|{crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);});}";
+  assert.equal(auditManagedLayout(history,"order_history_manager.rs").length,0);
+  assert.equal(auditManagedLayout(history.replace("SpacingRole::Toolbar","SpacingRole::ToolbarInput"),"order_history_manager.rs").length,1);
+  assert.equal(auditManagedLayout(history.replace("});}","crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);});}"),"order_history_manager.rs").length,1);
+  assert.equal(auditManagedLayout("fn product_variant_cell(){ui.spacing_mut().item_spacing.x=2.0;}","table/mod.rs").length,0);
 }
 
 
@@ -1846,7 +2030,7 @@ function colorOwnershipSelfTest(){
 // Lock reviewed private implementation boundaries, independently of caller counts.
 // A test-only declaration disappears from productionTokens by design.
 const internalUiFunctions={
-  "ui_layout.rs":["reception_items_body","paint_dock_axis_line","reception_fixed_viewport"],
+  "ui_layout.rs":["reception_items_body","paint_dock_axis_line","reception_fixed_viewport","management_save_reserve","toolbar_slot"],
   "ui_layout/geometry.rs":["aligned_extent","aligned_allocation_size"],
   "checkbox/mod.rs":["management_table_checkbox_rect"],
   "scrollbar/mod.rs":["management_single_list_scroll_height_geometry","management_scroll_style"],
@@ -1855,9 +2039,22 @@ const internalUiFunctions={
   "account_fields.rs":["edit"],
   "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
-  "table/mod.rs":["management_data_content","group_product_preview","paint_management_text_cell"],
+  "table/mod.rs":["management_data_content","group_product_preview","paint_management_text_cell",
+    "paint_management_text_cell_with_state","paint_management_status_cell","paint_editable_cell_text",
+    "reception_item_columns","reception_item_text_clip","shipment_detail_content","control_cell"],
   "composite_workflow.rs":["workflow_compact_money"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
+};
+const internalUiConstants={
+  "table/mod.rs":["DETAIL_ACTIONS_GAP","DETAIL_ACTIONS_WIDTH","DETAIL_RIGHT_INSET","DETAIL_BLOCK_HEIGHT","DETAIL_GROUP_GAP"],
+};
+// Only the reviewed A-C/D private boundaries get the additional path lock;
+// generic names in older private lists may be valid in unrelated modules.
+const lockedPrivatePaths={
+  "table/mod.rs":["paint_management_text_cell","paint_management_text_cell_with_state",
+    "paint_management_status_cell","paint_editable_cell_text","reception_item_columns",
+    "reception_item_text_clip","shipment_detail_content","control_cell",...internalUiConstants["table/mod.rs"]],
+  "ui_layout.rs":["management_save_reserve","toolbar_slot"],
 };
 const retiredProductionUiFunctions={
   "typography.rs":["management_table_cell_color","freight_summary_large_number_galley","numeric_editor_font"],
@@ -1882,6 +2079,23 @@ function forwardingContractViolations(source,file){
     /\bbutton :: paint_button_hover_corners\b/,
   ];
   for(const path of paths)if(path.test(code))hits.push("obsolete forwarding route: "+code.match(path)[0]);
+  if(!testOnlyUiFile(file)){
+    const imports=code.match(/\b(?:pub(?: \( [^)]* \))? )?use [^;]+;/g)||[];
+    for(const [owner,names] of Object.entries(lockedPrivatePaths)){
+      const module=owner==="table/mod.rs"?"table":"ui_layout";
+      for(const name of names){
+        const direct=new RegExp("\\b"+module+" :: "+name+"\\b");
+        // Named imports (including grouped imports and aliases) cannot
+        // reopen a private boundary. Rust also rejects private re-exports.
+        const mentions=entry=>new RegExp("\\b"+name+"\\b").test(entry);
+        const fromOwner=entry=>new RegExp("\\b"+module+"\\b").test(entry);
+        if(file!==owner&&(direct.test(code)||imports.some(entry=>mentions(entry)&&fromOwner(entry))))
+          hits.push("private UI owner path: "+module+"::"+name);
+        else if(file===owner&&imports.some(entry=>entry.startsWith("pub ")&&mentions(entry)))
+          hits.push("private UI implementation must not be re-exported: "+name);
+      }
+    }
+  }
   if(["excel_manager.rs","daily_settlement_manager.rs","product_manager.rs","freight_manager.rs"].includes(file)&&
     /\b(?:paint_management_text_cell(?:_with_state)?|paint_management_status_cell|management_data_content)\b/.test(code))
     hits.push("management data geometry belongs to the full-cell table entry");
@@ -1912,18 +2126,27 @@ function forwardingContractSelfTest(){
   assert.equal(forwardingContractViolations("pub(crate) use crate::ui_primitives::{CardWidthPolicy,UiWidthPolicyExt,apply_width_policy};","card/mod.rs").length,1);
   assert.equal(forwardingContractViolations("pub(crate) use crate::highlight::painter as highlight_painter;","ui_primitives.rs").length,1);
   assert.equal(forwardingContractViolations("fn show(){crate::typography::numeric_editor_font();}","screen.rs").length,1);
+  assert.equal(forwardingContractViolations("pub(crate) use self::{control_cell as raw_cell};","table/mod.rs").length,1);
+  assert.equal(forwardingContractViolations("pub(crate) use self::DETAIL_ACTIONS_GAP;","table/mod.rs").length,1);
+  assert.equal(forwardingContractViolations("use crate::{table::{control_cell as raw_cell}};","screen.rs").length,1);
+  assert.equal(forwardingContractViolations("fn render(){crate::table::control_cell::<R>();}","screen.rs").length,1);
+  assert.equal(forwardingContractViolations("#[cfg(test)] pub(crate) use self::control_cell;","table/mod.rs").length,0);
+  assert.equal(forwardingContractViolations('fn render(){let text="table::control_cell";}',"screen.rs").length,0);
 }
 function visibilityContractViolations(source,file){
   const code=productionTokens(source).map(t=>t.v).join(" ");
   const hits=[];
   for(const name of internalUiFunctions[file]||[]){
-    const declared=new RegExp("\\bfn "+name+" \\(");
-    const exposed=new RegExp("\\bpub(?: \\( [^)]* \\))? (?:const |async |unsafe )*fn "+name+" \\(");
+    const exposed=new RegExp("\\bpub(?: \\( [^)]* \\))? (?:const |async |unsafe |extern |<literal> )*fn "+name+" (?:\\(|<)");
     // Removing a private helper is legal. Only its unauthorized exposure is forbidden.
     if(exposed.test(code))hits.push("internal UI implementation must stay private: "+name);
   }
+  for(const name of internalUiConstants[file]||[]){
+    if(new RegExp("\\bpub(?: \\( [^)]* \\))? const "+name+"\\b").test(code))
+      hits.push("internal UI constant must stay private: "+name);
+  }
   for(const name of retiredProductionUiFunctions[file]||[]){
-    if(new RegExp("\\bfn "+name+" \\(").test(code))
+    if(new RegExp("\\bfn "+name+" (?:\\(|<)").test(code))
       hits.push("retired/test-only UI function exposed to production: "+name);
   }
   return hits;
@@ -1936,17 +2159,20 @@ function visibilityContractSelfTest(){
   assert.equal(visibilityContractViolations("","checkbox/mod.rs").length,0);
   assert.equal(visibilityContractViolations("pub fn management_table_cell_color(){}","typography.rs").length,1);
   assert.equal(visibilityContractViolations("#[cfg(test)] fn management_table_cell_color(){}","typography.rs").length,0);
+  for(const visibility of ["pub","pub(crate)","pub(super)","pub(in crate)"]){
+    assert.equal(visibilityContractViolations(visibility+" fn control_cell<R>(){}","table/mod.rs").length,1);
+    assert.equal(visibilityContractViolations(visibility+" fn toolbar_slot<R>(){}","ui_layout.rs").length,1);
+    assert.equal(visibilityContractViolations(visibility+" const DETAIL_ACTIONS_GAP:f32=8.0;","table/mod.rs").length,1);
+  }
+  assert.equal(visibilityContractViolations("fn control_cell<R>(){} const DETAIL_ACTIONS_GAP:f32=8.0;","table/mod.rs").length,0);
+  assert.equal(visibilityContractViolations("#[cfg(test)] #[allow(dead_code)] pub(crate) fn control_cell<R>(){}","table/mod.rs").length,0);
+  assert.equal(visibilityContractViolations("#[cfg(test)] pub(crate) const DETAIL_ACTIONS_GAP:f32=8.0;","table/mod.rs").length,0);
+  assert.equal(visibilityContractViolations("pub(crate) fn r#control_cell<R>(){}","table/mod.rs").length,1);
+  assert.equal(visibilityContractViolations("pub(super) fn sender_location_row(){}","settings_layout.rs").length,0);
 }
 function auditGlobImports(source){
   const tokens=tokenizeRust(source),v=tokens.map(t=>t.kind==="literal"?"<literal>":t.v),hits=[];
-  const pairs=new Map(),stack=[];
-  for(let i=0;i<v.length;i++){
-    if(["(","[","{"].includes(v[i]))stack.push(i);
-    else if([")","]","}"].includes(v[i])){
-      const open=stack.pop();
-      if(open!==undefined&&{"(":")","[":"]","{":"}"}[v[open]]===v[i])pairs.set(open,i);
-    }
-  }
+  const pairs=delimiterPairs(v);
   // Exempt only predicates which necessarily imply cfg(test), not any(test, windows).
   function requiresTest(start,end){
     if(end===start+1)return v[start]==="test";
