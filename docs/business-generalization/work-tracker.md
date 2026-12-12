@@ -1179,3 +1179,10 @@
 - SET-06C: 기존 설치/업데이트 버튼을 설명 아래 우측 정렬, 기존 Primary/34pt/실제 label 폭 유지, 충분하지 않은 화면은 기존 native wrapping/가용 폭 범위에서 확인 필요. 기존 cfg!(windows)&&!updating, updating=syncing()||address_install_job.pending(), 500ms repaint 및 floating_notice/LatestJob::submit/synchronize(true), poll 오류 알림 유지. 시스템 작업은 기존 business read-only와 독립이므로 임의 잠금 추가 금지. 새로운 진행률 계산/진행바/취소/강제 동기화/자동 갱신 토글 없음.
 - SET-06D: 프로그램 정보 '현재 버전', '빌드 ID' 두 행을 기존 128pt wide label/8pt gap/공통 modal_labeled_row_with_width 사용, version env!(CARGO_PKG_VERSION) 및 v 접두사, build option_env!(BANDO_BUILD_ID)와 미지정 fallback 그대로, 기존 truncated_label의 elision tooltip 유지. 버전/빌드 정보가 같은 좌측 시작선, 정상 값 body/미지정 caption 후보(실제 env 존재 여부로 분기, 문자열 판정 금지). 새 복사/업데이트 확인/진단/시스템 정보 항목 없음.
 - SET-06E: 운영 예상 settings_view.rs 및 theme.rs(600pt role 상수 1개)만. 주소 데이터 다운로드/인덱스/DB/ASR/ADDR/자동 갱신/작업 상태/기존 로그·저장 계약 및 타 차수 변경 금지. 기존 컴포넌트/테스트/CI 설정 변경 불필요. SET-06A~E PROPOSED/STATIC, 구현 승인 대기. SET-01~05 PATCH/STATIC 유지, SET-07 미착수. 실제 컴파일/자동 CI/Windows 화면/장문 상태 wrap/최소 화면 및 설치 실행 미검증. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. 문서만 [skip ci].
+
+### SET-06A~E 승인 구현 및 정적 대조 (2026-12-12)
+
+- 사용자 Q1 승인, 기준/부모 MAIN f3b6f6b72d376ee6227addb1910d37298427d5eb. 시스템의 기존 2개 카드에 최대 외곽 폭 600pt/좌측 Bounded scope/FillAvailable 적용, 기존 section inset 및 12pt 카드 간격, no-save 페이지 계약 유지.
+- 주소 상태는 기존 display_status 전체 body의 자연 줄바꿈, 자동 갱신 설명은 caption 및 실제 매일 첫 실행 시 업데이트 확인 의미로 수정. 승인된 세 표현만 표시단에서 대체, 서비스 상태 원문/판정/오류 및 로그 불변. 기존 Primary 설치 및 업데이트 버튼 우측 배치와 기존 wrapping, Windows 조건/동기화 및 pending lock/500ms repaint/LatestJob/기존 알림 유지.
+- 프로그램 정보 기존 128pt label row 공유, 버전/빌드 ID의 기존 환경 변수와 v 접두사/미지정 fallback 보존, 빌드 ID 미지정만 caption 및 기존 elision tooltip. 신규 기능/상태 enum/진단/저장/DB/주소 엔진 변경 없음.
+- 운영 settings_view.rs/theme.rs 두 파일 및 공식 문서. SET-06 PATCH/STATIC, SET-01~05 유지, SET-07 미착수. 실제 컴파일/자동 CI/Windows 렌더링/장문 wrap/최소 폭/설치 실행 미검증. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. [ci defer].

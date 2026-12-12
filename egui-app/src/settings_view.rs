@@ -2019,28 +2019,44 @@ impl SettingsView{
         }
     }
     fn show_system(&mut self,ui:&mut Ui){
-        card(ui,"주소 데이터 관리",|area|{
-            let updating=crate::address_service::syncing()||self.address_install_job.pending();
-            let enabled=cfg!(windows)&&!updating;
-            let status=crate::address_service::display_status();
-            area.label(typography::body(&status));
-            area.label(typography::body("설치 후 매일 첫 실행 시 자동으로 갱신합니다."));
-            if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
-            if crate::button::action(area,"주소 데이터 설치·업데이트",ButtonRole::Primary,enabled).clicked(){
-                crate::floating_notice::dispatch_pointer(area.ctx(),"settings.action");
-                self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
-            }
-        });
-        card(ui,"프로그램 정보",|area|{
-            let version=env!("CARGO_PKG_VERSION");
-            crate::popup::modal_form_row_spacing(area);
-            crate::popup::modal_labeled_row(area,"현재 버전",|line|{
-                line.label(typography::body(&format!("v{version}")));
+        ui.scope(|ui|{
+            let width=ui.available_width().min(theme::SETTINGS_SYSTEM_CARD_MAX_WIDTH);
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
+            card(ui,"주소 데이터 관리",|area|{
+                let width=area.available_width();
+                area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+                let updating=crate::address_service::syncing()||self.address_install_job.pending();
+                let enabled=cfg!(windows)&&!updating;
+                let status=crate::address_service::display_status()
+                    .replace("주소·관련지번","주소 및 관련지번")
+                    .replace("다운로드·압축 해제","다운로드 및 압축 해제")
+                    .replace(" · "," / ");
+                area.label(typography::body(&status));
+                area.label(typography::caption("설치 후 매일 첫 실행 시 업데이트를 확인합니다."));
+                if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
+                let clicked=area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|actions|{
+                    crate::button::action(actions,"주소 데이터 설치 및 업데이트",ButtonRole::Primary,enabled).clicked()
+                }).inner;
+                if clicked{
+                    crate::floating_notice::dispatch_pointer(area.ctx(),"settings.action");
+                    self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
+                }
             });
-            crate::popup::modal_labeled_row(area,"빌드 ID",|line|{
-                line.add(crate::ui_primitives::truncated_label(typography::body(
-                    option_env!("BANDO_BUILD_ID").unwrap_or("미지정")
-                )));
+            ui.add_space(theme::SPACE_12);
+            card(ui,"프로그램 정보",|area|{
+                let width=area.available_width();
+                area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+                let version=env!("CARGO_PKG_VERSION");
+                crate::popup::modal_labeled_row_with_width(area,"현재 버전",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                    line.label(typography::body(&format!("v{version}")));
+                });
+                crate::popup::modal_labeled_row_with_width(area,"빌드 ID",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                    let value=match option_env!("BANDO_BUILD_ID"){
+                        Some(id)=>typography::body(id),
+                        None=>typography::caption("미지정"),
+                    };
+                    line.add(crate::ui_primitives::truncated_label(value));
+                });
             });
         });
     }
