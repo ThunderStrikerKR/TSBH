@@ -368,9 +368,9 @@ mod workflow_performance_benchmark{
         json!({"orders":orders,"products":[{"id":"p","variants":[{"id":"v"}]}],
             "clients":[{"id":"c","name":"합성 거래처","tier":"wholesale",
                 "payment":"POSTPAID","address":"서울특별시 중구 세종대로 1",
-                "phone":"02-1234-5678"}],
+                "phone":"02-1234-5678","preferredAccountId":"a"}],
             "settings":{"accounts":[{"id":"a","bank":"가상은행","number":"123",
-                "holder":"합성 계좌"}],"defaultAccountId":"a"},
+                "holder":"합성 계좌"}]},
             "workflow":{"groups":groups,"shipments":ships,"events":[],
                 "payments":[],"confirmations":[],"queue":[]}})
     }

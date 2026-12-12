@@ -199,8 +199,8 @@ fn apply_settings_changes_with_working_refs(
         "automaticMessageTemplates","provisionalProductNotices",
         "kakaoTitleMappings","kakaoTitleEnabled","panelRatios",
         "receptionVerticalRatio","operatorName","uiScale","accounts",
-        "defaultAccountId","senderName","senderAddress","senderPhone",
-        "senderMobile","rounding","brandAccounts","specialPolicy",
+        "senderName","senderAddress","senderPhone",
+        "senderMobile","rounding","specialPolicy",
         "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers",
     ];
     for (field,updated) in changes{
@@ -217,14 +217,6 @@ fn apply_settings_changes_with_working_refs(
     }
     if let Some(profiles)=changes.get("businessProfiles"){
         validate_business_profile_transition_with_working_refs(&state,profiles,working_refs)?;
-        for key in ["BANDOSTAND","BANDOMALL"]{
-            if let Some(old)=crate::legacy_account_business(&state["settings"],key){
-                if !profiles.as_array().is_some_and(|rows|rows.iter().any(|row|
-                    row["id"]==old["id"]&&row["legacyAccountKey"].as_str()==Some(key))){
-                    return Err("기존 추천 계좌에 연결된 사업자는 유지해야 합니다.".into());
-                }
-            }
-        }
     }
     if let Some(locations)=changes.get("dispatchLocations"){validate_dispatch_location_transition(&state,locations)?;}
     if let Some(channels)=changes.get("salesChannels"){
@@ -242,9 +234,6 @@ fn apply_settings_changes_with_working_refs(
             else{settings.insert(field.clone(),updated.clone());}
         }
     }
-    let projected=if ["businessProfiles","brandAccounts","defaultAccountId"].iter().any(|key|changes.contains_key(*key)){
-        crate::project_legacy_accounts(&mut state["settings"])?
-    }else{false};
     reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         validate_sender_transition(before,&state["settings"],&state["orders"])?;
@@ -264,8 +253,7 @@ fn apply_settings_changes_with_working_refs(
         let before=serde_json::json!({"settings":{"provisionalProductNotices":prior_notices}});
         crate::validate_provisional_notice_transition(&before,&state)?;
     }
-    if projected||["accounts","defaultAccountId","brandAccounts"]
-        .iter().any(|key|changes.contains_key(*key)){
+    if changes.contains_key("accounts"){
         crate::validation::validate_accounts(&state)?;
     }
     if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"]
@@ -360,15 +348,14 @@ fn validate_account_identity_transition(before:&Value,after:&Value)->Result<(),S
     Ok(())
 }
 
-fn account_references(state:&Value,id:&str)->[usize;4]{
+fn account_references(state:&Value,id:&str)->[usize;3]{
     let settings=&state["settings"];
     let count=|key:&str|settings[key].as_array().into_iter().flatten()
         .filter(|r|r["accountId"].as_str()==Some(id)).count();
     let clients=state["clients"].as_array().into_iter().flatten().filter(|r|
         r["deletedAt"].is_null()&&(r["preferredAccountId"].as_str()==Some(id)||
             r["businessAccountIds"].as_object().is_some_and(|m|m.values().any(|v|v.as_str()==Some(id))))).count();
-    let legacy=crate::unresolved_legacy_account_count(settings,id);
-    [count("businessProfiles"),count("salesChannels"),clients,legacy]
+    [count("businessProfiles"),count("salesChannels"),clients]
 }
 pub fn preview_account_transfer(state:&Value,revision:u64,source:&str)->Result<Value,String>{
     if state["revision"].as_u64()!=Some(revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이전하세요.".into());}
@@ -387,7 +374,7 @@ pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<
     if preview["counts"]!=request["counts"]{return Err("이전 대상이 변경되었습니다. 다시 확인하세요.".into());}
     let selected:Vec<bool>=serde_json::from_value(request["selected"].clone()).map_err(|_|"이전 대상 선택 오류")?;
     let counts:Vec<usize>=serde_json::from_value(preview["counts"].clone()).map_err(|_|"이전 대상 수 오류")?;
-    if selected.len()!=4||!selected.iter().any(|v|*v)||selected.iter().zip(&counts).any(|(s,n)|*s&&*n==0){
+    if selected.len()!=3||!selected.iter().any(|v|*v)||selected.iter().zip(&counts).any(|(s,n)|*s&&*n==0){
         return Err("이전할 대상을 선택하세요.".into());
     }
     let original=&state["settings"];
@@ -436,16 +423,8 @@ pub fn apply_account_transfer(state:&Value,is_test:bool,request:&Value)->Result<
             }
         }
     }
-    if selected[3]{
-        if settings["defaultAccountId"].as_str()==Some(source){settings["defaultAccountId"]=serde_json::json!(target);}
-        for key in ["BANDOSTAND","BANDOMALL"]{
-            if crate::legacy_account_business(&settings,key).is_none()&&settings["brandAccounts"][key].as_str()==Some(source){
-                settings["brandAccounts"][key]=serde_json::json!(target);
-            }
-        }
-    }
     let mut changes=Map::new();let mut expected=Map::new();
-    for key in ["accounts","businessProfiles","salesChannels","defaultAccountId","brandAccounts"]{
+    for key in ["accounts","businessProfiles","salesChannels"]{
         if settings[key]!=original[key]{changes.insert(key.into(),settings[key].clone());expected.insert(key.into(),original[key].clone());}
     }
     let next=apply_settings_changes(next,is_test,&Value::Object(changes),&Value::Object(expected))?;
@@ -731,7 +710,7 @@ fn catalog_reference_count(state:&Value,key:&str)->usize{
         p["categories"].as_array().into_iter().flatten().any(|id|id.as_str()==Some(root.as_str()))).count()
         +dispatch_list(&state["categories"]).iter().filter(|c|c["parentId"].as_str()==Some(root.as_str())).count()
 }
-fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;6]{
+fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;5]{
     let id=dispatch_text(row,"id");
     let settings=&state["settings"];
     let channels=dispatch_list(&settings["salesChannels"]);
@@ -747,8 +726,7 @@ fn business_usage_counts(state:&Value,row:&Value,working_refs:&[Value])->[usize;
             +orders.iter().filter(|o|business_record_reference(o,id)).count()
             +channels.iter().filter(|c|c["businessId"].as_str()==Some(id)&&c["active"]==false).count()
             +clients.iter().filter(|c|!c["deletedAt"].is_null()&&business_record_reference(c,id)).count()
-            +["queue","exports","workflow","factoryReplies","sourceLinks"].iter().filter(|key|business_record_reference(&state[**key],id)).count(),
-        usize::from(!dispatch_text(row,"legacyAccountKey").is_empty())
+            +["queue","exports","workflow","factoryReplies","sourceLinks"].iter().filter(|key|business_record_reference(&state[**key],id)).count()
     ]
 }
 pub fn validate_business_profile_transition(state:&Value,updated:&Value)->Result<(),String>{
@@ -791,7 +769,7 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
         if (removing||changing_number)&&usage.iter().any(|n|*n>0){
             return Err("연결된 업무 또는 기존 기록이 있는 사업자는 삭제하거나 사업자등록번호를 변경할 수 없습니다.".into());
         }
-        if stopping&&(usage[..4].iter().any(|n|*n>0)||usage[5]>0){
+        if stopping&&usage[..4].iter().any(|n|*n>0){
             return Err("사용 중인 기본 사업자·판매 경로·거래처 또는 미확정 주문의 연결을 먼저 변경하세요.".into());
         }
     }

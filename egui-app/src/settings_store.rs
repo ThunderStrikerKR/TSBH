@@ -14,10 +14,10 @@ use std::{time::{Duration,SystemTime,UNIX_EPOCH},path::PathBuf};
 mod native_settings_accounts;
 
 const SETTINGS_CAP:usize=512*1024;
-const EDIT_FIELDS:[&str;23]=[
+const EDIT_FIELDS:[&str;21]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
-    "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId",
-    "brandAccounts","excelDirectory","factoryReplyDirectory",
+    "senderPhone","senderMobile","senderOfficialAddress","accounts",
+    "excelDirectory","factoryReplyDirectory",
     "orderImageInboxDirectory","colorGuidanceGroups",
     "automaticMessageTemplates","provisionalProductNotices",
     "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers",
@@ -27,8 +27,7 @@ fn local_defaults()->Value {
         "uiScale":100,"operatorName":"",
         "senderName":"","senderAddress":"",
         "senderPostcode":"","senderPhone":"","senderMobile":"",
-        "accounts":[],"defaultAccountId":"",
-        "brandAccounts":{"BANDOSTAND":"","BANDOMALL":""},
+        "accounts":[],
         "businessProfiles":[],"senderProfiles":[],"salesChannels":[],"defaultBusinessId":"",
         "excelDirectory":"","factoryReplyDirectory":"",
         "orderImageInboxDirectory":"",
@@ -137,8 +136,6 @@ fn validate(changes:&Map<String,Value>,expected:&Map<String,Value>)->Result<(),S
             if !value.is_object() && !value.is_null(){
                 return Err("모델군 설정은 객체여야 합니다.".into());
             }
-        }else if key=="brandAccounts"{
-            if !value.is_object(){return Err("추천 계좌 설정 형식이 잘못되었습니다.".into());}
         }else if key=="automaticMessageTemplates" || key=="provisionalProductNotices"{
             if !value.is_object(){
                 return Err("자동 메시지 설정은 유형별 문자열 객체여야 합니다.".into());
@@ -169,8 +166,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     // Isolated settings are preview-only. The canonical client master lives
     // exclusively in the operating SQLite DB; never blend its references
     // with this independent preview preference store.
-    let account_changed=["accounts","defaultAccountId","brandAccounts"]
-        .iter().any(|key|changes.contains_key(*key));
+    let account_changed=changes.contains_key("accounts");
     let mut conn=connection()?;
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
@@ -205,9 +201,6 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         if value.is_null(){entries.remove(key);}
         else{entries.insert(key.clone(),value.clone());}
     }
-    let projected=if ["businessProfiles","brandAccounts","defaultAccountId"].iter().any(|key|changes.contains_key(*key)){
-        bando_data_access::project_legacy_accounts(&mut settings)?
-    }else{false};
     bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         bando_data_access::validate_sender_transition(before,&settings,&json!([]))?;
@@ -241,7 +234,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     // Account IDs and client references are not a UI-only decision.
     // Exactly like Tauri settings_patch: an unrelated sender/scale edit
     // must not be blocked by untouched historical account records.
-    if account_changed||projected{
+    if account_changed{
         native_settings_accounts::validate(&json!({
             "settings":&settings,
             "clients":[]
@@ -439,7 +432,7 @@ pub fn transfer_account(request:Value)->Result<Value,String>{
         let mut state=load()?;state["clients"]=json!([]);
         let next=bando_data_access::apply_account_transfer(&state,false,&request)?;
         let mut changes=Map::new();let mut expected=Map::new();
-        for key in ["accounts","businessProfiles","salesChannels","brandAccounts","defaultAccountId"]{
+        for key in ["accounts","businessProfiles","salesChannels"]{
             if next["settings"][key]!=state["settings"][key]{
                 changes.insert(key.into(),next["settings"][key].clone());
                 expected.insert(key.into(),state["settings"][key].clone());

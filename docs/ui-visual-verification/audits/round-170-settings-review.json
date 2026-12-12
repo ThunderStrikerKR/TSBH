@@ -12,6 +12,6 @@
     "9fda3ff1b13d5fde00394729429cba059864c58c",
     "1f7306b2948ab19f0bb09bd25cfdbfad69d6e378"
   ],
-  "reason": "170차 레이아웃 및 버전 표시 코드 반영. 동일 소스 Windows 빌드 실화면 및 실제 동작 증거 미확보. 배포 승인 아님.",
+  "reason": "170차 레이아웃 및 버전 표시 코드 반영. 동일 소스 Windows 빌드 실화면 및 실제 동작 증거 미확보. 배포 승인 아님. 288차 LAC 기존 추천 계좌 UI 제거 및 3항목 이전 계약 반영: 최신 Windows 실화면 미확인.",
   "releaseDecision": "NOT_APPROVED"
 }

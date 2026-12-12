@@ -82,7 +82,7 @@ fn settings_path(path:&[Segment])->Option<&'static [Validator]>{
     match path {
         []=>Some(SETTINGS_ALL),
         [Field(name),rest @ ..]=>Some(match name.as_str(){
-            "accounts"|"defaultAccountId"|"brandAccounts"=>&[Account,Client,Reception,Workflow],
+            "accounts"=>&[Account,Client,Reception,Workflow],
             "colorGuidanceGroups"=>&[ModelGroup],
             "automaticMessageTemplates"=>&[Message,Reception,Workflow],
             "provisionalProductNotices"=>&[ProvisionalNotice,Reception,Workflow],

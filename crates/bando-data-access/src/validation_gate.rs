@@ -175,7 +175,7 @@ mod tests{
     #[test]
     fn account_rule_can_reject_actual_missing_reference(){
         let mut a=state();a["settings"]["accounts"]=json!([{"id":"a","bank":"은행","number":"1","holder":"예금주"}]);
-        a["settings"]["defaultAccountId"]=json!("a");
+        a["clients"]=json!([{"id":"client-a","preferredAccountId":"a"}]);
         let mut b=a.clone();b["settings"]["accounts"]=json!([]);
         let report=inspect(&a,&b);
         assert!(report.failures.iter().any(|f|f.rule==Account));
@@ -218,14 +218,14 @@ mod tests{
     #[test]
     fn account_legacy_reference_does_not_hide_new_reference(){
         let mut a=state();
-        a["settings"]["defaultAccountId"]=json!("missing-a");
+        a["clients"]=json!([{"id":"client-a","preferredAccountId":"missing-a"},{"id":"client-b"}]);
         a["settings"]["accounts"]=json!([{"id":"b","bank":"B","number":"1","holder":"H"}]);
         let mut b=a.clone();
         b["settings"]["accounts"][0]["bank"]=json!("BB");
         let report=inspect(&a,&b);
         assert_eq!(report.retained_legacy.get(&Account),Some(&1));
         assert!(!report.failures.iter().any(|f|f.rule==Account));
-        b["settings"]["brandAccounts"]["BANDOSTAND"]=json!("missing-b");
+        b["clients"][1]["preferredAccountId"]=json!("missing-b");
         let report=inspect(&a,&b);
         assert!(report.failures.iter().any(|f|f.rule==Account));
         assert!(!report.is_complete_and_valid());

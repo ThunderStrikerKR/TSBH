@@ -71,7 +71,7 @@ fn legacy_sender_row(settings:&Value)->Value{
         "active":true})
 }
 struct AccountTransfer{
-    source:String,revision:u64,counts:Option<[usize;4]>,selected:[bool;4],
+    source:String,revision:u64,counts:Option<[usize;3]>,selected:[bool;3],
     new_mode:bool,input:Value,choice:String,error:Option<String>,pending:Option<Pending>,
 }
 
@@ -145,18 +145,12 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         ])),
         "accounts"|"businessProfiles"|"senderProfiles"|"salesChannels"=>value.filter(|v|v.is_array())
             .cloned().unwrap_or_else(||json!([])),
-        "brandAccounts"=>json!({
-            "BANDOSTAND":value.and_then(|v|v.get("BANDOSTAND"))
-                .and_then(Value::as_str).unwrap_or(""),
-            "BANDOMALL":value.and_then(|v|v.get("BANDOMALL"))
-                .and_then(Value::as_str).unwrap_or(""),
-        }),
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
-const EDIT_KEYS:[&str;20]=[
+const EDIT_KEYS:[&str;18]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
-    "senderPhone","senderMobile","senderOfficialAddress","accounts","defaultAccountId","brandAccounts",
+    "senderPhone","senderMobile","senderOfficialAddress","accounts",
     "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory",
     "businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers"
 ];
@@ -170,14 +164,6 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         if before==after{continue;}
         changes.insert(key.to_owned(),after);
         expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
-    }
-    if changes.contains_key("businessProfiles")&&edited["businessProfiles"].as_array().is_some_and(|rows|rows.iter().any(|r|
-        r.get("legacyAccountKey").is_some()&&!saved["businessProfiles"].as_array().is_some_and(|old|old.iter().any(|b|
-            b["id"]==r["id"]&&b["legacyAccountKey"]==r["legacyAccountKey"])))){
-        for key in ["brandAccounts","defaultAccountId"]{
-            changes.insert(key.into(),canonical(key,edited.get(key)));
-            expected.insert(key.into(),saved.get(key).cloned().unwrap_or(Value::Null));
-        }
     }
     if changes.contains_key("senderProfiles")&&bando_data_access::legacy_sender(saved).is_none()&&bando_data_access::legacy_sender(edited).is_some(){
         for key in ["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]{
@@ -198,57 +184,6 @@ fn changed(saved:&Value,edited:&Value)->bool{
 }
 /// Prepare an explicit, non-destructive import of populated legacy settings.
 /// Blank factory defaults are not evidence of a registered company.
-fn legacy_directory_import_flags(draft:&Value)->(bool,bool){
-    let name=draft["senderName"].as_str().unwrap_or("");
-    let sender_present=!name.trim().is_empty() &&
-        ["senderAddress","senderPostcode","senderPhone","senderMobile"].iter()
-            .any(|key|!draft[*key].as_str().unwrap_or("").trim().is_empty());
-    let bando_present=(sender_present&&name.trim()=="반도스탠드")||
-        ["BANDOSTAND","BANDOMALL"].iter().any(|key|!draft["brandAccounts"][*key].as_str().unwrap_or("").is_empty());
-    (sender_present&&draft["senderProfiles"].as_array().is_none_or(Vec::is_empty),
-        bando_present&&draft["businessProfiles"].as_array().is_none_or(Vec::is_empty))
-}
-fn legacy_directory_import(draft:&Value)->Option<Value>{
-    let (import_sender,import_business)=legacy_directory_import_flags(draft);
-    if !import_sender&&!import_business{return None;}
-    let name=field(draft,"senderName");
-    let brand_account=|key:&str|field(&draft["brandAccounts"],key);
-    let mut next=draft.clone();
-    if import_sender{
-        next["senderProfiles"]=json!([{
-            "id":"legacy-default-sender","name":name,"active":true,
-            "postcode":field(draft,"senderPostcode"),
-            "address":field(draft,"senderAddress"),
-            "phone":field(draft,"senderPhone"),"mobile":field(draft,"senderMobile"),
-            "officialAddress":draft["senderOfficialAddress"].clone()
-        }]);
-    }
-    if import_business{
-        let mut profiles=Vec::new();
-        for (key,id,name) in [
-            ("BANDOSTAND","legacy-bandostand","반도스탠드"),
-            ("BANDOMALL","legacy-bandomall","반도몰")
-        ]{
-            let account=brand_account(key);
-            // Match the legacy account resolver: the ordinary business
-            // falls back to the global default, never the mall account.
-            let account=if key=="BANDOSTAND"&&account.is_empty(){field(draft,"defaultAccountId")}else{account};
-            let mut row=json!({"id":id,"name":name,"active":true});
-            if !account.is_empty(){
-                row["accountId"]=json!(account);
-            }
-            // A shared sender is not automatically attributed to another company.
-            if key=="BANDOSTAND"&&next["senderProfiles"].as_array().is_some_and(|rows|
-                rows.iter().any(|row|field(row,"id")=="legacy-default-sender"&&field(row,"name")==name)){
-                row["senderId"]=json!("legacy-default-sender");
-            }
-            profiles.push(row);
-        }
-        next["businessProfiles"]=json!(profiles);
-    }
-    Some(next)
-}
-
 fn account_complete(account:&Value)->bool {
     ["bank","number","holder"].iter().all(|field|
         account.get(field).and_then(Value::as_str)
@@ -679,8 +614,6 @@ impl SettingsView{
                 .show(ui,|scroll|{
                     match self.tab{
                         SettingsTab::Business=>{
-                            self.show_legacy_import(scroll,editable);
-                            self.show_legacy_account_review(scroll,editable);
                             self.show_business_registry(scroll,editable,Arc::clone(&gateway));
                         },
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
@@ -746,99 +679,6 @@ impl SettingsView{
             });
         });
         if changed{self.draft["priceTiers"]=slots;}
-    }
-    fn show_legacy_import(&mut self,ui:&mut Ui,editable:bool){
-        let (_,business)=legacy_directory_import_flags(&self.draft);
-        if !business{return;}
-        card(ui,"기존 설정 이관",|form|{
-            form.label(typography::body("기존 반도 사업자별 추천 계좌를 사업자 목록으로 가져옵니다. 기존 정보는 유지되며 저장 전 확인할 수 있습니다."));
-            if crate::button::action(form,"기존 설정 가져오기",ButtonRole::Standard,editable).clicked(){
-                let Some(mut import)=legacy_directory_import(&self.draft)else{return;};
-                // Sender migration belongs to the sender registry review. Keep
-                // the original business import and only existing sender links.
-                if self.draft["senderProfiles"].as_array().is_none_or(Vec::is_empty){
-                    import["senderProfiles"]=self.draft["senderProfiles"].clone();
-                    if import["senderProfiles"].is_null(){
-                        if let Some(map)=import.as_object_mut(){map.remove("senderProfiles");}
-                    }
-                    for row in import["businessProfiles"].as_array_mut().into_iter().flatten(){
-                        if row["senderId"]=="legacy-default-sender"{row.as_object_mut().unwrap().remove("senderId");}
-                    }
-                }
-                match bando_data_access::validate_business_directory(&import){
-                    Ok(())=>{
-                        self.draft=import;
-                        self.error=None;
-                        self.notice=Some("가져온 사업자 정보를 확인하고 저장하세요.".into());
-                    }
-                    Err(error)=>self.error=Some(error),
-                }
-            }
-        });
-        ui.add_space(theme::SPACE_12);
-    }
-
-    /// Existing settings are reviewed in their new owner screen, never changed
-    /// during load. A stable imported ID or a unique exact name is proposed;
-    /// clicking an action and saving establishes the explicit durable binding.
-    fn show_legacy_account_review(&mut self,ui:&mut Ui,editable:bool){
-        if !bando_data_access::has_unresolved_legacy_accounts(&self.draft){return;}
-        let mut chosen:Option<(String,String,String)>=None;
-        card(ui,"기존 추천 계좌 정리",|form|{
-            form.label(typography::body("사업자 주 사용 계좌로 기존 추천 설정을 정리합니다. 선택 후 저장해야 적용됩니다."));
-            let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            let profiles=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            let account_label=|id:&str|accounts.iter().find(|a|a["id"].as_str()==Some(id))
-                .map(account_display).unwrap_or_else(||if id.is_empty(){"미지정".into()}else{format!("등록 정보 없음 ({id})")});
-            for (key,legacy_id,name) in [("BANDOSTAND","legacy-bandostand","반도스탠드"),("BANDOMALL","legacy-bandomall","반도몰")]{
-                if bando_data_access::legacy_account_business(&self.draft,key).is_some(){continue;}
-                let brand=field(&self.draft["brandAccounts"],key);
-                let default=field(&self.draft,"defaultAccountId");
-                if brand.is_empty()&&default.is_empty(){continue;}
-                let legacy=if brand.is_empty(){default}else{brand.clone()};
-                let exact:Vec<&Value>=profiles.iter().filter(|r|field(r,"id")==legacy_id).collect();
-                let candidates:Vec<&Value>=if exact.is_empty(){
-                    profiles.iter().filter(|r|field(r,"name").trim()==name).collect()
-                }else{exact};
-                form.label(typography::body(name));
-                form.label(typography::body(&format!("기존 추천: {}",account_label(&legacy))));
-                if key=="BANDOMALL"&&brand.is_empty(){
-                    form.label(typography::body("기존 정산 기본 계좌와 자동 안내의 미지정 상태가 다릅니다. 사용할 계좌를 직접 확인하세요."));
-                }
-                if candidates.len()!=1{
-                    form.label(typography::body("대응 사업자를 하나로 확인할 수 없습니다. 사업자 등록 정보를 확인하세요."));
-                    continue;
-                }
-                let row=candidates[0];let id=field(row,"id");let current=field(row,"accountId");
-                if row["active"].as_bool()==Some(false)||row.get("legacyAccountKey").is_some(){
-                    form.label(typography::body("사용 중인 미연결 사업자를 확인하세요."));
-                    continue;
-                }
-                form.label(typography::body(&format!("{} 주 사용 계좌: {}",field(row,"name"),account_label(&current))));
-                let valid=|id:&str|accounts.iter().any(|a|a["id"].as_str()==Some(id)&&account_complete(a));
-                form.horizontal(|actions|{
-                    if crate::button::action(actions,if current==legacy{"연결 유지"}else{"기존 추천 계좌 사용"},
-                        ButtonRole::Standard,editable&&valid(&legacy)).clicked(){
-                        chosen=Some((key.into(),id.clone(),legacy.clone()));
-                    }
-                    if current!=legacy&&crate::button::action(actions,"사업자 계좌 사용",ButtonRole::Standard,
-                        editable&&valid(&current)).clicked(){
-                        chosen=Some((key.into(),id.clone(),current.clone()));
-                    }
-                });
-            }
-        });
-        if let Some((key,id,account))=chosen{
-            let mut next=self.draft.clone();
-            if let Some(row)=next["businessProfiles"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str()))){
-                row["accountId"]=json!(account);row["legacyAccountKey"]=json!(key);
-                match bando_data_access::project_legacy_accounts(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
-                    Ok(())=>{self.draft=next;self.error=None;self.notice=Some("추천 계좌 연결을 확인하고 저장하세요.".into());}
-                    Err(error)=>self.error=Some(error),
-                }
-            }
-        }
-        ui.add_space(theme::SPACE_12);
     }
     fn ensure_directory_usage(&mut self,ui:&Ui,gateway:Arc<dyn BandoGateway>)->Option<u64>{
         let revision=self.source["revision"].as_u64();
@@ -1117,15 +957,14 @@ impl SettingsView{
                 10,rows.len(),|_|false,|ui,cells,i,_|{
                     let row=&rows[i];let id=field(row,"id");
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
-                    let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
+                    let counts:Option<[usize;5]>=if !persisted{Some([0;5])}else if ready{
                         serde_json::from_value(self.dispatch_usage["businesses"][&id].clone()).ok()
                     }else{None};
                     let default=self.draft["defaultBusinessId"].as_str()==Some(id.as_str());
                     let channel=self.draft["salesChannels"].as_array().into_iter().flatten()
                         .any(|r|r["businessId"].as_str()==Some(id.as_str()));
-                    let legacy=!field(row,"legacyAccountKey").is_empty();
-                    let used=default||channel||legacy||counts.is_none_or(|c|c.iter().any(|n|*n>0));
-                    let current=default||channel||legacy||counts.is_none_or(|c|c[..4].iter().any(|n|*n>0)||c[5]>0);
+                    let used=default||channel||counts.is_none_or(|c|c.iter().any(|n|*n>0));
+                    let current=default||channel||counts.is_none_or(|c|c[..4].iter().any(|n|*n>0));
                     let reason=if let Some(c)=counts{
                         let mut reasons=Vec::new();
                         if default||c[0]>0{reasons.push("기본 사업자로 사용 중".to_owned());}
@@ -1133,7 +972,6 @@ impl SettingsView{
                         if c[2]>0{reasons.push(format!("거래처 {}개에서 사용 중",c[2]));}
                         if c[3]>0{reasons.push(format!("미확정 주문 {}건에서 사용 중",c[3]));}
                         if c[4]>0{reasons.push("상품군 또는 기존 업무 기록에서 사용 중".into());}
-                        if legacy||c[5]>0{reasons.push("기존 추천 계좌에서 사용 중".into());}
                         reasons.join("\n")
                     }else{"사업자 연결 정보 확인 중 또는 조회 실패".to_owned()};
                     let active=row["active"]!=false;
@@ -1948,7 +1786,6 @@ impl SettingsView{
                 ids.iter().any(|value|value.as_str()==Some(id))){
                 references.push("거래처");
             }
-            if bando_data_access::unresolved_legacy_account_count(&self.draft,id)>0{references.push("미정리 기존 추천 설정");}
             (!references.is_empty()).then(||format!(
                 "{}에서 사용하는 계좌입니다. 해당 계좌 연결을 변경한 후 삭제하세요.",
                 references.join(", ")
@@ -2008,17 +1845,6 @@ impl SettingsView{
                 self.error=Some(reason);
             }else{
                 accounts.remove(index);
-                let brand=self.draft.get_mut("brandAccounts");
-                if let Some(map)=brand.and_then(Value::as_object_mut){
-                    for key in ["BANDOSTAND","BANDOMALL"]{
-                        if map.get(key).and_then(Value::as_str)==Some(id.as_str()){
-                            map.insert(key.into(),json!(""));
-                        }
-                    }
-                }
-                if field(&self.draft,"defaultAccountId")==id{
-                    self.draft["defaultAccountId"]=json!("");
-                }
             }
         }
         self.draft["accounts"]=json!(accounts);
@@ -2033,7 +1859,7 @@ impl SettingsView{
         let (tx,rx)=mpsc::channel();
         let id=source.clone();
         thread::spawn(move||{let result=gateway.preview_account_transfer(revision,&id);let _=tx.send(result);ctx.request_repaint();});
-        self.account_transfer=Some(AccountTransfer{source,revision,counts:None,selected:[false;4],
+        self.account_transfer=Some(AccountTransfer{source,revision,counts:None,selected:[false;3],
             new_mode:false,input:json!({}),choice:String::new(),error:None,pending:Some(rx)});
     }
     pub fn has_account_transfer(&self)->bool{self.account_transfer.is_some()}
@@ -2054,7 +1880,7 @@ impl SettingsView{
                         return;
                     }
                     Ok(result)=>{
-                        match serde_json::from_value::<[usize;4]>(result["counts"].clone()){
+                        match serde_json::from_value::<[usize;3]>(result["counts"].clone()){
                             Ok(counts)=>{transfer.counts=Some(counts);transfer.selected=counts.map(|n|n>0);}
                             Err(_)=>transfer.error=Some("이전 대상 수를 확인하지 못했습니다.".into()),
                         }
@@ -2117,7 +1943,7 @@ impl SettingsView{
                                         crate::popup::modal_form_row_spacing(content);
                                         crate::settings_help::heading(content,"다음 연결 정보를 이전합니다.");
                                         content.add_space(theme::SPACE_4);
-                                        let counts=transfer.counts.unwrap_or([0;4]);
+                                        let counts=transfer.counts.unwrap_or([0;3]);
                                         let all_available=counts.iter().any(|n|*n>0);
                                         let mut all=all_available&&counts.iter().zip(transfer.selected).all(|(n,s)|*n==0||s);
                                         let toolbar_width=content.available_width();
@@ -2137,8 +1963,7 @@ impl SettingsView{
                                                 result.spacing_mut().item_spacing.x=theme::SPACE_4;
                                                 result
                                             });
-                                        let legacy=bando_data_access::has_unresolved_legacy_accounts(&self.draft);
-                                        let draw=|ui:&mut Ui,selected:&mut [bool;4],i:usize,label:&str|{
+                                        let draw=|ui:&mut Ui,selected:&mut [bool;3],i:usize,label:&str|{
                                             let width=ui.available_width();
                                             crate::ui_layout::fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),
                                                 Layout::left_to_right(Align::Center),|row|{
@@ -2165,7 +1990,6 @@ impl SettingsView{
                                                     },
                                                     |right,selected|{
                                                         draw(right,selected,1,"판매 경로 기본 계좌");
-                                                        if legacy{draw(right,selected,3,"미정리 기존 추천 계좌");}
                                                     });
                                             });
                                         // Compute and paint the result only after every selection control has run.
@@ -2538,7 +2362,7 @@ impl SettingsView {
                 let accounts=(0..count).map(|i|json!({"id":format!("geometry-account-{i}"),
                     "bank":"합성 은행","number":format!("TEST-{i:04}"),"holder":"검증 전용"})).collect::<Vec<_>>();
                 let folder=if count==0{String::new()}else{"C:/geometry-only/long-synthetic-path/not-a-real-directory".repeat(3)};
-                json!({"settings":{"accounts":accounts,"brandAccounts":{},
+                json!({"settings":{"accounts":accounts,
                     "excelDirectory":folder.clone(),"factoryReplyDirectory":folder.clone(),
                     "orderImageInboxDirectory":folder},"readOnly":true,"dataAvailable":false})
             });

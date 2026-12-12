@@ -76,10 +76,6 @@ pub(crate) fn diagnostics(state:&Value)->Vec<Finding>{
             if !ids.contains(id){out.push((key,json!(id),message.into()));}
         }
     };
-    check_id(vec!["default-account".into()],&state["settings"]["defaultAccountId"],"추천 계좌가 등록된 입금 계좌 목록에 없습니다.");
-    for brand in ["BANDOSTAND","BANDOMALL"]{
-        check_id(vec!["brand-account".into(),brand.into()],&state["settings"]["brandAccounts"][brand],"추천 계좌가 등록된 입금 계좌 목록에 없습니다.");
-    }
     let Some(clients)=state["clients"].as_array()else{
         out.push((vec![],Value::Null,"거래처 데이터 형식 오류".into()));return out;
     };
@@ -104,73 +100,19 @@ pub(crate) fn diagnostics(state:&Value)->Vec<Finding>{
 }
 
 
-pub const LEGACY_ACCOUNT_KEYS:[&str;2]=["BANDOSTAND","BANDOMALL"];
-/// A reviewed binding is stable across business renames; no implicit name matching
-/// is used by the runtime resolver. An empty account on a bound business is explicit.
-pub fn legacy_account_business<'a>(settings:&'a Value,key:&str)->Option<&'a Value>{
-    if !LEGACY_ACCOUNT_KEYS.contains(&key){return None;}
-    let mut rows=settings["businessProfiles"].as_array()?.iter()
-        .filter(|row|row["legacyAccountKey"].as_str()==Some(key));
-    let row=rows.next()?;
-    if rows.next().is_some(){return None;}
-    Some(row)
-}
-pub fn legacy_account_id<'a>(settings:&'a Value,key:&str,mall_default:bool)->&'a str{
-    if let Some(row)=legacy_account_business(settings,key){
-        return row["accountId"].as_str().unwrap_or("");
-    }
-    let branded=settings["brandAccounts"][key].as_str().unwrap_or("");
-    if branded.is_empty()&&(key=="BANDOSTAND"||mall_default){
-        settings["defaultAccountId"].as_str().unwrap_or("")
-    }else{branded}
-}
-/// Compatibility values are projections, not separately editable settings.
-pub fn project_legacy_accounts(settings:&mut Value)->Result<bool,String>{
-    let mut bindings=HashSet::new();
-    for row in settings["businessProfiles"].as_array().into_iter().flatten(){
-        if let Some(value)=row.get("legacyAccountKey"){
-            let key=value.as_str().filter(|key|LEGACY_ACCOUNT_KEYS.contains(key))
-                .ok_or("기존 추천 계좌 연결 형식 오류")?;
-            if !bindings.insert(key.to_owned()){return Err("기존 추천 계좌에 연결된 사업자가 중복됩니다.".into());}
-        }
-    }
-    if bindings.is_empty(){return Ok(false);}
-    let before=(settings["brandAccounts"].clone(),settings["defaultAccountId"].clone());
-    for key in LEGACY_ACCOUNT_KEYS{
-        if let Some(row)=legacy_account_business(settings,key){
-            let id=row["accountId"].as_str().unwrap_or("").to_owned();
-            if !settings["brandAccounts"].is_object(){settings["brandAccounts"]=json!({});}
-            settings["brandAccounts"][key]=json!(id);
-        }
-    }
-    if bindings.len()==2{settings["defaultAccountId"]=json!("");}
-    Ok(before!=(settings["brandAccounts"].clone(),settings["defaultAccountId"].clone()))
-}
-pub fn unresolved_legacy_account_count(settings:&Value,id:&str)->usize{
-    let unresolved=LEGACY_ACCOUNT_KEYS.into_iter().filter(|key|legacy_account_business(settings,key).is_none()).collect::<Vec<_>>();
-    let branded=unresolved.iter().filter(|key|settings["brandAccounts"][**key].as_str()==Some(id)).count();
-    let default=usize::from(!unresolved.is_empty()&&settings["defaultAccountId"].as_str()==Some(id));
-    branded+default
-}
-pub fn has_unresolved_legacy_accounts(settings:&Value)->bool{
-    LEGACY_ACCOUNT_KEYS.into_iter().any(|key|legacy_account_business(settings,key).is_none()&&
-        (!settings["brandAccounts"][key].as_str().unwrap_or("").is_empty()||
-         !settings["defaultAccountId"].as_str().unwrap_or("").is_empty()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     #[test]
     fn an_active_client_prevents_deletion_of_its_account() {
-        let value=json!({"settings":{"accounts":[],"brandAccounts":{}},
+        let value=json!({"settings":{"accounts":[]},
             "clients":[{"preferredAccountId":"client-bank","deletedAt":null}]});
         assert!(validate(&value).unwrap_err().contains("거래처에서 사용"));
     }
     #[test]
     fn archived_clients_do_not_reserve_an_account() {
-        let value=json!({"settings":{"accounts":[],"brandAccounts":{}},
+        let value=json!({"settings":{"accounts":[]},
             "clients":[{"preferredAccountId":"client-bank","deletedAt":"2026-01-01"}]});
         assert!(validate(&value).is_ok());
     }

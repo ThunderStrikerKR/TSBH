@@ -48,9 +48,7 @@ fn account_for<'a>(state:&'a Value,view:&Value,client:&Value)->Option<&'a Value>
                 .and_then(Value::as_str)).unwrap_or("");
         if let Some(a)=by_id(accounts,preferred){return Some(a);}
     }
-    let key=rules::legacy_catalog_account_key(state,view)?;
-    let chosen=rules::legacy_account_id(settings,key,false);
-    by_id(accounts,chosen)
+    None
 }
 fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64),String>{
     let workflow=&state["workflow"];
@@ -535,9 +533,9 @@ mod automatic_preview_cache_tests{
             "groupId":"g","includeLinks":false,"includeCopyStatus":true,
             "state":{
                 "settings":{"accounts":[{"id":"a","bank":"가상은행","number":"123","holder":"테스트"}],
-                    "defaultAccountId":"a","senderAddress":"서울특별시 중구 세종대로 1","senderPhone":"02-1234-5678"},
+                    "senderAddress":"서울특별시 중구 세종대로 1","senderPhone":"02-1234-5678"},
                 "clients":[{"id":"c","name":"거래처","address":"서울특별시 중구 세종대로 1",
-                    "phone":"02-1234-5678","tier":"wholesale","payment":"POSTPAID"}],
+                    "phone":"02-1234-5678","tier":"wholesale","payment":"POSTPAID","preferredAccountId":"a"}],
                 "products":[{"id":"p","name":"709","variants":[{"id":"v","wholesale":10000}]}],
                 "orders":[{"id":"o","clientId":"c","orderType":"AGENCY","applyVat":true,
                     "freightCode":"010","recipients":[{"id":"r","name":"테스트",

@@ -45,7 +45,6 @@ fn stage_three(base: &Value, payment: &str) -> Value {
         "id":"synthetic-account", "bank":"가상은행",
         "number":"123-456", "holder":"합성 계좌"
     }]);
-    state["settings"]["defaultAccountId"] = json!("synthetic-account");
     state["settings"]["operatorName"] = json!("검증 담당자");
     state["settings"]["businessProfiles"]=json!([{"id":"business:synthetic","name":"합성 사업자","active":true,"accountId":"synthetic-account"}]);
     state["settings"]["salesChannels"]=json!([{"id":"channel:synthetic","name":"합성 B2B","platform":"b2b","businessId":"business:synthetic","active":true}]);
@@ -217,7 +216,6 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     });
     initial["clients"].as_array_mut().unwrap().push(client.clone());
     initial["settings"]["accounts"]=json!([{"id":"account:lifecycle","bank":"가상은행","holder":"합성 계좌","number":"123-456"}]);
-    initial["settings"]["defaultAccountId"]=json!("account:lifecycle");
     // The approved B2B confirmation contract requires an explicitly linked
     // active channel. Keep the original lifecycle and sender assertions.
     initial["settings"]["businessProfiles"]=json!([{"id":"business:lifecycle","name":"합성 사업자","active":true,"accountId":"account:lifecycle"}]);

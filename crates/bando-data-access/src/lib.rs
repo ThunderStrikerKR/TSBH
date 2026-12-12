@@ -57,7 +57,7 @@ pub mod native_rules {
         workflow_party, directory_account, directory_business_name, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
-        legacy_account_id, legacy_catalog_account_key, reception_dispatch_basis, resolve_reception_dispatch,
+        reception_dispatch_basis, resolve_reception_dispatch,
         resolve_reception_sales_channel,
     };
     pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
@@ -121,7 +121,6 @@ pub use storage::{update_v2_entity_if_changed,write_v2_export_with_aggregate,is_
 pub(crate) use product_commands::validate_native_model_groups;
 pub use rules::settings_accounts::validate_client_directory;
 pub use settings_commands::{apply_settings_changes,patch_settings_v2,patch_settings_v2_with_working_refs,reconcile_sender_address_metadata,validate_business_directory,account_identity,preview_account_transfer,apply_account_transfer,transfer_account_v2};
-pub use rules::settings_accounts::{legacy_account_business,project_legacy_accounts,unresolved_legacy_account_count,has_unresolved_legacy_accounts};
 pub use settings_commands::{sender_reference_counts,legacy_sender,project_legacy_sender,validate_sender_transition};
 pub use reception_commands::commit_reception_v2;
 

@@ -58,7 +58,7 @@ mod regression {
         json!({
             "orders":[o],"clients":[c],"products":[product()],
             "settings":{"accounts":[{"id":"account-1","bank":"가상은행",
-                "number":"123-456","holder":"가상상호"}],"defaultAccountId":"account-1"},
+                "number":"123-456","holder":"가상상호"}]},
             "workflow":{
                 "sources":[{"id":"source:o1","orderId":"o1","dealerId":"dealer-1"}],
                 "groups":[{"id":"group:o1","sourceId":"source:o1","dealerId":"dealer-1",
@@ -1100,7 +1100,7 @@ mod regression {
             "settings":{"operatorName":"가상 담당자","accounts":[{
                 "id":"account-1","bank":"가상은행","number":"123-456",
                 "holder":"가상상호"
-            }],"defaultAccountId":"account-1"},
+            }]},
             "shipping":shipping_state()["shipping"]
         })
     }
