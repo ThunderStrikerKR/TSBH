@@ -800,48 +800,46 @@ impl SettingsView{
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
         let title=if modal.transfer.is_some(){"입출고지 이관"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
         let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
-        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=crate::popup::modal_editor_body_max_height(area.height()).min(460.0);
-        crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
-        crate::popup::modal_window(ctx,title,"dispatch-editor",area).fixed_size(egui::vec2(width,height+
-            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-            .show(ctx,|ui|{
-                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                    workspace.body_region(|host|{
-                        crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
-                            body.add_enabled_ui(!busy,|form|{
-                                if let Some(transfer)=modal.transfer.as_mut(){
-                                    section(form,"선택한 입출고지",|ui|{
-                                        ui.label(typography::body(&field(&modal.row,"name")));
-                                        ui.label(typography::caption(&field(&modal.row,"address")));
-                                    });
-                                    section(form,"이관 대상 입출고지",|ui|{
-                                        let options=rows.iter().filter(|r|r["active"]!=false&&r["id"].as_str()!=Some(transfer.source.as_str())).collect::<Vec<_>>();
-                                        let caption=options.iter().find(|r|r["id"].as_str()==Some(transfer.choice.as_str()))
-                                            .map(|r|field(r,"name")).unwrap_or_else(||"입출고지 선택".into());
-                                        crate::popup::modal_labeled_row(ui,"입출고지",|line|{
-                                            let width=line.available_width();
-                                            crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty(),|menu|{
-                                                for row in &options{crate::dropdown::management_dropdown_option(menu,&mut transfer.choice,field(row,"id"),&field(row,"name"));}
-                                            });
-                                        });
-                                    });
-                                    section(form,"이관 대상 정보",|ui|{
-                                        let mut all=transfer.selected.iter().zip(transfer.counts).all(|(s,n)|n==0||*s);
-                                        if crate::checkbox::checkbox(ui,&mut all,"전체 선택",true).changed(){
-                                            transfer.selected=std::array::from_fn(|i|all&&transfer.counts[i]>0);
-                                        }
-                                        for (i,label) in ["상품별 출고지 지정","개별 운임","배송 그룹","기본 송하인","판매 경로 기본 출고지"].into_iter().enumerate(){
-                                            let text=format!("{label}  {}개",transfer.counts[i]);
-                                            crate::checkbox::checkbox(ui,&mut transfer.selected[i],&text,transfer.counts[i]>0);
-                                        }
-                                    });
-                                    if !transfer.choice.is_empty()&&transfer.selected.iter().any(|v|*v){
-                                        request=Some(json!({"revision":transfer.revision,"sourceId":transfer.source,"targetId":transfer.choice,
-                                            "counts":transfer.counts,"selected":transfer.selected}));
-                                    }
-                                }else{
+        if let Some(transfer)=modal.transfer.as_mut(){
+            let role=settings_layout::TransferRole::Dispatch;
+            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
+                let result=settings_layout::transfer_form(body,content_width,!busy,|form|{
+                    settings_layout::transfer_summary(form,role,&field(&modal.row,"address"),&field(&modal.row,"name"));
+                    let counts=std::array::from_fn(|i|transfer.counts[i]);
+                    settings_layout::transfer_choices(form,role,counts,&mut transfer.selected,
+                        ["상품별 출고지 지정","개별 운임","배송 그룹","기본 송하인","판매 경로 기본 출고지"]);
+                    settings_layout::transfer_target(form,role,|ui|{
+                        let options=rows.iter().filter(|r|r["active"]!=false&&r["id"].as_str()!=Some(transfer.source.as_str())).collect::<Vec<_>>();
+                        let caption=options.iter().find(|r|r["id"].as_str()==Some(transfer.choice.as_str()))
+                            .map(|r|field(r,"name")).unwrap_or_else(||"입출고지 선택".into());
+                        crate::popup::modal_labeled_row(ui,"입출고지",|line|{
+                            let width=line.available_width();
+                            crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty(),|menu|{
+                                for row in &options{crate::dropdown::management_dropdown_option(menu,&mut transfer.choice,field(row,"id"),&field(row,"name"));}
+                            });
+                        });
+                    });
+                    if !transfer.choice.is_empty()&&transfer.selected.iter().any(|v|*v){
+                        Some(json!({"revision":transfer.revision,"sourceId":transfer.source,"targetId":transfer.choice,
+                            "counts":transfer.counts,"selected":transfer.selected}))
+                    }else{None}
+                });
+                settings_layout::transfer_error(body,content_width,modal.error.as_deref(),busy);
+                result
+            });
+            cancel=closed;apply=chosen.is_some();request=chosen;
+        }else{
+            let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+            let height=crate::popup::modal_editor_body_max_height(area.height()).min(460.0);
+            crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
+            crate::popup::modal_window(ctx,title,"dispatch-editor",area).fixed_size(egui::vec2(width,height+
+                theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+                .show(ctx,|ui|{
+                    ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
+                    let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+                        workspace.body_region(|host|{
+                            crate::ui_layout::fixed_result_viewport(host,"dispatch-editor-body",height,|body|{
+                                body.add_enabled_ui(!busy,|form|{
                                     section(form,"입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
                                         let response=crate::popup::modal_labeled_row(ui,"입출고지 명칭",|line|{
@@ -862,28 +860,26 @@ impl SettingsView{
                                         });
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
                                     });
-                                }
+                                });
+                                let duplicate=dispatch_duplicate(&rows,&modal.row);
+                                let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 입출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
+                                let status_width=body.available_width();
+                                let _=crate::ui_layout::fixed_status_slot(body,status_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
+                                    theme::message_ink(theme::MessageInkRole::Danger));
                             });
-                            let duplicate=modal.transfer.is_none()&&dispatch_duplicate(&rows,&modal.row);
-                            let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 입출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
-                            let status_width=body.available_width();
-                            let _=crate::ui_layout::fixed_status_slot(body,status_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
-                                theme::message_ink(theme::MessageInkRole::Danger));
+                        });
+                        workspace.footer(|left|{
+                            if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
+                        },|right|{
+                            let valid=!field(&modal.row,"name").trim().is_empty()&&matches!(modal.row["mode"].as_str(),Some("DIRECT"|"REQUEST"))&&
+                                !dispatch_duplicate(&rows,&modal.row);
+                            apply=crate::button::action(right,"적용",ButtonRole::Primary,
+                                valid&&!busy&&modal.pending.is_none()).clicked();
                         });
                     });
-                    workspace.footer(|left|{
-                        if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
-                    },|right|{
-                        let valid=if modal.transfer.is_some(){request.is_some()}else{
-                            !field(&modal.row,"name").trim().is_empty()&&matches!(modal.row["mode"].as_str(),Some("DIRECT"|"REQUEST"))&&
-                            !dispatch_duplicate(&rows,&modal.row)
-                        };
-                        apply=crate::button::action(right,if modal.transfer.is_some(){"이관 적용"}else{"적용"},ButtonRole::Primary,
-                            valid&&!busy&&modal.pending.is_none()).clicked();
-                    });
+                    cancel|=close;
                 });
-                cancel|=close;
-            });
+        }
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_combined_selection(&mut modal.row,&result);modal.error=None;}
             self.dispatch_modal=Some(modal);return;
@@ -1329,6 +1325,25 @@ impl SettingsView{
         if bando_data_access::legacy_sender(&self.draft).is_none(){self.show_sender_settings(ui,editable);}
     }
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
+    fn sender_fields(&mut self,form:&mut Ui,row:&mut Value){
+        section(form,"기본 정보",|ui|{
+            for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
+                edit_input_width(ui,row,key,label,f32::INFINITY);
+            }
+        });
+        section(form,"주소 정보",|ui|{
+            if postcode_search_field(ui,row,"postcode"){
+                self.address_popup=Some(AddressSearchPopup::new(&field(row,"address"),Some(&field(row,"detailAddress")),&row["officialAddress"]));
+            }
+            edit_input_width(ui,row,"address","주소",f32::INFINITY);
+            edit_input_width(ui,row,"detailAddress","상세주소",f32::INFINITY);
+        });
+        section(form,"연락처 정보",|ui|{
+            for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
+                edit_input_width(ui,row,key,label,f32::INFINITY);
+            }
+        });
+    }
     pub fn show_sender_modal(&mut self,ctx:&Context,area:egui::Rect){
         let Some(mut modal)=self.sender_modal.take()else{return;};
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
@@ -1346,147 +1361,127 @@ impl SettingsView{
                 .map(|location|field(location,"id")).collect());
         }
         let mut cancel=false;let mut apply=false;let mut target=None;
-        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
-        crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
-        crate::popup::modal_window(ctx,title,"sender-editor",area).fixed_size(egui::vec2(width,height+
-            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-            .show(ctx,|ui|{
-                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                    workspace.body_region(|host|{
-                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                            .id_salt("sender-editor-body").max_height(height).min_scrolled_height(height)
-                            .auto_shrink([false,false]).show(host,|body|{
-                                body.add_enabled_ui(!busy,|form|{
-                                    let mut editing=true;
-                                    let mut source_id=String::new();
-                                    if let SenderModalKind::Transfer{source,new_mode,choice,..}=&mut modal.kind{
-                                        source_id=source.clone();
-                                        section(form,"선택한 송하인",|ui|{
-                                            let row=rows.iter().find(|r|r["id"].as_str()==Some(source.as_str())).unwrap_or(&Value::Null);
-                                            ui.label(typography::body(&sender_caption(row)));
-                                            ui.label(typography::body(&sender_address(row)));
-                                        });
-                                        section(form,"이관 대상 송하인",|ui|{
-                                            if let Some(tab)=crate::button::management_tabs(ui,&[
-                                                ("등록된 송하인 선택",!*new_mode,true),("신규 송하인 등록",*new_mode,true)]){
-                                                if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.notice.clear();}
-                                            }
-                                            let options:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(source.as_str())&&r["active"]!=false&&sender_complete(r)).collect();
-                                            let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
-                                                .map(|r|sender_caption(r)).unwrap_or_else(||"송하인 선택".into());
-                                            crate::popup::modal_labeled_row_with_width(ui,"등록된 송하인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                                let width=line.available_width();
-                                                crate::dropdown::management_dropdown(line,&caption,width,!*new_mode,|menu|{
-                                                    for row in options{
-                                                        crate::dropdown::management_dropdown_option(menu,choice,field(row,"id"),
-                                                            &format!("{} · {}",sender_caption(row),sender_address(row)));
-                                                    }
-                                                });
-                                            });
-                                            if !*new_mode{
-                                                modal.row=rows.iter().find(|r|r["id"].as_str()==Some(choice.as_str())).cloned().unwrap_or_else(||json!({}));
-                                            }
-                                            editing=*new_mode;
-                                        });
+        if let SenderModalKind::Transfer{source,counts,selected,new_mode,choice}=&mut modal.kind{
+            let role=settings_layout::TransferRole::Sender;
+            let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
+                settings_layout::transfer_form(body,content_width,!busy,|form|{
+                    let original=rows.iter().find(|r|r["id"].as_str()==Some(source.as_str())).unwrap_or(&Value::Null);
+                    settings_layout::transfer_summary(form,role,&sender_address(original),&sender_caption(original));
+                    settings_layout::transfer_choices(form,role,*counts,selected,["사업자","판매 경로","출고지"]);
+                    let target=settings_layout::transfer_target(form,role,|ui|{
+                        if let Some(tab)=crate::button::management_tabs(ui,&[
+                            ("등록된 송하인 선택",!*new_mode,true),("신규 송하인 등록",*new_mode,true)]){
+                            if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.notice.clear();}
+                        }
+                        if !*new_mode{
+                            let options:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(source.as_str())&&r["active"]!=false&&sender_complete(r)).collect();
+                            let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
+                                .map(|r|format!("{} / {}",sender_caption(r),sender_address(r))).unwrap_or_else(||"송하인 선택".into());
+                            crate::popup::modal_labeled_row_with_width(ui,"등록된 송하인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                let width=line.available_width();
+                                crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty(),|menu|{
+                                    for row in &options{
+                                        crate::dropdown::management_dropdown_option(menu,choice,field(row,"id"),
+                                            &format!("{} / {}",sender_caption(row),sender_address(row)));
                                     }
-                                    let old=modal.row.clone();
-                                    form.add_enabled_ui(editing,|form|{
-                                        section(form,"기본 정보",|ui|{
-                                            for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
-                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
-                                            }
-                                        });
-                                        section(form,"주소 정보",|ui|{
-                                            if postcode_search_field(ui,&mut modal.row,"postcode"){
-                                                self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),Some(&field(&modal.row,"detailAddress")),&modal.row["officialAddress"]));
-                                            }
-                                            edit_input_width(ui,&mut modal.row,"address","주소",f32::INFINITY);
-                                            edit_input_width(ui,&mut modal.row,"detailAddress","상세주소",f32::INFINITY);
-                                        });
-                                        section(form,"연락처 정보",|ui|{
-                                            for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
-                                                edit_input_width(ui,&mut modal.row,key,label,f32::INFINITY);
-                                            }
-                                        });
-                                    });
-                                    if old!=modal.row&&editing{modal.notice.clear();}
-                                    let identity=sender_identity(&modal.row);
-                                    let id=field(&modal.row,"id");
-                                    let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
-                                    let complete=sender_complete(&modal.row);
-                                    let mut status=if !complete{"송하인 이름, 주소 및 연락처를 입력하세요.".to_owned()}else{modal.notice.clone()};
-                                    match &mut modal.kind{
-                                        SenderModalKind::Edit=>{
-                                            if complete&&!duplicates.is_empty(){status="동일한 송하인이 이미 등록되어 있습니다. 기존 송하인을 사용하세요.".into();}
-                                            if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
-                                                section(form,"기본 송하인으로 사용할 출고지",|ui|{
-                                                    let _=crate::ui_layout::fixed_result_viewport(ui,"sender-location-selection",
-                                                        theme::MANAGEMENT_COMPACT_ROW_HEIGHT*5.0,|list|{
-                                                            for location in locations.as_array().into_iter().flatten(){
-                                                                let location_id=field(location,"id");
-                                                                let owner=field(location,"senderId");
-                                                                let other=!owner.is_empty()&&owner!=id;
-                                                                let active=location["active"]!=false&&modal.row["active"]!=false;
-                                                                let mut checked=selected.contains(&location_id);
-                                                                list.push_id(&location_id,|line|{
-                                                                    let status=other.then(||{
-                                                                        let label=rows.iter().find(|sender|sender["id"].as_str()==Some(owner.as_str()))
-                                                                            .map(sender_caption).unwrap_or_else(||owner.clone());
-                                                                        format!("{label}에서 사용 중")
-                                                                    });
-                                                                    if settings_layout::sender_location_row(line,&location_id,&field(location,"name"),
-                                                                        &mut checked,active,status.as_deref()){
-                                                                        if checked{selected.insert(location_id.clone());}
-                                                                        else{selected.remove(&location_id);}
-                                                                    }
-                                                                });
-                                                            }
-                                                        });
-                                                });
-                                            }
-                                            apply=complete&&duplicates.is_empty();
-                                        }
-                                        SenderModalKind::Transfer{counts,selected,new_mode,choice,..}=>{
-                                            if *new_mode&&complete{
-                                                if duplicates.iter().any(|r|r["id"].as_str()==Some(source_id.as_str())){
-                                                    status="선택한 송하인과 동일합니다.".into();
-                                                }else if duplicates.len()==1&&duplicates[0]["active"]!=false{
-                                                    target=Some(duplicates[0].clone());
-                                                    status="이미 등록된 송하인을 재사용합니다.".into();
-                                                }else if duplicates.is_empty(){target=Some(modal.row.clone());}
-                                                else{status="동일한 송하인이 여러 개이거나 사용 중지 상태입니다. 등록된 송하인을 직접 선택하세요.".into();}
-                                            }else if !*new_mode{
-                                                target=rows.iter().find(|r|r["id"].as_str()==Some(choice.as_str())&&choice.as_str()!=source_id.as_str()&&r["active"]!=false&&sender_complete(r)).cloned();
-                                            }
-                                            section(form,"이관 대상 정보",|ui|{
-                                                let mut all=counts.iter().zip(*selected).all(|(n,s)|*n==0||s);
-                                                if crate::checkbox::checkbox(ui,&mut all,"전체 선택",true).changed(){*selected=counts.map(|n|all&&n>0);}
-                                                for (i,label) in ["사업자","판매 경로","출고지"].into_iter().enumerate(){
-                                                    crate::checkbox::checkbox(ui,&mut selected[i],&format!("{label}  {}개",counts[i]),counts[i]>0);
-                                                }
-                                                let total:usize=counts.iter().zip(*selected).filter(|(_,s)|*s).map(|(n,_)|*n).sum();
-                                                ui.label(typography::body(&format!("총 이관 대상  {total}개")));
-                                            });
-                                            apply=target.is_some()&&selected.iter().any(|s|*s);
-                                        }
-                                    }
-                                    crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                        .id_salt("sender-editor-notice").max_height(54.0).min_scrolled_height(54.0)
-                                        .auto_shrink([false,false]).show(form,|ui|{ui.label(typography::body(&status));});
                                 });
                             });
+                            let existing=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str())).map(|r|(**r).clone());
+                            modal.row=existing.clone().unwrap_or_else(||json!({}));
+                            if options.is_empty(){
+                                settings_layout::transfer_status(ui,"이관 가능한 등록 송하인이 없습니다.",theme::TextState::Normal);
+                            }
+                            return existing;
+                        }
+                        let old=modal.row.clone();
+                        self.sender_fields(ui,&mut modal.row);
+                        if old!=modal.row{modal.notice.clear();}
+                        let identity=sender_identity(&modal.row);
+                        let id=field(&modal.row,"id");
+                        let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
+                        let complete=sender_complete(&modal.row);
+                        let (target,status,state)=if !complete{
+                            (None,"송하인 이름, 주소 및 연락처를 입력하세요.".to_owned(),theme::TextState::Normal)
+                        }else if duplicates.iter().any(|r|r["id"].as_str()==Some(source.as_str())){
+                            (None,"선택한 송하인과 동일합니다.".into(),theme::TextState::Error)
+                        }else if duplicates.len()==1&&duplicates[0]["active"]!=false{
+                            (Some(duplicates[0].clone()),"이미 등록된 송하인을 재사용합니다.".into(),theme::TextState::ActionRequired)
+                        }else if duplicates.is_empty(){
+                            (Some(modal.row.clone()),modal.notice.clone(),theme::TextState::Normal)
+                        }else{
+                            (None,"동일한 송하인이 여러 개이거나 사용 중지 상태입니다. 등록된 송하인을 직접 선택하세요.".into(),theme::TextState::ActionRequired)
+                        };
+                        if !status.is_empty(){settings_layout::transfer_status(ui,&status,state);}
+                        target
                     });
-                    workspace.footer(|left|{
-                        if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
-                    },|right|{
-                        let enabled=apply&&!busy;
-                        apply=crate::button::action(right,if title=="송하인 이관"{"이관 적용"}else{"적용"},ButtonRole::Primary,enabled).clicked();
-                    });
-                });
-                cancel|=close;
+                    target.filter(|_|selected.iter().any(|s|*s))
+                })
             });
+            cancel=closed;apply=chosen.is_some();target=chosen;
+        }else{
+            let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+            let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+            crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
+            crate::popup::modal_window(ctx,title,"sender-editor",area).fixed_size(egui::vec2(width,height+
+                theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+                .show(ctx,|ui|{
+                    ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
+                    let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+                        workspace.body_region(|host|{
+                            crate::ui_layout::fixed_result_viewport(host,"sender-editor-body",height,|body|{
+                                    body.add_enabled_ui(!busy,|form|{
+                                        let old=modal.row.clone();
+                                        self.sender_fields(form,&mut modal.row);
+                                        if old!=modal.row{modal.notice.clear();}
+                                        let identity=sender_identity(&modal.row);
+                                        let id=field(&modal.row,"id");
+                                        let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
+                                        let complete=sender_complete(&modal.row);
+                                        let mut status=if !complete{"송하인 이름, 주소 및 연락처를 입력하세요.".to_owned()}else{modal.notice.clone()};
+                                        if complete&&!duplicates.is_empty(){status="동일한 송하인이 이미 등록되어 있습니다. 기존 송하인을 사용하세요.".into();}
+                                        if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
+                                            section(form,"기본 송하인으로 사용할 출고지",|ui|{
+                                                let _=crate::ui_layout::fixed_result_viewport(ui,"sender-location-selection",
+                                                    theme::MANAGEMENT_COMPACT_ROW_HEIGHT*5.0,|list|{
+                                                        for location in locations.as_array().into_iter().flatten(){
+                                                            let location_id=field(location,"id");
+                                                            let owner=field(location,"senderId");
+                                                            let other=!owner.is_empty()&&owner!=id;
+                                                            let active=location["active"]!=false&&modal.row["active"]!=false;
+                                                            let mut checked=selected.contains(&location_id);
+                                                            list.push_id(&location_id,|line|{
+                                                                let status=other.then(||{
+                                                                    let label=rows.iter().find(|sender|sender["id"].as_str()==Some(owner.as_str()))
+                                                                        .map(sender_caption).unwrap_or_else(||owner.clone());
+                                                                    format!("{label}에서 사용 중")
+                                                                });
+                                                                if settings_layout::sender_location_row(line,&location_id,&field(location,"name"),
+                                                                    &mut checked,active,status.as_deref()){
+                                                                    if checked{selected.insert(location_id.clone());}
+                                                                    else{selected.remove(&location_id);}
+                                                                }
+                                                            });
+                                                        }
+                                                    });
+                                            });
+                                        }
+                                        apply=complete&&duplicates.is_empty();
+                                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                                            .id_salt("sender-editor-notice").max_height(54.0).min_scrolled_height(54.0)
+                                            .auto_shrink([false,false]).show(form,|ui|{ui.label(typography::body(&status));});
+                                    });
+                                });
+                        });
+                        workspace.footer(|left|{
+                            if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
+                        },|right|{
+                            let enabled=apply&&!busy;
+                            apply=crate::button::action(right,"적용",ButtonRole::Primary,enabled).clicked();
+                        });
+                    });
+                    cancel|=close;
+                });
+        }
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_sender_selection(&mut modal.row,&result);modal.notice="주소를 적용했습니다.".into();}
             self.sender_modal=Some(modal);return;
@@ -1764,16 +1759,18 @@ impl SettingsView{
         let eligible=|a:&Value|a["id"].as_str()!=Some(transfer.source.as_str())&&account_complete(a)&&
             bando_data_access::account_identity(a).is_some_and(|key|Some(key)!=source_identity);
         let busy=transfer.pending.is_some();
-        let (cancel,apply)=settings_layout::transfer_dialog(ctx,area,busy,|body,content_width|{
+        let role=settings_layout::TransferRole::Account;
+        let (cancel,apply)=settings_layout::transfer_dialog(ctx,area,role,busy,|body,content_width|{
             let mut apply=None;
             settings_layout::transfer_form(body,content_width,!busy&&transfer.counts.is_some(),|form|{
                 let number=field(source,"number");
                 let identity=format!("{} / {}",field(source,"bank"),field(source,"holder"));
-                settings_layout::transfer_summary(form,&identity,&number);
-                settings_layout::transfer_choices(form,transfer.counts.unwrap_or([0;3]),&mut transfer.selected);
+                settings_layout::transfer_summary(form,role,&identity,&number);
+                settings_layout::transfer_choices(form,role,transfer.counts.unwrap_or([0;3]),&mut transfer.selected,
+                    ["사업자 기본 계좌","판매 경로 기본 계좌","거래처 추천 계좌"]);
                 let mut valid_new=false;
                 let mut existing=None;
-                settings_layout::transfer_target(form,|content|{
+                settings_layout::transfer_target(form,role,|content|{
                     let mut focus_new_bank=false;
                     if let Some(tab)=crate::button::management_tabs(content,&[
                         ("등록된 계좌 선택",!transfer.new_mode,true),("신규 계좌 등록",transfer.new_mode,true)
