@@ -143,13 +143,44 @@ fn province(s:&str)->Option<&'static str>{
     PROVINCE_ALIASES.iter().find(|(name,aliases)|*name==s||aliases.contains(&s)).map(|(name,_)|*name)
 }
 
+// Only a separated numbered road suffix is eligible. Do not join independent
+// numeric runs or consume any other explicit road condition.
+fn split_road_name(base:&str,attached:&regex::Regex)->Option<(String,String)>{
+    static SPLIT_ROAD:OnceLock<regex::Regex>=OnceLock::new();
+    let pattern=SPLIT_ROAD.get_or_init(||regex::Regex::new(
+        r"(?:^| )(?P<stem>[^ ]+[로길])(?P<a> *)[0-9]+(?P<b> *)(?:번길|길)").expect("split road name"));
+    let mut found=None;
+    for captures in pattern.captures_iter(base){
+        if captures["a"].is_empty()&&captures["b"].is_empty(){continue}
+        let start=captures.name("stem")?.start();
+        let end=captures.get(0)?.end();
+        let tail=&base[end..];
+        let token_end=end+tail.find(' ').unwrap_or(tail.len());
+        let name=compact(&base[start..end]);
+        if token_end!=end{
+            let token=format!("{name}{}",&base[end..token_end]);
+            if !attached.captures(&token).is_some_and(|c|c.get(1).is_some_and(|m|m.as_str()==name.as_str())){
+                return None
+            }
+        }
+        if found.is_some()||base[..start].split_whitespace().chain(base[token_end..].split_whitespace())
+            .any(|t|road_word(t)||attached.captures(t).is_some_and(|c|road_word(c.get(1).unwrap().as_str()))){
+            return None
+        }
+        let joined=format!("{}{name}{}",&base[..start],&base[end..]);
+        if !digit_runs(base).eq(digit_runs(&joined)){return None}
+        found=Some((joined,key(&name)));
+    }
+    found
+}
+
 struct Query{
     base:String,base_key:String,detail:String,terms:Vec<String>,number:Option<String>,
     number_parts:Option<(u32,u32)>,level:Option<String>,
     postal:bool,exact_keys:BTreeSet<String>,
 }
 impl Query{
-    fn parse(raw:&str)->Result<Self,String>{
+    fn parse(raw:&str)->Result<(Self,Option<(String,Result<Self,String>)>),String>{
         if raw.chars().count()>160||raw.chars().any(char::is_control){return Err("검색어를 확인하세요.".into())}
         let input=raw.trim_start();
         if input.trim().is_empty(){return Err("주소 검색어를 입력하세요.".into())}
@@ -166,12 +197,28 @@ impl Query{
         }
         let normalized=normalize(base);
         let base=normalized.as_str();
+        let original=Self::from_base(base,detail,base,attached);
+        if let Some((joined,name))=split_road_name(base,attached){
+            if let Ok(query)=Self::from_base(base,detail,&joined,attached){
+                if query.terms.iter().filter(|term|road_word(term)).count()==1&&
+                    query.terms.contains(&name)&&query.level.as_deref()!=Some("산")&&
+                    (detail.is_empty()||query.number_parts.is_some()){
+                    // The alternate tokenization is only usable after exact
+                    // road-name confirmation in the search's read snapshot.
+                    return Ok((query,Some((name,original))))
+                }
+            }
+        }
+        original.map(|q|(q,None))
+    }
+
+    fn from_base(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,String>{
         let postal=base.len()==5&&digits(base);
         let mut terms=Vec::new();
         let mut numbers=Vec::new();
         let mut level=None;
         if !postal{
-            for token in base.split_whitespace(){
+            for token in terms_base.split_whitespace(){
                 if matches!(token,"지하"|"공중"|"수상"|"산"){
                     if level.replace(token.to_owned()).is_some(){return Err("주소 구분을 확인하세요.".into())}
                 }else if let Some(n)=number(token){
@@ -742,10 +789,16 @@ fn search_snapshot(tx:&Transaction<'_>)->Result<(String,String),String>{
 
 /// Called by the shared chooser's existing read-job mechanism, not paint.
 pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
-    let q=Query::parse(raw)?;
+    let (mut q,road_fallback)=Query::parse(raw)?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
     let (data_date,archive_chain)=search_snapshot(&tx)?;
+    if let Some((name,original))=road_fallback{
+        let exists:bool=tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM user_address_names WHERE kind=?1 AND name=?2)",
+            rusqlite::params![Source::Road.kind(),name],|row|row.get(0)).map_err(db_error)?;
+        if !exists{q=original?;}
+    }
     let (mut rows,refine)=collect(&tx,&q)?;
     // Keep the existing scope limitation: a short fragment with no hit
     // is not proof that no address exists.
