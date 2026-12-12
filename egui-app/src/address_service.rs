@@ -901,6 +901,17 @@ pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Opt
     let address=field(next,"address").to_owned();
     let changed=address!=field(previous,"address");
     let code_changed=field(next,"postcode")!=field(previous,"postcode");
+    let evidence=&next["officialAddress"];
+    // A newly selected, bound official record has already resolved any
+    // ambiguity in the typed address. Recheck that identity before saving,
+    // instead of discarding the selection and doing a new text search.
+    if !cfg!(test)&&cfg!(windows)&&evidence.is_object()&&evidence!=&previous["officialAddress"]
+        &&field(evidence,"verifiedAddress")==address&&field(evidence,"postcode")==field(next,"postcode")
+    {
+        let verified=crate::address_search::recheck_selected_address(evidence,&address,field(next,"postcode"))?;
+        next["officialAddress"]=verified;
+        return Ok(None);
+    }
     if !changed&&!code_changed{return Ok(None);}
     // An inherited postcode must not follow a different street address.
     if changed&&!code_changed{
