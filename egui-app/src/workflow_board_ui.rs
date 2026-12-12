@@ -560,44 +560,13 @@ fn workflow_action_line(
         +theme::WORKFLOW_MANAGE_WIDTH+theme::WORKFLOW_TRASH_WIDTH+2.0*gap;
     let lower_right_width=action_width+undo_width+gap;
     debug_assert!((upper_right_width-lower_right_width).abs()<=0.01);
-    let bottom_y=lower.bottom()-theme::WORKFLOW_SUMMARY_BOTTOM_INSET;
-
     let shipping_text=format!("배송 {shipments}건");
-    let ship_galley=ui.painter().layout_no_wrap(
-        shipping_text.clone(),
-        egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
-        theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
-    );
-    let shipping_clipped=crate::ui_primitives::text_exceeds_rect(ship_galley.size(),shipping.intersect(ui.clip_rect()));
-    ui.painter().with_shared_clip(shipping).galley(
-        Pos2::new(shipping.left(),bottom_y-ship_galley.size().y),
-        ship_galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
-    );
-    crate::ui_primitives::overflow_region_tooltip(ui,shipping,
-        workflow_widget_id("workflow-shipping",id,in_preview),shipping_clipped,&shipping_text);
-
     let amount=total.map(crate::display_format::display_won)
         .unwrap_or_else(||"금액 미확정".to_owned());
-    // Keep the text clip and the highlight slot distinct; the common
-    // renderer preserves the full currency padding within the price slot.
-    let price_ink=price.shrink2(Vec2::new(theme::SPACE_4.min(price.width()/2.0),0.0));
-    let money_clipped=crate::composite_workflow::workflow_compact_money(
-        ui,price,price_ink,bottom_y,&amount,payment_emphasis,theme::TextState::value(total.is_some())
-    );
-    if let Some(vat)=vat{
-        let visible=if vat.starts_with('('){vat.to_owned()}
-            else{format!("({vat})")};
-        let vat_galley=ui.painter().layout_no_wrap(
-            visible,egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
-            theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
-        );
-        ui.painter().with_shared_clip(price_ink).galley(
-            Pos2::new(price_ink.right()-vat_galley.size().x,price.top()+theme::WORKFLOW_VAT_TOP_INSET),
-            vat_galley,theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
-        );
-    }
-    crate::ui_primitives::overflow_region_tooltip(ui,price,
-        workflow_widget_id("workflow-money",id,in_preview),money_clipped,&amount);
+    crate::composite_workflow::workflow_compact_summary(ui,shipping,price,&shipping_text,&amount,
+        vat,payment_emphasis,theme::TextState::value(total.is_some()),
+        workflow_widget_id("workflow-shipping",id,in_preview),
+        workflow_widget_id("workflow-money",id,in_preview));
 
     // A pending dealer match is automatic. The existing disabled controls
     // show the next action without creating a new business transition.

@@ -204,47 +204,16 @@ pub(crate) fn apply_manual_workspace_spacing(ui:&mut Ui,direct_input:bool){
     ui.spacing_mut().item_spacing.x=if direct_input{0.0}else{theme::MANUAL_COLUMN_GAP};
 }
 
-/// Allocate a row with an immutable parent footprint. The child can
-/// render optional labels, validation messages or actions without changing
-/// the next sibling's Rect when its contents appear or disappear.
-pub(crate) fn fixed_row<R>(
-    ui:&mut Ui,size:Vec2,layout:Layout,
-    add_contents:impl FnOnce(&mut Ui)->R,
-)->(Rect,R){
-    let width=size.x.min(ui.available_width()).max(0.0);
-    let height=size.y.max(0.0);
-    // Allocate the parent footprint exactly once. allocate_ui_with_layout
-    // negotiates its response rect with the child's minimum content size,
-    // so a 20pt label could silently expand an intended 18pt status slot.
-    let (rect,_response)=ui.shared_allocate_exact_size(
-        Vec2::new(width,height),Sense::hover()
-    );
-    let rect=aligned_rect(rect);
-    #[cfg(test)]
-    crate::ui_test_support::record_component_geometry("fixed layout row",rect,ui.clip_rect(),None);
-    // Render in a detached child Ui: its content can grow internally, but
-    // it cannot advance the parent's cursor or move the next sibling.
-    let mut row=ui.new_child(
-        UiBuilder::new().aligned_max_rect(rect).layout(layout)
-    );
-    row.restrict_shared_clip(rect.intersect(ui.clip_rect()));
-    row.spacing_mut().item_spacing.y=0.0;
-    let result=add_contents(&mut row);
-    (rect,result)
+/// Fixed row delegates the immutable parent allocation to geometry.
+pub(crate) fn fixed_row<R>(ui:&mut Ui,size:Vec2,layout:Layout,add_contents:impl FnOnce(&mut Ui)->R)->(Rect,R){
+    geometry::fixed_detached_row(ui,size,layout,add_contents)
 }
 
-/// Fixed scroll viewport: content cannot resize the containing layout.
-/// Use for bounded lists and previews whose content changes independently.
+/// Fixed result viewport uses the shared scrollbar owner.
 pub(crate) fn fixed_result_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->(Rect,R){
-    let width=ui.available_width();
-    fixed_row(ui,Vec2::new(width,height),Layout::top_down(Align::Min),|pane|{
-        reserve_min_height(pane,height);
-        scroll_area(ScrollAxes::Vertical).id_salt(id)
-            .max_height(height).auto_shrink([false,false])
-            .show(pane,render).inner
-    })
+    crate::scrollbar::fixed_result_viewport(ui,id,height,render)
 }
 
 /// Fixed body and stable content-width budget for a Standard solid rail.

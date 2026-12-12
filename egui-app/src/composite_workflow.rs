@@ -12,7 +12,7 @@ use crate::table::management_inline_list_table_header;
 /// Compact workflow money uses the shared semantic font and one-touch
 /// geometry. The allocated price slot, rather than its text clip, bounds
 /// the highlight so the currency suffix retains the same 4pt clearance.
-pub fn workflow_compact_money(
+fn workflow_compact_money(
     ui:&Ui,price:Rect,price_ink:Rect,bottom_y:f32,amount:&str,emphasis:bool,state:theme::TextState
 )->bool{
     let color=if emphasis{crate::theme::one_touch_palette().text}else{theme::text_ink(theme::TextRole::Value,state)};
@@ -30,6 +30,47 @@ pub fn workflow_compact_money(
     ui.painter().with_shared_clip(clip).galley(pos,galley,color);
     if emphasis{crate::one_touch::outline(ui,highlight);}
     clipped
+}
+
+/// Compact lower-band summary owns the price ink, shared baseline and
+/// VAT anchor; the board supplies the unchanged slots and business values.
+pub(crate) fn workflow_compact_summary(ui:&Ui,shipping:Rect,price:Rect,shipping_text:&str,amount:&str,
+    vat:Option<&str>,payment_emphasis:bool,state:theme::TextState,shipping_id:egui::Id,money_id:egui::Id){
+    let bottom_y=shipping.bottom()-theme::WORKFLOW_SUMMARY_BOTTOM_INSET;
+
+    let ship_galley=ui.painter().layout_no_wrap(
+        shipping_text.to_owned(),
+        egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
+        theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
+    );
+    let shipping_clipped=crate::ui_primitives::text_exceeds_rect(ship_galley.size(),shipping.intersect(ui.clip_rect()));
+    ui.painter().with_shared_clip(shipping).galley(
+        egui::Pos2::new(shipping.left(),bottom_y-ship_galley.size().y),
+        ship_galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
+    );
+    crate::ui_primitives::overflow_region_tooltip(ui,shipping,
+        shipping_id,shipping_clipped,shipping_text);
+
+    // Keep the text clip and the highlight slot distinct; the common
+    // renderer preserves the full currency padding within the price slot.
+    let price_ink=price.shrink2(Vec2::new(theme::SPACE_4.min(price.width()/2.0),0.0));
+    let money_clipped=workflow_compact_money(
+        ui,price,price_ink,bottom_y,amount,payment_emphasis,state
+    );
+    if let Some(vat)=vat{
+        let visible=if vat.starts_with('('){vat.to_owned()}
+            else{format!("({vat})")};
+        let vat_galley=ui.painter().layout_no_wrap(
+            visible,egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
+            theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
+        );
+        ui.painter().with_shared_clip(price_ink).galley(
+            egui::Pos2::new(price_ink.right()-vat_galley.size().x,price.top()+theme::WORKFLOW_VAT_TOP_INSET),
+            vat_galley,theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
+        );
+    }
+    crate::ui_primitives::overflow_region_tooltip(ui,price,
+        money_id,money_clipped,amount);
 }
 
 /// Noninteractive retail marker occupies the existing unused action slot.

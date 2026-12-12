@@ -14,6 +14,20 @@ pub(crate) fn scroll_area(axes:ScrollAxes)->egui::ScrollArea{
     }
 }
 
+/// Fixed scroll viewport: content cannot resize the containing layout.
+/// Use for bounded lists and previews whose content changes independently.
+pub(crate) fn fixed_result_viewport<R>(
+    ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
+)->(egui::Rect,R){
+    let width=ui.available_width();
+    crate::ui_layout::geometry::fixed_detached_row(ui,egui::Vec2::new(width,height),egui::Layout::top_down(egui::Align::Min),|pane|{
+        crate::ui_layout::geometry::reserve_min_height(pane,height);
+        scroll_area(ScrollAxes::Vertical).id_salt(id)
+            .max_height(height).auto_shrink([false,false])
+            .show(pane,render).inner
+    })
+}
+
 // Native scrollbars inherit the shared theme widget-state palette. Only rail
 // geometry varies by semantic role; do not recolor descendant widgets.
 pub(crate) use crate::theme::ScrollRailRole as ManagementScrollRole;

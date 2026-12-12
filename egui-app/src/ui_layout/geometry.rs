@@ -134,4 +134,32 @@ impl UiWidthPolicyExt for Ui {
     }
 }
 
+/// Allocate a row with an immutable parent footprint. The child can
+/// render optional labels, validation messages or actions without changing
+/// the next sibling's Rect when its contents appear or disappear.
+pub(crate) fn fixed_detached_row<R>(
+    ui:&mut Ui,size:Vec2,layout:Layout,
+    add_contents:impl FnOnce(&mut Ui)->R,
+)->(Rect,R){
+    let width=size.x.min(ui.available_width()).max(0.0);
+    let height=size.y.max(0.0);
+    // Allocate the parent footprint exactly once. allocate_ui_with_layout
+    // negotiates its response rect with the child's minimum content size,
+    // so a 20pt label could silently expand an intended 18pt status slot.
+    let (rect,_response)=ui.shared_allocate_exact_size(
+        Vec2::new(width,height),Sense::hover()
+    );
+    let rect=aligned_rect(rect);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("fixed layout row",rect,ui.clip_rect(),None);
+    // Render in a detached child Ui: its content can grow internally, but
+    // it cannot advance the parent's cursor or move the next sibling.
+    let mut row=ui.new_child(
+        UiBuilder::new().aligned_max_rect(rect).layout(layout)
+    );
+    row.restrict_shared_clip(rect.intersect(ui.clip_rect()));
+    row.spacing_mut().item_spacing.y=0.0;
+    let result=add_contents(&mut row);
+    (rect,result)
+}
 

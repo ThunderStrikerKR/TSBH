@@ -1710,36 +1710,13 @@ impl FreightManager {
                         // the 42pt product row (4pt above and below).
                         // Its width is owned by the shipping-group cell;
                         // the popup does not change any table column width.
-                        let selector_rect=egui::Rect::from_min_size(
-                            egui::pos2(
-                                cells[4].left()+theme::SPACE_4,
-                                cells[4].top()
-                                    +(theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT
-                                        -theme::ACTION_STANDARD_HEIGHT)/2.0
-                            ),
-                            egui::vec2(
-                                cells[4].width()-theme::SPACE_8,
-                                theme::ACTION_STANDARD_HEIGHT
-                            )
-                        );
-                        let selector_rect=crate::ui_layout::geometry::aligned_rect(selector_rect);
-                        let selector_clip=cells[4].intersect(row.clip_rect());
-                        let mut selector_builder=egui::UiBuilder::new()
-                            .id_salt(("freight-selector",id))
-                            .aligned_max_rect(selector_rect)
-                            .layout(egui::Layout::left_to_right(egui::Align::Min));
-                        if !enabled {
-                            selector_builder=selector_builder.disabled();
-                        }
-                        row.scope_builder(selector_builder,|control|{
-                                control.restrict_shared_clip(selector_clip);
-                                control.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,selector_rect.width());
+                        crate::table::freight_selector_cell(row,cells[4],("freight-selector",id),enabled,|control,selector_width|{
                                 crate::dropdown::management_dropdown(
                                     control,
                                     crate::dropdown::DropdownCaption::new(if current.is_empty() {
                                         "그룹 선택"
                                     }else{group_name(groups,&current)},current.is_empty()),
-                                    selector_rect.width(),enabled,|menu|{
+                                    selector_width,enabled,|menu|{
                                         crate::dropdown::management_dropdown_option(
                                             menu,&mut current,String::new(),"그룹 선택"
                                         );
@@ -1781,32 +1758,7 @@ impl FreightManager {
                         // left/right insets around the complete action.
                         // The button stays within this 120pt slot; no
                         // table/card edge or neighboring column moves.
-                        let actions_rect=cells[5].shrink2(
-                            egui::vec2(theme::SPACE_12,0.0)
-                        );
-                        let actions_rect=crate::ui_layout::geometry::aligned_rect(actions_rect);
-                        let actions_clip=actions_rect.intersect(row.clip_rect());
-                        // Center the single "기본 운임 설정" action within
-                        // the 120pt inset slot, preserving its 34pt height
-                        // inside the 42pt row. Only the slot is justified.
-                        // Preserve the original two-button layout if the
-                        // legacy "기준 변경" action is also present.
-                        let action_layout=if rule.is_object(){
-                            egui::Layout::right_to_left(egui::Align::Center)
-                        }else{
-                            egui::Layout::left_to_right(egui::Align::Center)
-                                .with_main_justify(true)
-                        };
-                        row.scope_builder(
-                            egui::UiBuilder::new()
-                                .id_salt(("freight-actions",id))
-                                .aligned_max_rect(actions_rect)
-                                .layout(action_layout),
-                            |actions|{
-                                actions.restrict_shared_clip(
-                                    actions_clip
-                                );
-                                actions.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,actions_rect.width());
+                        crate::table::freight_settings_cell(row,cells[5],("freight-actions",id),rule.is_object(),|actions|{
                                 crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
                                 // Registration does not grant sale-dependent rate write eligibility.
                                 let editable=enabled&&!changed&&ready&&product["active"]!=false;
@@ -2161,13 +2113,7 @@ impl FreightManager {
                         scroll_max_height
                     )
                 ).intersect(section.clip_rect());
-                if available.width()>0.0 && available.height()>0.0 {
-                    section.painter().with_shared_clip(available).text(
-                        available.center(),egui::Align2::CENTER_CENTER,caption,
-                        typography::metadata_font(),
-                        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-                    );
-                }
+                crate::status_notice::management_body_state_overlay(section,available,Some(caption));
             }
 
             (scroll_output.inner_rect,())
@@ -2710,13 +2656,7 @@ fn freight_history_table<const N:usize>(
                     scroll_max_height
                 )
             ).intersect(ui.clip_rect());
-            if body.width()>0.0&&body.height()>0.0 {
-                ui.painter().with_shared_clip(body).text(
-                    body.center(),egui::Align2::CENTER_CENTER,message,
-                    typography::metadata_font(),
-                    theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal),
-                );
-            }
+            crate::status_notice::management_body_state_overlay(ui,body,Some(message));
         }
     }
 

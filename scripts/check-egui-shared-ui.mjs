@@ -958,6 +958,18 @@ export function audit(source,file,checkTableContracts=false,review=null){
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
 const compositeContracts = {
+  "dropdown/mod.rs:management_input_suggestions":{"scrollbar::fixed_result_viewport":1},
+  "ui_layout.rs:fixed_row":{"geometry::fixed_detached_row":1},
+  "ui_layout.rs:fixed_result_viewport":{"scrollbar::fixed_result_viewport":1},
+  "scrollbar/mod.rs:fixed_result_viewport":{"geometry::fixed_detached_row":1,"geometry::reserve_min_height":1,"scroll_area":1,".auto_shrink":1},
+  "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
+  "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
+  "table/mod.rs:worksheet_money_field":{"input::money_field_with_unit":1},
+  "table/mod.rs:freight_selector_cell":{"control_cell":1},
+  "table/mod.rs:freight_settings_cell":{"control_cell":1},
+  "freight_manager.rs:freight_history_table":{"status_notice::management_body_state_overlay":1},
+  "workflow_board_ui.rs:workflow_action_line":{"composite_workflow::workflow_compact_summary":1},
+  "composite_workflow.rs:workflow_compact_summary":{"workflow_compact_money":1,"ui_primitives::overflow_region_tooltip":2,".galley":2},
   "order_history_manager.rs:history_line_height":{"table::history_detail_geometry":1,"table::shipment_detail_product_galley":1,"table::shipment_detail_block_height":1},
   "order_history_manager.rs:paint_history_branch":{"table::history_detail_geometry":1},
   "order_history_manager.rs:show_page":{"table::history_detail_geometry":1},
@@ -974,8 +986,8 @@ const compositeContracts = {
   "table/mod.rs:reception_item_value":{"text_fit::cached_reception_product":1,"text_fit::reception_compact_quantity":1,"text_fit::reception_pending_money_marker":1,"paint_editable_cell_text":1},
   "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
   "table/mod.rs:workflow_shipment_header":{"workflow_shipment_freight_x":1},
-  "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1},
-  "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1},
+  "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1},
+  "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
   "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
   "table/mod.rs:management_category_cell":{"management_data_content":1,"typography::fit_category_path":1,".galley":2,"overflow_region_tooltip":1},
@@ -983,7 +995,7 @@ const compositeContracts = {
   "excel_manager.rs:management_items_table":{"table::management_data_cell":2},
   "excel_manager.rs:show_page":{"table::management_data_cell":6},
   "daily_settlement_manager.rs:report_table":{"table::management_data_cell":1},
-  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2},
+  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2,"table::worksheet_money_text":1,"table::worksheet_money_field":1},
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
@@ -1046,6 +1058,11 @@ const dataCellScopes=new Set([
   "freight_manager.rs:show_groups","freight_manager.rs:show_rates","freight_manager.rs:show_history"
 ]);
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
+  "dropdown/mod.rs:management_input_suggestions","ui_layout.rs:fixed_row","ui_layout.rs:fixed_result_viewport",
+  "scrollbar/mod.rs:fixed_result_viewport","ui_layout/geometry.rs:fixed_detached_row",
+  "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
+  "table/mod.rs:freight_selector_cell","table/mod.rs:freight_settings_cell","freight_manager.rs:freight_history_table",
+  "workflow_board_ui.rs:workflow_action_line","composite_workflow.rs:workflow_compact_summary",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
     scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
     scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"||
@@ -1063,9 +1080,13 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
+  "dropdown/mod.rs:management_input_suggestions":["ui_layout::fixed_result_viewport"],
+  "product_manager.rs:show_catalog_surface":["input::money_field_with_unit","product_price_text"],
+  "freight_manager.rs:freight_history_table":[".text"],
+  "workflow_board_ui.rs:workflow_action_line":[".galley",".layout_no_wrap","composite_workflow::workflow_compact_money"],
   "order_history_manager.rs:draw_line":[".interact","button::paint_button_hover","ui_primitives::paint_management_chevron","table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
   "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview"],
-  "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview"],
+  "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview",".text"],
   "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
   "settings_view.rs:show_account_transfer":[".spacing_mut",".style_mut",".add_space",".new_child",".scope_builder",".restrict_shared_clip",".apply_shared_width",".with_layout",".horizontal","ui_layout::fixed_row","ui_layout::fixed_result_viewport","ui_layout::fixed_result_viewport_with_stable_rail","popup::modal_body_pair_with_gap","popup::modal_editor_workspace","ui_primitives::section_divider_symmetric",".on_hover_text","theme::role_surface_frame"],
   "settings_view.rs:show_basic":[".spacing_mut",".add_space",".horizontal",".with_layout","scrollbar::scroll_area","button::action","management_save_reserve"],
@@ -1817,6 +1838,7 @@ const internalUiFunctions={
   "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
   "table/mod.rs":["management_data_content","group_product_preview"],
+  "composite_workflow.rs":["workflow_compact_money"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const retiredProductionUiFunctions={
@@ -1851,6 +1873,10 @@ function forwardingContractViolations(source,file){
     hits.push("history text and detail geometry belongs to the table owner");
   if(file==="composite_reception.rs"&&/\b(?:reception_item_columns|reception_item_text_clip|item_cell_rect|paint_editable_cell_text|cached_reception_product|reception_compact_quantity|reception_pending_money_marker|text_clips)\b/.test(code))
     hits.push("reception item geometry belongs to the table owner");
+  if(file==="freight_manager.rs"&&/\b(?:selector_rect|selector_builder|selector_clip|actions_rect|actions_clip|action_layout)\b/.test(code))
+    hits.push("freight assignment control geometry belongs to the table owner");
+  if(file==="workflow_board_ui.rs"&&/\b(?:price_ink|ship_galley|vat_galley|workflow_compact_money)\b/.test(code))
+    hits.push("workflow compact summary ink geometry belongs to the composite owner");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");
   if(["ui_layout.rs","ui_primitives.rs"].includes(file)&&/\bpub(?: \( [^)]* \))? use (?:crate :: ui_layout :: )?geometry ::/.test(code))

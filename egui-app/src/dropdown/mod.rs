@@ -361,7 +361,7 @@ pub(crate) fn management_input_suggestions(
             configure_option_menu(menu);
             let height=(7.0*(MANAGEMENT_DROPDOWN_OPTION_HEIGHT+theme::SPACE_4))
                 .min(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT);
-            crate::ui_layout::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
+            crate::scrollbar::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
                 configure_option_rows(list);
                 let row_width=list.available_width().max(1.0);
                 for (index,&name) in options.iter().enumerate(){

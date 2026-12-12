@@ -228,6 +228,7 @@ def pixel_math_violations(name, code):
 API_CONTRACT = {
     OWNER: [
         ("module", "pub(crate) fn aligned_rect(rect:Rect)->Rect {"),
+        ("module", "pub(crate) fn fixed_detached_row<R>(ui:&mut Ui,size:Vec2,layout:Layout,add_contents:impl FnOnce(&mut Ui)->R,)->(Rect,R){"),
         ("module", "pub(crate) fn set_fixed_height(ui:&mut Ui,height:f32){"),
         ("module", "pub(crate) fn reserve_min_height(ui:&mut Ui,height:f32){"),
         ("module", "pub(crate) fn reserve_min_size(ui:&mut Ui,size:Vec2){"),

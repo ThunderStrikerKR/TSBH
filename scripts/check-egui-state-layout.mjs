@@ -49,7 +49,8 @@ function scan(source) {
         if((module==="components"||module==="button")&&name==="reception_item_header_action"){
           out.push("shared_button","::",name);i=start+2;continue;
         }
-        if((module==="components"||module==="ui_layout")&&["fixed_row","fixed_status_slot","fixed_result_viewport","management_top_content"].includes(name)){
+        if(((module==="components"||module==="ui_layout")&&["fixed_row","fixed_status_slot","fixed_result_viewport","management_top_content"].includes(name))||
+          (module==="scrollbar"&&name==="fixed_result_viewport")){
           out.push("shared_layout","::",name);i=start+2;continue;
         }
         if((module==="components"||module==="dropdown")&&dropdownNames.has(name)){
@@ -85,7 +86,7 @@ function scan(source) {
     if(tokens[j].kind==="literal"||tests.some(([a,b])=>j>=a&&j<=b))continue;
     if(v[j+1]!=="("||!pairs.has(j+1))continue;
     const isDirect=v[j-1]==="."&&direct.has(v[j]);
-    const isShared=v[j-1]==="::"&&["theme","components","button","ui_layout"].includes(v[j-2])&&shared.has(v[j]);
+    const isShared=v[j-1]==="::"&&(["theme","components","button","ui_layout"].includes(v[j-2])||(v[j-2]==="scrollbar"&&v[j]==="fixed_result_viewport"))&&shared.has(v[j]);
     if(!isDirect&&!isShared)continue;
     if(safe.some(([a,b])=>j>a&&j<b))continue;
     const guard=guards.filter(g=>j>=g.start&&j<g.end&&(j>g.body||v.slice(g.start,j).includes("&&")||v.slice(g.start,j).includes("||"))).at(-1);
@@ -117,7 +118,8 @@ export function scanContentSizing(source,file){
   const tests=[],fixed=[],functions=[];
   const norm=(a,b)=>v.slice(a,b).join(" ");
   const fixedNames=new Set(["fixed_result_viewport","fixed_result_viewport_with_stable_rail","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
-  const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ui_layout"&&v[i+1]==="("&&pairs.has(i+1);
+  const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&
+    (v[i-2]==="ui_layout"||(v[i-2]==="scrollbar"&&v[i]==="fixed_result_viewport"))&&v[i+1]==="("&&pairs.has(i+1);
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal")continue;
     if(v[i]==="#"&&norm(i,i+7)==="# [ cfg ( test ) ]"){
@@ -158,7 +160,7 @@ export function scanContentSizing(source,file){
     if(v[a]==="{"&&pairs.get(a)===b-1){a++;b--;}
     if(v[b-1]===";")b--;
     if(v[a]==="crate"&&v[a+1]==="::")a+=2;
-    return v[a]==="ui_layout"&&v[a+1]==="::"&&isFixed(a+2)&&pairs.get(a+3)===b-1;
+    return v[a+1]==="::"&&isFixed(a+2)&&pairs.get(a+3)===b-1;
   };
   const owners=new Set(["ui_layout.rs","ui_layout/geometry.rs","scrollbar/mod.rs","popup/mod.rs","table/mod.rs","card/mod.rs"]);
   const hits=[];

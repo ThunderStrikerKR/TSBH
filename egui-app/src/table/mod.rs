@@ -1819,6 +1819,28 @@ pub(crate) fn control_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,clip:
         draw(control)
     }).inner
 }
+/// Freight assignment master: 34pt dropdown centered in the 42pt row;
+/// the entire column remains the clip, not the narrower dropdown.
+pub(crate) fn freight_selector_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,enabled:bool,
+    draw:impl FnOnce(&mut Ui,f32)->R)->R{
+    let rect=crate::ui_layout::geometry::aligned_rect(Rect::from_min_size(
+        egui::pos2(cell.left()+theme::SPACE_4,cell.top()+
+            (theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT-theme::ACTION_STANDARD_HEIGHT)/2.0),
+        Vec2::new(cell.width()-theme::SPACE_8,theme::ACTION_STANDARD_HEIGHT)));
+    let clip=cell.intersect(ui.clip_rect());
+    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Min),enabled,true,
+        |control|draw(control,rect.width()))
+}
+/// Preserve the inset action slot and its legacy two-button alignment.
+pub(crate) fn freight_settings_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,has_rule:bool,
+    draw:impl FnOnce(&mut Ui)->R)->R{
+    let rect=crate::ui_layout::geometry::aligned_rect(cell.shrink2(Vec2::new(theme::SPACE_12,0.0)));
+    let clip=rect.intersect(ui.clip_rect());
+    let layout=if has_rule{egui::Layout::right_to_left(Align::Center)}
+        else{egui::Layout::left_to_right(Align::Center).with_main_justify(true)};
+    control_cell(ui,id,rect,clip,layout,true,true,draw)
+}
+
 /// Registry text editors share the full cell's clip and symmetric focus inset.
 pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32)->R)->R{
     let rect=cell.shrink2(Vec2::new(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET,
@@ -1828,8 +1850,24 @@ pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash
     control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
         |editor|draw(editor,rect.width()))
 }
+// The worksheet's browse and edit modes use one trailing guide.
+// Retain the full-column paint clip (including the focused editor border).
+const WORKSHEET_MONEY_TRAILING_INSET:f32=theme::SPACE_8;
+const WORKSHEET_MONEY_EDITOR_INSET:f32=theme::SPACE_4/2.0;
+pub(crate) fn worksheet_money_text(ui:&Ui,rect:Rect,text:&str,state:theme::TextState){
+    ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).text(
+        egui::pos2(rect.right()-WORKSHEET_MONEY_TRAILING_INSET,rect.center().y),
+        egui::Align2::RIGHT_CENTER,text,
+        typography::management_table_money_font(),
+        typography::management_table_cell_color_with_state(typography::ManagementTableCellRole::Money,state)
+    );
+}
+pub(crate) fn worksheet_money_field(ui:&mut Ui,value:&mut String)->egui::Response{
+    crate::input::money_field_with_unit(ui,value,true,"원",
+        WORKSHEET_MONEY_TRAILING_INSET-WORKSHEET_MONEY_EDITOR_INSET)
+}
 pub(crate) fn money_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
-    let inset=theme::SPACE_4/2.0;
+    let inset=WORKSHEET_MONEY_EDITOR_INSET;
     (cell.shrink2(Vec2::new(inset,0.0)),cell.intersect(scroll_clip))
 }
 

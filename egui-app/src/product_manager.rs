@@ -285,16 +285,6 @@ fn product_price_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
 }
 
 
-fn product_price_text(ui:&mut Ui,rect:Rect,value:&Value) {
-    let text=price(value);
-    ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).text(
-        egui::pos2(rect.right()-theme::SPACE_8,rect.center().y),
-        egui::Align2::RIGHT_CENTER,text,
-        typography::management_table_money_font(),
-        typography::management_table_cell_color_with_state(typography::ManagementTableCellRole::Money,
-            theme::TextState::value(value.as_i64().is_some()))
-    );
-}
 fn displayed_variant<'a>(
     product:&'a Value,selected:&HashMap<String,String>
 )->Option<&'a Value>{
@@ -1879,9 +1869,8 @@ impl ProductManager {
                                                                     inputs.ctx(),editor_slot
                                                                 );
                                                             let escape_pressed=crate::overlay::cell_escape_requested(inputs.ctx());
-                                                            let response=crate::input::money_field_with_unit(
-                                                                inputs,&mut entry.input,true,"원",
-                                                                theme::SPACE_8-theme::SPACE_4/2.0
+                                                            let response=crate::table::worksheet_money_field(
+                                                                inputs,&mut entry.input
                                                             );
                                                             cell_navigation::remember_worksheet_editor(
                                                                 inputs.ctx(),editor_slot,response.id
@@ -1988,8 +1977,9 @@ impl ProductManager {
                                                 }
                                             );
                                         }else{
-                                            product_price_text(
-                                                row,cells[offset+2],&variant[*tier]
+                                            crate::table::worksheet_money_text(
+                                                row,cells[offset+2],&price(&variant[*tier]),
+                                                theme::TextState::value(variant[*tier].as_i64().is_some())
                                             );
                                         }
                                     }else{
@@ -4013,8 +4003,11 @@ mod tests {
         let table=source.split("let selected_variant=variants.iter().find(")
             .nth(1).unwrap().split("let action_rect=Rect::from_center_size(")
             .next().unwrap();
-        assert!(table.contains("crate::input::money_field_with_unit("));
-        assert!(table.contains("true,\"원\","));
+        assert!(table.contains("crate::table::worksheet_money_field("));
+        let owner=include_str!("table/mod.rs").split("fn worksheet_money_field(").nth(1).unwrap()
+            .split("\n}").next().unwrap();
+        assert!(owner.contains("crate::input::money_field_with_unit("));
+        assert!(owner.contains("true,\"원\","));
         assert!(!table.contains("crate::input::money_field(\n"));
     }
 
