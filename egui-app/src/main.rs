@@ -9287,6 +9287,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             && self.vat_change.is_none()
             && self.vat_dialog.is_none()
             && self.reception_address_popup.is_none();
+        let address_search_enabled=cfg!(windows)&&editable&&self.inline_editor.is_none()&&!self.reception_modal_open()
+            &&self.reception_job_admission(ReceptionJob::InlineEdit,false)==JobAdmission::Start;
         let recipient_nav=self.analysis.as_ref()
             .map(|analysis|reception_service::recipients(analysis))
             .filter(|recipients|!recipients.is_empty())
@@ -9342,8 +9344,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
                                             ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
                                                 e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field))),
-                                        Some(cfg!(windows)&&editable&&self.inline_editor.is_none()&&!self.reception_modal_open()
-                                            &&self.reception_job_admission(ReceptionJob::InlineEdit,false)==JobAdmission::Start),
+                                        Some(address_search_enabled),
                                     );
                                     if search_clicked{
                                         address_search_target=Some((recipient_id.to_owned(),address.clone(),recipient["officialAddress"].clone()));
