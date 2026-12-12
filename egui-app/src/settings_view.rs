@@ -1212,14 +1212,15 @@ impl SettingsView{
                                         let request_error=modal.verification_request.as_ref().err().copied();
                                         let enabled=modal.key_available&&request_error.is_none()&&!modal.job.pending()&&self.address_popup.is_none();
                                         let label_width=(line.available_width()-width-theme::SPACE_8).max(1.0);
-                                        line.add_sized([label_width,theme::INPUT_HEIGHT],crate::ui_primitives::truncated_label(typography::body(status)));
+                                        crate::ui_layout::fixed_status_slot(line,label_width,theme::INPUT_HEIGHT,Some(status),Some(status),
+                                            theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
                                         let action=crate::button::action_with_min_width(line,"진위확인",ButtonRole::Standard,enabled,width);
                                         let clicked=action.clicked();
-                                        if enabled{let _=action.on_hover_text("입력한 사업자등록정보를 국세청에 전송하여 일치 여부를 확인합니다.");}
-                                        else{let _=action.on_disabled_hover_text(if !modal.key_available{"국세청 API 인증키(NTS_SERVICE_KEY)를 설정하세요."}
+                                        if !enabled{let _=action.on_disabled_hover_text(if !modal.key_available{"국세청 API 인증키(NTS_SERVICE_KEY)를 설정하세요."}
                                             else{request_error.unwrap_or("조회 중입니다.")});}
                                         clicked
                                     });
+                                    ui.label(typography::caption("입력한 사업자등록정보를 국세청에 전송하여 일치 여부를 확인합니다."));
                                     if clicked{
                                         if let Ok(request)=modal.verification_request.clone(){modal.submit(ctx,Lookup::Verify(request));}
                                     }
