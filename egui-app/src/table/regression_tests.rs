@@ -748,6 +748,28 @@ mod shared_table_rendered_geometry_tests{
         }
     }
     #[test]
+    fn registry_action_minimum_preserves_data_columns(){
+        let ctx=test_context();
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            ctx.set_pixels_per_point(scale);
+            let _=ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,400.0))),..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let width=crate::button::registry_action_width(ui,"긴 필수 버튼",theme::ButtonRole::Standard,56.0);
+                    let columns=crate::table::RegistryColumns::balanced_text([220.0,190.0,140.0,200.0],3)
+                        .with_registry_action_minimum(width,3);
+                    let required=(3.0*width+2.0*theme::SPACE_8+2.0*theme::SPACE_6).max(200.0);
+                    let minimum=220.0+190.0+140.0+required+3.0*theme::SPACE_8;
+                    for available in [minimum-1.0,minimum,minimum+120.0]{
+                        let actual=columns.widths(available,theme::SPACE_8);
+                        assert_geometry_value("registry","minimum",columns.minimum_width(theme::SPACE_8),minimum,0.25);
+                        assert_geometry_value("registry","action width",actual[3],required,0.25);
+                        assert!(actual[0]>=220.0&&actual[1]>=190.0&&actual[2]>=140.0);
+                    }
+                });
+            });
+        }
+    }
+    #[test]
     fn registry_rows_keep_cell_edges_and_clipping_inside_the_painted_table(){
         let ctx=test_context();
         for width in [640.0,440.0,640.0]{

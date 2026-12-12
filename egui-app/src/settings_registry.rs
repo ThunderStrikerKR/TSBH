@@ -24,10 +24,43 @@ impl Role{
             Self::Sender=>theme::SETTINGS_SENDER_CARD_MAX_WIDTH,
         }
     }
+    fn action_order(self)->&'static [ActionKind]{
+        use ActionKind::*;
+        // Right-to-left allocation; preserve the existing business order.
+        match self{
+            Self::Account=>&[Delete,Transfer],
+            Self::Business|Self::Channel=>&[Delete,Toggle,Edit],
+            Self::Dispatch|Self::Sender=>&[Delete,Toggle,Transfer,Edit],
+        }
+    }
     fn action_width(self)->f32{
         match self{Self::Account=>theme::SETTINGS_ACCOUNT_ACTION_BUTTON_WIDTH,
             _=>theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH}
     }
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum ActionKind{Delete,Toggle,Transfer,Edit}
+impl ActionKind{
+    fn caption(self,role:Role,active:bool)->&'static str{
+        match self{
+            Self::Delete=>"삭제",Self::Edit=>"수정",
+            Self::Toggle=>if active{"중지"}else{"재개"},
+            Self::Transfer=>if role==Role::Account{"이전"}else{"이관"},
+        }
+    }
+    fn button_role(self)->theme::ButtonRole{
+        if self==Self::Delete{theme::ButtonRole::Danger}else{theme::ButtonRole::Standard}
+    }
+}
+/// The same closed action set supplies both measurement and drawing.
+fn measured_action_width(ui:&Ui,role:Role)->f32{
+    let minimum=role.action_width();
+    role.action_order().iter().copied().fold(minimum,|width,kind|{
+        let measure=|active|crate::button::registry_action_width(ui,
+            kind.caption(role,active),kind.button_role(),minimum);
+        let width=width.max(measure(true));
+        if kind==ActionKind::Toggle{width.max(measure(false))}else{width}
+    })
 }
 /// Existing add event is resolved before rendering the body.
 pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)){
@@ -61,28 +94,65 @@ pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,b
         render(ui);
     });
 }
+/// Single-use row token ties reservation to rendering. Screen callbacks
+/// cannot substitute a smaller rectangle, width, or a different action role.
+pub(super) struct RowActions{
+    role:Role,width:f32,cell:Rect,
+    #[cfg(test)]
+    viewport:Rect,
+    #[cfg(test)]
+    index:usize,
+}
 /// Settings lists are not worksheets.
-pub(super) fn rows<const N:usize>(ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],
+pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
     columns:table::RegistryColumns<N>,count:usize,reveal:Option<usize>,
-    draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect))->Rect{
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|false,draw)
+    mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect,RowActions))->Rect{
+    let width=measured_action_width(ui,role);
+    let columns=columns.with_registry_action_minimum(width,role.action_order().len());
+    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|false,
+        |row,cells,index,rect|{
+            let action_row=RowActions{role,width,cell:cells[N-1],
+                #[cfg(test)]
+                viewport:row.clip_rect(),
+                #[cfg(test)]
+                index,
+            };
+            draw(row,cells,index,rect,action_row);
+        })
 }
-/// No raw Ui, width, spacing or painter is exposed to the action callback.
-pub(super) struct Actions<'a>{ui:&'a mut Ui,role:Role}
+/// No raw Ui, width, spacing, label or painter is exposed to the callback.
+pub(super) struct Actions<'a>{ui:&'a mut Ui,row:RowActions,next:usize}
 impl Actions<'_>{
-    pub(super) fn standard(&mut self,label:&str,enabled:bool)->Response{
-        self.action(label,theme::ButtonRole::Standard,enabled)
+    pub(super) fn delete(&mut self,enabled:bool)->Response{
+        self.action(ActionKind::Delete,true,enabled)
     }
-    pub(super) fn danger(&mut self,label:&str,enabled:bool)->Response{
-        self.action(label,theme::ButtonRole::Danger,enabled)
+    pub(super) fn toggle(&mut self,active:bool,enabled:bool)->Response{
+        self.action(ActionKind::Toggle,active,enabled)
     }
-    fn action(&mut self,label:&str,kind:theme::ButtonRole,enabled:bool)->Response{
-        crate::button::action_with_min_width(self.ui,label,kind,enabled,self.role.action_width())
+    pub(super) fn transfer(&mut self,enabled:bool)->Response{
+        self.action(ActionKind::Transfer,true,enabled)
+    }
+    pub(super) fn edit(&mut self,enabled:bool)->Response{
+        self.action(ActionKind::Edit,true,enabled)
+    }
+    fn action(&mut self,kind:ActionKind,active:bool,enabled:bool)->Response{
+        assert_eq!(self.row.role.action_order().get(self.next),Some(&kind),
+            "registry action must match the reserved role and order");
+        self.next+=1;
+        let label=kind.caption(self.row.role,active);
+        let response=crate::button::action_with_min_width(self.ui,label,kind.button_role(),enabled,self.row.width);
+        #[cfg(test)]
+        crate::ui_test_support::record_registry_action(label,&response,self.row.cell,self.row.viewport,self.row.index);
+        response
     }
 }
-pub(super) fn actions<R>(ui:&mut Ui,cell:Rect,role:Role,draw:impl FnOnce(&mut Actions<'_>)->R)->R{
-    table::registry_actions(ui,cell,|ui|{
+pub(super) fn actions<R>(ui:&mut Ui,row:RowActions,draw:impl FnOnce(&mut Actions<'_>)->R)->R{
+    table::registry_actions(ui,row.cell,|ui|{
         crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::Toolbar);
-        draw(&mut Actions{ui,role})
+        let mut actions=Actions{ui,row,next:0};
+        let result=draw(&mut actions);
+        assert_eq!(actions.next,actions.row.role.action_order().len(),
+            "all reserved registry actions must be drawn");
+        result
     })
 }

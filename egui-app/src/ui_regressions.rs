@@ -1399,6 +1399,88 @@ pub(crate) mod general_screen_geometry_tests {
         }
         measured
     }
+    #[test]
+    fn actual_settings_registry_actions_remain_complete(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
+        // Exercise all five real registry routes, not the old empty fixture.
+        for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,4)]{
+            for (width,count,scale,read_only) in [(1400.0,2,1.0,false),
+                (1400.0,2,1.5,true),(720.0,2,1.25,false),(1400.0,11,2.0,false),(1400.0,0,1.0,false)]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+                let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
+                    Arc::clone(&gateway),ctx.clone(),tab,count,read_only);
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,1000.0));
+                let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
+                let mut target=None;
+                let mut wheel=false;
+                let mut complete_rows=0;
+                let mut baseline:Option<Vec<Rect>>=None;
+                for frame in 0..16{
+                    let events=target.map_or_else(||vec![egui::Event::PointerGone],|pos|{
+                        let mut events=vec![egui::Event::PointerMoved(pos)];
+                        if wheel{events.push(egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
+                            delta:egui::vec2(-1500.0,0.0),modifiers:egui::Modifiers::NONE});}
+                        events
+                    });
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.1),
+                        predicted_dt:0.1,events,..Default::default()},|ctx|{
+                        begin_component_geometry();
+                        egui::CentralPanel::default().show(ctx,|root|{
+                            let mut host=root.new_child(egui::UiBuilder::new()
+                                .id_salt("registry-clipping-page").max_rect(work).layout(Layout::top_down(Align::Min)));
+                            host.set_clip_rect(work);host.set_width(work.width());
+                            page.show_page(&mut host,Arc::clone(&gateway));
+                        });
+                    });
+                    let samples=finish_component_geometry(screen);
+                    let registry=samples.iter().filter(|s|s.registry.is_some()).collect::<Vec<_>>();
+                    if frame<2{continue;}
+                    let visible=assert_registry_actions(&output,&samples);
+                    if count==0{assert!(registry.is_empty(),"empty registry rendered actions");continue;}
+                    assert!(!registry.is_empty(),"populated settings tab {tab} did not render any native actions");
+                    assert_eq!(registry.len()%buttons,0,"incomplete action group");
+                    if count==2{assert_eq!(registry.len(),2*buttons,"missing row actions in tab {tab}");}
+                    complete_rows=0;
+                    for group in registry.chunks(buttons){
+                        let row=group[0].registry.unwrap().row;
+                        let toggle=if row%2==0{"중지"}else{"재개"};
+                        let expected:Vec<&str>=match tab{
+                            2=>vec!["삭제","이전"],1|4=>vec!["삭제",toggle,"수정"],
+                            3|7=>vec!["삭제",toggle,"이관","수정"],_=>unreachable!(),
+                        };
+                        assert_eq!(group.iter().map(|s|s.registry.unwrap().label).collect::<Vec<_>>(),expected);
+                        assert!(group.iter().all(|s|s.registry.unwrap().row==row));
+                        if visible.iter().filter(|&&index|index==row).count()==buttons{complete_rows+=1;}
+                    }
+                    let required=if count==2{2}else{1};
+                    wheel=complete_rows<required;
+                    target=if wheel{registry.iter().find_map(|s|{
+                        let clip=s.registry.unwrap().viewport.intersect(screen);
+                        clip.is_positive().then(||clip.center())
+                    })}else if frame==14&&!read_only{
+                        registry.iter().rev().find(|s|s.registry.unwrap().viewport.contains_rect(s.rect))
+                            .map(|s|s.rect.center())
+                    }else{None};
+                    if frame==14&&!wheel{
+                        baseline=Some(registry.iter().map(|s|s.rect).collect());
+                    }else if frame==15&&!wheel{
+                        if let Some(old)=baseline.as_ref(){
+                            let now=registry.iter().map(|s|s.rect).collect::<Vec<_>>();
+                            assert_eq!(now.len(),old.len());
+                            for (a,b) in now.iter().zip(old){
+                                crate::ui_test_support::assert_rect_geometry("registry hover",*a,*b,0.5);
+                            }
+                        }
+                    }
+                }
+                if count>0{
+                    let required=if count==2{2}else{1};
+                    assert!(complete_rows>=required,"tab {tab}, width {width}, count {count}, scale {scale}: required action groups not fully reachable by scroll ({complete_rows}/{required})");
+                }
+            }
+        }
+    }
     fn screen_trace(name:&str,tab:usize,loaded:bool,screen:Vec2,work:Rect)->Vec<Sample>{
         screen_trace_at_scale(name,tab,loaded,screen,work,1.0)
     }

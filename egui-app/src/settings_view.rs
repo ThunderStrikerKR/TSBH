@@ -713,9 +713,9 @@ impl SettingsView{
                     if added{
                         open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
                     }
-            settings_registry::rows(form,"dispatch-registry",["입출고지 명칭","주소","출고 방식",""],
+            settings_registry::rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 방식",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,3).left_text_headings(),
-                rows.len(),None,|row,cells,i,_|{
+                rows.len(),None,|row,cells,i,_,action_row|{
                     let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                     let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
                     let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
@@ -738,10 +738,10 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
-                    settings_registry::actions(row,cells[3],settings_registry::Role::Dispatch,|actions|{
-                        let response=actions.danger("삭제",editable&&!legacy&&!used);
+                    settings_registry::actions(row,action_row,|actions|{
+                        let response=actions.delete(editable&&!legacy&&!used);
                         if response.clicked(){delete=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=actions.standard(if active{"중지"}else{"재개"},editable&&!legacy&&(!active||!used));
+                        let response=actions.toggle(active,editable&&!legacy&&(!active||!used));
                         if response.clicked(){toggle=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
                         let transfer_reason=if self.source["mode"]!="business"{
                             Some("업무 DB에서만 입출고지를 이관할 수 있습니다.")
@@ -757,7 +757,7 @@ impl SettingsView{
                         }else if !rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false){
                             Some("이관할 다른 활성 입출고지가 없습니다.")
                         }else{None};
-                        let response=actions.standard("이관",transfer_reason.is_none());
+                        let response=actions.transfer(transfer_reason.is_none());
                         if response.clicked(){
                             if let (Some(revision),Some(counts))=(revision,counts){
                                 open=Some(DispatchModal{row:location.clone(),mode_locked:true,transfer:Some(DispatchTransfer{
@@ -765,7 +765,7 @@ impl SettingsView{
                                 }),pending:None,error:None});
                             }
                         }else if let Some(reason)=transfer_reason{let _=response.on_disabled_hover_text(reason);}
-                        if actions.standard("수정",editable).clicked(){
+                        if actions.edit(editable).clicked(){
                             open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
                         }
                     });
@@ -917,9 +917,9 @@ impl SettingsView{
                 if added{
                     open=Some(BusinessModal{row:json!({"active":true}),number_locked:false,error:None});
                 }
-            settings_registry::rows(form,"business-registry",["상호명","사업자등록번호","대표자",""],
+            settings_registry::rows(form,settings_registry::Role::Business,"business-registry",["상호명","사업자등록번호","대표자",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_BUSINESS_COLUMNS,3).left_text_headings(),
-                rows.len(),None,|ui,cells,i,_|{
+                rows.len(),None,|ui,cells,i,_,action_row|{
                     let row=&rows[i];let id=field(row,"id");
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
                     let counts:Option<[usize;5]>=if !persisted{Some([0;5])}else if ready{
@@ -946,12 +946,12 @@ impl SettingsView{
                         crate::table::registry_cell(ui,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
-                    settings_registry::actions(ui,cells[3],settings_registry::Role::Business,|actions|{
-                        let response=actions.danger("삭제",editable&&!used);
+                    settings_registry::actions(ui,action_row,|actions|{
+                        let response=actions.delete(editable&&!used);
                         if response.clicked(){delete=Some(i);}else if used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=actions.standard(if active{"중지"}else{"재개"},editable&&(!active||!current));
+                        let response=actions.toggle(active,editable&&(!active||!current));
                         if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
-                        if actions.standard("수정",editable).clicked(){
+                        if actions.edit(editable).clicked(){
                             open=Some(BusinessModal{row:row.clone(),number_locked:used&&!bando_data_access::business_registration_key(row).is_empty(),error:None});
                         }
                     });
@@ -1078,9 +1078,9 @@ impl SettingsView{
                 if added{
                     open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None});
                 }
-            settings_registry::rows(form,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지",""],
+            settings_registry::rows(form,settings_registry::Role::Channel,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
-                rows.len(),None,|ui,cells,i,_|{
+                rows.len(),None,|ui,cells,i,_,action_row|{
                     let row=&rows[i];let id=field(row,"id");let active=row["active"]!=false;
                     let persisted=saved.iter().any(|r|r["id"]==row["id"]);
                     let counts:Option<[usize;2]>=if !persisted{Some([0;2])}else if ready{
@@ -1101,13 +1101,13 @@ impl SettingsView{
                         crate::table::registry_cell(ui,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
-                    settings_registry::actions(ui,cells[4],settings_registry::Role::Channel,|actions|{
-                        let response=actions.danger("삭제",editable&&!used);
+                    settings_registry::actions(ui,action_row,|actions|{
+                        let response=actions.delete(editable&&!used);
                         if response.clicked(){delete=Some(i);}else if used{let _=response.on_disabled_hover_text(&reason);}
                         let can_resume=businesses.iter().any(|r|r["id"]==row["businessId"]&&r["active"]!=false);
-                        let response=actions.standard(if active{"중지"}else{"재개"},editable&&(if active{!current}else{can_resume}));
+                        let response=actions.toggle(active,editable&&(if active{!current}else{can_resume}));
                         if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
-                        if actions.standard("수정",editable).clicked(){
+                        if actions.edit(editable).clicked(){
                             let platform=bando_data_access::sales_channel_platform_key(row);
                             open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None});
                         }
@@ -1243,10 +1243,10 @@ impl SettingsView{
                 if added{
                     open=Some(SenderModal::edit(json!({"active":true})));
                 }
-            settings_registry::rows(form,"sender-registry",
+            settings_registry::rows(form,settings_registry::Role::Sender,"sender-registry",
                 ["송하인","주소","연락처","상태",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_SENDER_COLUMNS,3).left_text_headings(),
-                rows.len(),None,|row,cells,i,_|{
+                rows.len(),None,|row,cells,i,_,action_row|{
                     let sender=&rows[i];let id=field(sender,"id");
                     let counts=bando_data_access::sender_reference_counts(&self.draft,&id);
                     let legacy=sender["legacyDefault"]==true;
@@ -1261,17 +1261,17 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},j==3,(&id,j));
                     }
-                    settings_registry::actions(row,cells[4],settings_registry::Role::Sender,|actions|{
-                        let response=actions.danger("삭제",editable&&!used);
+                    settings_registry::actions(row,action_row,|actions|{
+                        let response=actions.delete(editable&&!used);
                         if response.clicked(){delete=Some(i);}
                         else if used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=actions.standard(if active{"중지"}else{"재개"},editable&&(!active||!used));
+                        let response=actions.toggle(active,editable&&(!active||!used));
                         if response.clicked(){toggle=Some(i);}
                         else if active&&used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=actions.standard("이관",editable&&counts.iter().any(|n|*n>0));
+                        let response=actions.transfer(editable&&counts.iter().any(|n|*n>0));
                         if response.clicked(){open=Some(SenderModal::transfer(id.clone(),counts));}
                         else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이관할 사업자·판매 경로·출고지 연결이 없습니다.");}
-                        if actions.standard("수정",editable).clicked(){
+                        if actions.edit(editable).clicked(){
                             open=Some(SenderModal::edit(sender.clone()));
                         }
                     });
@@ -1668,9 +1668,9 @@ impl SettingsView{
         let count=accounts.len();
         let reveal=added_account.and_then(|id|accounts.iter().position(|account|account["id"].as_str()==Some(id)));
         let _account_viewport=settings_registry::rows(
-            ui,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
+            ui,settings_registry::Role::Account,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
             crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
-            count,reveal,|row,cells,index,_|{
+            count,reveal,|row,cells,index,_,action_row|{
                 let account=&mut accounts[index];
                 let id=field(account,"id");
                 for (column,key) in ["bank","number","holder"].into_iter().enumerate(){
@@ -1687,16 +1687,16 @@ impl SettingsView{
                     }
                     if response.changed(){account[key]=json!(current);}
                 }
-                settings_registry::actions(row,cells[3],settings_registry::Role::Account,|actions|{
+                settings_registry::actions(row,action_row,|actions|{
                     let reason=deletion_reason(&id);
-                    let response=actions.danger("삭제",reason.is_none());
+                    let response=actions.delete(reason.is_none());
                     if let Some(reason)=reason{
                         let _=response.on_disabled_hover_text(reason);
                     }else if response.clicked(){
                         delete=Some(index);
                     }
                     let linked=deletion_reason(&id).is_some();
-                    let action=actions.standard("이전",linked&&clean);
+                    let action=actions.transfer(linked&&clean);
                     if action.clicked(){transfer=Some(id.clone());}
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이전하세요."}else{"이전할 계좌 연결이 없습니다."});}
                 });
@@ -2086,6 +2086,34 @@ impl SettingsView {
     pub(crate) fn geometry_fixture(gateway:Arc<dyn BandoGateway>,ctx:egui::Context,tab:usize,loaded:bool)->Self{
         let mut page=Self::new(gateway,ctx);
         page.loading.reset();page.tab=SettingsTab::ALL[tab];page.loaded=loaded;if loaded{page.source=serde_json::json!({"settings":{},"readOnly":true,"dataAvailable":false});page.draft=serde_json::json!({});}
+        page
+    }
+
+    /// Populate the real registry routes without altering the empty/async
+    /// fixtures or reading an operating database.
+    pub(crate) fn geometry_registry_fixture(gateway:Arc<dyn BandoGateway>,ctx:Context,tab:usize,count:usize,read_only:bool)->Self{
+        let mut page=Self::geometry_fixture(gateway,ctx,tab,true);
+        let accounts=(0..count).map(|i|json!({"id":format!("account-{i}"),"bank":"국민은행",
+            "number":format!("123456789{i:04}"),"holder":"합성 예금주"})).collect::<Vec<_>>();
+        let businesses=(0..count).map(|i|json!({"id":format!("business-{i}"),"name":format!("합성 사업자 {i}"),
+            "registrationNo":format!("123-45-{i:05}"),"representative":"합성 대표","active":i%2==0,
+            "accountId":format!("account-{i}")})).collect::<Vec<_>>();
+        let locations=(0..count).map(|i|json!({"id":format!("location-{i}"),"name":format!("합성 입출고지 {i}"),
+            "address":"서울 합성로 1","mode":"DIRECT","active":i%2==0})).collect::<Vec<_>>();
+        let senders=(0..count).map(|i|json!({"id":format!("sender-{i}"),"name":format!("합성 송하인 {i}"),
+            "address":"서울 합성로 1","phone":"02-0000-0000","active":i%2==0})).collect::<Vec<_>>();
+        let channels=(0..count).map(|i|json!({"id":format!("channel-{i}"),"name":format!("합성 판매 경로 {i}"),
+            "platform":"offline","businessId":"business-0","defaultDispatchLocationId":"location-0","active":i%2==0})).collect::<Vec<_>>();
+        page.draft=json!({"accounts":accounts,"businessProfiles":businesses,"dispatchLocations":locations,
+            "senderProfiles":senders,"salesChannels":channels});
+        page.source=json!({"settings":page.draft.clone(),"mode":"business","revision":1,
+            "readOnly":read_only,"dataAvailable":true});
+        // Keep the existing usage snapshot stable throughout geometry frames.
+        page.dispatch_usage_revision=Some(1);
+        let usage=|prefix:&str,n:usize|Value::Object((0..count).map(|i|
+            (format!("{prefix}-{i}"),json!(vec![0usize;n]))).collect());
+        page.dispatch_usage=json!({"revision":1,"locations":usage("location",6),
+            "businesses":usage("business",5),"channels":usage("channel",2)});
         page
     }
 

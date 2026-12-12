@@ -1105,15 +1105,17 @@ const compositeContracts = {
   "ui_layout.rs:fixed_result_viewport_with_stable_rail":{"fixed_result_viewport":1},
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
   "ui_layout.rs:management_save_page":{"management_save_reserve":1,"scroll_area":1,"button::action":1},
-  "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
-  "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
-  "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
-  "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1},
+  "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
+  "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
+  "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
+  "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
   "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
-  "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1},
+  "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
   "settings_registry.rs:show":{"card::measured_management_section_card":1,"ui_layout::fixed_row":1,"settings_help::heading":1,"button::action":1,"ui_primitives::section_divider":1},
-  "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1},
+  "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
+  "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
+  "settings_registry.rs:action":{"button::action_with_min_width":1},
   "account_fields.rs:edit_registry_cell":{"table::registry_edit_cell":1},
   "table/mod.rs:registry_edit_cell":{"control_cell":1},
   "main.rs:source_section":{"card::reception_document_viewport":1},
@@ -1173,13 +1175,22 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_result_viewport_with_stable_rail","ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_save_page"].includes(scope))]);
+const registryActionRoles={
+  "settings_view.rs:show_dispatch_locations":"Dispatch",
+  "settings_view.rs:show_business_registry":"Business",
+  "settings_view.rs:show_channel_registry":"Channel",
+  "settings_view.rs:show_sender_registry":"Sender",
+  "settings_view.rs:show_accounts":"Account",
+  "settings_view.rs:show_account_rows":"Account",
+};
 const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_space",".shrink2",
   ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::heading","table::registry_table",
   "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
-  "account_fields::edit","account_fields::edit_form"];
+  "account_fields::edit","account_fields::edit_form",
+  ".with_registry_action_minimum","button::registry_action_width",".restrict_shared_clip",".set_clip_rect",".with_shared_clip",".set_width",".set_min_width",".set_max_width"];
 const compositeRawBans = {
   "dropdown/mod.rs:management_input_suggestions":["ui_layout::fixed_result_viewport"],
   "product_manager.rs:show_catalog_surface":["input::money_field_with_unit","product_price_text","table::control_cell","table::money_editor_rects"],
@@ -1254,6 +1265,19 @@ export function auditComposite(source,file,requireCalls=false,review=null){
           : /^cells \[ (?:[0-9]+|offset \+ 2|action_column) \]$/.test(cell??""));
       if(!completeCell)flag(i,"management data cell must receive the complete column rectangle: "+scope);
     }
+    const registryRole=registryActionRoles[scope];
+    if(registryRole&&v[i]==="settings_registry"&&v[i+1]==="::"&&open>=0){
+      const call=v[i+2];
+      if(call==="rows"||call==="show"){
+        const args=callPrefix(v,pairs,open,2).args;
+        if(args[1]!=="settings_registry :: Role :: "+registryRole)
+          flag(i,"registry action reservation must use its owning role: "+scope);
+      }
+      if(call==="actions"&&callPrefix(v,pairs,open,2).args[1]!=="action_row")
+        flag(i,"registry actions must consume the opaque row token: "+scope);
+    }
+    if(registryRole&&v[i]==="actions"&&v[i+1]==="."&&["standard","danger","action"].includes(v[i+2]))
+      flag(i,"registry actions must use the closed action roles: "+scope);
     const role=roleEntry(v,i);
     if(role&&!testOnlyUiFile(file)&&file!==roleOwnerFiles[role.owner]){
       const roleOpen=callOpen(v,pairs,i+1);
@@ -2047,7 +2071,7 @@ const internalUiFunctions={
   "highlight/mod.rs":["action_surface"],
   "card/mod.rs":["workflow_group_card_frame"],
   "account_fields.rs":["edit"],
-  "settings_registry.rs":["title","add_label","max_width","action_width","action"],
+  "settings_registry.rs":["title","add_label","max_width","action_width","action_order","caption","button_role","measured_action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
   "table/mod.rs":["management_data_content","group_product_preview","paint_management_text_cell",
     "paint_management_text_cell_with_state","paint_management_status_cell","paint_editable_cell_text",
@@ -2283,6 +2307,13 @@ function globImportSelfTest(){
 }
 function enforcementPolicySelfTest(){
   const review=[];
+  const registry="fn show_business_registry(){settings_registry::show(ui,settings_registry::Role::Business);settings_registry::rows(ui,settings_registry::Role::Business);settings_registry::actions(ui,action_row);actions.delete(e);actions.toggle(a,e);actions.edit(e);}";
+  const registryHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_registry"));
+  assert.equal(registryHits(registry).length,0);
+  assert.ok(registryHits(registry.replace("ui,action_row","ui,cells[3]")).length>0);
+  assert.ok(registryHits(registry.replace("Role::Business);settings_registry::actions","Role::Account);settings_registry::actions")).length>0);
+  assert.ok(registryHits(registry.replace("actions.edit(e);","")).length>0);
+  assert.ok(registryHits(registry.replace("actions.edit(e);","ui.restrict_shared_clip(rect);actions.edit(e);")).length>0);
   assert.equal(auditCardWidths("fn apply_shared_width(){ui.set_width(width);ui.set_width(other);}","ui_layout/geometry.rs",review).length,0);
   assert.equal(auditCardWidths("fn screen(){ui.set_width(width);}","screen.rs",review).length,1);
   assert.equal(auditComposite("fn unrelated(){}","composite_reception.rs",false,review).length,0);

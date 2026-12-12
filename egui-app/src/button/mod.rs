@@ -118,6 +118,49 @@ pub(crate) fn action_with_emphasis(
 pub(crate) fn action_while_locked(ui:&mut Ui,label:&str,role:ButtonRole,eligible:bool)->Response{
     action_with_palette(ui,label,role,false,0.0,false,None,Some(eligible),false)
 }
+fn action_font_size(role:ButtonRole)->f32 {
+    match role {
+        ButtonRole::Navigation | ButtonRole::ActiveNavigation => typography::FONT_MAIN_NAV,
+        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab =>
+            typography::FONT_MANAGEMENT_TAB,
+        ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl =>
+            typography::FONT_METADATA,
+        ButtonRole::Primary => typography::FONT_PRIMARY_ACTION,
+        _ => typography::FONT_STANDARD_ACTION,
+    }
+}
+fn action_padding_x(role:ButtonRole)->f32 {
+    match role {
+        ButtonRole::Primary => 14.0,
+        ButtonRole::Quiet => 8.0,
+        ButtonRole::Navigation | ButtonRole::ActiveNavigation => NAVIGATION_PADDING_X,
+        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 12.0,
+        ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 7.0,
+        _ => 12.0,
+    }
+}
+fn action_important(role:ButtonRole,active_subtab:bool)->bool {
+    active_subtab || matches!(
+        role,
+        ButtonRole::Danger | ButtonRole::ActiveNavigation |
+        ButtonRole::ActiveManagementTab | ButtonRole::ActiveKakaoControl
+    )
+}
+
+/// Intrinsic single-line budget for the native three-atom registry button.
+/// egui 0.33.3 reserves two icon-spacing gaps and framed button padding.
+/// Use the native galley rather than a character-count estimate. The rounded
+/// minimum is also passed to the existing native renderer.
+pub(crate) fn registry_action_width(ui:&Ui,label:&str,role:ButtonRole,minimum:f32)->f32{
+    assert!(matches!(role,ButtonRole::Standard|ButtonRole::Danger));
+    let caption=egui::WidgetText::from(typography::action_label(label,
+        action_font_size(role),action_important(role,false),Color32::PLACEHOLDER));
+    let galley=caption.into_galley(ui,Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,egui::TextStyle::Button);
+    (galley.size().x+2.0*action_padding_x(role)+2.0*ui.spacing().icon_spacing)
+        .max(minimum).ceil()
+}
+
 fn action_with_palette(
     ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool, min_width: f32,
     review_white: bool,emphasis:Option<crate::highlight::Role>,
@@ -130,34 +173,15 @@ fn action_with_palette(
         theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal)
     }else{color};
     let light_surface=effective_enabled&&fill==theme::primary_action_colors().0;
-    let font_size = match role {
-        ButtonRole::Navigation | ButtonRole::ActiveNavigation => typography::FONT_MAIN_NAV,
-        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab =>
-            typography::FONT_MANAGEMENT_TAB,
-        ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl =>
-            typography::FONT_METADATA,
-        ButtonRole::Primary => typography::FONT_PRIMARY_ACTION,
-        _ => typography::FONT_STANDARD_ACTION,
-    };
+    let font_size=action_font_size(role);
     // Scoped spacing prevents one button role from changing the padding of
     // neighboring buttons, fields and navigation controls.
-    let padding_x = match role {
-        ButtonRole::Primary => 14.0,
-        ButtonRole::Quiet => 8.0,
-        ButtonRole::Navigation | ButtonRole::ActiveNavigation => NAVIGATION_PADDING_X,
-        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 12.0,
-        ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 7.0,
-        _ => 12.0,
-    };
+    let padding_x=action_padding_x(role);
     let geometry=crate::highlight::button_geometry(role);
     // All light-filled actions (Primary and Emphasized) use regular-weight
     // captions app-wide. Selected tabs and destructive actions retain their
     // distinct typography; size, color, padding and behavior are unchanged.
-    let important = active_subtab || matches!(
-        role,
-        ButtonRole::Danger | ButtonRole::ActiveNavigation |
-        ButtonRole::ActiveManagementTab | ButtonRole::ActiveKakaoControl
-    );
+    let important=action_important(role,active_subtab);
     let response=ui.scope(|ui| {
         let padding_y = match role {
             ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 2.0,

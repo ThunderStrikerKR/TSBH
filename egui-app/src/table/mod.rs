@@ -315,6 +315,15 @@ impl<const N:usize> RegistryColumns<N>{
         self.redistribution=Some((scales,target,min));
         self
     }
+    /// The action column is fixed, never part of the stretching data columns.
+    /// Preserve the approved baseline, but reserve the complete button group.
+    pub(crate) fn with_registry_action_minimum(mut self,button_width:f32,count:usize)->Self{
+        assert!(N>self.stretch&&count>0&&button_width.is_finite()&&button_width>0.0);
+        let required=count as f32*button_width
+            +(count-1) as f32*theme::SPACE_8+2.0*MANAGEMENT_TABLE_ACTION_INSET;
+        self.base[N-1]=self.base[N-1].max(required);
+        self
+    }
     fn base_width(&self,gap:f32)->f32{
         self.base.iter().sum::<f32>()+N.saturating_sub(1) as f32*gap
     }

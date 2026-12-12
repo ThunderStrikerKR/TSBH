@@ -430,6 +430,14 @@ pub(crate) struct ComponentGeometry{
     pub clip:Rect,
     pub minimum_height:Option<f32>,
     hit:Option<ControlHit>,
+    pub registry:Option<RegistryActionGeometry>,
+}
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct RegistryActionGeometry{
+    pub label:&'static str,
+    pub cell:Rect,
+    pub viewport:Rect,
+    pub row:usize,
 }
 #[derive(Clone,Copy,Debug)]
 struct ControlHit{
@@ -448,7 +456,7 @@ pub(crate) fn begin_component_geometry(){
 pub(crate) fn record_component_geometry(role:&'static str,rect:Rect,clip:Rect,minimum_height:Option<f32>){
     COMPONENT_TRACE.with(|trace|{
         if let Some(samples)=trace.borrow_mut().as_mut(){
-            samples.push(ComponentGeometry{role,rect,clip,minimum_height,hit:None});
+            samples.push(ComponentGeometry{role,rect,clip,minimum_height,hit:None,registry:None});
         }
     });
 }
@@ -456,11 +464,73 @@ pub(crate) fn record_component_geometry(role:&'static str,rect:Rect,clip:Rect,mi
 pub(crate) fn record_control_response(role:&'static str,response:&egui::Response,clip:Rect,minimum_height:Option<f32>){
     COMPONENT_TRACE.with(|trace|{
         if let Some(samples)=trace.borrow_mut().as_mut(){
-            samples.push(ComponentGeometry{role,rect:response.rect,clip,minimum_height,
+            samples.push(ComponentGeometry{role,rect:response.rect,clip,minimum_height,registry:None,
                 hit:Some(ControlHit{id:response.id,layer:response.layer_id,
                     rect:response.interact_rect,enabled:response.enabled()&&(response.sense.senses_click()||response.sense.senses_drag()),clicked:response.clicked()})});
         }
     });
+}
+/// Attach the independent owner cell and pre-cell viewport to the native
+/// button sample. Missing or bypassed native rendering is a test failure.
+pub(crate) fn record_registry_action(label:&'static str,response:&egui::Response,cell:Rect,viewport:Rect,row:usize){
+    COMPONENT_TRACE.with(|trace|{
+        if let Some(samples)=trace.borrow_mut().as_mut(){
+            let sample=samples.iter_mut().rev().find(|sample|sample.role=="button"
+                &&sample.hit.is_some_and(|hit|hit.id==response.id))
+                .expect("registry action must reach the native button renderer");
+            assert!(sample.registry.is_none(),"duplicate registry action trace");
+            sample.registry=Some(RegistryActionGeometry{label,cell,viewport,row});
+        }
+    });
+}
+fn registry_rect_inside(inner:Rect,outer:Rect,tolerance:f32)->bool{
+    inner.is_positive()&&outer.is_positive()&&outer.expand(tolerance).contains_rect(inner)
+}
+/// Cell overflow is forbidden even on offscreen rows. Only the independent
+/// viewport may legitimately hide part of an action.
+fn assert_registry_action_bounds(sample:&ComponentGeometry,tolerance:f32)->bool{
+    let owned=sample.registry.expect("registry action metadata");
+    let interior=owned.cell.shrink2(egui::vec2(theme::SPACE_6,0.0));
+    assert_rect_inside(owned.label,sample.rect,interior,tolerance);
+    if !registry_rect_inside(sample.rect,owned.viewport,tolerance){return false;}
+    assert_rect_inside(owned.label,sample.rect,sample.clip,tolerance);
+    let hit=sample.hit.expect("registry native hit");
+    if hit.enabled{
+        assert_rect_inside(owned.label,sample.rect,hit.rect,tolerance);
+        assert_rect_inside(owned.label,hit.rect,sample.rect,tolerance);
+    }
+    true
+}
+fn registry_frame_visible(shape:&egui::Shape,clip:Rect,rect:Rect,tolerance:f32)->bool{
+    match shape{
+        egui::Shape::Rect(frame)=>frame.stroke.width>0.0&&frame.fill!=egui::Color32::TRANSPARENT
+            &&registry_rect_inside(frame.rect,rect,1.0)&&registry_rect_inside(rect,frame.rect,1.0)
+            &&registry_rect_inside(frame.rect,clip,tolerance),
+        egui::Shape::Vec(shapes)=>shapes.iter().any(|shape|registry_frame_visible(shape,clip,rect,tolerance)),
+        _=>false,
+    }
+}
+/// Check full native frame and caption, not an already clipped intersection.
+pub(crate) fn assert_registry_actions(output:&egui::FullOutput,samples:&[ComponentGeometry])->Vec<usize>{
+    let tolerance=0.5/output.pixels_per_point.max(1.0);
+    let actions=samples.iter().filter(|s|s.registry.is_some()).collect::<Vec<_>>();
+    let mut visible=Vec::new();
+    for (i,sample) in actions.iter().enumerate(){
+        let owned=sample.registry.unwrap();
+        if i==0||actions[i-1].registry.unwrap().cell!=owned.cell{
+            assert_geometry_value(owned.label,"right action inset",sample.rect.right(),
+                owned.cell.right()-theme::SPACE_6,tolerance);
+        }else{
+            assert_geometry_value(owned.label,"action gap",actions[i-1].rect.left()-sample.rect.right(),
+                theme::SPACE_8,tolerance);
+        }
+        if !assert_registry_action_bounds(sample,tolerance){continue;}
+        assert!(output.shapes.iter().any(|paint|registry_frame_visible(&paint.shape,paint.clip_rect,sample.rect,tolerance)),
+            "{}: missing or clipped native button frame {:?}",owned.label,sample.rect);
+        assert_painted_caption(output,owned.label,sample.rect);
+        visible.push(owned.row);
+    }
+    visible
 }
 /// Only independently interactive controls on the SAME layer may conflict.
 /// Container geometry is not a hit target; cross-layer popup overlap is
@@ -523,7 +593,7 @@ pub(crate) fn assert_component_roles(samples:&[ComponentGeometry],required:&[&st
 mod shared_component_screen_trace_tests{
     use super::*;
     fn hit_sample(role:&'static str,id:&str,rect:Rect,layer:egui::Order,enabled:bool,clicked:bool)->ComponentGeometry{
-        ComponentGeometry{role,rect,clip:rect,minimum_height:None,
+        ComponentGeometry{role,rect,clip:rect,minimum_height:None,registry:None,
             hit:Some(ControlHit{id:egui::Id::new(id),layer:egui::LayerId::new(layer,egui::Id::new("hit-layer")),
                 rect,enabled,clicked})}
     }
@@ -697,6 +767,40 @@ mod shared_component_screen_trace_tests{
         let (output,widget)=paint_case("normal");
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
             assert_painted_caption(&output,"존재하지 않는 라벨",widget))).is_err());
+    }
+    #[test]
+    fn registry_action_detector_rejects_clipped_surface_and_hit(){
+        let rect=Rect::from_min_size(egui::pos2(30.0,30.0),egui::vec2(60.0,34.0));
+        let cell=rect.expand2(egui::vec2(6.0,4.0));
+        let viewport=cell.expand(20.0);
+        let mut good=hit_sample("button","registry",rect,egui::Order::Middle,true,false);
+        good.clip=cell;
+        good.registry=Some(RegistryActionGeometry{label:"수정",cell,viewport,row:0});
+        assert!(assert_registry_action_bounds(&good,0.25));
+        for clip in [rect.with_min_x(rect.left()+2.0),rect.with_max_x(rect.right()-2.0),
+            rect.with_min_y(rect.top()+2.0),rect.with_max_y(rect.bottom()-2.0),Rect::NOTHING]{
+            let mut bad=good;bad.clip=clip;
+            assert!(std::panic::catch_unwind(||assert_registry_action_bounds(&bad,0.25)).is_err());
+        }
+        let mut bad=good;bad.hit.as_mut().unwrap().rect=rect.shrink(2.0);
+        assert!(std::panic::catch_unwind(||assert_registry_action_bounds(&bad,0.25)).is_err());
+        let mut bad=good;bad.rect=rect.translate(egui::vec2(-7.0,0.0));
+        assert!(std::panic::catch_unwind(||assert_registry_action_bounds(&bad,0.25)).is_err());
+        let mut scrolled=good;scrolled.registry.as_mut().unwrap().viewport=rect.with_min_x(rect.center().x);
+        scrolled.clip=scrolled.registry.unwrap().viewport;
+        assert!(!assert_registry_action_bounds(&scrolled,0.25));
+        // The actual paint clip is independent of allocation/hit metadata.
+        let ctx=test_context();
+        let output=ctx.run(egui::RawInput{screen_rect:Some(viewport),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                ui.painter().rect(rect,4.0,egui::Color32::WHITE,
+                    egui::Stroke::new(1.0,egui::Color32::BLACK),egui::StrokeKind::Inside);
+            });
+        });
+        assert!(output.shapes.iter().any(|s|registry_frame_visible(&s.shape,viewport,rect,0.25)));
+        assert!(!output.shapes.iter().any(|s|registry_frame_visible(&s.shape,
+            rect.with_min_x(rect.left()+2.0),rect,0.25)));
+        assert!(!output.shapes.iter().any(|s|registry_frame_visible(&s.shape,Rect::NOTHING,rect,0.25)));
     }
     #[test]
     #[should_panic(expected="below shared minimum")]

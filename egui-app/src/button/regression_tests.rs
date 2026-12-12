@@ -90,6 +90,38 @@ mod shared_button_rendered_geometry_tests{
     use eframe::egui::{self,Rect,Vec2,Sense};
     use crate::ui_test_support::{test_context,assert_geometry_value,assert_rect_geometry,assert_painted_caption};
     #[test]
+    fn registry_action_intrinsic_width_matches_native_button(){
+        for scale in [1.0_f32,1.25,1.5,1.75,2.0]{
+            for (label,role,minimum) in [("수정",ButtonRole::Standard,56.0),
+                ("중지",ButtonRole::Standard,56.0),("재개",ButtonRole::Standard,56.0),
+                ("삭제",ButtonRole::Danger,56.0),("이관",ButtonRole::Standard,56.0),
+                ("이전",ButtonRole::Standard,72.0),("긴 필수 버튼",ButtonRole::Standard,56.0)]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,400.0));
+                let mut baseline:Option<Rect>=None;
+                for (frame,enabled) in [true,true,false,true].into_iter().enumerate(){
+                    let mut actual=None;
+                    let events=baseline.map_or_else(Vec::new,|r|vec![egui::Event::PointerMoved(r.center())]);
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            let width=crate::button::registry_action_width(ui,label,role,minimum);
+                            let response=crate::button::action_with_min_width(ui,label,role,enabled,width);
+                            if frame==0{response.request_focus();}
+                            actual=Some((width,response.rect,response.intrinsic_size));
+                        });
+                    });
+                    let (width,rect,intrinsic)=actual.expect("native registry button");
+                    assert_geometry_value(label,"native width",rect.width(),width,0.5);
+                    assert!(width+0.5>=intrinsic.expect("native intrinsic size").x);
+                    assert_geometry_value(label,"native height",rect.height(),theme::ACTION_STANDARD_HEIGHT,0.5);
+                    assert_painted_caption(&output,label,rect);
+                    if let Some(old)=baseline{assert_rect_geometry(label,rect,old,0.5);}
+                    else{baseline=Some(rect);}
+                }
+            }
+        }
+    }
+    #[test]
     fn action_roles_keep_caption_and_following_slot_stable_across_states(){
         for (role,height) in [(ButtonRole::Standard,theme::ACTION_STANDARD_HEIGHT),
             (ButtonRole::Primary,theme::ACTION_PRIMARY_HEIGHT),

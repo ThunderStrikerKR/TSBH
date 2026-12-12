@@ -1081,3 +1081,23 @@
 - SET-03D: 판매 경로 명칭 및 기타 플랫폼 자유 입력 가용 폭, 플랫폼 selector 278pt(긴 옵션 '네이버 스마트스토어' 등 고려), 연결 사업자/입금 계좌/기본 출고지 278pt 상한 및 동일 128pt label. 기존 사업자 기본 계좌 사용(빈 accountId 상속)과 직접 지정의 값/옵션/문구 유지, 상속을 미지정 placeholder로 표시하거나 추가 중복 계좌 요약 만들지 않음. 기타 플랫폼은 선택 시에만 실제 입력행 렌더, 기존 고정 viewport/footer 보호; 사용하지 않는 모드에서 빈 행 예약하지 않음. 기존 directory_picker의 278pt/활성 필터 및 complete 검사 보존. 기타 플랫폼/사업자 잠금/선택값/validation/draft/CAS 변경 없음. sender 기존 등록 선택과 신규 입력 중복 제거는 SET-02에서 이미 수행되어 재구현 금지.
 - SET-03E: 송하인 일반 등록/수정의 남아 있는 54pt status 전용 중첩 스크롤을 다른 3개 editor가 사용하는 기존 fixed_status_slot 42pt로 대체 후보. 항상 같은 위치/높이 유지, 비어 있으면 빈 고정 슬롯, 오류/필수 입력 안내/주소 적용 성공의 기존 의미를 각각 Danger/Normal/Success 등 실제 기존 theme 역할로 표현하되 새 상태 코드/판정/실패 해석을 추가하지 않음. 전체 안내 문자열은 기존 overflow tooltip으로 제공. 5행 출고지 선택 viewport는 다른 목적이므로 유지. SET-02 transfer_status/transfer_error 변경 금지. legacy 기본 송하인 정리 카드는 업무 마이그레이션 경로로 유지하고 별도 신규 중복 화면 제거는 이 범위 밖.
 - SET-03F: 운영 예상 settings_view.rs 및 필요한 경우 theme.rs 2파일만. 기존 공통 row/spacing/viewport/tooltip/scroll/checkbox API 유지, 동일 정보 입력 폭 상한은 available_width에서 clamp. 신규 UI module/업무 로직/DB/CI 설정/검사 없음. 위 수치는 설계 제안이며 128pt 라벨/278pt selector와 실제 한글 glyph/배율/좁은 창/주소 검색 버튼 조합의 가시성 실측 없음. SET-03A~F PROPOSED/STATIC, 구현 승인 대기. SET-01/02 PATCH/STATIC 및 OWN/ASR 타 업무 상태 그대로. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. 공식 문서만 [skip ci].
+
+
+### CLIP-01~06 — 설정 관리 버튼 클리핑 재발 방지 (2026-12-12, 사용자 Q1 승인)
+
+감사 기준 809b2e82f9a74d652a0225a41954d3bc8f2e4317, 실제 반영 부모 669dc3a222ddf776017a890b9bfa9bf78db4be82. SET-01 승인 수치/업무 로직 및 OWN-07 기존 변경 보존. 사용자 화면에서 사업자 수정 버튼 왼쪽 잘림 확인. 56pt는 고정 실제 폭이 아닌 최소값; egui 0.33.3 Button/AtomLayout의 실제 글꼴 galley, 좌우 padding 및 두 icon-spacing gap이 포함된 내재 폭을 기존 200pt 열에 반영하지 않았음. 화면 실행 좌표는 미계측. 실제 렌더링/컴파일 PASS 아님.
+
+| ID | 구현 및 상태 |
+| --- | --- |
+| CLIP-00 | 소스 원인/검증 사각지대 STATIC DONE |
+| CLIP-01 | 버튼 모듈 기존 font/padding/importance 추출 재사용, native WidgetText galley + 두 Atom gap, ceil한 최소폭으로 기존 native action renderer 사용 PATCH/STATIC |
+| CLIP-02 | RegistryColumns의 마지막 고정 열을 max(기존 SET-01 baseline, 실제 그룹 너비 + 기존 간격/좌우 inset)로 예약; 데이터 열/기존 가로 스크롤 유지 PATCH/STATIC |
+| CLIP-03 | 기존 settings_registry Role의 닫힌 action order 및 single-use RowActions token, typed delete/toggle/transfer/edit, 순서/개수 invariant. 화면은 기존 업무 활성/툴팁/클릭만 소유 PATCH/STATIC |
+| CLIP-04 | 기존 4개 회귀 모듈 강화: native intrinsic/response, data column minimum, 양축 clip/interaction/paint detector, 실제 5개 설정 route와 합성 0/2/11행, narrow native wheel/hover/disabled, 배율 대표값. 기존 공통 component trace 재사용 PATCH/STATIC |
+| CLIP-05 | 기존 shared-ui role/opaque row/typed action 호출 계약 및 raw clip/width 우회 차단 강화, 기존 compile-gate의 --list에서 4개 필수 테스트 exact name 확인. 새 Workflow/job/테스트 파일/추가 Cargo 명령 없음 PATCH/STATIC |
+| CLIP-06 | 적격 자동 checkpoint의 실제 테스트 및 사용자 Windows 화면 증거 미확보 OPEN |
+
+- 기존 34pt 높이, 42pt 행, 8pt gap, 6pt inset, 10행 예약, SET-01 기본 열/카드 cap 보존. 버튼 숨김/축소/clip 확대 없음. role별 최대 실제 라벨(중지/재개 양쪽)을 공통 폭으로 사용. raw Ui/width/cell은 액션 callback에 노출하지 않으며 row token은 한 번만 소비. 호출자가 임의 라벨/개수를 지정하는 기존 경로 제거. 단 Rust 코드 변경 권한 자체를 차단하는 보안 경계는 아님.
+- 실제 화면 검사는 기존 SettingsView::geometry_fixture를 변경하지 않고 별도 합성 populated fixture를 같은 cfg(test) impl에 추가. 부모 clip과 owner cell을 독립 추적, 내부 셀 침범은 스크롤 여부와 무관하게 실패, viewport 밖 partial/offscreen 허용, 실제 native frame/caption/hit 가시성 및 reachable 여부 검사. 실제 paint command 검사이며 raster/Windows 화면 실측 아님. 기존 다른 화면/검출기의 scroll 예외는 보존. 검사별 성능/실제 결과 미측정. 기존 3개 탭을 사용하는 다른 포괄 검사까지 전수 확대하지 않음.
+- OWN-07-F의 기존 자기검증/필터/예외 및 SET-02~07의 상태를 재작성하지 않음. 기존 static script의 관련 registry 소유권만 강화. 이전 UI gate 실패는 별도 책임으로 유지. 새 체크포인트에서 실패 시 실제 근거만 회수, 임의 수동 재실행/추가 빌드 금지.
+- 변경 대상 기존 10개 구현/검사 파일 및 본 공식 추적표. CI 계약 변경은 [ci checkpoint] 단일 MAIN 커밋. 신규 모듈/파일/의존성/DB/Workflow/Job/브랜치/Work 없음. 정적 대조만, 자동 실행 증거 없이는 CLIP-06 및 배포 승인 종결 금지. 저장소 관리자에 대한 절대적 우회 금지는 별도 보호 정책의 범위.
