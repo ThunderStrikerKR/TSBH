@@ -7839,9 +7839,6 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
             add_match(&mut events,line,a,b,contact.kind,contact.value.clone(),"연락처 원문 구간");
         }
         let contact_spans=&row.contact_spans;
-        if address.is_none() && ts_semantics::only_contact_or_identity(line.text,contact_spans) {
-            continue;
-        }
         // A name-only field cannot create a phantom product or quantity,
         // even if the name itself looks like a registered model.
         if explicit_name.is_some() || name_span.is_some_and(|(a,_)|
@@ -7854,6 +7851,24 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // Never infer a product from an address's five-digit postal code.
         if address.is_some()&&!row.model_before_address{continue;}
         let Some(slice)=row.product_slices.get(&name_span)else{continue;};
+        // A contact-only lexical hint must not discard independently
+        // positioned catalog evidence allowed by the existing field graph.
+        if address.is_none() && ts_semantics::only_contact_or_identity(line.text,contact_spans) {
+            let independent=search.probes.get(slice.matching).is_some_and(|probe|{
+                let (identities,_)=model::quantity_role_spans(slice.matching,&probe.hypotheses);
+                let mut found=false;
+                model::visit_occurrences(&probe.hypotheses,|kind,_,_,(a,b)|{
+                    if !matches!(kind,"registered"|"alias"){return;}
+                    let span=(slice.offset+a,slice.offset+b);
+                    found|=identities.binary_search(&(a,b)).is_ok()
+                        &&field_selection.permits("product",span)
+                        &&!contact_spans.iter().any(|&contact|
+                            FieldTypeCandidate::overlaps(span,contact));
+                });
+                found
+            });
+            if !independent{continue;}
+        }
         // An unresolved source role limits that source, not every
         // independent identity in the record. Require actual positioned
         // product evidence outside the conflict before entering the
