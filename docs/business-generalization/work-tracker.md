@@ -1101,3 +1101,10 @@
 - 실제 화면 검사는 기존 SettingsView::geometry_fixture를 변경하지 않고 별도 합성 populated fixture를 같은 cfg(test) impl에 추가. 부모 clip과 owner cell을 독립 추적, 내부 셀 침범은 스크롤 여부와 무관하게 실패, viewport 밖 partial/offscreen 허용, 실제 native frame/caption/hit 가시성 및 reachable 여부 검사. 실제 paint command 검사이며 raster/Windows 화면 실측 아님. 기존 다른 화면/검출기의 scroll 예외는 보존. 검사별 성능/실제 결과 미측정. 기존 3개 탭을 사용하는 다른 포괄 검사까지 전수 확대하지 않음.
 - OWN-07-F의 기존 자기검증/필터/예외 및 SET-02~07의 상태를 재작성하지 않음. 기존 static script의 관련 registry 소유권만 강화. 이전 UI gate 실패는 별도 책임으로 유지. 새 체크포인트에서 실패 시 실제 근거만 회수, 임의 수동 재실행/추가 빌드 금지.
 - 변경 대상 기존 10개 구현/검사 파일 및 본 공식 추적표. CI 계약 변경은 [ci checkpoint] 단일 MAIN 커밋. 신규 모듈/파일/의존성/DB/Workflow/Job/브랜치/Work 없음. 정적 대조만, 자동 실행 증거 없이는 CLIP-06 및 배포 승인 종결 금지. 저장소 관리자에 대한 절대적 우회 금지는 별도 보호 정책의 범위.
+
+### SET-03A~F 승인 구현 및 정적 대조 (2026-12-12)
+
+- 사용자 Q1 승인, 설계 적용 기준 MAIN 669dc3a222ddf776017a890b9bfa9bf78db4be82, 실제 부모 MAIN bec3914acd619f4a5b2b506945b13757947d3301 (병렬 registry geometry 및 기존 검사 변경 보존, settings_view.rs 비중첩 16개 patch hunk 대조). 운영 settings_view.rs/theme.rs 및 본 원장 원자적 반영. 4개 등록/수정 폼 및 공유 sender_fields에 기존 128pt wide label 적용, 80pt 기본 설정/기존 기본 송하인과 기존 SET-02 이전 전용 행은 유지. edit_input_width/postcode_search_field 기존 함수에 label_width 인수 추가 및 실제 호출부 전체 정합화. address_search_field의 입출고지/사업자 경로만 wide 적용. 기존 주소 증거 무효화/입력 저장/placeholder/높이/간격/업무 검증 유지.
+- 입출고지 출고 방식/사업자 유형 148pt, 사업자등록번호/대표자 164pt(기존 theme 설정 영역의 identity 상수 1개), 사업자 전화/송하인 전화·휴대폰 150pt 기존 규격 공유. 가변 이름/주소/별칭/업태/종목/이메일 가용 폭 유지, 우편번호 106pt/주소검색 96pt 기존 동작 유지. 플랫폼 및 판매 경로 입금 계좌 278pt 상한, 기존 directory_picker와 정렬. 상속/기타 플랫폼/잠금/선택/검증 값 그대로. 송하인 일반·이전 신규 입력은 sender_fields 1곳 공유, SET-02 이전 요약/선택 패널/계좌 코드 불변.
+- 송하인 일반 등록/수정의 54pt notice 중첩 scroll을 기존 42pt fixed_status_slot으로 교체. 기존 complete/duplicates/notice 우선순위 및 apply 판정 유지, 기존 필수 안내 Normal/중복 Danger/주소 적용 notice Success 역할, 빈 슬롯 고정/전체 tooltip. 5행 출고지 연결 viewport/owner/주소검색/저장 계약 보존. 신규 상태코드 없음.
+- SET-03 PATCH/STATIC, 실제 컴파일·CI·Windows 렌더링·한글 glyph 및 좁은 창 clipping 미검증. SET-01/02 유지, SET-04~06 상세 설계 대기, SET-07 미착수. 신규 컴포넌트/검사/추가 빌드/수동 CI/새 브랜치/Work 없음. 타 차수 및 CI 정책 불변, [ci defer].

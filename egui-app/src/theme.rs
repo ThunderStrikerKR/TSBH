@@ -260,6 +260,7 @@ pub const SETTINGS_HELP_ICON_SIZE: f32 = 22.0;
 // Settings form field widths in logical egui points.
 pub const SETTINGS_OPERATOR_FIELD_WIDTH:f32=112.0;
 pub const SETTINGS_SENDER_NAME_WIDTH:f32=164.0;
+pub const SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH:f32=164.0;
 pub const SETTINGS_SENDER_POSTCODE_WIDTH:f32=106.0;
 // The common registry table owns account column growth and scroll geometry.
 pub const SETTINGS_ACCOUNT_FIELD_WIDTHS:[f32;3]=[148.0,228.0,118.0];
