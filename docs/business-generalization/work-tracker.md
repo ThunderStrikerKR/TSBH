@@ -709,3 +709,8 @@
 - 사용자 실제 화면: '제' 입력 후 SC제일은행/제주은행/제이피모간체이스은행의 마지막 글자 우측이 잘림. 공통 후보의 native selectable이 좌측 정렬 고정 viewport에서 투명 원문 라벨의 크기로 축소되고 실제 표시 글자는 8pt 좌측 inset과 2pt clip inset을 사용하는 불일치가 원인 후보.
 - 기존 management_dropdown_option_inner의 sized selectable 경로를 자동완성 전용 FullWidth 스타일에서도 재사용. 실제 목록의 가용 폭을 후보 전체 hit/paint rect로 배정하고 기존 28pt 높이/좌측 8pt/색상/선택·닫기/overlay 및 224pt viewport를 유지한다. 다른 일반·상태·compact dropdown의 할당 및 정렬, 은행명 검색/계좌 입력·저장·이관 계약은 변경하지 않는다. clip 확대/문자 크기 축소/검사 예외 없음.
 - PATCH/STATIC. 후속 실제 화면 및 CI 미확인. 신규 검사, 추가 빌드, 수동 CI, Work 없음. [ci defer] 유지.
+
+### 287차 — 출고지 관리 UI 개선 (사용자 FHD 시안 승인, 2026-12-12)
+- 계좌 관리와 동일한 공통 measured section card/heading/divider 및 bounded 폭 정책 재사용. 출고지 카드 최대 1000pt, 좌측 배치, 제목과 추가 버튼 한 행. 기본 열 160/300/145/264pt, 앞 3개 열의 공통 잔여 폭 배분 및 텍스트 헤더 좌측 정렬. 공통 36pt 헤더, 42pt/10행 및 기존 출고지 placeholder/스크롤 정책 유지.
+- 기존 RTL 관리 행 순서(좌측부터 수정/이관/중지 또는 재개/삭제), 공통 native 버튼 56pt 최소 폭 및 8pt 간격, 34pt 높이/위험 역할 유지. 팝업 560pt/460pt, footer, 이관 본문 및 상태 슬롯 유지. 주소 입력과 주소 검색을 같은 행에 배치(검색 최소 폭 96pt, 좁은 폭은 기존 다음 행 배치). 주소 변경 시 기존 우편번호/공식 주소 무효화 조건 및 조회 요청/비동기 응답 유지.
+- 기존 STORE/FACTORY 보호, 참조·이관·삭제·활성 판정, 저장/CAS 및 업무 계약 변경 없음. 286차 계좌 및 공통 dropdown/table 변경 보존. PATCH/STATIC, egui 실제 실행 및 후속 CI 미확인. 신규 검사/추가 빌드/수동 CI/Work 없음. 단일 [ci defer], MAIN 공동 사용.

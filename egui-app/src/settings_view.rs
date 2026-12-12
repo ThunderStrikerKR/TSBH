@@ -858,14 +858,22 @@ impl SettingsView{
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["locations"].is_object();
         let dirty=self.dirty();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        card(ui,"출고지 관리",|form|{
-            form.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                if crate::button::action(actions,"＋ 출고지 추가",ButtonRole::Standard,editable).clicked(){
-                    open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
-                }
+        ui.scope(|ui|{
+            let width=ui.available_width().min(theme::SETTINGS_DISPATCH_CARD_MAX_WIDTH);
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
+            crate::card::measured_management_section_card(ui,|form|{
+            crate::popup::modal_form_row_spacing(form);
+            form.horizontal(|header|{
+                crate::settings_help::heading(header,"출고지 관리");
+                header.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                    if crate::button::action(actions,"＋ 출고지 추가",ButtonRole::Standard,editable).clicked(){
+                        open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
+                    }
+                });
             });
+            crate::ui_primitives::section_divider(form);
             crate::table::registry_table_min_rows(form,"dispatch-registry",["출고지 명칭","주소","출고 방식",""],
-                crate::table::RegistryColumns::balanced_text([160.0,300.0,145.0,250.0],3),
+                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,3).left_text_headings(),
                 10,rows.len(),|_|false,|row,cells,i,_|{
                     let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                     let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
@@ -891,12 +899,13 @@ impl SettingsView{
                             egui::Align2::LEFT_CENTER,(&id,j),false);
                     }
                     crate::table::registry_actions(row,cells[3],|actions|{
-                        let response=crate::button::action(actions,"삭제",ButtonRole::Danger,editable&&!legacy&&!used);
+                        actions.spacing_mut().item_spacing.x=theme::SPACE_8;
+                        let response=crate::button::action_with_min_width(actions,"삭제",ButtonRole::Danger,editable&&!legacy&&!used,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                         if response.clicked(){delete=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=crate::button::action(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&!legacy&&(!active||!used));
+                        let response=crate::button::action_with_min_width(actions,if active{"중지"}else{"재개"},ButtonRole::Standard,editable&&!legacy&&(!active||!used),theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                         if response.clicked(){toggle=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
                         let available=counts.is_some_and(|c|c[..4].iter().any(|n|*n>0))&&rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false);
-                        let response=crate::button::action(actions,"이관",ButtonRole::Standard,editable&&available&&!dirty&&self.source["mode"]=="business");
+                        let response=crate::button::action_with_min_width(actions,"이관",ButtonRole::Standard,editable&&available&&!dirty&&self.source["mode"]=="business",theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                         if response.clicked(){
                             if let (Some(revision),Some(counts))=(revision,counts){
                                 open=Some(DispatchModal{row:location.clone(),mode_locked:true,transfer:Some(DispatchTransfer{
@@ -905,11 +914,12 @@ impl SettingsView{
                             }
                         }else if dirty{let _=response.on_disabled_hover_text("설정을 저장한 후 이관하세요.");}
                         else if !available{let _=response.on_disabled_hover_text("이관 가능한 연결 정보 또는 출고지가 없습니다.");}
-                        if crate::button::action(actions,"수정",ButtonRole::Standard,editable).clicked(){
+                        if crate::button::action_with_min_width(actions,"수정",ButtonRole::Standard,editable,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH).clicked(){
                             open=Some(DispatchModal{row:location.clone(),mode_locked:legacy||used,transfer:None,pending:None,error:None});
                         }
                     });
                 });
+            });
         });
         if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["dispatchLocations"]=json!(next);}
         else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["dispatchLocations"]=json!(next);}
@@ -993,9 +1003,33 @@ impl SettingsView{
                                             crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                                         });
                                         if response.changed(){modal.row["name"]=json!(name);modal.error=None;}
-                                        edit_input_width(ui,&mut modal.row,"address","주소",f32::INFINITY);
-                                        let address=field(&modal.row,"address");
-                                        if crate::button::action(ui,"주소 검색",ButtonRole::Standard,cfg!(windows)&&!address.trim().is_empty()).clicked(){
+                                        let search_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
+                                        let search=|line:&mut Ui,address:&str|{
+                                            crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,
+                                                cfg!(windows)&&!address.trim().is_empty(),search_width).clicked()
+                                        };
+                                        let lookup=if ui.available_width()>=theme::MODAL_FORM_LABEL_WIDTH+2.0*theme::SPACE_8+2.0*search_width{
+                                            let mut address=field(&modal.row,"address");
+                                            let lookup=crate::popup::modal_labeled_row(ui,"주소",|line|{
+                                                let input_width=(line.available_width()-search_width-theme::SPACE_8).max(1.0);
+                                                let response=crate::input::flexible_text_field(line,&mut address,input_width,"");
+                                                if response.changed(){
+                                                    if field(&modal.row,"address")!=address&&modal.row.get("postcode").is_some(){
+                                                        modal.row["postcode"]=json!("");
+                                                        if let Some(object)=modal.row.as_object_mut(){object.remove("officialAddress");}
+                                                    }
+                                                    modal.row["address"]=json!(&address);
+                                                }
+                                                search(line,&address)
+                                            });
+                                            lookup
+                                        }else{
+                                            edit_input_width(ui,&mut modal.row,"address","주소",f32::INFINITY);
+                                            let address=field(&modal.row,"address");
+                                            search(ui,&address)
+                                        };
+                                        if lookup{
+                                            let address=field(&modal.row,"address");
                                             let (tx,rx)=mpsc::channel();let ctx=ctx.clone();modal.pending=Some(rx);modal.error=None;
                                             thread::spawn(move||{let result=crate::address_service::lookup_exact_address(&address,&address,"");let _=tx.send(result);ctx.request_repaint();});
                                         }
