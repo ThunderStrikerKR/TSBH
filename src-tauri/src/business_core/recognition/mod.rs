@@ -2142,6 +2142,18 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                      (right.explicit_zone.is_none()&&right.raw_address.is_none()
                         &&right.contacts.is_empty()&&!right.address_detail&&supported(right)))
             };
+            let lexical_detail_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
+                sender_active==Some(false)&&left.raw_address.is_some()
+                    &&!left.ignored&&left.note.is_none()&&!left.dispatch
+                    &&!matches!(left.explicit_zone,Some(SourceZone::Sender|SourceZone::Common))
+                    &&left.independent_addresses().any(|c|{
+                        left.line.text[c.span.1..].trim().is_empty()
+                            &&address_number(&c.value).is_some_and(|(_,number)|
+                                number.get(2).is_some_and(|m|detail_unit_text(&c.value[m.end()..])))
+                    })
+                    &&right.explicit_zone.is_none()&&right.raw_address.is_none()
+                    &&right.contacts.is_empty()&&!right.address_detail&&supported(right)
+            };
             let mut alternatives=Vec::new();
             if !whole.ignored&&whole.note.is_none()&&!whole.dispatch{
                 for partition in group.iter().skip(1){
@@ -2151,6 +2163,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
                             (explicit_clauses||
                                 official_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
+                                lexical_detail_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
                                 supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]])))
                             .then_some((a,b))
                     }).collect::<BTreeSet<_>>();
@@ -2318,16 +2331,25 @@ fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity
     let bases=&search.official_addresses[from..to];
     if bases.iter().any(|s|s.end>line.start+text.len()){return None;}
     if let [left,right]=bases{
-        // Only an immediately adjacent second independently verified
-        // base is a safe new proposal. A name/detail in the gap belongs
-        // to the existing competing record/ownership hypotheses.
+        // A second verified base can follow whitespace or a bounded
+        // unit suffix. Other intervening roles remain unresolved.
         let a=left.end-line.start;
         let b=right.start-line.start;
         return (a<b&&text[..b].chars().next_back().is_some_and(char::is_whitespace)
             &&(text[a..b].chars().all(char::is_whitespace)||detail_unit_text(&text[a..b]))).then_some(b);
     }
-    let [base]=bases else{return None;};
-    let end=base.end-line.start;
+    let (end,lexical)=match bases{
+        [base]=>(base.end-line.start,false),
+        []=>{
+            // No directory observation: only an independently written
+            // address number plus a bounded detail suffix may support
+            // this additional item-partition proposal.
+            let at=address_begin(text)?;
+            let (_,number)=address_number(&text[at..])?;
+            (at+number.get(2)?.end(),true)
+        }
+        _=>return None,
+    };
     let mut after=quantities.iter().filter(|q|q.start>=end);
     let q=after.next()?;
     if after.next().is_some()||!text[q.end..].trim().is_empty(){return None;}
@@ -2343,6 +2365,7 @@ fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity
     // An ambiguous identity start is not a proven detail/product boundary.
     if starts.len()!=1{return None;}
     let cut=*starts.first()?;
+    if lexical&&!detail_unit_text(&text[end..cut]){return None;}
     let suffix=&text[cut..];
     search.prepare(suffix);
     search.probes.get(suffix).is_some_and(|p|
@@ -7863,8 +7886,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 .and_then(|prior|{
                     let p=&prior.row.line;
                     let end=p.start+p.text.len();
-                    if p.paragraph!=line.paragraph||p.number.abs_diff(line.number)>1||end>span.start
-                        ||!raw[end..span.start].chars().all(|c|c.is_whitespace()||matches!(c,';'|'；'|'/')||explicit_detail){
+                    // Only the selected record's own label may occur
+                    // before the detail value, never arbitrary gap text.
+                    let gap_end=if explicit_detail{line.start}else{span.start};
+                    if p.paragraph!=line.paragraph||p.number.abs_diff(line.number)>1||end>gap_end
+                        ||!raw[end..gap_end].chars().all(|c|c.is_whitespace()||matches!(c,';'|'；'|'/')){
                         return None;
                     }
                     let inside=|e:&Evidence|p.start<=e.start&&e.end<=end;
@@ -8617,8 +8643,8 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         }
         if detail.recipient.is_none(){detail.reason="상세주소 귀속 미확정; 확인 필요";}
         if let Some(log)=trace.as_mut(){log.push(json!({"kind":"addressDetailOwner",
-            "startByte":detail.start,"endByte":detail.end,"baseStartByte":parent.start,
-            "baseEndByte":parent.end,"selected":detail.recipient}));}
+            "startByte":detail.start,"endByte":detail.end,
+            "base":{"startByte":parent.start,"endByte":parent.end},"selected":detail.recipient}));}
         // Existing quantity planning indexes only the independent graph.
         // Preserve the detail as an ordinary output source afterwards.
         deferred.push(detail);
