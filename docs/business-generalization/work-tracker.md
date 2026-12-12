@@ -799,3 +799,7 @@
 ### 288차 — ACC-05 선택 수량의 동일 pass 갱신 및 계좌 관리 구현 마감 (2026-12-12, 사용자 승인)
 - 기준 MAIN 9298151aba955446f99c9d2d8bb633da3b6790ad. 기존 전체 선택 36pt toolbar에서 우측 결과 영역을 detached child Ui로 확보하고, 개별 checkbox 처리 후 최종 selected/counts 합계를 동일 pass에 기존 typography/우측 정렬/4pt 간격으로 출력. 기존 fixed_row 및 공통 정렬/clip 재사용, 추가 공간/상태/컴포넌트/재렌더 요청 없음. 전체/개별 선택 매핑, 비활성 0개, legacy 조건, 적용 요청/저장 계약 불변. 전체 선택 checkbox 자체의 native 표시 갱신은 기존 repaint 정책 유지.
 - ACC-01~05 및 A01/A03/A04 구현 범위 마감(PATCH), ACC-06 STATIC. A02 자동 기존 계좌 사용 유지 확정. A05 실제 Windows 레이아웃/스크롤/키보드 및 ACC-01~05 실제 동작, 컴파일/후속 CI 확인은 미종결이며 PASS로 보고하지 않음. 신규 검사/추가 빌드/수동 CI/Work 없음. MAIN 공동 사용, 단일 [ci defer].
+
+### 288차 — 계좌 이전 선택 항목의 업무 용어 확정 (2026-12-12, 사용자 승인)
+- 기준 MAIN ca18367958c874c22a47750c002339467accf04b. 계좌 이전 팝업의 사업자 / 판매 경로 / 거래처 체크박스 명칭을 각각 '사업자 기본 계좌' / '판매 경로 기본 계좌' / '거래처 추천 계좌'로 변경. 사업자 accountId, 판매 경로 직접 지정 accountId, 거래처 preferredAccountId/businessAccountIds의 기존 매핑·집계·상속·이전 계약 유지. 미정리 기존 추천 계좌 항목 및 기타 화면의 용어, 2열 배치/팝업 크기 변경 없음.
+- PATCH/STATIC. 긴 판매 경로 명칭의 실제 가시성 및 컴파일/후속 CI 미확인. 신규 검사/추가 빌드/수동 CI/Work 없음. [ci defer].

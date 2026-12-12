@@ -2160,11 +2160,11 @@ impl SettingsView{
                                                 group.spacing_mut().item_spacing.y=0.0;
                                                 crate::popup::modal_body_pair_with_gap(group,&mut transfer.selected,214.0,theme::SPACE_24,
                                                     |left,selected|{
-                                                        draw(left,selected,0,"사업자");
-                                                        draw(left,selected,2,"거래처");
+                                                        draw(left,selected,0,"사업자 기본 계좌");
+                                                        draw(left,selected,2,"거래처 추천 계좌");
                                                     },
                                                     |right,selected|{
-                                                        draw(right,selected,1,"판매 경로");
+                                                        draw(right,selected,1,"판매 경로 기본 계좌");
                                                         if legacy{draw(right,selected,3,"미정리 기존 추천 계좌");}
                                                     });
                                             });
