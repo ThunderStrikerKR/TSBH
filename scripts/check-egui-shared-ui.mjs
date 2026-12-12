@@ -78,9 +78,7 @@ const tableContracts = {
   "order_history_manager.rs:show_page":{show:1,variable_rows_snapshot:1,history_row:1,
     management_table_cells:1,header_columns:1,heading:1,sort_clicked:1},
   "order_history_manager.rs:draw_line":{management_table_cells:1},
-  "order_history_manager.rs:history_detail_cells":{shipment_detail_cells:1},
   "order_history_manager.rs:history_line_height":{shipment_detail_product_galley:1,shipment_detail_block_height:1},
-  "order_history_manager.rs:paint_detail_products":{shipment_detail_product_galley:1,paint_shipment_detail_products:1},
   // Check the common layer itself: a wrapper must still delegate to the
   // original master, rather than merely retaining the expected name.
   "composite_workflow.rs:workflow_shipment_row":{
@@ -102,6 +100,8 @@ const tableContracts = {
 // Verify the shared renderer itself, not just the calls in screens.
 // Removing a required delegation fails even if the public API is unchanged.
 const tableOwnerContracts = {
+  "table/mod.rs:history_detail_geometry":{shipment_detail_cells:1},
+  "table/mod.rs:history_detail_product_text":{shipment_detail_product_galley:1,paint_shipment_detail_products:1},
   "table/mod.rs:shipment_detail_cells":{management_table_cells:1,shipment_detail_content:1},
   "table/mod.rs:paint_shipment_detail_products":{paint_table_galley:1},
   "table/mod.rs:workflow_shipment_header":{
@@ -958,6 +958,21 @@ export function audit(source,file,checkTableContracts=false,review=null){
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
 const compositeContracts = {
+  "order_history_manager.rs:history_line_height":{"table::history_detail_geometry":1,"table::shipment_detail_product_galley":1,"table::shipment_detail_block_height":1},
+  "order_history_manager.rs:paint_history_branch":{"table::history_detail_geometry":1},
+  "order_history_manager.rs:show_page":{"table::history_detail_geometry":1},
+  "table/mod.rs:history_detail_geometry":{"shipment_detail_content":1,"shipment_detail_cells":1},
+  "table/mod.rs:history_detail_product_text":{"shipment_detail_product_galley":1,"paint_shipment_detail_products":1},
+  "table/mod.rs:history_data_text":{"history_data_text_with_state":1},
+  "table/mod.rs:history_data_text_with_state":{"paint_table_galley":1},
+  "table/mod.rs:history_center_text":{"paint_table_galley":1},
+  "table/mod.rs:history_caption_text":{"paint_table_galley":1},
+  "table/mod.rs:history_data_tooltip":{"history_text_overflow":1,"overflow_region_tooltip":1},
+  "table/mod.rs:history_amount_cell":{"history_data_text_with_state":2,"history_caption_text":1,"overflow_region_tooltip":1},
+  "table/mod.rs:reception_item_layout":{"management_table_data_width":1,".shared_allocate_exact_size":1,"reception_item_columns":1},
+  "table/mod.rs:reception_item_row_layout":{"reception_item_layout":1,"reception_item_text_clip":1,"highlight::item_cell_rect":1},
+  "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
+  "table/mod.rs:workflow_shipment_header":{"workflow_shipment_freight_x":1},
   "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1},
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
@@ -995,14 +1010,14 @@ const compositeContracts = {
   "main.rs:message_section":{"card::reception_document_viewport":1},
   "manual_workspace.rs:show":{"card::reception_document_viewport":1},
   "composite_reception.rs:reception_item_row":{
-    "button::remove_at":1,"table::paint_editable_cell_text":1,"table::editable_cell_hit":3
+    "button::remove_at":1,"table::paint_editable_cell_text":1,"table::editable_cell_hit":3,"table::reception_item_row_layout":1
   },
   "model_group_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "brand_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "alias_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "workflow_board_ui.rs:workflow_header":{"button::disclosure_at":1},
-  "order_history_manager.rs:draw_line":{"button::disclosure_at":1},
-  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1},
+  "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1},
+  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"table::workflow_shipment_freight_width":1,"table::workflow_shipment_freight_x":1},
   // Check the owners as well, so a hollow wrapper cannot satisfy the gate.
   "card/mod.rs:reception_document_viewport":{
     "paint_source_document_surface":1,"reception_document_inner_rect":1,
@@ -1030,6 +1045,10 @@ const dataCellScopes=new Set([
   "freight_manager.rs:show_groups","freight_manager.rs:show_rates","freight_manager.rs:show_history"
 ]);
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
+  ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
+    scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
+    scope==="table/mod.rs:workflow_shipment_header"||scope==="composite_reception.rs:reception_item_row"||
+    scope==="composite_workflow.rs:workflow_shipment_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
@@ -1043,6 +1062,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
+  "order_history_manager.rs:draw_line":["table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
   "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview"],
   "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview"],
   "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
@@ -1051,7 +1071,8 @@ const compositeRawBans = {
   ...Object.fromEntries([...registryCompositionScopes].filter(scope=>scope.startsWith("settings_view.rs:"))
     .map(scope=>[scope,registryScreenRawBans])),
   "composite_reception.rs:reception_item_row":[
-    ".interact",".line_segment",".layout_no_wrap",".galley",".on_hover_cursor","ui_primitives::overflow_tooltip"
+    ".interact",".line_segment",".layout_no_wrap",".galley",".on_hover_cursor","ui_primitives::overflow_tooltip",
+    ".shrink2","table::reception_item_columns","table::reception_item_text_clip"
   ],
 
   "workflow_board_ui.rs:workflow_header":[".interact","button::paint_button_hover","ui_primitives::paint_workflow_icon"],
@@ -1121,7 +1142,7 @@ export function auditComposite(source,file,requireCalls=false,review=null){
 }
 function compositeSelfTest(){
   const file="composite_reception.rs";
-  const good="fn reception_item_row(){button::remove_at();table::paint_editable_cell_text();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
+  const good="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::paint_editable_cell_text();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
   assert.equal(auditComposite(good,file,true).length,0);
   assert.equal(auditComposite(good.replace("button::remove_at();","ui.interact(r,id,sense);"),file,true).length,2);
   assert.equal(auditComposite(good.replace("table::editable_cell_hit();","fake::editable_cell_hit();"),file,true).length,1);
@@ -1275,9 +1296,9 @@ function selfTest(){
   assert.equal(audit("fn workflow_auxiliary_at(){crate::button::workflow_fixed_action(ui,id,r,a,e);} fn workflow_primary_at(){crate::button::workflow_fixed_action(ui,id,r,a,e);} fn workflow_header(){workflow_auxiliary_at();workflow_auxiliary_at();} fn workflow_action_line(){workflow_primary_at();workflow_auxiliary_at();}","workflow_board_ui.rs",true).length,0);
   const missing=(source,file,scope)=>audit(source,file,true)
     .filter(hit=>hit.rule.startsWith("missing shared table contract: "+scope+" requires "));
-  const historyScope="order_history_manager.rs:history_detail_cells";
-  assert.equal(missing("fn history_detail_cells(){crate::table::shipment_detail_cells(b,w,g);}","order_history_manager.rs",historyScope).length,0);
-  assert.equal(missing("fn history_detail_cells(){crate::table::management_table_cells(p,w,h,g);}","order_history_manager.rs",historyScope).length,1);
+  const historyScope="table/mod.rs:history_detail_geometry";
+  assert.equal(missing("fn history_detail_geometry(){shipment_detail_cells(b,w,g);}","table/mod.rs",historyScope).length,0);
+  assert.equal(missing("fn history_detail_geometry(){management_table_cells(p,w,h,g);}","table/mod.rs",historyScope).length,1);
   const commonScope="table/mod.rs:shipment_detail_cells";
   assert.equal(missing("fn shipment_detail_cells(){let c=shipment_detail_content(b);management_table_cells(p,w,h,g);}","table/mod.rs",commonScope).length,0);
   assert.equal(missing("fn shipment_detail_cells(){shipment_detail_content(b);} fn management_table_cells(){}","table/mod.rs",commonScope).length,1);
@@ -1559,6 +1580,7 @@ const highlightContracts = {
     "dispatch_origin":{"highlight :: action_widget (":1},
     "calendar_day":{"highlight :: calendar_widget (":1}},
   "table/mod.rs":{
+    "reception_item_row_layout":{"highlight :: item_cell_rect (":1},
     "management_master_header_sort_hover":{"highlight :: paint (":1},
     "paint_management_interactive_row_background":{"highlight :: paint_fill (":1},
     "fixed_row":{"highlight :: paint_fill (":2,"highlight :: paint_outline (":1}},
@@ -1574,7 +1596,7 @@ const highlightContracts = {
   "composite_workflow.rs":{"workflow_shipment_row":{"highlight :: paint_parts (":1}},
   "composite_reception.rs":{
     "reception_recipient_emphasis":{"highlight :: field_background (":1},
-    "reception_item_row":{"highlight :: field_background (":1,"highlight :: field_outline (":1,"highlight :: item_cell_rect (":1}},
+    "reception_item_row":{"highlight :: field_background (":1,"highlight :: field_outline (":1}},
   "input/mod.rs":{
     "reception_recipient_inline_cell_editor":{"highlight :: field_background (":1,"highlight :: field_outline (":1},
     "reception_money_editor_at_rect":{"highlight :: field_background (":1,"highlight :: field_outline (":1},
@@ -1825,6 +1847,10 @@ function forwardingContractViolations(source,file){
     hits.push("management data geometry belongs to the full-cell table entry");
   if(file==="freight_manager.rs"&&/\b(?:freight_assignment_text|freight_rate_cell|history_cell|group_product_preview|fit_category_path)\b/.test(code))
     hits.push("freight text and preview geometry belongs to the full-cell table entry");
+  if(file==="order_history_manager.rs"&&/\b(?:history_detail_block_rect|history_detail_actions_rect|history_detail_cells|history_text_overflow|paint_detail_products|paint_text_with_state|paint_center|paint_caption|paint_table_galley)\b/.test(code))
+    hits.push("history text and detail geometry belongs to the table owner");
+  if(file==="composite_reception.rs"&&/\b(?:reception_item_columns|reception_item_text_clip|item_cell_rect)\b/.test(code))
+    hits.push("reception item geometry belongs to the table owner");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");
   if(["ui_layout.rs","ui_primitives.rs"].includes(file)&&/\bpub(?: \( [^)]* \))? use (?:crate :: ui_layout :: )?geometry ::/.test(code))

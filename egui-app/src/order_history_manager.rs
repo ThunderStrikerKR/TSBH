@@ -20,6 +20,10 @@ use std::{
     sync::{mpsc::{self, Receiver, TryRecvError}, Arc},
 };
 
+use crate::table::{HistoryDetailSpacing as DetailSpacing,HISTORY_LOGISTICS_ACTION_WIDTH};
+#[cfg(test)]
+use crate::table::{DETAIL_ACTIONS_GAP,DETAIL_ACTIONS_WIDTH,DETAIL_RIGHT_INSET,DETAIL_BLOCK_HEIGHT,DETAIL_GROUP_GAP};
+
 const ROW_HEIGHT: f32 = theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
 const SHOW_ORDER_DETAIL_ACTION:bool=false;
 // An expanded detail is a contiguous card + two-button group. Do not cap
@@ -27,27 +31,9 @@ const SHOW_ORDER_DETAIL_ACTION:bool=false;
 // Give the actions a fixed slot and allocate ALL remaining width to products.
 // A native action's minimum width is not a maximum: the label, padding,
 // atoms and frame must fit before the shared clipped boundary.
-const HISTORY_LOGISTICS_ACTION_WIDTH:f32=112.0;
 const HISTORY_ORDER_ACTION_WIDTH:f32=92.0;
 const HISTORY_ORDER_COPY_WIDTH:f32=128.0;
 const DELIVERY_COPY_VISIBLE_ROWS:f32=5.0;
-const DETAIL_ACTIONS_GAP: f32 = theme::SPACE_8;
-const DETAIL_ACTIONS_WIDTH: f32 = 2.0*HISTORY_LOGISTICS_ACTION_WIDTH
-    +DETAIL_ACTIONS_GAP+theme::SPACE_4;
-const DETAIL_RIGHT_INSET: f32 = theme::SPACE_12;
-// All THREE visible distances are exactly 8pt: parent-to-first card,
-// between sibling cards, and last card-to-next parent. For adjacent rows,
-// each row owns half of the 8pt inter-card gap.
-const DETAIL_BLOCK_HEIGHT: f32 = theme::ACTION_STANDARD_HEIGHT;
-const DETAIL_GROUP_GAP: f32 = theme::SPACE_8;
-#[derive(Clone,Copy,Debug)]
-struct DetailSpacing { top:f32, bottom:f32 }
-impl DetailSpacing {
-    fn symmetric()->Self{Self{
-        top:DETAIL_GROUP_GAP/2.0,
-        bottom:DETAIL_GROUP_GAP/2.0
-    }}
-}
 const EXCEL_ITEM_MARKER: &str = "◆ ";
 const HEADER_HEIGHT: f32 = theme::MANAGEMENT_TABLE_HEADER_HEIGHT;
 const COL_GAP: f32 = theme::SPACE_8;
@@ -275,52 +261,16 @@ fn history_detail_spacing(lines:&[HistoryLine],index:usize)->DetailSpacing{
         lines.get(index+1),
         Some(HistoryLine::Recipient(other,_,_)) if other==order
     );
-    DetailSpacing {
-        top:if previous_same{DETAIL_GROUP_GAP/2.0}else{DETAIL_GROUP_GAP},
-        bottom:if next_same{DETAIL_GROUP_GAP/2.0}else{DETAIL_GROUP_GAP},
-    }
-}
-// The branch tip and the shipment block share the SAME horizontal anchor.
-fn history_detail_block_rect(
-    row_rect:Rect,widths:&[f32;7],spacing:DetailSpacing
-)->Rect{
-    let left=row_rect.left()+widths[0]-theme::SPACE_4;
-    let width=(row_rect.right()-left-DETAIL_RIGHT_INSET
-        -DETAIL_ACTIONS_WIDTH-DETAIL_ACTIONS_GAP).max(1.0);
-    let block_height=(row_rect.height()-spacing.top-spacing.bottom)
-        .max(DETAIL_BLOCK_HEIGHT);
-    Rect::from_min_size(
-        egui::pos2(left,row_rect.top()+spacing.top),
-        Vec2::new(width,block_height)
-    )
-}
-// The expanded shipment is a compact standalone summary, not seven table
-// cells stretched across the history grid.
-fn history_detail_actions_rect(row_rect:Rect,block:Rect)->Rect{
-    Rect::from_min_max(
-        egui::pos2(block.right()+DETAIL_ACTIONS_GAP,
-            block.center().y-theme::ACTION_STANDARD_HEIGHT/2.0),
-        egui::pos2(row_rect.right()-DETAIL_RIGHT_INSET,
-            block.center().y+theme::ACTION_STANDARD_HEIGHT/2.0),
-    )
-}
-fn history_detail_cells(block:Rect)->[Rect;4]{
-    let content=crate::table::shipment_detail_content(block);
-    let recipient=96.0;
-    let freight=116.0;
-    let tracking=156.0;
-    let product=(content.width()-recipient-freight-tracking
-        -3.0*theme::SPACE_8).max(1.0);
-    let sizes=[recipient,product,freight,tracking];
-    crate::table::shipment_detail_cells(block,&sizes,theme::SPACE_8)
+    DetailSpacing::for_neighbors(previous_same,next_same)
 }
 fn paint_history_branch(ui:&Ui,row_rect:Rect,widths:&[f32;7],
     branch:HistoryBranch,spacing:DetailSpacing){
     let painter=ui.painter().with_shared_clip(row_rect.intersect(ui.clip_rect()));
     // The last 12pt of the reception-date cell is blank even when a
     // YYYY-MM-DD is present; do not displace the date or column divider.
-    let x=row_rect.left()+widths[0]-theme::SPACE_12;
-    let detail=history_detail_block_rect(row_rect,widths,spacing);
+    let geometry=crate::table::history_detail_geometry(row_rect,widths[0],spacing);
+    let x=geometry.branch_x;
+    let detail=geometry.block;
     let tip=detail.left();
     let center=if branch==HistoryBranch::Root{
         row_rect.center().y
@@ -428,40 +378,6 @@ fn history_scrolled_header_row(
         Vec2::new(table_width,header_viewport.height())
     )
 }
-fn history_text_overflow(ui:&Ui,rect:Rect,value:&str,role:typography::ManagementTableCellRole)->bool{
-    let content=Rect::from_min_max(egui::pos2(rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,rect.top()),rect.right_bottom());
-    crate::ui_primitives::text_exceeds_rect(typography::management_table_cell_galley(ui,value,role).size(),
-        content.intersect(ui.clip_rect()))
-}
-fn paint_text(ui:&Ui,rect:Rect,value:&str,
-    role:typography::ManagementTableCellRole,right:bool){
-    paint_text_with_state(ui,rect,value,role,right,theme::TextState::Normal);
-}
-fn paint_text_with_state(ui:&Ui,rect:Rect,value:&str,
-    role:typography::ManagementTableCellRole,right:bool,state:theme::TextState){
-    if rect.width()<=0.0{return}
-    let color=typography::management_table_cell_color_with_state(role,state);
-    let galley=typography::management_table_cell_galley_with_state(ui,value,role,state);
-    // Freight table's text columns use a 6pt leading guide; monetary
-    // figures keep their 8pt trailing guide for right alignment.
-    let inset=if right{theme::SPACE_8}else{theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET};
-    let x=if right{
-        (rect.right()-inset-galley.size().x).max(rect.left()+inset)
-    }else{rect.left()+inset};
-    crate::table::paint_table_galley(ui,rect,x,galley,color);
-}
-fn paint_center(ui:&Ui,rect:Rect,value:&str){
-    let galley=typography::management_table_cell_galley(
-        ui,value,typography::ManagementTableCellRole::Status
-    );
-    let x=(rect.center().x-galley.size().x/2.0)
-        .max(rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET);
-    crate::table::paint_table_galley(ui,rect,x,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-}
-fn paint_caption(ui:&Ui,rect:Rect,value:&str){
-    let galley=typography::client_table_metadata_galley(ui,value,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
-    crate::table::paint_table_galley(ui,rect,rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,galley,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
-}
 // One distinct product per line in EXPANDED shipment detail only.
 // The parent order summary retains its compact single-line formatter.
 fn history_items_multiline(items:&Value)->String{
@@ -500,8 +416,7 @@ fn history_line_height(ui:&Ui,line:HistoryLine,
     let placeholder=Rect::from_min_size(
         egui::pos2(0.0,0.0),Vec2::new(table_width,ROW_HEIGHT)
     );
-    let card=history_detail_block_rect(placeholder,widths,spacing);
-    let product_cell=history_detail_cells(card)[1];
+    let product_cell=crate::table::history_detail_geometry(placeholder,widths[0],spacing).cells[1];
     let galley=crate::table::shipment_detail_product_galley(
         ui,product_cell.width(),&product,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
     );
@@ -510,11 +425,6 @@ fn history_line_height(ui:&Ui,line:HistoryLine,
     // rows all have identical visible gaps even for multiline products.
     let block_height=crate::table::shipment_detail_block_height(galley.size().y);
     block_height+spacing.top+spacing.bottom
-}
-fn paint_detail_products(ui:&Ui,rect:Rect,text:&str)->bool{
-    let galley=crate::table::shipment_detail_product_galley(
-        ui,rect.width(),text,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-    crate::table::paint_shipment_detail_products(ui,rect,galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
 }
 fn quick_phone_editor(ship:&Value,revision:Option<u64>)->MemoEditor{
     let stored=field(ship,"quickDriverPhone");
@@ -565,31 +475,22 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 crate::highlight::paint(ui,data_rect,crate::highlight::Geometry::TableRow,
                     crate::highlight::Role::RowHover);
             }
-            paint_text(ui,columns[0],&order_date(row),typography::ManagementTableCellRole::Description,false);
-            paint_text(ui,columns[1],&display_client_name(order_client(row)),
+            crate::table::history_data_text(ui,columns[0],&order_date(row),typography::ManagementTableCellRole::Description,false);
+            crate::table::history_data_text(ui,columns[1],&display_client_name(order_client(row)),
                 typography::ManagementTableCellRole::ClientName,false);
-            crate::ui_primitives::overflow_region_tooltip(ui,columns[1].intersect(area),
+            crate::table::history_data_tooltip(ui,columns[1],area,order_client(row),
+                typography::ManagementTableCellRole::ClientName,
                 ui.make_persistent_id(("history-client-name",id)),
-                display_client_name(order_client(row))!=order_client(row) ||
-                    history_text_overflow(ui,columns[1],order_client(row),typography::ManagementTableCellRole::ClientName),
-                order_client(row));
+                display_client_name(order_client(row))!=order_client(row));
             // Main list: ONLY product name × quantity, all items in one line.
             // The chevron and non-action data cells expand shipment blocks.
             let summary=order_items_single_line(row);
             // The order disclosure uses the same stroked chevron as
             // workflow cards, category trees, date arrows and dropdowns.
             // Keep the existing chevron center; its hit target is independent.
-            let center=egui::pos2(columns[2].left()+11.0,columns[2].center().y);
-            // The 10pt arrow reaches 16pt from the cell's left edge when
-            // expanded. Reserve a 4pt text gap without changing column or row.
-            let summary_rect=Rect::from_min_max(
-                egui::pos2(columns[2].left()+20.0,columns[2].top()),
-                columns[2].right_bottom()
-            );
-            paint_text(ui,summary_rect,&summary,typography::ManagementTableCellRole::ProductName,false);
-            let disclosure=Rect::from_min_max(
-                columns[2].left_top(),egui::pos2(summary_rect.left(),rect.bottom())
-            );
+            let (summary_rect,disclosure,center)=crate::table::history_disclosure_geometry(columns[2],rect.bottom());
+            crate::table::history_data_text(ui,summary_rect,&summary,typography::ManagementTableCellRole::ProductName,false);
+
             for (index,hit) in [
                 Rect::from_min_max(rect.left_top(),egui::pos2(disclosure.left(),rect.bottom())),
                 Rect::from_min_max(egui::pos2(disclosure.right(),rect.top()),
@@ -612,10 +513,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     *pending_toggle=Some(id.to_owned());
                 }
             }
-            crate::ui_primitives::overflow_region_tooltip(ui,summary_rect.intersect(area),
-                ui.make_persistent_id(("history-product-summary",id)),
-                history_text_overflow(ui,summary_rect,&summary,typography::ManagementTableCellRole::ProductName),&summary);
-            paint_center(ui,columns[3],field(row,"status"));
+            crate::table::history_data_tooltip(ui,summary_rect,area,&summary,
+                typography::ManagementTableCellRole::ProductName,
+                ui.make_persistent_id(("history-product-summary",id)),false);
+            crate::table::history_center_text(ui,columns[3],field(row,"status"));
             let total=won(&row["total"]);
             let mut cautions=Vec::new();
             if field(&row["order"],"orderType")=="RETAIL" &&
@@ -625,39 +526,20 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             if row["display"]["paymentEvidenceMissing"]==true{
                 cautions.push("기존 입금 표시 / 입금 기록 미확인");
             }
-            if cautions.is_empty(){
-                paint_text_with_state(ui,columns[4],&total,typography::ManagementTableCellRole::RowTotal,true,
-                    theme::TextState::value(row["total"].as_i64().is_some()));
-            }else{
-                let upper=Rect::from_min_max(columns[4].min,
-                    egui::pos2(columns[4].right(),columns[4].center().y));
-                let lower=Rect::from_min_max(egui::pos2(columns[4].left(),
-                    columns[4].center().y),columns[4].max);
-                paint_text_with_state(ui,upper,&total,typography::ManagementTableCellRole::RowTotal,true,
-                    theme::TextState::value(row["total"].as_i64().is_some()));
-                let warning=cautions.join(" / ");
-                let warning_rect=Rect::from_min_max(
-                    egui::pos2(lower.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,lower.top()),lower.right_bottom()
-                ).intersect(area);
-                let overflow=crate::ui_primitives::text_exceeds_rect(
-                    typography::client_table_metadata_galley(ui,&warning,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)).size(),
-                    warning_rect
-                );
-                paint_caption(ui,lower,&warning);
-                crate::ui_primitives::overflow_region_tooltip(ui,lower.intersect(area),
-                    ui.make_persistent_id(("history-billing-caution",id)),overflow,&warning);
-            }
+            let warning=cautions.join(" / ");
+            crate::table::history_amount_cell(ui,columns[4],area,&total,
+                theme::TextState::value(row["total"].as_i64().is_some()),&warning,
+                ui.make_persistent_id(("history-billing-caution",id)));
             // Staff confirmation is NOT the bank transfer's paidAt date.
             // It comes from the Rust projection of workflow.confirmations.
             let approval=&row["display"]["employeePaymentConfirmation"];
             let approval_text=approval_label(approval);
             // Keep the entire confirmation date and time on one line.
-            paint_center(ui,columns[5],approval_text);
+            crate::table::history_center_text(ui,columns[5],approval_text);
             #[cfg(test)]
             crate::ui_test_support::record("history payment confirmation single line",columns[5]);
-            crate::ui_primitives::overflow_region_tooltip(ui,columns[5].intersect(area),
-                ui.make_persistent_id(("history-payment-time",id)),
-                history_text_overflow(ui,columns[5],approval_text,typography::ManagementTableCellRole::Status),approval_text);
+            crate::table::history_data_tooltip(ui,columns[5],area,approval_text,
+                typography::ManagementTableCellRole::Status,ui.make_persistent_id(("history-payment-time",id)),false);
             // The native history projection owns each delivery's copy text.
             // Individual shipment actions stay independent.
             let copy_label="배송 정보 복사";
@@ -693,7 +575,8 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
         },
         HistoryLine::Recipient(_,recipient_index,shipment_index)=>{
             let recipient=&row["recipients"][recipient_index];
-            let columns=history_detail_cells(history_detail_block_rect(rect,widths,spacing));
+            let geometry=crate::table::history_detail_geometry(rect,widths[0],spacing);
+            let columns=geometry.cells;
             // The four fields belong to ONE shipment block and are independent
             // of the parent table's seven column locations.
             let shipment=shipment_index.and_then(|index|
@@ -725,26 +608,24 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                 let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
                 if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}
             }else if tracking=="운송장 미확인"{tracking.clone()}else{format!("송장 {tracking}")};
-            paint_text(ui,columns[0],name,typography::ManagementTableCellRole::ClientName,false);
-            let products_overflow=paint_detail_products(ui,columns[1],&products);
-            paint_text(ui,columns[2],&freight_label,typography::ManagementTableCellRole::Description,false);
-            paint_text(ui,columns[3],&tracking_label,typography::ManagementTableCellRole::Description,false);
-            crate::ui_primitives::overflow_region_tooltip(ui,columns[0].intersect(area),
-                ui.make_persistent_id(("history-recipient",id,recipient_index,shipment_index)),
-                history_text_overflow(ui,columns[0],name,typography::ManagementTableCellRole::ClientName),name);
+            crate::table::history_data_text(ui,columns[0],name,typography::ManagementTableCellRole::ClientName,false);
+            let products_overflow=crate::table::history_detail_product_text(ui,columns[1],&products);
+            crate::table::history_data_text(ui,columns[2],&freight_label,typography::ManagementTableCellRole::Description,false);
+            crate::table::history_data_text(ui,columns[3],&tracking_label,typography::ManagementTableCellRole::Description,false);
+            crate::table::history_data_tooltip(ui,columns[0],area,name,
+                typography::ManagementTableCellRole::ClientName,
+                ui.make_persistent_id(("history-recipient",id,recipient_index,shipment_index)),false);
             crate::ui_primitives::overflow_region_tooltip(ui,columns[1].intersect(area),
                 ui.make_persistent_id(("history-recipient-products",id,recipient_index,shipment_index)),
                 products_overflow,&products);
             for (index,display) in [(2,&freight_label),(3,&tracking_label)]{
-                crate::ui_primitives::overflow_region_tooltip(ui,columns[index].intersect(area),
-                    ui.make_persistent_id(("history-recipient-value",id,recipient_index,shipment_index,index)),
-                    history_text_overflow(ui,columns[index],display,typography::ManagementTableCellRole::Description),
-                    display);
+                crate::table::history_data_tooltip(ui,columns[index],area,display,
+                    typography::ManagementTableCellRole::Description,
+                    ui.make_persistent_id(("history-recipient-value",id,recipient_index,shipment_index,index)),false);
             }
             // Actions live OUTSIDE the compact shipment card. Both actions
             // target this one shipment; the order-level copy remains separate.
-            let block=history_detail_block_rect(rect,widths,spacing);
-            let actions_rect=crate::ui_layout::geometry::aligned_rect(history_detail_actions_rect(rect,block));
+            let actions_rect=crate::ui_layout::geometry::aligned_rect(geometry.actions);
             let memo_text=shipment.map(|s|field(s,"managementMemo")).unwrap_or("");
             ui.scope_builder(UiBuilder::new()
                 .id_salt(("history-shipment-actions",id,recipient_index,shipment_index))
@@ -1427,7 +1308,7 @@ impl OrderHistoryManager {
                                 header_origin.get_or_insert(row_rect.left());
                                 let detail=match line{
                                     HistoryLine::Order(_)=>None,
-                                    HistoryLine::Recipient(_,_,_)=>Some(history_detail_block_rect(row_rect,&widths,spacing)),
+                                    HistoryLine::Recipient(_,_,_)=>Some(crate::table::history_detail_geometry(row_rect,widths[0],spacing).block),
                                 };
                                 crate::table::history_row(visible,("history-variable-row",line_index),
                                     row_rect,line_index,&widths,COL_GAP,detail,|row_ui|{
@@ -1630,8 +1511,9 @@ mod tests{
                 egui::pos2(20.0,70.0),
                 Vec2::new(width,DETAIL_BLOCK_HEIGHT+spacing.top+spacing.bottom)
             );
-            let block=history_detail_block_rect(row,&COLS,spacing);
-            let actions=history_detail_actions_rect(row,block);
+            let geometry=crate::table::history_detail_geometry(row,COLS[0],spacing);
+            let block=geometry.block;
+            let actions=geometry.actions;
             let branch_x=row.left()+COLS[0]-theme::SPACE_12;
             assert_eq!(block.left(),branch_x+theme::SPACE_8);
             assert_eq!(block.height(),DETAIL_BLOCK_HEIGHT);
@@ -1642,7 +1524,7 @@ mod tests{
             assert!((block.right()+DETAIL_ACTIONS_GAP-actions.left()).abs()<0.01);
             assert!((actions.width()-DETAIL_ACTIONS_WIDTH).abs()<0.01);
             assert!((row.right()-actions.right()-DETAIL_RIGHT_INSET).abs()<0.01);
-            let cells=history_detail_cells(block);
+            let cells=geometry.cells;
             assert!(cells[0].left()>block.left());
             assert!(cells[3].right()<block.right());
             assert!(cells[1].width()>prior_product_width);
@@ -1656,8 +1538,9 @@ mod tests{
         let tall=Rect::from_min_size(
             egui::pos2(20.0,70.0),Vec2::new(MIN_WIDTH,102.0)
         );
-        let block=history_detail_block_rect(tall,&COLS,spacing);
-        let actions=history_detail_actions_rect(tall,block);
+        let geometry=crate::table::history_detail_geometry(tall,COLS[0],spacing);
+        let block=geometry.block;
+        let actions=geometry.actions;
         assert_eq!(block.height(),102.0-2.0*DETAIL_GROUP_GAP);
         assert_eq!(actions.height(),theme::ACTION_STANDARD_HEIGHT);
         assert_eq!(block.center().y,actions.center().y);
@@ -1687,12 +1570,12 @@ mod tests{
             egui::pos2(0.0,parent_bottom),
             Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+first.top+first.bottom)
         );
-        let first_card=history_detail_block_rect(first_row,&COLS,first);
+        let first_card=crate::table::history_detail_geometry(first_row,COLS[0],first).block;
         let last_row=Rect::from_min_size(
             egui::pos2(0.0,first_row.bottom()),
             Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+last.top+last.bottom)
         );
-        let last_card=history_detail_block_rect(last_row,&COLS,last);
+        let last_card=crate::table::history_detail_geometry(last_row,COLS[0],last).block;
         assert_eq!(first_card.top()-parent_bottom,DETAIL_GROUP_GAP);
         assert_eq!(last_card.top()-first_card.bottom(),DETAIL_GROUP_GAP);
         assert_eq!(last_row.bottom()-last_card.bottom(),DETAIL_GROUP_GAP);
@@ -1701,7 +1584,7 @@ mod tests{
             egui::pos2(0.0,0.0),
             Vec2::new(MIN_WIDTH,DETAIL_BLOCK_HEIGHT+single.top+single.bottom)
         );
-        let single_card=history_detail_block_rect(single_row,&COLS,single);
+        let single_card=crate::table::history_detail_geometry(single_row,COLS[0],single).block;
         assert_eq!(single_card.top()-single_row.top(),DETAIL_GROUP_GAP);
         assert_eq!(single_row.bottom()-single_card.bottom(),DETAIL_GROUP_GAP);
     }

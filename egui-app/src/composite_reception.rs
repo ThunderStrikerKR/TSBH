@@ -5,7 +5,7 @@ use eframe::egui::{self,Align,Layout,Rect,Response,Sense,Stroke,Ui,Vec2};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
 use crate::{theme,typography};
 use crate::input::{reception_recipient_text_edit,allocate_singleline_field,reception_recipient_value_hit,money_edit_text,reception_freight_money_readonly,money_unit_left,RECEPTION_MONEY_PENDING,RECEPTION_MONEY_UNIT_GAP};
-use crate::table::{management_table_data_width,reception_item_columns,reception_item_text_clip,paint_management_table_row_rule};
+use crate::table::paint_management_table_row_rule;
 use crate::scrollbar::{scroll_area,ScrollAxes};
 use crate::ui_layout::fixed_status_slot;
 use crate::checkbox::checkbox;
@@ -342,21 +342,9 @@ pub fn reception_item_row(
     active: impl Into<crate::highlight::FieldHighlights<3>>,editable:bool,remove_slot:bool,
 ) -> ReceptionItemCells {
     let active=active.into();
-    let action_width=if remove_slot{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
-    let width=management_table_data_width(
-        ui.available_width(),0.0,theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+action_width
-    );
-    let (rect, _) = ui.shared_allocate_exact_size(
-        Vec2::new(width, theme::RECEPTION_ITEMS_ROW_HEIGHT), Sense::hover()
-    );
-    let columns = reception_item_columns(Rect::from_min_max(
-        rect.min,egui::pos2(rect.right()-action_width,rect.bottom())
-    ));
-    // A 42pt row previously lost 8pt top and bottom, leaving a 26pt
-    // highlight rectangle. Give 16pt glyphs a 34pt value surface instead;
-    // the 4pt inset keeps both rounded corners and the border inside the row.
-    let padded = |index: usize| crate::highlight::item_cell_rect(columns[index]);
-    let cells = [padded(0), padded(1), padded(2)];
+    let geometry=crate::table::reception_item_row_layout(ui,remove_slot);
+    let rect=geometry.rect;
+    let cells=geometry.cells;
     let compact_quantity=reception_compact_quantity(quantity);
     // Use explicit column anchors for all three text cells. Ui::put(Label)
     // was moving text toward the center inside the row, while the table
@@ -390,9 +378,7 @@ pub fn reception_item_row(
         // Text must stay clear of the 2pt inset outline. Keeping the
         // value clip and its anchor inside the highlighted cell also stops
         // the last digit / descender from touching a blue edge.
-        let value_clip=reception_item_text_clip(
-            cell.shrink2(egui::vec2(theme::SPACE_4,0.0)),index
-        );
+        let value_clip=geometry.text_clips[index];
         // Use the same font metrics as Painter::text, not a character-count
         // guess. Only the product column truncates; financial values do not.
         let visible_product=(index==0).then(||cached_reception_product(
@@ -431,11 +417,7 @@ pub fn reception_item_row(
         }
     }
     let mut remove_clicked=false;
-    if remove_slot {
-        let hit=Rect::from_center_size(
-            egui::pos2(rect.right()-action_width/2.0,rect.center().y),
-            egui::vec2(action_width,28.0)
-        );
+    if let Some(hit)=geometry.remove_hit {
         remove_clicked=crate::button::remove_at(
             ui,hit,ui.make_persistent_id(("item-remove",row_id)),editable);
     }

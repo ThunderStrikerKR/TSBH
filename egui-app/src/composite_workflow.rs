@@ -73,7 +73,7 @@ pub fn workflow_shipment_row(
     let product_galley=shipment_detail_product_galley(ui,widths[1],summary,summary_ink);
     let freight_text=freight.unwrap_or("—");
     let mut freight_job=workflow_freight_text_job(&freight_text.replace(" / ","\n"),freight_ink);
-    freight_job.wrap.max_width=(widths[2]-2.0*theme::SPACE_8).max(1.0);
+    freight_job.wrap.max_width=crate::table::workflow_shipment_freight_width(widths[2]);
     freight_job.wrap.break_anywhere=true;
     let freight_galley=ui.fonts_mut(|fonts|fonts.layout_job(freight_job));
     let height=shipment_detail_block_height(name_galley.size().y.max(product_galley.size().y)
@@ -90,7 +90,7 @@ pub fn workflow_shipment_row(
     }
     paint_shipment_detail_products(ui,name_rect,name_galley,preview_ink);
     paint_shipment_detail_products(ui,product_rect,product_galley,summary_ink);
-    let x=freight_rect.right()-theme::SPACE_8-freight_galley.size().x;
+    let x=crate::table::workflow_shipment_freight_x(freight_rect,freight_galley.size().x);
     let bounds=Rect::from_min_size(
         egui::pos2(x,freight_rect.center().y-freight_galley.size().y/2.0),freight_galley.size());
     let highlight=crate::one_touch::value_rect(bounds,freight_rect);

@@ -1318,6 +1318,119 @@ pub(crate) fn paint_table_galley(
     overflow
 }
 
+// History-specific geometry retains the master and the existing independent
+// disclosure, card and action hit targets.
+pub(crate) const HISTORY_LOGISTICS_ACTION_WIDTH:f32=112.0;
+pub(crate) const DETAIL_ACTIONS_GAP:f32=theme::SPACE_8;
+pub(crate) const DETAIL_ACTIONS_WIDTH:f32=2.0*HISTORY_LOGISTICS_ACTION_WIDTH+DETAIL_ACTIONS_GAP+theme::SPACE_4;
+pub(crate) const DETAIL_RIGHT_INSET:f32=theme::SPACE_12;
+pub(crate) const DETAIL_BLOCK_HEIGHT:f32=theme::ACTION_STANDARD_HEIGHT;
+pub(crate) const DETAIL_GROUP_GAP:f32=theme::SPACE_8;
+
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct HistoryDetailSpacing { pub(crate) top:f32, pub(crate) bottom:f32 }
+impl HistoryDetailSpacing{
+    pub(crate) fn symmetric()->Self{Self::for_neighbors(true,true)}
+    pub(crate) fn for_neighbors(previous_same:bool,next_same:bool)->Self{
+        Self{
+            top:if previous_same{DETAIL_GROUP_GAP/2.0}else{DETAIL_GROUP_GAP},
+            bottom:if next_same{DETAIL_GROUP_GAP/2.0}else{DETAIL_GROUP_GAP},
+        }
+    }
+}
+pub(crate) struct HistoryDetailGeometry{
+    pub(crate) branch_x:f32,
+    pub(crate) block:Rect,
+    pub(crate) actions:Rect,
+    pub(crate) cells:[Rect;4],
+}
+pub(crate) fn history_detail_geometry(row:Rect,first_width:f32,spacing:HistoryDetailSpacing)->HistoryDetailGeometry{
+    let left=row.left()+first_width-theme::SPACE_4;
+    let width=(row.right()-left-DETAIL_RIGHT_INSET-DETAIL_ACTIONS_WIDTH-DETAIL_ACTIONS_GAP).max(1.0);
+    let height=(row.height()-spacing.top-spacing.bottom).max(DETAIL_BLOCK_HEIGHT);
+    let block=Rect::from_min_size(egui::pos2(left,row.top()+spacing.top),Vec2::new(width,height));
+    let actions=Rect::from_min_max(
+        egui::pos2(block.right()+DETAIL_ACTIONS_GAP,block.center().y-theme::ACTION_STANDARD_HEIGHT/2.0),
+        egui::pos2(row.right()-DETAIL_RIGHT_INSET,block.center().y+theme::ACTION_STANDARD_HEIGHT/2.0));
+    let content=shipment_detail_content(block);
+    let recipient=96.0;
+    let freight=116.0;
+    let tracking=156.0;
+    let product=(content.width()-recipient-freight-tracking-3.0*theme::SPACE_8).max(1.0);
+    let cells=shipment_detail_cells(block,&[recipient,product,freight,tracking],theme::SPACE_8);
+    HistoryDetailGeometry{branch_x:row.left()+first_width-theme::SPACE_12,block,actions,cells}
+}
+pub(crate) fn history_disclosure_geometry(cell:Rect,row_bottom:f32)->(Rect,Rect,egui::Pos2){
+    let center=egui::pos2(cell.left()+11.0,cell.center().y);
+    let summary=Rect::from_min_max(egui::pos2(cell.left()+20.0,cell.top()),cell.right_bottom());
+    let disclosure=Rect::from_min_max(cell.left_top(),egui::pos2(summary.left(),row_bottom));
+    (summary,disclosure,center)
+}
+
+fn history_text_overflow(ui:&Ui,rect:Rect,value:&str,role:typography::ManagementTableCellRole)->bool{
+    let content=Rect::from_min_max(egui::pos2(rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,rect.top()),rect.right_bottom());
+    crate::ui_primitives::text_exceeds_rect(typography::management_table_cell_galley(ui,value,role).size(),
+        content.intersect(ui.clip_rect()))
+}
+pub(crate) fn history_data_text(ui:&Ui,rect:Rect,value:&str,
+    role:typography::ManagementTableCellRole,right:bool){
+    history_data_text_with_state(ui,rect,value,role,right,theme::TextState::Normal);
+}
+fn history_data_text_with_state(ui:&Ui,rect:Rect,value:&str,
+    role:typography::ManagementTableCellRole,right:bool,state:theme::TextState){
+    if rect.width()<=0.0{return}
+    let color=typography::management_table_cell_color_with_state(role,state);
+    let galley=typography::management_table_cell_galley_with_state(ui,value,role,state);
+    // Freight table's text columns use a 6pt leading guide; monetary
+    // figures keep their 8pt trailing guide for right alignment.
+    let inset=if right{theme::SPACE_8}else{theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET};
+    let x=if right{
+        (rect.right()-inset-galley.size().x).max(rect.left()+inset)
+    }else{rect.left()+inset};
+    paint_table_galley(ui,rect,x,galley,color);
+}
+pub(crate) fn history_center_text(ui:&Ui,rect:Rect,value:&str){
+    let galley=typography::management_table_cell_galley(
+        ui,value,typography::ManagementTableCellRole::Status
+    );
+    let x=(rect.center().x-galley.size().x/2.0)
+        .max(rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET);
+    paint_table_galley(ui,rect,x,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+}
+fn history_caption_text(ui:&Ui,rect:Rect,value:&str){
+    let galley=typography::client_table_metadata_galley(ui,value,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
+    paint_table_galley(ui,rect,rect.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,galley,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
+}
+/// Keep History's existing full-cell hover region and leading-only
+/// overflow measurement, independently of the painted anchor.
+pub(crate) fn history_data_tooltip(ui:&Ui,rect:Rect,area:Rect,value:&str,
+    role:typography::ManagementTableCellRole,id:egui::Id,shortened:bool){
+    overflow_region_tooltip(ui,rect.intersect(area),id,
+        shortened||history_text_overflow(ui,rect,value,role),value);
+}
+pub(crate) fn history_amount_cell(ui:&Ui,cell:Rect,area:Rect,total:&str,
+    state:theme::TextState,warning:&str,id:egui::Id){
+    let role=typography::ManagementTableCellRole::RowTotal;
+    if warning.is_empty(){
+        history_data_text_with_state(ui,cell,total,role,true,state);
+    }else{
+        let upper=Rect::from_min_max(cell.min,egui::pos2(cell.right(),cell.center().y));
+        let lower=Rect::from_min_max(egui::pos2(cell.left(),cell.center().y),cell.max);
+        history_data_text_with_state(ui,upper,total,role,true,state);
+        let warning_rect=Rect::from_min_max(
+            egui::pos2(lower.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,lower.top()),lower.right_bottom()).intersect(area);
+        let overflow=text_exceeds_rect(
+            typography::client_table_metadata_galley(ui,warning,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)).size(),warning_rect);
+        history_caption_text(ui,lower,warning);
+        overflow_region_tooltip(ui,lower.intersect(area),id,overflow,warning);
+    }
+}
+pub(crate) fn history_detail_product_text(ui:&Ui,rect:Rect,text:&str)->bool{
+    let galley=shipment_detail_product_galley(
+        ui,rect.width(),text,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+    paint_shipment_detail_products(ui,rect,galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
+}
+
 /// Shared expanded shipment detail geometry for History and Reception.
 pub(crate) fn shipment_detail_content(block:Rect)->Rect{
     block.shrink2(Vec2::new(theme::SPACE_12.min(block.width()/2.0),0.0))
@@ -1361,6 +1474,13 @@ pub(crate) fn workflow_shipment_columns(outer:f32)->([f32;3],f32){
     ([name,product,freight],gap)
 }
 
+const WORKFLOW_SHIPMENT_FREIGHT_INSET:f32=theme::SPACE_8;
+pub(crate) fn workflow_shipment_freight_width(width:f32)->f32{
+    (width-2.0*WORKFLOW_SHIPMENT_FREIGHT_INSET).max(1.0)
+}
+pub(crate) fn workflow_shipment_freight_x(cell:Rect,glyph_width:f32)->f32{
+    cell.right()-WORKFLOW_SHIPMENT_FREIGHT_INSET-glyph_width
+}
 pub(crate) fn workflow_shipment_header(ui:&mut Ui)->Rect{
     let layout=management_inline_list_table_header(ui);
     let area=master_header_begin(ui,layout.header_rect,layout.header_content_rect);
@@ -1369,7 +1489,7 @@ pub(crate) fn workflow_shipment_header(ui:&mut Ui)->Rect{
     for (index,label) in ["수취인","품목","운임"].iter().enumerate(){
         let cell=cells[index];
         let galley=typography::management_table_header_galley(ui,label);
-        let x=if index==2{cell.right()-theme::SPACE_8-galley.size().x}
+        let x=if index==2{workflow_shipment_freight_x(cell,galley.size().x)}
             else{cell.left()+theme::SPACE_12/2.0};
         paint_table_galley(ui,cell,x,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
     }
@@ -1479,22 +1599,35 @@ pub(crate) fn reception_item_text_clip(rect:Rect,index:usize)->Rect {
     }else{rect}
 }
 
+fn reception_item_layout(ui:&mut Ui,remove_slot:bool,height:f32)->(Rect,[Rect;3],f32){
+    let action_width=if remove_slot{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
+    let width=management_table_data_width(ui.available_width(),0.0,theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+action_width);
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
+    let columns=reception_item_columns(Rect::from_min_max(rect.min,egui::pos2(rect.right()-action_width,rect.bottom())));
+    (rect,columns,action_width)
+}
+pub(crate) struct ReceptionItemRowLayout{
+    pub(crate) rect:Rect,
+    pub(crate) cells:[Rect;3],
+    pub(crate) text_clips:[Rect;3],
+    pub(crate) remove_hit:Option<Rect>,
+}
+pub(crate) fn reception_item_row_layout(ui:&mut Ui,remove_slot:bool)->ReceptionItemRowLayout{
+    let (rect,columns,action_width)=reception_item_layout(ui,remove_slot,theme::RECEPTION_ITEMS_ROW_HEIGHT);
+    let cells=columns.map(|column|crate::highlight::item_cell_rect(column));
+    let text_clips=std::array::from_fn(|index|reception_item_text_clip(cells[index].shrink2(egui::vec2(theme::SPACE_4,0.0)),index));
+    let remove_hit=remove_slot.then(||Rect::from_center_size(
+        egui::pos2(rect.right()-action_width/2.0,rect.center().y),egui::vec2(action_width,28.0)));
+    ReceptionItemRowLayout{rect,cells,text_clips,remove_hit}
+}
+
 /// One shared item header; remove_slot preserves the action-column footprint.
 pub(crate) fn reception_items_header(ui:&mut Ui,remove_slot:bool)->Rect{
-    let action_width=if remove_slot{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
-    let width=management_table_data_width(
-        ui.available_width(),0.0,theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+action_width
-    );
-    let (rect, _) = ui.shared_allocate_exact_size(
-        Vec2::new(width, RECEPTION_ITEMS_HEADER_HEIGHT), Sense::hover()
-    );
+    let (rect,columns,_)=reception_item_layout(ui,remove_slot,RECEPTION_ITEMS_HEADER_HEIGHT);
     // The reception list has its own approved 32pt compact header, but
     // follows the master's raised header surface and INSIDE bottom band.
     // No extra layout height or clipped 1pt edge is introduced.
     let text_rect=header_begin(ui,rect,rect);
-    let columns = reception_item_columns(Rect::from_min_max(
-        rect.min,egui::pos2(rect.right()-action_width,rect.bottom())
-    ));
     for (index, label) in ["품목", "수량", "금액"].iter().enumerate() {
         // Header and value cells use identical text start coordinates.
         let cell = reception_item_text_clip(
