@@ -1,7 +1,6 @@
 name: egui unused code gate
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     branches: [main]
     paths:
@@ -23,7 +22,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: egui-unused-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+  # MAIN is locked by the caller; isolate the nested workflow from that lock.
+  group: ${{ github.event_name == 'push' && format('native-ci-inner-{0}-{1}-', github.run_id, github.run_attempt) || '' }}egui-unused-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   unused-code:

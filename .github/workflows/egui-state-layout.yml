@@ -1,7 +1,6 @@
 name: egui conditional layout allocation gate
 on:
-  push:
-    branches: [main]
+  workflow_call:
   pull_request:
     paths:
       - 'egui-app/src/**'

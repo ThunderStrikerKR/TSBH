@@ -1,0 +1,48 @@
+name: Native CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Keep MAIN concurrency at each reusable-workflow call, not at the whole run.
+jobs:
+  compile:
+    uses: ./.github/workflows/egui-compile-gate.yml
+    concurrency:
+      group: egui-compile-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  layout:
+    uses: ./.github/workflows/egui-state-layout.yml
+  terminology:
+    uses: ./.github/workflows/ui-terminology.yml
+    concurrency:
+      group: ui-terminology-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  unused:
+    uses: ./.github/workflows/egui-unused-code.yml
+    concurrency:
+      group: egui-unused-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  navigation:
+    uses: ./.github/workflows/cell-navigation-contract.yml
+    concurrency:
+      group: cell-navigation-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  interaction:
+    uses: ./.github/workflows/egui-manual-classification-check.yml
+    concurrency:
+      group: egui-manual-classification-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch' && github.ref_name != 'main') }}
+  output:
+    uses: ./.github/workflows/migration-output.yml
+    concurrency:
+      group: native-rust-output-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  performance:
+    uses: ./.github/workflows/workflow-performance.yml
+    concurrency:
+      group: native-projection-${{ github.event_name }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]'))) && github.sha || github.ref }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}

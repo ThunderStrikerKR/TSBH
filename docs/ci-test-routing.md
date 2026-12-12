@@ -1299,3 +1299,23 @@ AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 
 - D05-C PATCH / D05-D PARTIAL, CI-04 PATCH: 실제 적격 workbook 무관 혼합 및 PR/명시 full 등의 기존 미확보 책임만 향후 실제 자동 실행 증거 발생 시 회수. AUD-04-B PATCH / C PARTIAL: 동일 egui bin 확정 컴파일 실패 시 기존 flag/Composite 차단과 독립 검사 보존의 실제 증거만 회수. 인위적 실패/시험 커밋 금지. D01~04 상위 CLOSED 유지.
 - 본 사용자 지정 8개 구현 항목 중 5개 종결(상위 종결 승계 4, 제한 종결 1), 3개 PATCH 유지관리. 추가 구현 대상 없음(기존 기록 기준). 다른 상위 업무의 종결률과 합산하지 않는다. REM 기존 업무로 복귀하며 별도 CI 최적화 재착수 없음.
 - 공식 추적표만 [skip ci] 갱신. 운영 소스, CI 설정, DB 변경 없음. 신규 검증, 이전 성공 로그 재조회, 기존 검사 반복 실행, 추가 빌드, 수동 CI, Work 없음.
+
+
+### CT-03 — MAIN 일반 CI 진입점 통합 (2026-12-12)
+
+사용자 승인: CT-03-B/C 최소 통합 설계 및 MAIN 검사 식별자 변경, CT-03-D 구현. 기준 MAIN 5e9f7f0e8320a518fbde1a8669648ce4bef29952. 283/284차 유지관리 정책의 예외는 이번 최상위 실행 기록 정리만 해당하며 기존 컴파일 최적화/검사 종결 판정을 변경하지 않는다.
+
+| ID | 내용 | 판정 |
+| --- | --- | --- |
+| CT-03-A | 저장소 Workflow 정의 36개 및 일반 MAIN Push 10개 감사 | CLOSED (소스 범위 한정) |
+| CT-03-B | 일반 개발 검사 8개 진입점 통합 설계 | DESIGN DONE |
+| CT-03-C | 상태 검사 식별자 및 동시 실행 계약 | PARTIAL (정적 대조, 실제 취소 격리 미실증) |
+| CT-03-D | native-ci.yml 및 기존 8개 Workflow 진입점 반영 | PATCH (실제 자동 실행 증거 별도) |
+| CT-03-E | 동일 SHA 기존 자동 결과 및 실행 기록 감소 증거 | OPEN |
+
+- 일반 MAIN Push 진입점은 native-ci.yml 하나. egui-compile-gate, egui-state-layout, ui-terminology, egui-unused-code, cell-navigation-contract, egui-manual-classification-check, migration-output, workflow-performance의 직접 push만 workflow_call로 교체. PR 경로, workflow_dispatch 입력, permissions 및 모든 jobs 본문을 문자열 단위 보존. 원래 설정을 역변환하면 원본과 일치. 신규 판정 Job, 검사, 스크립트, Rust/SQLite, 캐시 시스템 없음. 퇴역 I09 Job도 그대로 둔다.
+- 호출자에 기존 Workflow별 MAIN concurrency group/cancel-in-progress 표현식을 그대로 이전. 호출된 Workflow의 기존 group 앞에 push에서만 run_id/run_attempt 기반 고유 native-ci-inner 접두사를 붙여 호출자와 이중 잠금 충돌을 방지. PR/dispatch group 및 취소 정책은 기존 그대로. layout은 기존대로 concurrency 없음. 상위 Workflow 전체 잠금/needs 없음. 기존 defer SHA 그룹, checkpoint 보호 및 기존 pending 교체 정책 유지 목표; 실제 호출 Job 취소의 다른 Job 전파 여부는 미실증.
+- github 이벤트 컨텍스트 및 기존 defer 판정, CI_MAIN_CHECKPOINT/recognition_owner/precision scope 그대로. native-ci.yml은 기존 미분류 경계에서 보수적 full 처리. 기존 compile/Workbook/freight/client/backup 및 dispatcher receipt 소유권 유지. Artifact 두 이름 중복 없음(정적 확인), cache key 자체는 보존하되 기존 warm cache 적중을 보장하지 않는다.
+- security-dependency-audit/security-gitleaks 및 기타 Workflow 변경 없음. OCR exact-SHA 승인 6 Job 실제 success와 기존 보안/Release 계약 불변. 정상 일반 Push의 최상위 실행 기록은 10→3 예상(70% 산술값, 실행 실증 아님), 특수 경로 trigger 및 문서 skip 별도. 내부 skipped 표시 잔존 가능. MAIN 표기/실행 ID 통합은 승인 범위이며 기존 PR/dispatch 및 과거 증거는 변경하지 않음.
+- 공개 MAIN branch 보호 응답 protected=false, required_status_checks off/contexts[]/checks[]; rulesets[] 기존 조회. 상세 보호 API 403, 서버 전체 등록 workflow 목록 endpoint 미지원, 저장소 밖 외부 소비자 미확인. 검사 성공은 통합 run conclusion만으로 인정하지 않고 동일 SHA의 각 실제 내부 Job/필수 step 증거로 판정. 이전 SHA success 및 skipped/cancelled 승계 금지.
+- 이번 CI 계약 변경은 [ci checkpoint] 단일 MAIN 원자적 반영 대상. 새 브랜치/수동 CI/재실행/추가 빌드/신규 검사/Work 없음. 기존 자동 증거로만 CT-03-E 심사; 실행 중/미확보는 PARTIAL/OPEN 유지. 다른 차수 업무 및 종결 상태 변경 금지.
