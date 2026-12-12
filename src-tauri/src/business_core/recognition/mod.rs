@@ -6915,7 +6915,8 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     result["documentStructure"]=structure;
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
-    if search.capture_address_enrichment{
+    if search.capture_address_enrichment&&result["localAddressEnrichment"].as_array()
+        .is_some_and(|proofs|proofs.iter().any(|proof|proof["base"].is_object())){
         // Material states describe presence, not absence of other
         // unresolved destinations. Use the existing immutable occurrences
         // and selected source ranges, not another address classifier.
@@ -8691,33 +8692,6 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                 }
             }
         }
-        if kind=="address" {
-            if let Some(line)=rows.iter().map(|row|&row.row.line)
-                .find(|line|line.number==e.line&&line.start<=e.start
-                    &&e.start<line.start+line.text.len()){
-                let prefix=&raw[line.start..e.start];
-                if let Some(code)=postcode::before_address(prefix){
-                    postcodes[row_index].insert(code.to_owned());
-                }
-                let tail=&line.text[e.start-line.start..];
-                if let Some((_,code))=postcode::labelled_suffix(tail){
-                    postcodes[row_index].insert(code.to_owned());
-                }
-                // A standalone labelled code belongs only to an unambiguous
-                // immediately adjacent address in the same paragraph.
-                for adjacent in [e.line.checked_sub(1),e.line.checked_add(1)]
-                    .into_iter().flatten().filter_map(|i|geometry.lines.get(i)){
-                    if adjacent.paragraph!=line.paragraph ||
-                        adjacent.number.abs_diff(line.number)!=1{continue;}
-                    if let Some(code)=postcode::labelled_line(adjacent.text){
-                        let owners=events.iter().filter(|other|other.kind=="address"
-                            && other.paragraph==adjacent.paragraph
-                            && other.line.abs_diff(adjacent.number)==1).count();
-                        if owners==1{postcodes[row_index].insert(code.to_owned());}
-                    }
-                }
-            }
-        }
         let v = e.value.clone();
         let previous = recipients[row_index][kind].as_str().unwrap_or("").to_owned();
         if previous.is_empty() {
@@ -8799,6 +8773,40 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // Existing quantity planning indexes only the independent graph.
         // Preserve the detail as an ordinary output source afterwards.
         deferred.push(detail);
+    }
+    // Reuse the existing postal-code boundaries after all dependent
+    // details have projected, so a written code after the final detail
+    // is not mistaken for a missing code. Unassigned independent
+    // address events still constrain adjacent code ownership.
+    let address_events=||events.iter().chain(deferred.iter().filter(|e|e.recipient.is_some()))
+        .filter(|e|e.kind=="address");
+    for e in address_events(){
+        if let Some(row_index)=e.recipient{
+            if let Some(line)=rows.iter().map(|row|&row.row.line)
+                .find(|line|line.number==e.line&&line.start<=e.start
+                    &&e.start<line.start+line.text.len()){
+                let prefix=&raw[line.start..e.start];
+                if let Some(code)=postcode::before_address(prefix){
+                    postcodes[row_index].insert(code.to_owned());
+                }
+                let tail=&line.text[e.start-line.start..];
+                if let Some((_,code))=postcode::labelled_suffix(tail){
+                    postcodes[row_index].insert(code.to_owned());
+                }
+                // A standalone labelled code belongs only to an unambiguous
+                // immediately adjacent address in the same paragraph.
+                for adjacent in [e.line.checked_sub(1),e.line.checked_add(1)]
+                    .into_iter().flatten().filter_map(|i|geometry.lines.get(i)){
+                    if adjacent.paragraph!=line.paragraph ||
+                        adjacent.number.abs_diff(line.number)!=1{continue;}
+                    if let Some(code)=postcode::labelled_line(adjacent.text){
+                        let owners=address_events().filter(|other|other.paragraph==adjacent.paragraph
+                            && other.line.abs_diff(adjacent.number)==1).count();
+                        if owners==1{postcodes[row_index].insert(code.to_owned());}
+                    }
+                }
+            }
+        }
     }
     let mut enrichment=Vec::new();
     for (owner,(row,codes)) in recipients.iter_mut().zip(postcodes).enumerate() {
