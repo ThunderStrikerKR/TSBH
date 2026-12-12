@@ -64,23 +64,26 @@ impl Tab{
     }
 }
 fn origin_name(state:&Value,origin:&str)->String{
-    match origin{
-        "FACTORY"=>"공장".into(),
-        "STORE"=>"매장".into(),
-        _=>find(&state["settings"]["dispatchLocations"],origin)
-            .map(|row|text(row,"name")).filter(|name|!name.trim().is_empty())
-            .unwrap_or(origin).to_owned(),
-    }
+    bando_data_access::dispatch_location_label(&state["settings"],origin)
 }
 fn queue_origins(state:&Value,tab:Tab)->Vec<(String,String)>{
     let Some(mode)=tab.mode()else{return Vec::new();};
-    let mut ids=vec![tab.origin().to_owned()];
+    let mut ids=Vec::new();
+    // Keep the legacy preferred ordering, but not the legacy mode restriction.
+    for id in [tab.origin(),if tab==Tab::Factory{"STORE"}else{"FACTORY"}]{
+        if bando_data_access::dispatch_mode(state,id)==Some(mode)&&
+            find(&state["settings"]["dispatchLocations"],id).is_none_or(|r|r["active"]!=false){
+            ids.push(id.to_owned());
+        }
+    }
+    if mode=="REQUEST"&&rows(&state["queue"]).iter().any(Value::is_string)&&!ids.iter().any(|id|id=="FACTORY"){
+        ids.push("FACTORY".to_owned());
+    }
     // A retired or reconfigured location remains selectable for its
     // outstanding frozen queue, regardless of the current registry mode.
     for location in rows(&state["settings"]["dispatchLocations"]){
         let id=text(location,"id");
-        if !id.is_empty()&&!matches!(id,"STORE"|"FACTORY")&&
-            text(location,"mode")==mode&&location["active"]!=false&&!ids.iter().any(|x|x==id){
+        if !id.is_empty()&&text(location,"mode")==mode&&location["active"]!=false&&!ids.iter().any(|x|x==id){
             ids.push(id.to_owned());
         }
     }
@@ -170,7 +173,7 @@ fn queue_records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:
             result.push(entry);
         }
     }
-    if origin=="FACTORY"{
+    if origin=="FACTORY"&&mode!=Some("DIRECT"){
         for old in rows(&state["queue"]){
             let Some(id)=old.as_str() else {continue};
             if rows(&state["workflow"]["queue"]).iter().any(|q|
@@ -536,7 +539,7 @@ impl ExcelManager{
     }
     pub(crate) fn suspend_navigation(&mut self,now:std::time::Instant){self.tab_snapshots.suspend(now);}
     fn selected_origin(&self)->&str{
-        if self.queue_origin.is_empty(){self.tab.origin()}else{&self.queue_origin}
+        if self.queue_origin.is_empty()&&self.result.is_none(){self.tab.origin()}else{&self.queue_origin}
     }
     fn sync_tab_navigation(&mut self){
         let next=self.tab as usize;
@@ -723,7 +726,7 @@ impl ExcelManager{
     fn queue_projection(&mut self)->std::sync::Arc<(Vec<QueueRow>,BTreeSet<String>)>{
         let origin=self.selected_origin().to_owned();
         self.queue_cache.get((self.tab,origin.clone(),self.query.clone(),self.sort_queue),||{
-            let mut queued=if self.tab==Tab::History{Vec::new()}
+            let mut queued=if self.tab==Tab::History||origin.is_empty(){Vec::new()}
             else if let Some(snapshot)=self.result.as_ref(){
                 records(&snapshot.state,&snapshot.shipments,&origin,self.tab.mode(),&self.query)
             }else{Vec::new()};
@@ -1021,8 +1024,10 @@ impl ExcelManager{
         let busy=self.operation.is_some()||self.refresh_job.pending();
         let writable_snapshot=!busy&&!self.refresh_job.required();
         let registry_state=self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null);
-        let has_requests=queue_origins(registry_state,Tab::Factory).len()>1;
-        let has_direct=queue_origins(registry_state,Tab::Store).len()>1;
+        let request_origins=queue_origins(registry_state,Tab::Factory);
+        let direct_origins=queue_origins(registry_state,Tab::Store);
+        let has_requests=request_origins.len()!=1||request_origins[0].0!="FACTORY"||request_origins[0].1!="공장";
+        let has_direct=direct_origins.len()!=1||direct_origins[0].0!="STORE"||direct_origins[0].1!="매장";
         let next_tab=crate::ui_layout::management_top_content(ui,|top|
             crate::button::management_tabs(top,&[
                 (if has_requests{"출고 요청 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
@@ -1042,7 +1047,7 @@ impl ExcelManager{
             let choices=queue_origins(self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null),self.tab);
             let mut selected=self.selected_origin().to_owned();
             if !choices.iter().any(|(id,_)|id==&selected){
-                selected=self.tab.origin().to_owned();
+                selected=choices.first().map(|(id,_)|id.clone()).unwrap_or_default();
             }
             if choices.len()>1{
                 let caption=choices.iter().find(|(id,_)|id==&selected)
@@ -1059,10 +1064,10 @@ impl ExcelManager{
                 ui.add_space(theme::SPACE_12);
             }
             if selected!=self.selected_origin(){
-                self.queue_origin=selected;
                 self.selected.clear();
                 self.managed_order=None;self.confirm_delete=false;
             }
+            self.queue_origin=selected;
         }
         let origin=self.selected_origin().to_owned();
         ui.push_id(("excel-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize),&origin),|ui|{
@@ -1199,7 +1204,7 @@ impl ExcelManager{
                 crate::ui_layout::management_toolbar_slot(section,"excel-master-actions",
                     actions_rect,egui::Layout::right_to_left(Align::Center),true,false,|actions|{
                         if crate::button::action(actions,"폴더 열기",
-                            theme::ButtonRole::Standard,!busy).clicked(){
+                            theme::ButtonRole::Standard,!busy&&!origin.is_empty()).clicked(){
                             open_daily=true;
                         }
                         if crate::button::action(actions,

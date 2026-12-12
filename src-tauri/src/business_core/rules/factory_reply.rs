@@ -27,7 +27,7 @@ pub fn reply_origin(record:&Value)->&str{
 }
 fn checked_origin(record:&Value)->Result<&str,String>{
     let origin=reply_origin(record);
-    if origin.trim().is_empty()||origin=="STORE"{
+    if origin.trim().is_empty(){
         return Err("출고 요청 회신의 출고지를 확인하세요.".into());
     }
     Ok(origin)
@@ -223,7 +223,8 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
     let origin=checked_origin(source)?;
     // The immutable exported queue, not mutable registry settings, owns
     // request-mode eligibility. Unknown origins cannot create reply records.
-    if origin!="FACTORY"&&!rows(field(input,"workflow"),"queue").iter().any(|q|
+    if (origin!="FACTORY"||super::shipping::dispatch_mode(input,origin)!=Some("REQUEST"))&&
+        !rows(field(input,"workflow"),"queue").iter().any(|q|
         s(q,"origin")==origin&&s(q,"status")=="EXPORTED"&&
         super::shipping::queue_dispatch_mode(q)==Some("REQUEST")){
         return Err("확정된 출고 요청 이력이 없습니다.".into());
@@ -413,7 +414,7 @@ pub(crate) fn ensure_customer_payment_unchanged(before:&Value,next:&Value)->Resu
     let old_count=rows(before,"factoryReplies").len();
     let appended=rows(next,"factoryReplies").get(old_count..).ok_or("회신 이력 변경 오류")?;
     let origin=appended.first().map(reply_origin).unwrap_or("FACTORY");
-    if origin.is_empty()||origin=="STORE"||appended.iter().any(|r|reply_origin(r)!=origin){
+    if origin.is_empty()||appended.iter().any(|r|reply_origin(r)!=origin){
         return Err("출고지가 다른 회신은 별도로 처리하세요.".into());
     }
     let same_other_origins=|a:&Value,b:&Value,key:&str|{

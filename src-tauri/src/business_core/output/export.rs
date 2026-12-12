@@ -311,13 +311,8 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
         }
         rows.push(row);
     }
-    let mut result=json!({ "revision": state.get("revision").and_then(Value::as_i64).unwrap_or(0),
-        "ids": ids, "rows": rows });
-    if !matches!(origin,"STORE"|"FACTORY"){
-        result["origin"]=json!(origin);
-        result["dispatchMode"]=json!(batch_mode);
-    }
-    Ok(result)
+    Ok(json!({ "revision": state.get("revision").and_then(Value::as_i64).unwrap_or(0),
+        "ids": ids, "rows": rows, "origin":origin, "dispatchMode":batch_mode }))
 }
 
 #[cfg(test)]

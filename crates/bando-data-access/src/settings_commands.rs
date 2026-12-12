@@ -133,8 +133,8 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
         Ok(())
     };
     if let Some(locations)=settings.get("dispatchLocations").and_then(Value::as_array){
-        for (id,mode) in [("STORE","DIRECT"),("FACTORY","REQUEST")]{
-            if !locations.iter().any(|row|row["id"]==id&&row["mode"]==mode&&row["active"].as_bool()!=Some(false)){
+        for id in ["STORE","FACTORY"]{
+            if !locations.iter().any(|row|row["id"]==id&&row["active"].as_bool()!=Some(false)){
                 return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());
             }
         }
@@ -527,10 +527,12 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
     for row in &old{
         let id=dispatch_text(row,"id");
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
-        if after.is_none_or(|r|(row["active"]!=false&&r["active"]==false)||r["mode"]!=row["mode"]){
+        // A mode edit preserves location identity and every reference. Existing
+        // queues own their frozen mode; only removal/deactivation need this gate.
+        if after.is_none_or(|r|row["active"]!=false&&r["active"]==false){
             if matches!(id,"STORE"|"FACTORY"){return Err("기존 출고 방식의 식별자는 유지해야 합니다.".into());}
             if channel_dispatch_reference_count(&state["settings"],id)>0||dispatch_counts(state,catalog.get_or_insert_with(||DispatchCatalogRefs::new(state)),row).iter().any(|n|*n>0){
-                return Err(format!("{} 출고지에 연결된 업무 정보가 있어 삭제·중지 또는 출고 방식 변경을 할 수 없습니다.",dispatch_text(row,"name")));
+                return Err(format!("{} 입출고지에 연결된 업무 정보가 있어 삭제하거나 사용 중지할 수 없습니다.",dispatch_text(row,"name")));
             }
         }
     }

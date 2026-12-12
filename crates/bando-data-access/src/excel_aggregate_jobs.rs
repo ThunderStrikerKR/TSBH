@@ -64,7 +64,8 @@ pub fn export_job_origin(origin:&str)->Result<String,String>{
 
 pub fn reply_job_origin(origin:&str)->Result<String,String>{
     if origin=="FACTORY"{return Ok("REPLY".into())}
-    if origin=="STORE"{return Err("직접 출고는 외부 회신 대상이 아닙니다.".into())}
+    // STORE may now own request-mode queues. Reuse the encoded location namespace.
+    if origin=="STORE"{return Ok(format!("REPLYLOC:{}",origin.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<String>()))}
     let key=export_job_origin(origin)?;
     Ok(format!("REPLYLOC:{}",key.strip_prefix("DISPATCH:").ok_or("회신 출고지 오류")?))
 }

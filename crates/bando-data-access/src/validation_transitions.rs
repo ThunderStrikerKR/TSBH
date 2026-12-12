@@ -244,7 +244,7 @@ pub(super) fn factory_reply(before:&Value,next:&Value)->CheckResult{
     crate::rules::factory_reply::ensure_customer_payment_unchanged(before,next)?;
     for record in added{
         let dispatch_origin=crate::rules::factory_reply::reply_origin(record);
-        if dispatch_origin.is_empty()||dispatch_origin=="STORE"{
+        if dispatch_origin.is_empty(){
             return Err("회신 출고지 오류".into());
         }
         if !matches!(text(record,"status"),"APPLIED"|"PARTIAL"|"REVIEW")||!record["rows"].is_array(){
@@ -267,9 +267,13 @@ pub(super) fn factory_reply(before:&Value,next:&Value)->CheckResult{
                 return Err("반영된 공장 회신 행의 배송/송장/운임 오류".into());
             }
             let target=find(&next["workflow"]["shipments"],ship).ok_or("공장 회신 배송 연결 오류")?;
-            if dispatch_origin!="FACTORY"&&(
+            let queue=list(&before["workflow"]["queue"]);
+            let requires_queue=dispatch_origin!="FACTORY"||
+                crate::rules::dispatch_mode(before,dispatch_origin)!=Some("REQUEST")||
+                queue.iter().any(|q|text(q,"shipmentId")==ship&&text(q,"origin")==dispatch_origin);
+            if requires_queue&&(
                 crate::rules::factory_reply::reply_origin(row)!=dispatch_origin||
-                !list(&before["workflow"]["queue"]).iter().any(|q|
+                !queue.iter().any(|q|
                     text(q,"shipmentId")==ship&&text(q,"origin")==dispatch_origin&&
                     text(q,"status")=="EXPORTED"&&crate::rules::queue_dispatch_mode(q)==Some("REQUEST"))){
                 return Err("회신 배송 건의 확정 출고지 또는 출고 방식 불일치".into());

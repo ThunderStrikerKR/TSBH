@@ -1314,9 +1314,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                             "vat":field(&totals,"vat"),"subtotal":field(&totals,"subtotal"),
                             "shipping":field(&totals,"shipping")}
                     });
-                    if !matches!(origin,"STORE"|"FACTORY"){
-                        entry["snapshot"]["dispatchMode"]=json!(modes.get(origin).ok_or("출고 방식 누락")?);
-                    }
+                    entry["snapshot"]["dispatchMode"]=json!(modes.get(origin).ok_or("출고 방식 누락")?);
                     state["workflow"]["queue"].as_array_mut()
                         .ok_or("엑셀 관리 대기열 형식 오류")?.push(entry.clone());
                     entries.push(entry);

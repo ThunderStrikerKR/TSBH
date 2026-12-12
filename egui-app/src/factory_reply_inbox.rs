@@ -63,15 +63,19 @@ fn inbox_origins(conn:&Connection)->Result<Vec<String>,String>{
         WHERE a.id=1 AND l.type='object' AND json_extract(l.value,'$.mode')='REQUEST'
         AND COALESCE(json_extract(l.value,'$.active'),1)<>0
         UNION
+        SELECT 'FACTORY' FROM app_state a WHERE a.id=1
+        AND json_type(a.payload,'$.settings.dispatchLocations') IS NULL
+        UNION
         SELECT json_extract(q.value,'$.origin') AS origin
         FROM app_state a,json_each(a.payload,'$.workflow.queue') q
         WHERE a.id=1 AND q.type='object' AND json_extract(q.value,'$.status')='EXPORTED'
-        AND json_extract(q.value,'$.snapshot.dispatchMode')='REQUEST')
-        WHERE typeof(origin)='text' AND origin<>'' AND origin NOT IN ('FACTORY','STORE')
+        AND (json_extract(q.value,'$.snapshot.dispatchMode')='REQUEST'
+            OR (json_type(q.value,'$.snapshot.dispatchMode') IS NULL AND json_extract(q.value,'$.origin')='FACTORY')))
+        WHERE typeof(origin)='text' AND origin<>''
         ORDER BY origin").map_err(|e|e.to_string())?;
     let ids=stmt.query_map([],|row|row.get::<_,String>(0)).map_err(|e|e.to_string())?
         .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-    let mut result=vec!["FACTORY".to_owned()];result.extend(ids);Ok(result)
+    Ok(ids)
 }
 fn stamp(path:&Path)->Result<(u64,SystemTime),String>{
     let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;

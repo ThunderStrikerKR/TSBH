@@ -404,7 +404,7 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
     let reply=&replies[old_replies.len()];
     let reply_id=str_field(reply,"id");
     let dispatch_origin=super::factory_reply::reply_origin(reply);
-    if dispatch_origin.is_empty()||dispatch_origin=="STORE"{return Err("회신 출고지 오류".into());}
+    if dispatch_origin.is_empty(){return Err("회신 출고지 오류".into());}
     if reply_id.is_empty()||old_replies.iter().any(|r|str_field(r,"id")==reply_id)
         || !matches!(str_field(reply,"status"),"APPLIED"|"PARTIAL"|"REVIEW"){
         return Err("공장 회신 기록 ID 또는 상태 오류".into());
@@ -418,8 +418,12 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
         }
         if flag(row,"applied"){
             let id=str_field(row,"shipmentId");
-            if dispatch_origin!="FACTORY"&&(super::factory_reply::reply_origin(row)!=dispatch_origin||
-                !rows(field(old,"queue")).iter().any(|q|str_field(q,"shipmentId")==id&&
+            let queue=rows(field(old,"queue"));
+            let requires_queue=dispatch_origin!="FACTORY"||
+                super::shipping::dispatch_mode(before,dispatch_origin)!=Some("REQUEST")||
+                queue.iter().any(|q|str_field(q,"shipmentId")==id&&str_field(q,"origin")==dispatch_origin);
+            if requires_queue&&(super::factory_reply::reply_origin(row)!=dispatch_origin||
+                !queue.iter().any(|q|str_field(q,"shipmentId")==id&&
                     str_field(q,"origin")==dispatch_origin&&str_field(q,"status")=="EXPORTED"&&
                     super::shipping::queue_dispatch_mode(q)==Some("REQUEST"))){
                 return Err("회신 배송 건의 확정 출고지 또는 출고 방식 불일치".into());

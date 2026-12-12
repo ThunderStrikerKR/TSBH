@@ -91,7 +91,8 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
     if quick_pending{return "퀵 발송 대기".into();}
     // Preserve legacy status names and behavior; independent locations use
     // their frozen dispatch mode and actual per-location evidence.
-    if entries.iter().any(|e|!matches!(str_field(e,"origin"),"FACTORY"|"STORE")){
+    if entries.iter().any(|e|!matches!((str_field(e,"origin"),super::shipping::queue_dispatch_mode(e)),
+        ("FACTORY",Some("REQUEST"))|("STORE",Some("DIRECT")))){
         if ships.iter().filter(|s|!quick(s)).all(|s|has_value(field(s,"delivery"))){
             return "배송 완료".into();
         }
@@ -111,6 +112,7 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
     }
     let factory=entries.iter().filter(|e|str_field(e,"origin")=="FACTORY").collect::<Vec<_>>();
     let replies=rows(field(state,"factoryReplies")).iter()
+        .filter(|reply|super::factory_reply::reply_origin(reply)=="FACTORY")
         .flat_map(|reply|rows(field(reply,"rows"))).collect::<Vec<_>>();
     let complete=!factory.is_empty() && factory.iter().all(|entry|{
         let id=str_field(entry,"shipmentId");

@@ -915,7 +915,7 @@ impl SettingsView{
                         }else if dirty{let _=response.on_disabled_hover_text("설정을 저장한 후 이관하세요.");}
                         else if !available{let _=response.on_disabled_hover_text("이관 가능한 연결 정보 또는 입출고지가 없습니다.");}
                         if crate::button::action_with_min_width(actions,"수정",ButtonRole::Standard,editable,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH).clicked(){
-                            open=Some(DispatchModal{row:location.clone(),mode_locked:legacy||used,transfer:None,pending:None,error:None});
+                            open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
                         }
                     });
                 });
@@ -2274,7 +2274,7 @@ impl SettingsView{
                     if !root.is_empty(){
                         for location in saved["dispatchLocations"].as_array().into_iter().flatten(){
                             let id=field(location,"id");
-                            if id=="FACTORY"||id=="STORE"||field(location,"mode")!="REQUEST"||location["active"]==false{continue;}
+                            if id=="FACTORY"||field(location,"mode")!="REQUEST"||location["active"]==false{continue;}
                             if let Ok((folder,_))=bando_data_access::excel_aggregate_jobs::reply_job_origin(&id)
                                 .and_then(|key|bando_data_access::excel_aggregate_jobs::reply_archive_parts(&key)){
                                 let path=std::path::Path::new(&root).join(folder);

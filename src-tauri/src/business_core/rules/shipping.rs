@@ -194,20 +194,22 @@ pub(super) fn parcel_combination_allowed(order:&Value,recipient:&Value)->bool{
 /// Registered location identity is independent of its execution mode.
 /// Execution mode is separate from physical origin identity.
 pub fn dispatch_mode<'a>(state:&'a Value,id:&str)->Option<&'a str>{
-    match id{
-        "STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),
-        _=>rows(field(field(state,"settings"),"dispatchLocations")).iter()
+    if let Some(locations)=field(state,"settings").get("dispatchLocations"){
+        return locations.as_array()?.iter()
             .find(|r|!id.is_empty()&&str_field(r,"id")==id)
-            .map(|r|str_field(r,"mode")).filter(|mode|matches!(*mode,"DIRECT"|"REQUEST"))
+            .and_then(|r|r.get("mode")).and_then(Value::as_str)
+            .filter(|mode|matches!(*mode,"DIRECT"|"REQUEST"));
     }
+    // Only records predating the registry inherit the original defaults.
+    match id{"STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),_=>None}
 }
 /// Read frozen mode, not mutable settings, for previously transferred work.
 pub fn queue_dispatch_mode(entry:&Value)->Option<&str>{
-    match str_field(entry,"origin"){
-        "STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),
-        _=>field(field(entry,"snapshot"),"dispatchMode").as_str()
-            .filter(|mode|matches!(*mode,"DIRECT"|"REQUEST")),
+    if let Some(mode)=field(entry,"snapshot").get("dispatchMode"){
+        return mode.as_str().filter(|mode|matches!(*mode,"DIRECT"|"REQUEST"));
     }
+    // Legacy queues never stored the fixed modes. Never consult live settings.
+    match str_field(entry,"origin"){"STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),_=>None}
 }
 /// Display names are independent of the frozen dispatch execution codes.
 pub fn dispatch_location_label(settings:&Value,id:&str)->String{
@@ -234,9 +236,7 @@ pub fn resolve_product_dispatch_location(state:&Value,raw:&str)->Result<String,S
     Ok(candidates[0].clone())
 }
 pub fn registered_dispatch_location(state:&Value,id:&str)->bool{
-    if matches!(id,"STORE"|"FACTORY"){return true;}
-    !id.is_empty()&&rows(field(field(state,"settings"),"dispatchLocations")).iter().any(|row|
-        str_field(row,"id")==id&&matches!(str_field(row,"mode"),"DIRECT"|"REQUEST"))
+    dispatch_mode(state,id).is_some()
 }
 
 /// New work may only select active entries. Historical registration remains
