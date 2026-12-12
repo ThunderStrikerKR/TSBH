@@ -292,7 +292,7 @@ fn account_table_columns()->[f32;4]{
     let [bank,number,holder]=theme::SETTINGS_ACCOUNT_FIELD_WIDTHS;
     [bank,number,holder,theme::SETTINGS_ACCOUNT_ACTION_COLUMN_WIDTH]
 }
-// Keep ten account slots regardless of list length or window width.
+// Reserve ten rows of space; only actual account rows are painted.
 const ACCOUNT_VISIBLE_ROWS:usize=10;
 
 fn section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
@@ -1910,7 +1910,7 @@ impl SettingsView{
         let mut transfer=None;
         let clean=!self.dirty();
         let count=accounts.len();
-        let _account_viewport=crate::table::registry_table_min_rows(
+        let _account_viewport=crate::table::registry_table_reserved_rows(
             ui,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
             crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
             visible,count,|_|false,|row,cells,index,_|{

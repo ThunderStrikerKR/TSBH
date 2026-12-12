@@ -699,3 +699,8 @@
 - 3e72fcab 자동 CI 48937339458 / job 150513746930 실패: 공통 overlay 밖 Popup open/close 2건, 자동완성 scroll 및 계좌 이관 body_region/scroll 3건. Windows gate 48937339452는 설계 소유권/카테고리 계약 성공이나 compile 및 integration-release-build job은 SKIPPED.
 - overlay::show_input_menu에서 입력 변경 시 popup 열기/후보 없음·disabled 닫기를 관리하고 기존 show_menu 소유권을 재사용. 자동완성은 공통 fixed_result_viewport와 최대 7개 후보에 맞춘 224pt 고정 옵션 영역 사용. 계좌 이관의 기존 body 높이/폭, footer, 내부 상태/오류 표시 및 판단을 유지하고 외부 scroll만 기존 출고지/사업자 편집과 동일한 fixed_result_viewport로 변경. 검사 규칙·예외·기대값 변경 없음.
 - PATCH/STATIC: 기존 실패 5건의 소스 원인 수정. 후속 자동 CI 결과 및 실제 화면/컴파일은 미확인. 신규 검사, 추가 빌드, 수동 CI 및 Work 없음. 단일 [ci defer] 유지.
+
+### 286차 — 계좌 관리 빈 표 제거 (2026-12-12, 실화면 지적 및 승인)
+- 기존 10행/42pt 고정 viewport, 카드 높이 및 헤더, 실제 추가 행의 직접 입력/삭제/이관, 스크롤 ID와 공통 가상화 경계 유지. 계좌 관리에만 registry_table_reserved_rows 적용. 빈 placeholder를 그리지 않고, 실제 행까지만 배경/가로·세로 구분선/외곽선과 표 우측 구분선을 표시한다. 0개는 헤더만, 1~9개는 실제 행까지, 10개 이상은 기존 고정 viewport 내 스크롤. 데이터 없는 공간은 카드 배경을 유지한다.
+- 공통 registry_table_inner와 TableGeometry 재사용; 실제 물리 viewport 반환 및 기존 검증 기대값 유지. 좁은 폭의 가로 스크롤은 기존 예약 viewport에 유지하고 짧은 표 외곽선을 그곳까지 연장하지 않는다. 다른 설정 registry의 placeholder 정책 및 업무/저장 계약 변경 없음.
+- PATCH/STATIC. 실제 화면/컴파일 및 후속 CI 미확인. 신규 검사, 추가 빌드, 수동 CI, Work 없음. [ci defer] 유지.

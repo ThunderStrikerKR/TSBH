@@ -99,12 +99,12 @@ struct TableGeometry{
 }
 
 impl TableGeometry{
-    fn new(layout:ManagementTableHeader,body:Rect,clip:Rect)->Self{
+    fn new(layout:ManagementTableHeader,body:Rect,clip:Rect,include_bottom_rail:bool)->Self{
         let header=layout.header_rect;
         let mut frame=outline_bounds(header,body);
         // A horizontal native rail lives below inner_rect, inside the frame.
         // Both rails are reserved by management_fixed_table_scroll_area.
-        if layout.table_width>layout.header_content_rect.width()+0.01{
+        if include_bottom_rail&&layout.table_width>layout.header_content_rect.width()+0.01{
             frame.max.y=(frame.bottom()+layout.scrollbar_gutter).min(clip.bottom())
                 .max(header.bottom());
         }
@@ -254,6 +254,8 @@ pub(crate) fn management_table_column_rules(ui:&Ui,region:Rect,cells:&[Rect],gap
 pub(crate) enum Header{
     Sticky(f32),
     List(f32),
+    /// Frame ends at the last real row, not the reserved viewport or its rail.
+    ListContentRows(f32),
     WithoutToolbar(f32),
     AvailableWidth(f32),
 }
@@ -262,9 +264,10 @@ pub(crate) fn show<R>(
     ui:&mut Ui,header:Header,
     draw:impl FnOnce(&mut Ui,ManagementTableHeader)->(Rect,R),
 )->R{
+    let include_bottom_rail=!matches!(&header,Header::ListContentRows(_));
     let layout=match header{
         Header::Sticky(width)=>management_sticky_table_header(ui,width),
-        Header::List(width)=>management_list_table_header(ui,width),
+        Header::List(width)|Header::ListContentRows(width)=>management_list_table_header(ui,width),
         Header::WithoutToolbar(width)=>management_sticky_table_header_without_toolbar(ui,width),
         Header::AvailableWidth(width)=>{
             let viewport=ui.available_width().max(1.0);
@@ -274,7 +277,7 @@ pub(crate) fn show<R>(
     // Draw directly on the existing UI; do not allocate a scope or alter
     // persistent widget IDs, the scroll salt, or keyboard focus.
     let (body,result)=draw(ui,layout);
-    TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);
+    TableGeometry::new(layout,body,ui.clip_rect(),include_bottom_rail).paint(ui);
     result
 }
 
@@ -368,6 +371,17 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     registry_table_inner(ui,id,labels,columns,height,true,count,count.max(minimum_rows),selected,draw)
 }
 
+/// Reserve a fixed viewport while painting only real rows. The unused area
+/// belongs to the enclosing card, not to a placeholder grid.
+pub(crate) fn registry_table_reserved_rows<const N:usize>(
+    ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
+    reserved_rows:usize,count:usize,selected:impl Fn(usize)->bool,
+    draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
+)->Rect{
+    let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    registry_table_inner(ui,id,labels,columns,height,true,count,count,selected,draw)
+}
+
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
     height:f32,reserve_rows:bool,count:usize,display_count:usize,selected:impl Fn(usize)->bool,
@@ -377,7 +391,13 @@ fn registry_table_inner<const N:usize>(
     let columns=columns.into();
     let minimum=columns.minimum_width(gap);
     let spacing=crate::table::management_table_container_style(ui);
-    let inner=crate::table::show(ui,crate::table::Header::List(minimum),|ui,layout|{
+    // With no placeholder rows, the physical viewport and painted table
+    // have different extents until the real rows fill the reserved budget.
+    let content_height=display_count as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    let short_content=reserve_rows&&content_height<height;
+    let header=if short_content{crate::table::Header::ListContentRows(minimum)}
+        else{crate::table::Header::List(minimum)};
+    let inner=crate::table::show(ui,header,|ui,layout|{
         let widths=columns.widths(layout.table_width,gap);
         let mut row_left=None;
         // A minimum-row worksheet lives in a scrollable parent. Its own
@@ -413,7 +433,14 @@ fn registry_table_inner<const N:usize>(
                     typography::management_table_header_galley(ui,labels[i]),None);
             }
         });
-        (output.inner_rect,output.inner_rect)
+        let mut frame_body=output.inner_rect;
+        if short_content{
+            frame_body.max.y=if display_count==0{layout.header_rect.bottom()}
+                else{(frame_body.top()+content_height).min(frame_body.bottom())};
+        }
+        // Keep returning the actual viewport: parent allocation and scroll
+        // geometry must not depend on how many account rows are registered.
+        (frame_body,output.inner_rect)
     });
     ui.spacing_mut().item_spacing.y=spacing;
     inner
