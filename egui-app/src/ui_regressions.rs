@@ -2545,7 +2545,10 @@ mod shared_composite_control_contract_tests{
         assert!(models.contains("crate::table::registry_table("));
         assert!(models.contains("crate::table::registry_cell("));
         assert!(!models.contains("crate::card::selectable_list_row("));
-        assert!(include_str!("workflow_board_ui.rs").contains("crate::button::disclosure_at("));
+        let board=include_str!("workflow_board_ui.rs");
+        let workflow=include_str!("composite_workflow.rs");
+        assert!(board.contains("crate::composite_workflow::workflow_header("));
+        assert!(workflow.contains("crate::button::disclosure_at("));
         assert!(include_str!("order_history_manager.rs").contains("crate::button::disclosure_at("));
         assert!(include_str!("composite_workflow.rs").contains("highlight::Geometry::Shipment"));
     }

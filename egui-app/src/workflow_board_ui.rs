@@ -1,7 +1,6 @@
 //! The right-hand workflow board. Layout/hover/selection only; no business rules.
 //! Native Rust provides groups, amounts, freight, stage and shipment identity.
 use crate::ui_layout::geometry::SharedUiClipExt as _;
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use eframe::egui::{self, Id, Pos2, Rect, Ui, Vec2};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
@@ -11,20 +10,12 @@ use std::time::Duration;
 use crate::{preview_store::WorkingReception, theme, typography};
 use std::collections::{HashMap,HashSet};
 use crate::workflow_board::{BoardSnapshot, GroupRow, ShipmentRow};
+use crate::composite_workflow::workflow_widget_id;
 
 
 use crate::ui_effects::{ORDER_PREVIEW_ENTER as HOVER_ENTER,ORDER_PREVIEW_EXIT as HOVER_EXIT,
     ORDER_PREVIEW_ENTER as PENDING_ORDER_HOVER_ENTER,ORDER_PREVIEW_EXIT as PENDING_ORDER_HOVER_EXIT,
     ORDER_ROW_ENTER,ORDER_ROW_EXIT};
-const STEP_NAMES:[&str;4]=["주문 확인","운임 적용","계좌 안내","입금 확인"];
-
-/// The base card and its foreground hover preview are both painted within
-/// the same frame. Their interactive widgets MUST have different IDs:
-/// reusing one ID in Background and Foreground panics in egui 0.33.
-fn workflow_widget_id(kind:&'static str,order_id:&str,in_preview:bool)->Id{
-    Id::new((kind,order_id,in_preview))
-}
-
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Selection {
     pub group_id:String,
@@ -286,309 +277,23 @@ impl BoardUi{
         }
     }
 }
-/// An order group is one full-width card with a 38pt identification band,
-/// a 1pt divider, and a 43pt actions band. The two surfaces meet at the
+/// An order group is one full-width card with a 42pt identification band,
+/// a 1pt divider, and a 42pt actions band. The two surfaces meet at the
 /// outer border: there is no nested card or stray horizontal inset.
 fn workflow_card<R>(ui:&mut Ui,selected:bool,preview:bool,body:impl FnOnce(&mut Ui)->R)->R{
     crate::card::workflow_group_card(ui,selected,preview,body)
 }
-/// Reserve the common 6pt left and right inset for BOTH compact rows.
-/// Their horizontal inset matches the 6pt vertical control clearance.
-fn workflow_row_content(rect:Rect)->Rect{
-    rect.shrink2(Vec2::new(theme::WORKFLOW_CARD_PADDING_X,0.0))
-}
-fn workflow_cell(x:f32,width:f32,row:Rect)->Rect{
-    Rect::from_min_size(Pos2::new(x,row.top()),Vec2::new(width.max(0.0),row.height()))
-}
-/// The signal group and ALL four buttons use the exact same vertical inset.
-/// Top and lower bands are both 42pt; a 30pt control is inset 6pt per side.
-/// Avoid screen-local y-offsets which previously made the rows unbalanced.
-fn workflow_control_rect(cell:Rect)->Rect{
-    let inner=cell.shrink2(Vec2::new(0.0,theme::WORKFLOW_CONTROL_VERTICAL_INSET));
-    debug_assert!((inner.height()-theme::WORKFLOW_AUX_CONTROL_HEIGHT).abs()<0.01);
-    debug_assert!((theme::WORKFLOW_ACTION_ROW_HEIGHT-inner.height()).abs()<0.01);
-    debug_assert!((theme::WORKFLOW_SIGNAL_BLOCK_HEIGHT-inner.height()).abs()<0.01);
-    inner
-}
-/// Manually measured Hangul ellipsis: truncation must not alter the position
-/// of four signal lamps or the management controls beside the dealer name.
-fn workflow_title_fit(ui:&Ui,title:&str,width:f32)->String{
-    if width<=0.0{return String::new();}
-    if typography::workflow_dealer_galley(ui,title).size().x<=width{
-        return title.to_owned();
-    }
-    let mut prefix=title.to_owned();
-    while !prefix.is_empty(){
-        prefix.pop();
-        let proposal=format!("{prefix}…");
-        if typography::workflow_dealer_galley(ui,&proposal).size().x<=width{
-            return proposal;
-        }
-    }
-    if typography::workflow_dealer_galley(ui,"…").size().x<=width{
-        "…".to_owned()
-    }else{String::new()}
-}
-/// Draw one fixed-size action with its own collision-free pointer ID.
-/// Preview controls carry their own IDs and dispatch the SAME authorized
-/// operations as the base card; they never mutate state while painting.
-fn workflow_auxiliary_at(
-    ui:&mut Ui,id:&str,rect:Rect,
-    action:crate::button::WorkflowAuxiliaryAction,
-    enabled:bool,in_preview:bool
-)->egui::Response{
-    let kind=match action{
-        crate::button::WorkflowAuxiliaryAction::Manage=>"manage",
-        crate::button::WorkflowAuxiliaryAction::Delete=>"delete",
-        crate::button::WorkflowAuxiliaryAction::PreviousStage=>"undo",
-    };
-    crate::button::workflow_fixed_action(
-        ui,Id::new(("workflow-aux",id,kind,in_preview)),rect,
-        crate::button::WorkflowFixedAction::Auxiliary(action),enabled
-    )
-}
-/// One allocated 85pt rectangle, not three independent egui allocations.
-/// The divider position and both 42pt band bounds come from this same rect.
-/// This makes 6pt margins above/below every 30pt control deterministic.
-fn workflow_compact_band_rects(rect:Rect)->(Rect,Rect,Rect){
-    let upper=Rect::from_min_size(
-        rect.min,Vec2::new(rect.width(),theme::WORKFLOW_TITLE_HEIGHT)
-    );
-    let divider=Rect::from_min_size(
-        Pos2::new(rect.left(),upper.bottom()),
-        Vec2::new(rect.width(),theme::WORKFLOW_BAND_DIVIDER_HEIGHT)
-    );
-    let lower=Rect::from_min_size(
-        Pos2::new(rect.left(),divider.bottom()),
-        Vec2::new(rect.width(),theme::WORKFLOW_BOTTOM_HEIGHT)
-    );
-    debug_assert!((lower.bottom()-rect.bottom()).abs()<0.01);
-    (upper,divider,lower)
-}
-fn workflow_compact_rows(ui:&mut Ui)->(Rect,Rect){
-    let total=theme::WORKFLOW_TITLE_HEIGHT
-        +theme::WORKFLOW_BAND_DIVIDER_HEIGHT
-        +theme::WORKFLOW_BOTTOM_HEIGHT;
-    let (card,_)=ui.shared_allocate_exact_size(
-        Vec2::new(ui.available_width(),total),egui::Sense::hover()
-    );
-    let (upper,divider,lower)=workflow_compact_band_rects(card);
-    let divider=workflow_row_content(divider);
-    crate::card::paint_workflow_band_divider(ui,divider);
-    // The enclosing rounded card owns both bands' background.
-    (upper,lower)
-}
-/// All five upper controls occupy stable x positions at every card width.
-/// The 1920×1080 reference card (394pt outer) gets a 164pt dealer slot and
-/// a trailing 192pt signal/manage/delete group. The lower stage/undo group
-/// is also 192pt, and every horizontal inter-control gap is precisely 6pt.
-/// Long dealer names are clipped inside their OWN slot.
-struct HeaderActions {
-    title: egui::Response,
-    manage: bool,
-    delete: bool,
-}
-/// Before dealer confirmation all four slots have neutral outlines only.
-/// Once the dealer is confirmed, the first pending order stage is active.
-fn workflow_signal_palette(stages:Option<[bool;4]>,index:usize)->(egui::Color32,egui::Color32){
-    use theme::WorkflowSignalRole;
-    theme::workflow_signal_colors(match stages{
-        None=>WorkflowSignalRole::Empty,
-        Some([false,false,false,false]) if index!=0=>WorkflowSignalRole::Empty,
-        Some(stages) if stages[index]=>WorkflowSignalRole::Done,
-        Some(stages) if stages.iter().position(|done|!*done)==Some(index)=>WorkflowSignalRole::Current,
-        _=>WorkflowSignalRole::Pending,
-    })
-}
-
 // An eligible collapsed pending card reserves its title hover for the
 // recipient-list preview. The foreground clone restores the full-title
 // overflow tooltip after expansion; selected/blocked cards retain it.
 fn pending_title_tooltip_allowed(previews_allowed:bool,selected:bool,open:bool,in_preview:bool)->bool{
     !previews_allowed||selected||open||in_preview
 }
-fn workflow_header(
-    ui:&mut Ui,row:Rect,id:&str,title:&str,open:bool,stages:Option<[bool;4]>,
-    in_preview:bool,can_manage:bool,can_delete:bool,allow_title_tooltip:bool
-)->HeaderActions{
-    let content=workflow_row_content(row);
-    let gap=theme::WORKFLOW_CARD_SLOT_GAP;
-    let toggle=theme::WORKFLOW_TOGGLE_ICON_WIDTH;
-    let fixed=toggle+theme::WORKFLOW_SIGNAL_WIDTH
-        +theme::WORKFLOW_MANAGE_WIDTH+theme::WORKFLOW_TRASH_WIDTH+4.0*gap;
-    let title_width=(content.width()-fixed).max(0.0);
-    let arrow=workflow_cell(content.left(),toggle,row);
-    let title_rect=workflow_cell(arrow.right()+gap,title_width,row);
-    let signal=workflow_cell(title_rect.right()+gap,theme::WORKFLOW_SIGNAL_WIDTH,row);
-    let manage=workflow_cell(signal.right()+gap,theme::WORKFLOW_MANAGE_WIDTH,row);
-    let delete=workflow_cell(manage.right()+gap,theme::WORKFLOW_TRASH_WIDTH,row);
-    debug_assert!((content.right()-delete.right()).abs()<=0.01);
-    debug_assert!((manage.left()-signal.right()-gap).abs()<=0.01);
-    debug_assert!((delete.left()-manage.right()-gap).abs()<=0.01);
-
-    let text_rect=Rect::from_min_max(
-        Pos2::new(title_rect.left()+theme::WORKFLOW_TITLE_LEADING_INSET,title_rect.top()),
-        Pos2::new((title_rect.right()-theme::WORKFLOW_TITLE_TRAILING_INSET).max(title_rect.left()+theme::WORKFLOW_TITLE_LEADING_INSET),
-            title_rect.bottom()),
-    );
-    // Fit the actual allocated title slot; never limit by character count.
-    // Full text is available only when the measured glyphs overflow.
-    let title_ink_width=text_rect.width();
-    let visible=workflow_title_fit(ui,title,title_ink_width);
-    let galley=typography::workflow_dealer_galley(ui,&visible);
-    ui.painter().with_shared_clip(text_rect).galley(
-        Pos2::new(text_rect.left(),text_rect.center().y-galley.size().y/2.0),
-        galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
-    );
-    let title_response=crate::button::disclosure_at(ui,arrow.union(title_rect),
-        workflow_widget_id("workflow-header",id,in_preview),arrow.center(),None,
-        open,allow_title_tooltip&&visible!=title,title,crate::highlight::Geometry::Control);
-
-    let block=workflow_control_rect(signal);
-    theme::paint_bordered_surface(ui.painter(),block,theme::WORKFLOW_SIGNAL_BLOCK_RADIUS,
-        theme::surface_palette(theme::SurfaceRole::WorkflowSignalBlock,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::WorkflowSignalBlock,theme::VisualState::Normal).border);
-    let lamp_width=theme::WORKFLOW_SIGNAL_SIZE;
-    let lamp_height=theme::WORKFLOW_SIGNAL_HEIGHT;
-    let lamp_span=lamp_width*STEP_NAMES.len() as f32
-        +theme::WORKFLOW_SIGNAL_GAP*(STEP_NAMES.len()-1) as f32;
-    for index in 0..STEP_NAMES.len(){
-        let center=Pos2::new(
-            block.left()+(block.width()-lamp_span)/2.0+lamp_width/2.0
-                +index as f32*(lamp_width+theme::WORKFLOW_SIGNAL_GAP),
-            block.center().y
-        );
-        let lamp=Rect::from_center_size(center,Vec2::new(lamp_width,lamp_height));
-        let (fill,border)=workflow_signal_palette(stages,index);
-        theme::paint_bordered_surface(ui.painter(),lamp,theme::WORKFLOW_SIGNAL_RADIUS,fill,border);
-    }
-    let manage_clicked=workflow_auxiliary_at(
-        ui,id,workflow_control_rect(manage),
-        crate::button::WorkflowAuxiliaryAction::Manage,
-        can_manage,in_preview
-    ).clicked();
-    let delete_clicked=workflow_auxiliary_at(
-        ui,id,workflow_control_rect(delete),
-        crate::button::WorkflowAuxiliaryAction::Delete,
-        can_delete,in_preview
-    ).clicked();
-    HeaderActions{
-        title:title_response,manage:manage_clicked,delete:delete_clicked
-    }
-}
 fn stage_name(step:usize,notice:bool)->&'static str{
     if notice && step>=2 {"계좌 재안내 완료"}
     else if step==4 {"처리완료"}
     else {["주문 확인 완료","운임 적용","계좌 안내 완료","입금 확인 완료"]
         [step.min(3)]}
-}
-/// Compact one-touch button, 154×30pt at the 1080p reference, preserving
-/// every stage label including "계좌 재안내 완료" without shrinking text.
-/// This uses the shared Emphasized/disabled palette and 13pt action type,
-/// but not egui's minimum text padding (which could enlarge the rectangle).
-/// egui can replace a pending card's base widget with its foreground
-/// hover-preview clone between pointer-down and pointer-up. The widget ID then
-/// changes during one physical click, so Response::clicked() can lose it.
-/// Recover that release only when it lands inside this exact control AND the
-/// control's layer is the topmost layer at the pointer (never click through a
-/// modal or another foreground window).
-fn primary_release_inside(ui:&Ui,rect:Rect)->bool{
-    let ctx=ui.ctx();
-    let press_origin_id=Id::new("bando-workflow-primary-press-origin");
-    let (pressed,released,clicked,origin,release_pos)=ctx.input(|input|{
-        (
-            input.pointer.button_pressed(egui::PointerButton::Primary),
-            input.pointer.button_released(egui::PointerButton::Primary),
-            input.pointer.button_clicked(egui::PointerButton::Primary),
-            input.pointer.press_origin(),
-            input.pointer.interact_pos()
-        )
-    });
-    if pressed{
-        ctx.data_mut(|data|data.insert_temp(press_origin_id,origin));
-    }
-    if !released{return false;}
-    if !clicked{
-        ctx.data_mut(|data|data.insert_temp(press_origin_id,None::<Pos2>));
-        return false;
-    }
-    let Some(pos)=release_pos.filter(|pos|
-        rect.contains(*pos) && ctx.layer_id_at(*pos)==Some(ui.layer_id())
-    )else{return false;};
-    let origin=ctx.data_mut(|data|{
-        let origin=data.get_temp::<Option<Pos2>>(press_origin_id).flatten();
-        data.insert_temp(press_origin_id,None::<Pos2>);
-        origin
-    });
-    origin.is_some_and(|start|rect.contains(start)) && rect.contains(pos)
-}
-fn workflow_primary_at(
-    ui:&mut Ui,id:&str,rect:Rect,text:&str,enabled:bool,in_preview:bool
-)->(egui::Response,bool){
-    let response=crate::button::workflow_fixed_action(
-        ui,workflow_widget_id("workflow-stage-button",id,in_preview),rect,
-        crate::button::WorkflowFixedAction::Stage(text),enabled
-    );
-    let clicked=enabled && (response.clicked() || primary_release_inside(ui,rect));
-    (response,clicked)
-}
-/// The lower band is a true full-bleed #292929 surface. Shipping and money
-/// share the bottom glyph edge, VAT appears above the amount only when used.
-/// At the 394pt 1080p reference: shipping 44, price 132, one-touch 154,
-/// undo 32, and gaps 6×3. Signal block left aligns to one-touch left;
-/// delete and undo share a right edge. Currency text has 10pt clearance to
-/// the one-touch button (6pt slot gap + 4pt inner ink inset).
-fn workflow_action_line(
-    ui:&mut Ui,lower:Rect,id:&str,shipments:usize,total:Option<i64>,
-    vat:Option<&str>,button_text:Option<&str>,enabled:bool,
-    undo_enabled:bool,in_preview:bool,payment_emphasis:bool,idle_caption:Option<&str>
-)->(bool,bool,bool){
-    let content=workflow_row_content(lower);
-    let gap=theme::WORKFLOW_CARD_SLOT_GAP;
-    let ship_width=theme::WORKFLOW_SHIPPING_WIDTH;
-    let action_width=theme::WORKFLOW_CONTROL_WIDTH;
-    let undo_width=theme::WORKFLOW_UNDO_WIDTH;
-    let price_width=(content.width()-ship_width-action_width-undo_width-3.0*gap)
-        .max(0.0);
-    let shipping=workflow_cell(content.left(),ship_width,lower);
-    let price=workflow_cell(shipping.right()+gap,price_width,lower);
-    let action=workflow_cell(price.right()+gap,action_width,lower);
-    let undo=workflow_cell(action.right()+gap,undo_width,lower);
-    debug_assert!((content.right()-undo.right()).abs()<=0.01);
-    debug_assert!((undo.left()-action.right()-gap).abs()<=0.01);
-    // signal + manage + delete total width matches one-touch + undo.
-    let upper_right_width=theme::WORKFLOW_SIGNAL_WIDTH
-        +theme::WORKFLOW_MANAGE_WIDTH+theme::WORKFLOW_TRASH_WIDTH+2.0*gap;
-    let lower_right_width=action_width+undo_width+gap;
-    debug_assert!((upper_right_width-lower_right_width).abs()<=0.01);
-    let shipping_text=format!("배송 {shipments}건");
-    let amount=total.map(crate::display_format::display_won)
-        .unwrap_or_else(||"금액 미확정".to_owned());
-    crate::composite_workflow::workflow_compact_summary(ui,shipping,price,&shipping_text,&amount,
-        vat,payment_emphasis,theme::TextState::value(total.is_some()),
-        workflow_widget_id("workflow-shipping",id,in_preview),
-        workflow_widget_id("workflow-money",id,in_preview));
-
-    // A pending dealer match is automatic. The existing disabled controls
-    // show the next action without creating a new business transition.
-    if let Some(text)=button_text {
-        let (response,clicked)=workflow_primary_at(
-            ui,id,workflow_control_rect(action),text,enabled,in_preview
-        );
-        let undo_response=workflow_auxiliary_at(
-            ui,id,workflow_control_rect(undo),
-            crate::button::WorkflowAuxiliaryAction::PreviousStage,
-            undo_enabled,in_preview
-        );
-        let undo_clicked=undo_response.clicked();
-        if clicked{crate::floating_notice::action_rect(ui.ctx(),"reception.workflow",response.rect);}
-        if undo_clicked{crate::floating_notice::clicked(ui.ctx(),"reception.workflow",&undo_response);}
-        (clicked,response.hovered(),undo_clicked)
-    }else{
-        if let Some(caption)=idle_caption{
-            crate::composite_workflow::workflow_idle_caption(ui,action,caption);
-        }
-        (false,false,false)
-    }
 }
 /// Keep the expanded shipment detail inset; the compact header and action
 /// bands alone are full width. The shared inline table owns its border;
@@ -674,8 +379,8 @@ fn group_frame(
     let mut event=None;
     let active=selected.is_some_and(|s|s.group_id==group.id);
     workflow_card(ui,active && !in_preview,in_preview,|ui|{
-        let (top,bottom)=workflow_compact_rows(ui);
-        let btn=workflow_header(
+        let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
+        let btn=crate::composite_workflow::workflow_header(
             ui,top,&group.id,&group.dealer_name,open || in_preview,
             Some(group.stage_validity),in_preview,
             true,writable && !group.transferred,
@@ -701,7 +406,7 @@ fn group_frame(
         }else if group.vat_included>0{
             "부가세 포함"
         }else{"부가세 별도"};
-        let (advance_clicked,stage_hovered,undo_clicked)=workflow_action_line(
+        let (advance_clicked,stage_hovered,undo_clicked)=crate::composite_workflow::workflow_action_line(
             ui,bottom,&group.id,group.shipments.len(),group.total,
             if group.vat_included>0{Some(vat)}else{None},
             Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
@@ -876,10 +581,10 @@ fn pending_frame(
 )->Option<Event>{
     let mut event=None;
     workflow_card(ui,selected && !in_preview,in_preview,|ui|{
-        let (top,bottom)=workflow_compact_rows(ui);
+        let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         let has_client=draft.order_type=="RETAIL" || draft.client_id.as_deref()
             .is_some_and(|id|!id.trim().is_empty());
-        let header=workflow_header(
+        let header=crate::composite_workflow::workflow_header(
             ui,top,&draft.id,dealer_name,open,has_client.then_some([false;4]),in_preview,true,true,
             pending_title_tooltip_allowed(previews_allowed,selected,open,in_preview)
         );
@@ -905,7 +610,7 @@ fn pending_frame(
         // A valid selected-client quote exposes the explicit first stage even
         // when freight/total is pending. Rust blocks only the issues assigned
         // to this stage; freight and payment remain later workflow steps.
-        let (confirm_clicked,stage_hovered,_)=workflow_action_line(
+        let (confirm_clicked,stage_hovered,_)=crate::composite_workflow::workflow_action_line(
             ui,bottom,&draft.id,recipients.len(),total,vat,
             button_text,quote_ready && writable,
             false,in_preview,false,None
@@ -999,20 +704,15 @@ fn pending_frame(
 }
 /// Render once in the existing fixed pane. The floating expansion uses an egui
 /// foreground Area anchored to the card; it DOES NOT resize/reorder other cards.
-/// Compact cards have an exact fixed extent, including the frame stroke.
-fn compact_card_height()->f32{
-    theme::WORKFLOW_TITLE_HEIGHT+theme::WORKFLOW_BAND_DIVIDER_HEIGHT+
-        theme::WORKFLOW_BOTTOM_HEIGHT+2.0*theme::SOFT_DIVIDER_WIDTH
-}
 fn compact_card_visible(top:f32,clip:Rect)->bool{
     // Keep one card of overscan on both sides of the viewport.
-    let overscan=compact_card_height()+theme::WORKFLOW_CARD_GAP;
-    top+compact_card_height()>=clip.top()-overscan && top<=clip.bottom()+overscan
+    let overscan=crate::composite_workflow::compact_card_height()+theme::WORKFLOW_CARD_GAP;
+    top+crate::composite_workflow::compact_card_height()>=clip.top()-overscan && top<=clip.bottom()+overscan
 }
 fn reserve_compact_card(ui:&mut Ui){
     // Reserve the exact same width and height as workflow_card's compact
     // frame. No buttons, text shaping, recipient projection or hover tests.
-    ui.shared_allocate_space(Vec2::new(ui.available_width(),compact_card_height()));
+    ui.shared_allocate_space(Vec2::new(ui.available_width(),crate::composite_workflow::compact_card_height()));
     ui.add_space(theme::WORKFLOW_CARD_GAP);
 }
 
@@ -1361,33 +1061,6 @@ mod pending_matching_tests {
     }
 
     #[test]
-    fn dealer_unconfirmed_is_empty_and_order_review_activates_first_lamp(){
-        let empty=(egui::Color32::TRANSPARENT,egui::Color32::from_gray(124));
-        let pending=(egui::Color32::from_gray(51),egui::Color32::from_gray(85));
-        let current=(egui::Color32::from_rgb(233,154,53),egui::Color32::from_rgb(245,183,96));
-        let done=(egui::Color32::from_rgb(73,166,106),egui::Color32::from_rgb(105,198,136));
-        assert_eq!(empty.0,egui::Color32::TRANSPARENT);
-        assert!(empty.1.r().saturating_sub(theme::surface_palette(theme::SurfaceRole::WorkflowSignalBlock,theme::VisualState::Normal).fill.r())>=80);
-        for index in 0..STEP_NAMES.len(){
-            assert_eq!(workflow_signal_palette(None,index),empty);
-            assert_eq!(workflow_signal_palette(Some([false;4]),index),
-                if index==0{current}else{empty});
-            assert_eq!(workflow_signal_palette(Some([true,false,false,false]),index),
-                if index==0{done}else if index==1{current}else{pending});
-        }
-    }
-
-    #[test]
-    fn independent_approved_stages_keep_their_green_lamps(){
-        let done=(egui::Color32::from_rgb(73,166,106),egui::Color32::from_rgb(105,198,136));
-        let current=(egui::Color32::from_rgb(233,154,53),egui::Color32::from_rgb(245,183,96));
-        let stages=Some([false,false,true,true]);
-        assert_eq!(workflow_signal_palette(stages,0),current);
-        assert_eq!(workflow_signal_palette(stages,2),done);
-        assert_eq!(workflow_signal_palette(stages,3),done);
-    }
-
-    #[test]
     fn confirmation_keeps_the_pending_card_slot(){
         let mut order=Vec::new();
         sync_card_order(&mut order,&["group:old".into(),"group:d2".into(),"group:d1".into()]);
@@ -1443,44 +1116,6 @@ mod pending_matching_tests {
         changed.raw.clear();
         changed.manual_model=Some(serde_json::json!({"mode":"DIRECT","model":{"rows":[{"name":"직접 입력"}]}}));
         assert_eq!(pending_recipients(&changed)[0]["name"].as_str(),Some("직접 입력"));
-    }
-
-    #[test]
-    fn primary_release_fallback_recovers_a_click_on_the_topmost_button_layer(){
-        let ctx=egui::Context::default();
-        let pos=Pos2::new(120.0,100.0);
-        let rect=Rect::from_center_size(pos,Vec2::new(80.0,30.0));
-        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(400.0,300.0));
-        let mut press=egui::RawInput::default();
-        press.screen_rect=Some(screen);
-        press.events=vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton{
-                pos,button:egui::PointerButton::Primary,pressed:true,
-                modifiers:egui::Modifiers::default()
-            }
-        ];
-        let _=ctx.run(press,|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                let _=primary_release_inside(ui,rect);
-            });
-        });
-        let mut release=egui::RawInput::default();
-        release.screen_rect=Some(screen);
-        release.events=vec![
-            egui::Event::PointerMoved(pos),
-            egui::Event::PointerButton{
-                pos,button:egui::PointerButton::Primary,pressed:false,
-                modifiers:egui::Modifiers::default()
-            }
-        ];
-        let mut detected=false;
-        let _=ctx.run(release,|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                detected=primary_release_inside(ui,rect);
-            });
-        });
-        assert!(detected,"a primary-button release inside the active control layer must be recovered");
     }
 
     #[test]
@@ -1942,49 +1577,13 @@ mod widget_id_tests {
 mod compact_virtualization_tests{
     use super::*;
     #[test]
-    fn compact_amount_hover_uses_common_padding_without_moving_text(){
-        fn render(hover:bool,total:i64)->(Rect,Option<Rect>){
-            let ctx=egui::Context::default();
-            typography::install(&ctx);
-            theme::install(&ctx);
-            let output=ctx.run(egui::RawInput::default(),|ctx|{
-                egui::CentralPanel::default().show(ctx,|ui|{
-                    let (lower,_)=ui.shared_allocate_exact_size(
-                        Vec2::new(420.0,theme::WORKFLOW_BOTTOM_HEIGHT),egui::Sense::hover());
-                    workflow_action_line(ui,lower,"synthetic",1,Some(total),
-                        None,None,false,false,false,hover,None);
-                });
-            });
-            let amount=crate::display_format::display_won(total);
-            let ink=output.shapes.iter().find_map(|s|match &s.shape{
-                egui::Shape::Text(t) if t.galley.text()==amount.as_str()=>
-                    Some(Rect::from_min_size(t.pos,t.galley.size())),
-                _=>None
-            }).expect("visible compact amount");
-            let frame=output.shapes.iter().find_map(|s|match &s.shape{
-                egui::Shape::Rect(r) if r.stroke.color==theme::one_touch_palette().border
-                    && r.stroke.width==theme::ONE_TOUCH_BORDER_WIDTH=>Some(r.rect),
-                _=>None
-            });
-            (ink,frame)
-        }
-        for total in [3_000,3_775_000,12_345_678]{
-            let (normal,none)=render(false,total);
-            let (hover,frame)=render(true,total);
-            assert!(none.is_none());
-            assert_eq!(normal,hover);
-            assert_eq!(frame.unwrap(),hover.expand(theme::SPACE_4));
-        }
-    }
-
-    #[test]
     fn compact_placeholder_preserves_exact_card_scroll_extent(){
         let ctx=egui::Context::default();
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::ExplicitVertical);
                 let top=ui.cursor().min.y;
-                workflow_card(ui,false,false,|card|{workflow_compact_rows(card);});
+                workflow_card(ui,false,false,|card|{crate::composite_workflow::workflow_compact_rows(card);});
                 ui.add_space(theme::WORKFLOW_CARD_GAP);
                 let rendered=ui.cursor().min.y-top;
                 let next=ui.cursor().min.y;
