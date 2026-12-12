@@ -1049,7 +1049,7 @@ const compositeContracts = {
   "table/mod.rs:export_history_action_cell":{"control_cell":1},
   "table/mod.rs:history_order_action_cell":{"control_cell":1},
   "table/mod.rs:history_shipment_action_cell":{"control_cell":1},
-  "settings_view.rs:show_sender_modal":{"settings_layout::sender_location_row":1},
+  "settings_view.rs:show_sender_modal":{"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
   "settings_layout.rs:sender_location_row":{"ui_layout::fixed_row":2,"checkbox::checkbox":1,"table::sender_location_owner_status":1},
   "ui_layout.rs:management_toolbar_slot":{"toolbar_slot":1},
   "ui_layout.rs:freight_assignment_toolbar_slot":{"toolbar_slot":1,"management_toolbar_trailing_rect":1,"apply_spacing_role":1},
@@ -1096,6 +1096,8 @@ const compositeContracts = {
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
+  "settings_view.rs:show_dispatch_modal":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
+  "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1},
   "settings_view.rs:show_page":{"ui_layout::management_save_page":1},
   "settings_view.rs:show_basic":{"ui_layout::management_save_page":1},
   "settings_layout.rs:transfer_dialog":{"ui_layout::fixed_result_viewport_with_stable_rail":1,"popup::modal_editor_workspace":1,".body_region":1,".footer":1},
@@ -1150,7 +1152,7 @@ const compositeContracts = {
 };
 // Keep existing routing for all unrelated composite contracts.
 const registryCompositionScopes=new Set(Object.keys(compositeContracts).filter(scope=>
-  (scope.startsWith("settings_view.rs:show_")&&!["settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic","settings_view.rs:show_sender_modal"].includes(scope))||scope.startsWith("settings_registry.rs:")||
+  (scope.startsWith("settings_view.rs:show_")&&!["settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic","settings_view.rs:show_sender_modal","settings_view.rs:show_dispatch_modal","settings_view.rs:show_price_tiers"].includes(scope))||scope.startsWith("settings_registry.rs:")||
   scope==="account_fields.rs:edit_registry_cell"||scope==="table/mod.rs:registry_edit_cell"));
 const dataCellScopes=new Set([
   "excel_manager.rs:management_items_table","excel_manager.rs:show_page",
@@ -1164,6 +1166,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:sender_location_owner_status","table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
   "table/mod.rs:product_link_cell","table/mod.rs:export_history_action_cell",
   "settings_view.rs:show_sender_modal","settings_layout.rs:sender_location_row",
+  "settings_view.rs:show_dispatch_modal","settings_view.rs:show_price_tiers",
   "ui_layout.rs:management_toolbar_slot","ui_layout.rs:freight_assignment_toolbar_slot","ui_layout.rs:toolbar_slot",
   "table/mod.rs:freight_selector_cell","table/mod.rs:freight_settings_cell","freight_manager.rs:freight_history_table",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("workflow_board_ui.rs:")||

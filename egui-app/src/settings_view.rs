@@ -62,7 +62,7 @@ fn sender_complete(row:&Value)->bool{
 fn sender_caption(row:&Value)->String{
     let alias=field(row,"alias");
     let name=field(row,"name");
-    if alias.trim().is_empty(){name}else{format!("{name} · {alias}")}
+    if alias.trim().is_empty(){name}else{format!("{name} ({alias})")}
 }
 fn sender_address(row:&Value)->String{
     format!("{} {}",field(row,"address"),field(row,"detailAddress")).trim().to_owned()
@@ -1287,7 +1287,7 @@ impl SettingsView{
                         else if active&&used{let _=response.on_disabled_hover_text(&reason);}
                         let response=actions.transfer(editable&&counts.iter().any(|n|*n>0));
                         if response.clicked(){open=Some(SenderModal::transfer(id.clone(),counts));}
-                        else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이관할 사업자·판매 경로·출고지 연결이 없습니다.");}
+                        else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이관할 사업자, 판매 경로 및 출고지 연결이 없습니다.");}
                         if actions.edit(editable).clicked(){
                             open=Some(SenderModal::edit(sender.clone()));
                         }
