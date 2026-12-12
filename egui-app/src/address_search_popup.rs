@@ -28,6 +28,7 @@ pub(crate) struct AddressSearchPopup{
     original_base:Option<String>,
     form:String,
     query_detail:String,
+    detail_pending:bool,
     verified:Option<Value>,
     job:LatestJob<Answer>,
     request:Option<Request>,
@@ -57,7 +58,7 @@ impl AddressSearchPopup{
         }else{None};
         let old_detail=detail.map(str::to_owned).or_else(||base.as_ref().map(|_|field(official,"detailAddress").to_owned()));
         Self{query:base.clone().unwrap_or_else(||initial.to_owned()),original:initial.to_owned(),original_detail:old_detail,
-            original_base:base,form:"ROAD".into(),query_detail:String::new(),verified:None,
+            original_base:base,form:"ROAD".into(),query_detail:String::new(),detail_pending:false,verified:None,
             job:LatestJob::default(),request:None,
             due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
             visible_count:0,selected:None,data_date:String::new(),archive_chain:String::new(),
@@ -68,7 +69,7 @@ impl AddressSearchPopup{
         self.job.invalidate();
         self.request=None;self.due=None;self.items=Vec::new();self.visible_count=0;self.selected=None;
         self.data_date.clear();self.archive_chain.clear();self.query_detail.clear();self.detail_address.clear();
-        self.refine=false;self.error=None;self.scroll_selected=false;
+        self.refine=false;self.detail_pending=false;self.error=None;self.scroll_selected=false;
         self.form="ROAD".into();self.verified=None;
         self.list_epoch=self.list_epoch.wrapping_add(1);
     }
@@ -108,6 +109,7 @@ impl AddressSearchPopup{
                 self.data_date=result.data_date;
                 self.archive_chain=result.archive_chain;
                 self.query_detail=result.detail_address;
+                self.detail_pending=result.detail_pending;
                 self.items=result.rows;
                 self.visible_count=PAGE.min(self.items.len());
                 self.refine=result.refine;
@@ -139,6 +141,12 @@ impl AddressSearchPopup{
         }
         if self.due.is_some(){return "주소 검색 중…".into()}
         if self.data_date.is_empty(){return "도로명, 지번, 건물명 또는 우편번호를 입력하세요.".into()}
+        if self.detail_pending{
+            return if self.items.is_empty(){"기본주소와 상세주소를 확인하고 다시 검색하세요.".into()}
+                else if self.detail_address.trim().is_empty(){
+                    format!("{}건 표시 / 상세주소 직접 입력 또는 검색어 수정",self.visible_count)
+                }else{format!("{}건 표시 / 입력한 상세주소 확인",self.visible_count)}
+        }
         if self.refine{
             return if self.items.is_empty(){"지역명이나 건물번호를 추가해 주세요.".into()}
                 else{format!("{}건 표시 / 검색 범위를 좁히면 더 정확하게 찾을 수 있습니다.",self.visible_count)}
@@ -149,6 +157,7 @@ impl AddressSearchPopup{
     // A known original suffix is only an initial value for the same
     // official address. Never infer a detail from an unrelated address.
     fn initial_detail(&self,item:&Candidate)->String{
+        if self.detail_pending{return String::new()}
         if !self.query_detail.is_empty(){return self.query_detail.clone();}
         let bases=[item.road.as_str(),item.jibun.as_str(),item.related.as_str()];
         if let Some(base)=self.original_base.as_ref(){
@@ -171,6 +180,7 @@ impl AddressSearchPopup{
         self.selected.is_some_and(|i|i<self.visible_count)&&self.due.is_none()&&
             !self.job.pending()&&self.error.is_none()&&!self.data_date.is_empty()
             &&!self.selection_locked()
+            &&(!self.detail_pending||!self.detail_address.trim().is_empty())
     }
     fn choose(&mut self,ctx:&Context){
         if !self.selectable(){return}

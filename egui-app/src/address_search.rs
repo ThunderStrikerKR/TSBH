@@ -453,17 +453,9 @@ impl Candidate{
         }
     }
     fn lot(&self)->&str{if self.related.is_empty(){&self.jibun}else{&self.related}}
-    fn lot_name(&self)->&str{
-        let base=self.lot().trim_end_matches(|c:char|c.is_ascii_digit()||c=='-').trim_end();
-        base.strip_suffix(" 산").unwrap_or(base).split_whitespace().next_back().unwrap_or("")
-    }
-    fn lot_number(&self)->&str{
-        let s=self.lot();let base=s.trim_end_matches(|c:char|c.is_ascii_digit()||c=='-');
-        &s[base.len()..]
-    }
-    fn lot_mountain(&self)->bool{
-        self.lot().trim_end_matches(|c:char|c.is_ascii_digit()||c=='-').ends_with(" 산")
-    }
+    fn lot_name(&self)->&str{lot_regions(self.lot()).next_back().unwrap_or("")}
+    fn lot_number(&self)->&str{lot_number(self.lot())}
+    fn lot_mountain(&self)->bool{lot_mountain(self.lot())}
     pub(crate) fn json(&self,rank:u8)->Value{
         json!({"key":{"id":self.id.0,"roadCode":self.id.1,"level":self.id.2,"main":self.id.3,"sub":self.id.4},
             "roadAddress":self.road,"jibunAddress":self.jibun,"matchedJibun":self.related,
@@ -579,13 +571,23 @@ impl Search<'_,'_>{
 }
 // Region conditions belong to the address spelling being searched. Do not
 // combine the locality of a related lot with the number of the main road.
+fn lot_regions(lot:&str)->std::str::SplitWhitespace<'_>{
+    let base=lot.trim_end_matches(|x:char|x.is_ascii_digit()||x=='-').trim_end();
+    base.strip_suffix(" 산").unwrap_or(base).split_whitespace()
+}
+fn lot_number(lot:&str)->&str{
+    let base=lot.trim_end_matches(|x:char|x.is_ascii_digit()||x=='-');
+    &lot[base.len()..]
+}
+fn lot_mountain(lot:&str)->bool{
+    lot.trim_end_matches(|x:char|x.is_ascii_digit()||x=='-').ends_with(" 산")
+}
 fn regions(c:&Candidate,road:bool)->Vec<&str>{
     if road{
         [&c.province,&c.district,&c.town,&c.village].into_iter()
             .flat_map(|s|s.split_whitespace()).collect()
     }else{
-        let base=c.lot().trim_end_matches(|x:char|x.is_ascii_digit()||x=='-').trim_end();
-        base.strip_suffix(" 산").unwrap_or(base).split_whitespace().collect()
+        lot_regions(c.lot()).collect()
     }
 }
 fn region_word(s:&str)->bool{
@@ -599,10 +601,13 @@ fn aliases(s:&str)->Vec<&str>{
     if short.chars().count()>=2&&short!=s{vec![s,short]}else{vec![s]}
 }
 fn region_match(c:&Candidate,t:&str,road:bool)->bool{
+    region_match_fields(regions(c,road),t)
+}
+fn region_match_fields<'a>(fields:impl IntoIterator<Item=&'a str>,t:&str)->bool{
     // Match complete official administrative tokens or aliases in order,
     // optionally omitting tokens. No arbitrary substring across boundaries.
     let mut states=BTreeSet::from([0usize]);
-    for field in regions(c,road){
+    for field in fields{
         let mut next=states.clone();
         let variants=aliases(field);
         for &offset in &states{
@@ -850,14 +855,20 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     Ok(())
 }
 // One exact indexed probe, no separate dictionary existence query.
+fn exact_buildings(tx:&Transaction<'_>,base:&str)->Result<(Vec<Candidate>,bool),String>{
+    let name=key(base);
+    let mut found=Search::fetch(tx,Source::Building,&format!("{BUILDING}=?1"),
+        std::slice::from_ref(&name),&[],MAX_ROUTE+1)?;
+    if found.len()>MAX_ROUTE{return Ok((Vec::new(),true))}
+    found.retain(|c|key(&c.building)==name&&digit_runs(base).eq(digit_runs(&c.building)));
+    Ok((found,false))
+}
 fn collect_building_literal(tx:&Transaction<'_>,base:&str,
     ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,refine:&mut bool)->Result<(),String>{
-    let name=key(base);
-    let found=Search::fetch(tx,Source::Building,&format!("{BUILDING}=?1"),
-        std::slice::from_ref(&name),&[],MAX_ROUTE+1)?;
-    if found.len()>MAX_ROUTE{*refine=true;return Ok(())}
+    let (found,limited)=exact_buildings(tx,base)?;
+    if limited{*refine=true;return Ok(())}
     for c in found{
-        if key(&c.building)==name&&digit_runs(base).eq(digit_runs(&c.building))&&!c.road.is_empty(){
+        if !c.road.is_empty(){
             if !merge_ranked(ranked,3,c){*refine=true;break}
         }
     }
@@ -984,6 +995,59 @@ fn collect(tx:&Transaction<'_>,q:Option<&Query>,literal:Option<&str>)->Result<(V
     Ok((out,refine))
 }
 
+// Verify the number at the written base boundary, not a number inside a name.
+fn written_base_number(q:&Query)->bool{
+    let spaced=spaced_number(&q.base);
+    let base=spaced.as_ref().map_or(q.base.as_str(),|(joined,_)|joined.as_str());
+    let Some(tail)=base.split_whitespace().next_back()else{return false};
+    let pair=number(tail).or_else(||
+        attached_number().captures(tail).and_then(|c|number(c.get(3)?.as_str())))
+        .or_else(||["지하","공중","수상","산"].into_iter().find_map(|m|tail.strip_prefix(m).and_then(number)));
+    pair.is_some()&&pair==q.number_parts
+}
+fn detail_lot_matches(q:&Query,lot:&str)->bool{
+    if lot.is_empty()||q.number.as_deref()!=Some(lot_number(lot))||
+        lot_mountain(lot)!=(q.level.as_deref()==Some("산")){return false}
+    let Some(last)=lot_regions(lot).next_back()else{return false};
+    let name=key(last);
+    if name.is_empty(){return false}
+    let region=|t:&str|region_match_fields(lot_regions(lot),t);
+    let name_matches=|t:&str|t==name.as_str()||t.strip_suffix(name.as_str())
+        .is_some_and(|prefix|!prefix.is_empty()&&region(prefix));
+    q.terms.iter().any(|t|lot_word(t)&&province(t).is_none()&&name_matches(t))&&
+        q.terms.iter().all(|t|if q.joined_regions.contains(t){
+            lot_regions(lot).any(|f|aliases(f).contains(&t.as_str()))
+        }else{region(t)||name_matches(t)})
+}
+fn detail_base_matches(c:&Candidate,q:&Query)->bool{
+    if !q.explicit_address_context()||q.number_parts.is_none()||!written_base_number(q){return false}
+    if q.terms.iter().any(|t|road_word(t)){
+        let (road_ok,_)=number_matches(c,q);
+        let name=key(c.road_name());
+        if !road_ok||name.is_empty()||q.level.is_none()&&c.id.2!=0||
+            q.confirmed_road.as_deref().is_some_and(|n|n!=name.as_str()){return false}
+        q.terms.iter().all(|t|if q.joined_regions.contains(t){
+            single_region_match(c,t,true)
+        }else if road_word(t){
+            name_match(c,t,true,&name)
+        }else{
+            region_match(c,t,true)
+        })
+    }else{
+        // Each lot spelling supplies its own number, mountain flag and regions.
+        [&c.jibun,&c.related].into_iter().any(|lot|detail_lot_matches(q,lot))
+    }
+}
+fn resolve_detail(tx:&Transaction<'_>,raw:&str,q:&Query,rows:&[(u8,Candidate)],refine:bool)
+    ->Result<(String,bool),String>{
+    if q.detail.is_empty(){return Ok((String::new(),false))}
+    let [(score,c)]=rows else{return Ok((String::new(),true))};
+    if refine||*score>2||!detail_base_matches(c,q){return Ok((String::new(),true))}
+    let (names,limited)=exact_buildings(tx,raw.trim())?;
+    if limited||!names.is_empty(){return Ok((String::new(),true))}
+    Ok((q.detail.clone(),false))
+}
+
 /// One bounded, sorted result owned by the current chooser. Moving the
 /// existing vector avoids serializing every candidate or rerunning the query.
 pub(crate) struct SearchResult{
@@ -991,6 +1055,7 @@ pub(crate) struct SearchResult{
     pub(crate) data_date:String,
     pub(crate) archive_chain:String,
     pub(crate) detail_address:String,
+    pub(crate) detail_pending:bool,
     pub(crate) refine:bool,
 }
 
@@ -1027,7 +1092,11 @@ pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
     let refine=refine||q.as_ref().is_some_and(|q|!q.postal&&rows.is_empty()&&q.terms.iter().any(|t|t.chars().count()<2));
     // The chooser previously discarded rows without an official road.
     rows.retain(|(_,c)|!c.road.is_empty());
-    Ok(SearchResult{rows,data_date,archive_chain,detail_address:q.map_or_else(String::new,|q|q.detail),refine})
+    let (detail_address,detail_pending)=match q.as_ref(){
+        Some(q)=>resolve_detail(&tx,raw,q,&rows,refine)?,
+        None=>(String::new(),false),
+    };
+    Ok(SearchResult{rows,data_date,archive_chain,detail_address,detail_pending,refine})
 }
 
 /// A subsequent page only checks the installed snapshot. No candidate
