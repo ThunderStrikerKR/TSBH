@@ -1,6 +1,6 @@
 """Collect the public Korean road-address product and reuse release packaging.
 
-No ADSClient, key, cookies or desktop changes. Dates in the public listing are
+The public mode needs no ADSClient, key, cookies or desktop changes. Dates in the public listing are
 effective dates; daily TXT names carry the following day's generation date.
 See ADDR-01F in docs/rust-migration/verification-ledger.json for live evidence.
 """
@@ -105,6 +105,177 @@ def normalize_daily(source, row, folder):
     if count != int(row["dtaVl"]):
         raise ValueError("Daily row count differs from official listing")
     return target, receipt
+
+
+
+class LinkageError(Exception):
+    """Only fixed, secret-free diagnostic messages may cross this boundary."""
+
+
+class NoLinkageRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise LinkageError("Official linkage redirect rejected")
+
+
+def linkage_batch(key, rows, folder):
+    # ADSClient 1.1 / guide pp. 9-12, 16-17. Production publication
+    # is intentionally not available until correction retention is resolved.
+    expected = {row["crtrYmd"]: row for row in rows}
+    if not 1 <= len(rows) <= 10 or len(expected) != len(rows):
+        raise LinkageError("Invalid linkage request interval")
+    first, last = min(expected), max(expected)
+    if (prepare.day(last) - prepare.day(first)).days + 1 != len(rows):
+        raise LinkageError("Nonconsecutive linkage request")
+    query = urllib.parse.urlencode(dict(app_key=key, cntc_cd="100001",
+                                       date_gb="D", retry_in="Y",
+                                       req_dt=first, req_dt2=last))
+    request = urllib.request.Request("https://update.juso.go.kr/updateInfo.do?" + query,
+                                     method="POST", data=b"")
+    # Default TLS certificate verification; no ambient proxy or redirects.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoLinkageRedirect())
+    accepted = {}
+    waiting = False
+
+    def number(value, limit):
+        if not value or not value.isascii() or not value.isdecimal() or len(value) > 10:
+            raise LinkageError("Invalid linkage numeric field")
+        n = int(value)
+        if n > limit:
+            raise LinkageError("Linkage count or size exceeds limit")
+        return n
+
+    try:
+        with opener.open(request, timeout=120) as response:
+            if response.status != 200:
+                raise LinkageError("Linkage HTTP status not successful")
+            headers = response.headers
+            code = headers.get("err_code")
+            # Never log arbitrary response headers, URLs or exception text.
+            known = {"P0000", "P1000", "E0001", "E0002", "E0003", "E0004",
+                     "E1001", "E1002", "E1004", "E1005", "E1006", "E1007", "E1008", "E1999"}
+            if headers.get("approval_yn") != "Y":
+                raise LinkageError("Linkage authentication refused: " + (code if code in known else "UNKNOWN"))
+            if code != "P0000":
+                raise LinkageError("Linkage response not usable: " + (code if code in known else "UNKNOWN"))
+            total = number(headers.get("total_count"), 99)
+            normal = number(headers.get("normal_count"), 99)
+            retry = number(headers.get("retry_count"), 99)
+            if total != normal + retry:
+                raise LinkageError("Linkage file counts disagree")
+            if retry:
+                # Do not consume a correction payload or pretend it is a
+                # normal daily archive. No future publication is enabled here.
+                raise LinkageError("CORRECTION_BLOCKED: correction ordering and retention unresolved")
+            if total > len(rows):
+                raise LinkageError("Unexpected number of normal files")
+            seen = set()
+            sequences = set()
+            for _ in range(total):
+                raw = response.read(100)
+                if len(raw) != 100:
+                    raise LinkageError("Truncated linkage file header")
+                meta = raw.decode("ascii")
+                sequence = number(meta[:2], 99)
+                date = meta[2:10]
+                name = meta[10:60].strip()
+                size = number(meta[60:70], prepare.MAX_DAILY)
+                result, product, correction, generated = meta[70:75], meta[75:81], meta[81:82], meta[82:90]
+                if correction == "Y":
+                    raise LinkageError("CORRECTION_BLOCKED: unexpected correction record")
+                if (product != "100001" or correction != "N" or date not in expected
+                        or date in seen or sequence in sequences):
+                    raise LinkageError("Unexpected linkage record identity")
+                seen.add(date)
+                sequences.add(sequence)
+                if result == "E1001" and size == 0:
+                    waiting = True
+                    continue
+                if result != "P0000" or not size:
+                    raise LinkageError("Linkage file unavailable or invalid: " + (result if result in known else "UNKNOWN"))
+                next_day = (prepare.day(date) + dt.timedelta(days=1)).strftime("%Y%m%d")
+                if generated != next_day or name.lower() != f"alterd.jusukr.{generated}.zip":
+                    raise LinkageError("Linkage archive naming or generation date differs")
+                target = folder / (date + "-linkage.zip")
+                digest = hashlib.sha256()
+                remaining = size
+                with target.open("xb") as out:
+                    while remaining:
+                        block = response.read(min(1024 * 1024, remaining))
+                        if not block:
+                            raise LinkageError("Truncated linkage payload")
+                        remaining -= len(block)
+                        digest.update(block)
+                        out.write(block)
+                if not zipfile.is_zipfile(target):
+                    raise LinkageError("Linkage payload is not ZIP")
+                accepted[date] = (target, digest.hexdigest(), generated)
+            if response.read(1):
+                raise LinkageError("Unexpected trailing linkage bytes")
+            if seen != set(expected):
+                waiting = True
+    except LinkageError:
+        raise
+    except Exception:
+        # urllib HTTPError/URLError and parser errors may include the query.
+        raise LinkageError("Linkage transport or response parsing failed") from None
+    return accepted, waiting
+
+
+def stage_linkage(old, names, days, today, out):
+    # This path is deliberately disjoint from publish() and public fallback.
+    # It can be selected for a normal scheduled run only after the operator
+    # has resolved the provider's correction re-receipt/retention contract.
+    import os
+    key = os.environ.pop("JUSO_UPDATE_APP_KEY", "")
+    if not key or key != key.strip():
+        raise LinkageError("Existing linkage secret missing or malformed")
+    if old is None or not assets_present(old, names):
+        raise LinkageError("Linkage staging requires the existing intact publication")
+    cursor = prepare.day(latest(old)) + dt.timedelta(days=1)
+    rows = []
+    while cursor < today and len(rows) < 400:
+        row = days.get(cursor.strftime("%Y%m%d"))
+        if row is None:
+            break
+        rows.append(row)
+        cursor += dt.timedelta(days=1)
+    if not rows:
+        report("LINKAGE_WAITING_SOURCE", latest(old), waiting="no new listed consecutive day")
+        return
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        root = Path(tmp)
+        stage = root / "release"
+        stage.mkdir()
+        checked = 0
+        for start in range(0, len(rows), 10):
+            batch = rows[start:start + 10]
+            accepted, waiting = linkage_batch(key, batch, root)
+            if waiting:
+                report("LINKAGE_WAITING_SOURCE", latest(old), waiting="official response incomplete", downloaded=checked)
+                return
+            for row in batch:
+                date = row["crtrYmd"]
+                source, digest, generated = accepted[date]
+                # Retain existing CRC, CP949, pair, exact No Data, dtaVl,
+                # package size/hash checks. Additionally compare canonical
+                # package bytes with the corresponding verified public ZIP;
+                # matching row counts alone cannot prove source equivalence.
+                normal, _ = normalize_daily(source, row, root)
+                public, _ = download(row, True, root)
+                public_root = root / (date + "-public")
+                public_root.mkdir()
+                reference, _ = normalize_daily(public, row, public_root)
+                candidate = prepare.package(normal, date, "daily", stage)
+                reference_asset = prepare.package(reference, date, "daily", public_root)
+                if candidate["sha256"] != reference_asset["sha256"] or candidate["size"] != reference_asset["size"]:
+                    raise LinkageError("Linkage and public normalized archives differ")
+                print(json.dumps(dict(date=date, generated=generated, sourceSha256=digest,
+                                      normalizedSha256=candidate["sha256"]), ensure_ascii=False))
+                checked += 1
+        # No manifest, receipt, Release write or automatic activation. A
+        # later success cannot clear the unresolved correction contract.
+        report("LINKAGE_STAGED_NOT_PUBLISHED", latest(old), downloaded=checked)
 
 
 def gh(*args, capture=False):
@@ -228,11 +399,14 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new release staging directory")
     parser.add_argument("--publish", action="store_true", help="publish to the existing desktop release URL")
     parser.add_argument("--refresh", action="store_true", help="recheck official archive bytes even if listing is unchanged")
+    parser.add_argument("--linkage-stage", action="store_true", help="receive and stage official linkage data without publication")
     args = parser.parse_args()
+    if args.linkage_stage and args.publish:
+        raise LinkageError("Linkage staging cannot publish")
     if args.out.exists():
         raise ValueError("Use a new staging directory")
     today = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=9)).date()
-    _, old, old_receipt, names = release_state() if args.publish else (None, None, None, {})
+    _, old, old_receipt, names = release_state() if args.publish or args.linkage_stage else (None, None, None, {})
     if old is not None and prepare.day(latest(old)) >= today:
         raise ValueError("Published address date is outside the supported interval")
 
@@ -285,6 +459,10 @@ def main():
                 if previous != row:
                     raise ValueError("Conflicting official daily listings")
         cursor = (cursor.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+
+    if args.linkage_stage:
+        stage_linkage(old, names, days, today, args.out)
+        return
 
     # A missing date ends the candidate prefix, not the whole run.
     # Official zero-change days still need their actual ZIP and normal checks.
@@ -342,6 +520,11 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except LinkageError as error:
+        report("FAILED", waiting=str(error))
+        raise SystemExit(1) from None
     except Exception:
         report("FAILED")
+        if "--linkage-stage" in __import__("sys").argv:
+            raise SystemExit("Linkage staging failed; diagnostics suppressed") from None
         raise

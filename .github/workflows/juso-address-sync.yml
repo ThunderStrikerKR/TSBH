@@ -26,7 +26,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_SCHEDULE: ${{ github.event.schedule }}
+          LINKAGE_MODE: ${{ vars.JUSO_LINKAGE_MODE }}
+          JUSO_UPDATE_APP_KEY: ${{ vars.JUSO_LINKAGE_MODE == 'staging' && secrets.JUSO_UPDATE_APP_KEY || '' }}
         run: |
+          case "$LINKAGE_MODE" in
+            staging)
+              python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --linkage-stage
+              exit $?
+              ;;
+            ""|public) ;;
+            *) echo "Unsupported linkage mode" >&2; exit 1 ;;
+          esac
           args=()
           if [[ "$EVENT_NAME" != "schedule" || "$EVENT_SCHEDULE" == "7 14 * * *" ]]; then
             args+=(--refresh)
