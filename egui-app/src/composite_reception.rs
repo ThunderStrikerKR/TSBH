@@ -11,7 +11,6 @@ use crate::ui_layout::fixed_status_slot;
 use crate::checkbox::checkbox;
 use crate::dropdown::reception_cod_dropdown;
 use crate::display_format::display_money_number;
-use crate::text_fit::{cached_reception_product,reception_compact_quantity,reception_pending_money_marker};
 
 /// Intake groups share the semantic subsection role and the same gap
 /// before the first description or action. The returned heading anchors
@@ -345,53 +344,12 @@ pub fn reception_item_row(
     let geometry=crate::table::reception_item_row_layout(ui,remove_slot);
     let rect=geometry.rect;
     let cells=geometry.cells;
-    let compact_quantity=reception_compact_quantity(quantity);
-    // Use explicit column anchors for all three text cells. Ui::put(Label)
-    // was moving text toward the center inside the row, while the table
-    // header used another alignment calculation.
-    // One 16pt proportional font for product names, digits and Korean units.
-    // Mono font fallback gave quantity digits and '개' differing visual heights.
     let mut item_overflow=[false;3];
-    for (index, (text, color)) in [
-        (name, theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)),
-        (quantity, theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)),
-        (amount, theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)),
-    ].into_iter().enumerate() {
-        let font=match index {
-            1=>typography::data_value_font(
-                typography::DataValueKind::Quantity,
-                typography::DataValueContext::Reception
-            ),
-            2=>typography::data_value_font(
-                typography::DataValueKind::Money,
-                typography::DataValueContext::Reception
-            ),
-            _=>egui::FontId::proportional(typography::FONT_RECEPTION_ITEM_TEXT),
-        };
-        let cell = cells[index];
-        let right = index != 0;
-        let row_text=if index==1 {compact_quantity} else {text};
-        // Draw the same blue fill as recipient TextEdit, before value glyphs.
-        // No header, label, surrounding table row or column divider is filled.
+    for (index,text) in [name,quantity,amount].into_iter().enumerate(){
         let role=active.role(index,crate::one_touch::stage(ui).item(index));
-        if let Some(role)=role{crate::highlight::field_background(ui,cell,role,false);}
-        // Text must stay clear of the 2pt inset outline. Keeping the
-        // value clip and its anchor inside the highlighted cell also stops
-        // the last digit / descender from touching a blue edge.
-        let value_clip=geometry.text_clips[index];
-        // Use the same font metrics as Painter::text, not a character-count
-        // guess. Only the product column truncates; financial values do not.
-        let visible_product=(index==0).then(||cached_reception_product(
-            ui,text,(value_clip.width()-0.5).max(0.0),&font,color
-        ));
-        let ink=role.and_then(|role|crate::highlight::palette(role).ink).unwrap_or(color);
-        let label=visible_product.as_deref().unwrap_or(row_text);
-        // Pending monetary markers are not digits; preserve the approved optical correction.
-        let y_adjust=if index==2 && reception_pending_money_marker(label){
-            -typography::DATA_NUMERIC_GLYPH_OFFSET_Y
-        }else{0.0};
-        item_overflow[index]=crate::table::paint_editable_cell_text(
-            ui,value_clip,label,text,font,ink,right,y_adjust);
+        if let Some(role)=role{crate::highlight::field_background(ui,cells[index],role,false);}
+        let ink=role.and_then(|role|crate::highlight::palette(role).ink);
+        item_overflow[index]=crate::table::reception_item_value(ui,&geometry,index,text,ink);
     }
     // Preserve the five-source-field highlighting contract: these three
     // hover responses still map to the exact Rust product/quantity/price keys.

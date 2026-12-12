@@ -1609,7 +1609,7 @@ fn reception_item_layout(ui:&mut Ui,remove_slot:bool,height:f32)->(Rect,[Rect;3]
 pub(crate) struct ReceptionItemRowLayout{
     pub(crate) rect:Rect,
     pub(crate) cells:[Rect;3],
-    pub(crate) text_clips:[Rect;3],
+    text_clips:[Rect;3],
     pub(crate) remove_hit:Option<Rect>,
 }
 pub(crate) fn reception_item_row_layout(ui:&mut Ui,remove_slot:bool)->ReceptionItemRowLayout{
@@ -1619,6 +1619,28 @@ pub(crate) fn reception_item_row_layout(ui:&mut Ui,remove_slot:bool)->ReceptionI
     let remove_hit=remove_slot.then(||Rect::from_center_size(
         egui::pos2(rect.right()-action_width/2.0,rect.center().y),egui::vec2(action_width,28.0)));
     ReceptionItemRowLayout{rect,cells,text_clips,remove_hit}
+}
+
+/// Paint an item value from the owner's text clip. The composite supplies
+/// only the text, column role and interaction ink.
+pub(crate) fn reception_item_value(
+    ui:&Ui,geometry:&ReceptionItemRowLayout,index:usize,text:&str,ink_override:Option<Color32>
+)->bool{
+    let clip=geometry.text_clips[index];
+    let color=theme::text_ink(if index==1{theme::TextRole::Label}else{theme::TextRole::Value},theme::TextState::Normal);
+    let font=match index{
+        1=>typography::data_value_font(typography::DataValueKind::Quantity,typography::DataValueContext::Reception),
+        2=>typography::data_value_font(typography::DataValueKind::Money,typography::DataValueContext::Reception),
+        _=>egui::FontId::proportional(typography::FONT_RECEPTION_ITEM_TEXT),
+    };
+    let row_text=if index==1{crate::text_fit::reception_compact_quantity(text)}else{text};
+    let visible_product=(index==0).then(||crate::text_fit::cached_reception_product(
+        ui,text,(clip.width()-0.5).max(0.0),&font,color));
+    let label=visible_product.as_deref().unwrap_or(row_text);
+    let y_adjust=if index==2&&crate::text_fit::reception_pending_money_marker(label){
+        -typography::DATA_NUMERIC_GLYPH_OFFSET_Y
+    }else{0.0};
+    paint_editable_cell_text(ui,clip,label,text,font,ink_override.unwrap_or(color),index!=0,y_adjust)
 }
 
 /// One shared item header; remove_slot preserves the action-column footprint.

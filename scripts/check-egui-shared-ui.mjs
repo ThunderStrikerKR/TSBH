@@ -971,6 +971,7 @@ const compositeContracts = {
   "table/mod.rs:history_amount_cell":{"history_data_text_with_state":2,"history_caption_text":1,"overflow_region_tooltip":1},
   "table/mod.rs:reception_item_layout":{"management_table_data_width":1,".shared_allocate_exact_size":1,"reception_item_columns":1},
   "table/mod.rs:reception_item_row_layout":{"reception_item_layout":1,"reception_item_text_clip":1,"highlight::item_cell_rect":1},
+  "table/mod.rs:reception_item_value":{"text_fit::cached_reception_product":1,"text_fit::reception_compact_quantity":1,"text_fit::reception_pending_money_marker":1,"paint_editable_cell_text":1},
   "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
   "table/mod.rs:workflow_shipment_header":{"workflow_shipment_freight_x":1},
   "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1},
@@ -1010,7 +1011,7 @@ const compositeContracts = {
   "main.rs:message_section":{"card::reception_document_viewport":1},
   "manual_workspace.rs:show":{"card::reception_document_viewport":1},
   "composite_reception.rs:reception_item_row":{
-    "button::remove_at":1,"table::paint_editable_cell_text":1,"table::editable_cell_hit":3,"table::reception_item_row_layout":1
+    "button::remove_at":1,"table::reception_item_value":1,"table::editable_cell_hit":3,"table::reception_item_row_layout":1
   },
   "model_group_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
   "brand_manager.rs:show_editor":{"popup::modal_flow_workspace":1,"popup::modal_window":1},
@@ -1047,7 +1048,7 @@ const dataCellScopes=new Set([
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
     scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
-    scope==="table/mod.rs:workflow_shipment_header"||scope==="composite_reception.rs:reception_item_row"||
+    scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"||
     scope==="composite_workflow.rs:workflow_shipment_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
@@ -1062,7 +1063,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
-  "order_history_manager.rs:draw_line":["table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
+  "order_history_manager.rs:draw_line":[".interact","button::paint_button_hover","ui_primitives::paint_management_chevron","table::paint_table_galley","typography::management_table_cell_galley","typography::management_table_cell_galley_with_state","typography::client_table_metadata_galley",".galley"],
   "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview"],
   "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview"],
   "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
@@ -1072,11 +1073,10 @@ const compositeRawBans = {
     .map(scope=>[scope,registryScreenRawBans])),
   "composite_reception.rs:reception_item_row":[
     ".interact",".line_segment",".layout_no_wrap",".galley",".on_hover_cursor","ui_primitives::overflow_tooltip",
-    ".shrink2","table::reception_item_columns","table::reception_item_text_clip"
+    ".shrink2","table::reception_item_columns","table::reception_item_text_clip","table::paint_editable_cell_text"
   ],
 
   "workflow_board_ui.rs:workflow_header":[".interact","button::paint_button_hover","ui_primitives::paint_workflow_icon"],
-  "order_history_manager.rs:draw_line":[".interact","button::paint_button_hover","ui_primitives::paint_management_chevron"],
   "composite_workflow.rs:workflow_shipment_row":[".rect_stroke"],
   "main.rs:message_section":["scroll_area","scrollbar::scroll_area",".set_clip_rect",".restrict_shared_clip",".scope_builder"]
 };
@@ -1142,7 +1142,7 @@ export function auditComposite(source,file,requireCalls=false,review=null){
 }
 function compositeSelfTest(){
   const file="composite_reception.rs";
-  const good="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::paint_editable_cell_text();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
+  const good="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::reception_item_value();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
   assert.equal(auditComposite(good,file,true).length,0);
   assert.equal(auditComposite(good.replace("button::remove_at();","ui.interact(r,id,sense);"),file,true).length,2);
   assert.equal(auditComposite(good.replace("table::editable_cell_hit();","fake::editable_cell_hit();"),file,true).length,1);
@@ -1849,7 +1849,7 @@ function forwardingContractViolations(source,file){
     hits.push("freight text and preview geometry belongs to the full-cell table entry");
   if(file==="order_history_manager.rs"&&/\b(?:history_detail_block_rect|history_detail_actions_rect|history_detail_cells|history_text_overflow|paint_detail_products|paint_text_with_state|paint_center|paint_caption|paint_table_galley)\b/.test(code))
     hits.push("history text and detail geometry belongs to the table owner");
-  if(file==="composite_reception.rs"&&/\b(?:reception_item_columns|reception_item_text_clip|item_cell_rect)\b/.test(code))
+  if(file==="composite_reception.rs"&&/\b(?:reception_item_columns|reception_item_text_clip|item_cell_rect|paint_editable_cell_text|cached_reception_product|reception_compact_quantity|reception_pending_money_marker|text_clips)\b/.test(code))
     hits.push("reception item geometry belongs to the table owner");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");
