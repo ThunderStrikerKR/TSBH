@@ -56,6 +56,52 @@ fn rule(gateway:&dyn BandoGateway,mut payload:Value)->Result<Value,String> {
     gateway.execute(ReadOperation::ManualClassification,payload)
 }
 
+// Only the private chooser-result paths call this helper. The native
+// reducer still owns address changes, postcode parsing and edit approvals.
+fn apply_selected_address(gateway:&dyn BandoGateway,mut payload:Value,selection:&Value)->Result<Value,String>{
+    let order=&payload["order"];
+    if !order["confirmedAt"].is_null()||!order["deletedAt"].is_null()||
+        order["pricesLocked"]==true||order["status"]=="EXPORTED"{
+        return Err("확정된 주문은 주소를 수정할 수 없습니다.".into());
+    }
+    if payload["action"]!="set_manual_recipient_field"||payload["cell"]["field"]!="address"{
+        return Err("주소 선택 대상이 일치하지 않습니다.".into());
+    }
+    let rid=text(&payload["cell"],"recipientId").to_owned();
+    let address=text(selection,"normalizedAddress");
+    let code=text(selection,"postcode");
+    let official=&selection["officialAddress"];
+    if address.is_empty()||(!code.is_empty()&&
+        (code.len()!=5||!code.bytes().all(|b|b.is_ascii_digit())||
+         official["verifiedAddress"].as_str()!=Some(address)||official["postcode"].as_str()!=Some(code)))
+        ||(code.is_empty()&&!official.is_null()){
+        return Err("선택한 공식 주소 정보가 일치하지 않습니다.".into());
+    }
+    if code.is_empty(){
+        // An explicit address-only selection must not inherit an old code,
+        // even when the address spelling happens to be unchanged.
+        let row=payload["model"]["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|text(r,"id")==rid))
+            .and_then(Value::as_object_mut).ok_or("주소 선택 대상 수취인이 없습니다.")?;
+        for key in ["postcode","officialAddress","addressKind"]{row.remove(key);}
+        payload["value"]=json!(address);
+    }else{
+        payload["value"]=json!(format!("[{code}] {address}"));
+    }
+    let mut result=rule(gateway,payload)?;
+    let row=result["model"]["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|text(r,"id")==rid))
+        .ok_or("수정한 수취인 정보가 없습니다.")?;
+    if text(row,"address")!=address||text(row,"postcode")!=code{
+        return Err("주소 선택 결과가 일치하지 않습니다.".into());
+    }
+    if !code.is_empty(){
+        row["officialAddress"]=official.clone();
+        row["addressKind"]=json!(if official["matchedAddress"]==official["roadAddress"]{"ROAD"}else{"LOT"});
+        let assessment=crate::gateway::rules::execute("assess_delivery_address",json!({"value":address}))?;
+        row["addressStatus"]=assessment["addressStatus"].clone();
+    }
+    Ok(result)
+}
+
 /// Current dealer-specific projection is authoritative for work; the first
 /// recognition stays immutable for audit. Old drafts can use their original
 /// evidence until a current projection exists.
@@ -879,6 +925,12 @@ fn add_selected_manual_product(
 pub fn apply_inline(
     gateway:&dyn BandoGateway,source:&WorkingReception,change:&InlineRequest
 )->Result<Event,String>{
+    apply_inline_with_selection(gateway,source,change,None)
+}
+
+pub(crate) fn apply_inline_with_selection(
+    gateway:&dyn BandoGateway,source:&WorkingReception,change:&InlineRequest,selection:Option<&Value>
+)->Result<Event,String>{
     // A visible legacy/initial recognition cell may still carry its
     // document-local ID. Normalize the request with the SAME native rule
     // as the worksheet, including top-level add/remove and approval targets.
@@ -1024,7 +1076,9 @@ pub fn apply_inline(
             .ok_or("주소 보정 대상 수취인이 없습니다.")?;
         payload["verifiedAddress"]=crate::address_service::verify_review_candidate(row,&change.value)?;
     }
-    let response=if action=="add_manual_item"{
+    let response=if let Some(selection)=selection{
+        apply_selected_address(gateway,payload,selection)?
+    }else if action=="add_manual_item"{
         add_selected_manual_product(gateway,&order,&payload,&change.value,
             &change.recipient_id,&json!(keys))?
     }else if action=="native_validation_approval"{
@@ -1116,7 +1170,7 @@ pub fn apply_inline(
     };
     let mut next=response.get("model").filter(|v|v.is_object())
         .ok_or("수정한 내용을 확인할 수 없습니다.")?.clone();
-    if action=="set_manual_recipient_field"&&change.field=="address"{
+    if selection.is_none()&&action=="set_manual_recipient_field"&&change.field=="address"{
         crate::address_service::enrich_manual_edits(&order,&model,&mut next);
     }
     model=next;
@@ -1896,6 +1950,9 @@ impl ManualWorkspace {
     }
 
     fn action(&mut self,action:&str,extra:Value,ctx:&Context) {
+        self.action_with_selection(action,extra,None,ctx);
+    }
+    fn action_with_selection(&mut self,action:&str,extra:Value,selection:Option<Value>,ctx:&Context) {
         if self.busy(){return;}
         self.assignment_gesture.clear();
         let Some(model)=self.model.clone() else{return};
@@ -1940,7 +1997,9 @@ impl ManualWorkspace {
                     payload["state"]=state;
                     payload["candidateIds"]=json!((0..20).map(|_|unique_id()).collect::<Vec<_>>());
                 }
-                let result=if action=="assign_new_manual_product"{
+                let result=if let Some(selection)=selection.as_ref(){
+                    apply_selected_address(service.as_ref(),payload,selection)?
+                }else if action=="assign_new_manual_product"{
                     assign_new_manual_product(service.as_ref(),&payload)?
                 }else if action=="resolve_dropped_manual_product"{
                     resolve_dropped_manual_product(service.as_ref(),&payload)?
@@ -1965,7 +2024,7 @@ impl ManualWorkspace {
                 };
                 let mut next=result.get("model").filter(|v|v.is_object())
                     .ok_or("수동 분류 변경 내용을 확인할 수 없습니다.")?.clone();
-                if matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
+                if selection.is_none()&&matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
                     crate::address_service::enrich_manual_edits(&order,&model,&mut next);
                 }
                 let assignment_order=result.get("assignmentOrder")
@@ -2857,8 +2916,8 @@ impl ManualWorkspace {
             if current{
                 match chooser.show(ctx,work_area,true){
                     Some(crate::address_search_popup::Choice::Selected(result))=>{
-                        self.action("set_manual_recipient_field",json!({"cell":{"recipientId":rid,"field":"address"},
-                            "value":result["normalizedAddress"]}),ctx);
+                        self.action_with_selection("set_manual_recipient_field",json!({"cell":{"recipientId":rid,"field":"address"},
+                            "value":result["normalizedAddress"]}),Some(result),ctx);
                     }
                     Some(crate::address_search_popup::Choice::Cancelled)=>{}
                     None=>self.address_popup=Some((rid,old,chooser)),
