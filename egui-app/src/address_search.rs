@@ -167,7 +167,7 @@ fn region_suffix(s:&str)->bool{
 }
 fn joined_regions(terms_base:&str)->Option<(String,BTreeSet<String>)>{
     let tokens=terms_base.split_whitespace().collect::<Vec<_>>();
-    if tokens.len()<2||tokens.len()>16{return None}
+    if tokens.len()<2||tokens.len()>16||!tokens.iter().skip(1).any(|s|region_suffix(s)){return None}
     let mut terms=Vec::new();
     let mut regions=BTreeSet::new();
     let mut i=0;
@@ -213,7 +213,7 @@ struct RoadJoin{
     name:String,terms_base:String,
 }
 struct RoadJoins{
-    base:String,detail:String,candidates:Vec<RoadJoin>,standalone:BTreeSet<String>,
+    base:String,detail:String,candidates:Vec<RoadJoin>,standalone:BTreeSet<String>,keys:BTreeSet<String>,
     spaced_number:Option<(u32,u32)>,
 }
 impl RoadJoins{
@@ -251,16 +251,14 @@ impl RoadJoins{
             }
         }
         if candidates.is_empty(){return None}
-        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone,spaced_number})
+        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone,keys,spaced_number})
     }
 
     fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,ParseFailure>)->Result<Option<Query>,String>{
-        let keys=self.standalone.iter().chain(self.candidates.iter().map(|c|&c.name))
-            .collect::<BTreeSet<_>>();
-        let bindings=(1..=keys.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
+        let bindings=(1..=self.keys.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
         let mut stmt=tx.prepare(&format!(
             "SELECT name FROM user_address_names WHERE kind=0 AND name IN ({bindings})")).map_err(db_error)?;
-        let found=stmt.query_map(rusqlite::params_from_iter(keys.iter().copied()),|row|row.get::<_,String>(0))
+        let found=stmt.query_map(rusqlite::params_from_iter(self.keys.iter()),|row|row.get::<_,String>(0))
             .map_err(db_error)?.collect::<rusqlite::Result<BTreeSet<_>>>().map_err(db_error)?;
         let known=self.standalone.intersection(&found).count();
         // A valid independent road condition or multiple distinct official
@@ -312,9 +310,9 @@ fn numbered_address_terms(base:&str)->bool{
 }
 
 struct Query{
-    base:String,base_key:String,detail:String,terms:Vec<String>,number:Option<String>,
+    base:String,detail:String,terms:Vec<String>,number:Option<String>,
     number_parts:Option<(u32,u32)>,level:Option<String>,
-    postal:bool,exact_keys:BTreeSet<String>,confirmed_road:Option<String>,
+    postal:bool,confirmed_road:Option<String>,
     joined_regions:BTreeSet<String>,
 }
 impl Query{
@@ -343,13 +341,16 @@ impl Query{
         }else{Self::from_search_terms(base,detail,base,attached)};
         let (terms_base,pair)=spaced.as_ref().map_or((base,None),|(joined,pair)|
             (joined.as_str(),Some(*pair)));
-        let literal=building_literal(base,detail).then(||base.to_owned());
+        // Only a deferred multiple-number failure needs its own original base.
+        // A successful final query already owns it.
+        let literal=(matches!(&original,Err(ParseFailure::MultipleNumbers))&&
+            !numbered_address_terms(base)&&building_literal(base,detail)).then(||base.to_owned());
         if let Some(joins)=RoadJoins::prepare(base,detail,terms_base,attached,pair){
             return Ok((original,Some(joins),literal))
         }
         match original{
-            Ok(q)=>Ok((Ok(q),None,literal)),
-            Err(ParseFailure::MultipleNumbers) if literal.as_deref().is_some_and(|b|!numbered_address_terms(b))=>
+            Ok(q)=>Ok((Ok(q),None,None)),
+            Err(ParseFailure::MultipleNumbers) if literal.is_some()=>
                 Ok((Err(ParseFailure::MultipleNumbers),None,literal)),
             Err(e)=>Err(e.message()),
         }
@@ -412,10 +413,9 @@ impl Query{
         if terms.len()>8{return Err(QUERY_LIMIT_ERROR.into())}
         if numbers.len()>1{return Err(ParseFailure::MultipleNumbers)}
         terms.sort();terms.dedup();
-        let exact_keys=normalized_candidate_keys(base).into_iter().collect();
         let number_parts=numbers.pop();
         let number=number_parts.map(|(main,sub)|numbered(main,sub));
-        Ok(Self{base:base.to_owned(),base_key:key(base),detail:detail.to_owned(),terms,number,number_parts,level,postal,exact_keys,confirmed_road:None,joined_regions:BTreeSet::new()})
+        Ok(Self{base:base.to_owned(),detail:detail.to_owned(),terms,number,number_parts,level,postal,confirmed_road:None,joined_regions:BTreeSet::new()})
     }
 }
 #[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
@@ -480,6 +480,7 @@ impl Source{
 const COLS:&str="a.id,a.road_code,a.level,a.main,a.sub,a.road,a.jibun,a.postcode,a.building,a.province,a.district,a.town,a.village,a.legal_code";
 struct Search<'a,'b>{
     tx:&'a Transaction<'b>,query:&'a Query,
+    exact_keys:&'a BTreeSet<String>,base_key:&'a str,
     candidates:BTreeMap<(AddressKey,String),(Candidate,Option<u8>)>,refine:bool,
 }
 impl Search<'_,'_>{
@@ -493,9 +494,10 @@ impl Search<'_,'_>{
             self.refine=true;return Ok(())
         }
         let q=self.query;
+        let (exact_keys,base_key)=(self.exact_keys,self.base_key);
         for c in found{
             self.candidates.entry((c.id.clone(),c.related.clone())).or_insert_with(||{
-                let score=rank(&c,q);
+                let score=rank(&c,q,exact_keys,base_key);
                 (c,score)
             });
         }
@@ -645,7 +647,7 @@ fn number_matches(c:&Candidate,q:&Query)->(bool,bool){
     (r&&q.number_parts.is_none_or(|n|n==(c.id.3 as u32,c.id.4 as u32)),
      l&&q.number.as_ref().is_none_or(|n|n==c.lot_number()))
 }
-fn rank(c:&Candidate,q:&Query)->Option<u8>{
+fn rank(c:&Candidate,q:&Query,exact_keys:&BTreeSet<String>,base_key:&str)->Option<u8>{
     if q.postal{return (c.postcode==q.base).then_some(2)}
     // Preserve the original exact/compact keys. A new regional hypothesis
     // still has to match the same spelling's official locality.
@@ -661,7 +663,7 @@ fn rank(c:&Candidate,q:&Query)->Option<u8>{
         if *v==q.base&&exact_regions(v,road){return Some(0)}
     }
     for (v,road) in [(&c.road,true),(&c.jibun,false),(&c.related,false)]{
-        if q.exact_keys.contains(&compact(v))&&digit_runs(&q.base).eq(digit_runs(v))&&exact_regions(v,road){return Some(1)}
+        if exact_keys.contains(&compact(v))&&digit_runs(&q.base).eq(digit_runs(v))&&exact_regions(v,road){return Some(1)}
     }
     let (r,l)=number_matches(c,q);
     let has_road=q.terms.iter().any(|t|road_word(t));
@@ -671,7 +673,7 @@ fn rank(c:&Candidate,q:&Query)->Option<u8>{
     // by ignoring the number on a road or lot query.
     let building=key(&c.building);
     if q.joined_regions.is_empty()&&!has_road&&!has_lot&&q.level.is_none()&&q.number.is_some()&&
-        building.starts_with(&q.base_key)&&
+        building.starts_with(base_key)&&
         digit_runs(&q.base).all(|n|digit_runs(&c.building).any(|v|v==n)){return Some(3)}
     // Keep normalized names only for this evaluation, not in stored rows.
     let road_name=r.then(||key(c.road_name()));
@@ -854,14 +856,33 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     }
     Ok(())
 }
-// One exact indexed probe, no separate dictionary existence query.
+// Keep the same indexed expression for candidate and conflict queries.
 fn exact_buildings(tx:&Transaction<'_>,base:&str)->Result<(Vec<Candidate>,bool),String>{
     let name=key(base);
     let mut found=Search::fetch(tx,Source::Building,&format!("{BUILDING}=?1"),
         std::slice::from_ref(&name),&[],MAX_ROUTE+1)?;
     if found.len()>MAX_ROUTE{return Ok((Vec::new(),true))}
-    found.retain(|c|key(&c.building)==name&&digit_runs(base).eq(digit_runs(&c.building)));
+    found.retain(|c|literal_name_matches(base,&name,&c.building));
     Ok((found,false))
+}
+fn literal_name_matches(base:&str,name:&str,building:&str)->bool{
+    key(building)==name&&digit_runs(base).eq(digit_runs(building))
+}
+// Only a conflict decision is needed, never full address candidates.
+fn building_conflict(tx:&Transaction<'_>,base:&str)->Result<bool,String>{
+    let name=key(base);
+    let mut stmt=tx.prepare(&format!(
+        "SELECT building FROM addresses WHERE active=1 AND building<>'' AND ({BUILDING}=?1) LIMIT ?2"))
+        .map_err(db_error)?;
+    let mut rows=stmt.query(rusqlite::params![name,(MAX_ROUTE+1) as i64]).map_err(db_error)?;
+    let mut count=0;
+    while let Some(row)=rows.next().map_err(db_error)?{
+        count+=1;
+        if count>MAX_ROUTE{return Ok(true)}
+        let building:String=row.get(0).map_err(db_error)?;
+        if literal_name_matches(base,&name,&building){return Ok(true)}
+    }
+    Ok(false)
 }
 fn collect_building_literal(tx:&Transaction<'_>,base:&str,
     ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,refine:&mut bool)->Result<(),String>{
@@ -879,13 +900,16 @@ fn collect(tx:&Transaction<'_>,q:Option<&Query>,literal:Option<&str>)->Result<(V
     let mut ranked=BTreeMap::<AddressKey,(u8,Candidate)>::new();
     let mut refine=false;
     if let Some(q)=q{
-    let mut search=Search{tx,query:q,candidates:BTreeMap::new(),refine:false};
+    // Exact keys depend on the original base, not on alternative term parses.
+    let exact_keys=if q.postal{BTreeSet::new()}else{normalized_candidate_keys(&q.base).into_iter().collect()};
+    let base_key=if q.postal{String::new()}else{key(&q.base)};
+    let mut search=Search{tx,query:q,exact_keys:&exact_keys,base_key:&base_key,candidates:BTreeMap::new(),refine:false};
     if q.postal{
         search.prefix(Source::Postcode,"postcode",&q.base,None,true)?;
     }else{
         // Existing complete address indexes: equality probes only, no
         // change to the verification service's single-match contract.
-        let args=q.exact_keys.iter().cloned().collect::<Vec<_>>();
+        let args=exact_keys.iter().cloned().collect::<Vec<_>>();
         let bindings=(1..=args.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
         for source in [Source::Road,Source::Lot,Source::Related]{
             search.prefix(source,&source.address(false),&q.base,None,true)?;
@@ -1043,8 +1067,7 @@ fn resolve_detail(tx:&Transaction<'_>,raw:&str,q:&Query,rows:&[(u8,Candidate)],r
     if q.detail.is_empty(){return Ok((String::new(),false))}
     let [(score,c)]=rows else{return Ok((String::new(),true))};
     if refine||*score>2||!detail_base_matches(c,q){return Ok((String::new(),true))}
-    let (names,limited)=exact_buildings(tx,raw.trim())?;
-    if limited||!names.is_empty(){return Ok((String::new(),true))}
+    if building_conflict(tx,raw.trim())?{return Ok((String::new(),true))}
     Ok((q.detail.clone(),false))
 }
 
@@ -1074,18 +1097,18 @@ pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
     let (data_date,archive_chain)=search_snapshot(&tx)?;
     let resolved=match joins{Some(joins)=>joins.resolve(&tx,&original)?,None=>None};
     let parsed=match resolved{Some(q)=>Ok(q),None=>original};
-    let (q,literal)=match parsed{
-        Ok(q)=>{
-            let permitted=!q.postal&&q.level.is_none()&&q.confirmed_road.is_none()&&
-                q.joined_regions.is_empty()&&
-                !(q.number_parts.is_some()&&q.terms.iter().any(|t|road_word(t)||lot_word(t)||region_word(t)));
-            (Some(q),literal.filter(|_|permitted))
-        }
-        Err(ParseFailure::MultipleNumbers) if literal.as_deref().is_some_and(|b|!numbered_address_terms(b))=>
-            (None,literal),
+    let (q,failed_literal)=match parsed{
+        Ok(q)=>(Some(q),None),
+        Err(ParseFailure::MultipleNumbers) if literal.is_some()=>(None,literal),
         Err(e)=>return Err(e.message()),
     };
-    let (mut rows,refine)=collect(&tx,q.as_ref(),literal.as_deref())?;
+    let literal=if let Some(q)=q.as_ref(){
+        let permitted=!q.postal&&q.level.is_none()&&q.confirmed_road.is_none()&&
+            q.joined_regions.is_empty()&&
+            !(q.number_parts.is_some()&&q.terms.iter().any(|t|road_word(t)||lot_word(t)||region_word(t)));
+        (permitted&&building_literal(&q.base,&q.detail)).then_some(q.base.as_str())
+    }else{failed_literal.as_deref()};
+    let (mut rows,refine)=collect(&tx,q.as_ref(),literal)?;
     if q.is_none()&&rows.is_empty()&&!refine{return Err(ParseFailure::MultipleNumbers.message())}
     // Keep the existing scope limitation: a short fragment with no hit
     // is not proof that no address exists.
