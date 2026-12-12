@@ -1908,73 +1908,85 @@ impl SettingsView{
             ("orderImageInboxDirectory","발주 이미지 자동 수신 폴더",
               "미설정: 이미지 폴더 자동 수신 중지","수신 폴더 선택"),
         ];
-        // Each folder is an independent setting group using the same card
-        // header and body geometry as the basic and data tabs.
-        for (index,(key,title,empty,button)) in sections.iter().enumerate(){
-            if index>0{ui.add_space(theme::SPACE_12);}
-            card(ui,title,|area|{
-                let value=field(&self.draft,key);
-                let displayed=if value.is_empty(){*empty}else{value.as_str()};
-                let mut draw_actions=|buttons:&mut Ui|{
-                    if crate::button::action(
-                        buttons,button,ButtonRole::Standard,
-                        editable&&self.folder_picker.is_none()
-                    ).clicked(){
-                        self.choose_folder(key,buttons.ctx().clone());
-                    }
-                    // React's "보관함 열기" uses the SAVED Excel path
-                    // (state.settings), not a newly chosen unsaved draft.
-                    let saved_excel=field(settings(&self.source),"excelDirectory");
-                    if index==0 && !saved_excel.is_empty(){
-                        if crate::button::action(
-                            buttons,"보관함 열기",ButtonRole::Standard,true
-                        ).clicked(){
-                            self.open_folder(&saved_excel);
+        ui.scope(|ui|{
+            let width=ui.available_width().min(theme::SETTINGS_FILE_CARD_MAX_WIDTH);
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
+            for (index,(key,title,empty,button)) in sections.iter().enumerate(){
+                if index>0{ui.add_space(theme::SPACE_12);}
+                ui.push_id(*key,|ui|{
+                    card(ui,title,|area|{
+                        let width=area.available_width();
+                        area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+                        let value=field(&self.draft,key);
+                        let saved_path=field(settings(&self.source),key);
+                        let draw_path=|slot:&mut Ui|{
+                            let text=if value.is_empty(){typography::caption(empty)}else{typography::body(&value)};
+                            slot.add(crate::ui_primitives::truncated_label(text));
+                        };
+                        let mut draw_actions=|buttons:&mut Ui|{
+                            if crate::button::action(
+                                buttons,button,ButtonRole::Standard,
+                                editable&&self.folder_picker.is_none()
+                            ).clicked(){
+                                self.choose_folder(key,buttons.ctx().clone());
+                            }
+                            // Opening the archive must use the persisted path.
+                            if index==0 && !saved_path.is_empty(){
+                                if crate::button::action(
+                                    buttons,"보관함 열기",ButtonRole::Standard,true
+                                ).clicked(){
+                                    self.open_folder(&saved_path);
+                                }
+                            }else if index>0 && !value.is_empty(){
+                                if crate::button::action(buttons,"자동 수신 중지",
+                                    ButtonRole::Quiet,editable).clicked(){
+                                    self.draft[*key]=json!("");
+                                }
+                            }
+                        };
+                        let actions_width=theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH;
+                        if area.available_width()>=actions_width{
+                            crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarPair{
+                                search_id:"settings-path",actions_id:"settings-path-actions",
+                                narrow_search_id:"settings-path-narrow",narrow_actions_id:"settings-path-actions-narrow",
+                                stack_width:actions_width+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,
+                                search_max:f32::INFINITY,actions_width,narrow_actions_first:false,
+                                actions_rtl:true,clip:true,
+                            },|slot,part|match part{
+                                crate::ui_layout::ToolbarPart::Search=>draw_path(slot),
+                                crate::ui_layout::ToolbarPart::Actions=>draw_actions(slot),
+                            });
+                        }else{
+                            draw_path(area);
+                            area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),draw_actions);
                         }
-                    }else if index>0 && !value.is_empty(){
-                        if crate::button::action(buttons,"자동 수신 중지",
-                            ButtonRole::Quiet,editable).clicked(){
-                            self.draft[*key]=json!("");
-                        }
-                    }
-                };
-                let actions_width=theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH;
-                if area.available_width()>=actions_width+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12{
-                    crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarPair{
-                        search_id:"settings-path",actions_id:"settings-path-actions",
-                        narrow_search_id:"settings-path-narrow",narrow_actions_id:"settings-path-actions-narrow",
-                        stack_width:actions_width+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,
-                        search_max:f32::INFINITY,actions_width,narrow_actions_first:false,
-                        actions_rtl:true,clip:true,
-                    },|slot,part|match part{
-                        crate::ui_layout::ToolbarPart::Search=>{
-                            slot.add(crate::ui_primitives::truncated_label(typography::body(displayed)));
-                        }
-                        crate::ui_layout::ToolbarPart::Actions=>draw_actions(slot),
-                    });
-                }else{
-                    area.add(crate::ui_primitives::truncated_label(typography::body(displayed)));
-                    area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),draw_actions);
-                }
-                if *key=="factoryReplyDirectory"{
-                    let saved=settings(&self.source);
-                    let root=field(saved,"factoryReplyDirectory");
-                    if !root.is_empty(){
-                        for location in saved["dispatchLocations"].as_array().into_iter().flatten(){
-                            let id=field(location,"id");
-                            if id=="FACTORY"||field(location,"mode")!="REQUEST"||location["active"]==false{continue;}
-                            if let Ok((folder,_))=bando_data_access::excel_aggregate_jobs::reply_job_origin(&id)
-                                .and_then(|key|bando_data_access::excel_aggregate_jobs::reply_archive_parts(&key)){
-                                let path=std::path::Path::new(&root).join(folder);
-                                area.label(typography::body(&format!("{} 회신 수신",field(location,"name"))));
-                                let display=path.to_string_lossy();
-                                area.add(crate::ui_primitives::truncated_label(typography::body(display.as_ref())));
+                        if field(&self.draft,key)!=saved_path{
+                            area.label(typography::caption("저장 전 변경"));
+                            if index==0&&!saved_path.is_empty(){
+                                area.label(typography::caption("보관함 열기는 저장된 경로를 사용합니다."));
                             }
                         }
-                    }
-                }
-            });
-        }
+                        if *key=="factoryReplyDirectory"&&!saved_path.is_empty(){
+                            let mut paths=settings(&self.source)["dispatchLocations"].as_array().into_iter().flatten()
+                                .filter(|location|field(location,"id")!="FACTORY"&&field(location,"mode")=="REQUEST"&&location["active"]!=false)
+                                .filter_map(|location|{
+                                    let (folder,_)=bando_data_access::excel_aggregate_jobs::reply_job_origin(&field(location,"id"))
+                                        .and_then(|key|bando_data_access::excel_aggregate_jobs::reply_archive_parts(&key)).ok()?;
+                                    Some((field(location,"name"),std::path::Path::new(&saved_path).join(folder)))
+                                }).peekable();
+                            if paths.peek().is_some(){
+                                area.label(typography::subsection_heading("저장된 출고지별 회신 수신 경로"));
+                                for (name,path) in paths{
+                                    area.label(typography::body(&name));
+                                    let display=path.to_string_lossy();
+                                    area.add(crate::ui_primitives::truncated_label(typography::caption(display.as_ref())));
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
     }
     pub fn has_reload_confirmation(&self)->bool{
         self.reload_confirmation
