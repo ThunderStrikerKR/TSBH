@@ -57,7 +57,17 @@ pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
     }
     if settings["senderAddress"]!=address{settings["senderAddress"]=serde_json::json!(address);changed=true;}
     let official=&sender["officialAddress"];
-    let next=if official.is_object()&&official["verifiedAddress"]==settings["senderAddress"]&&official["postcode"]==settings["senderPostcode"]{official.clone()}else{Value::Null};
+    let next=if official.is_object()&&official["postcode"]==settings["senderPostcode"]{
+        if official["verifiedAddress"]==settings["senderAddress"]{official.clone()}
+        else if official["verifiedAddress"]==sender["address"]&&official["matchedAddress"]==sender["address"]
+            &&official["detailAddress"].as_str()==Some("")&&sender["address"].as_str().is_some_and(|v|!v.trim().is_empty()){
+            // Only the base is official; the suffix remains employee input.
+            let mut combined=official.clone();
+            combined["verifiedAddress"]=settings["senderAddress"].clone();
+            combined["detailAddress"]=serde_json::json!(sender["detailAddress"].as_str().unwrap_or("").trim());
+            combined
+        }else{Value::Null}
+    }else{Value::Null};
     if settings["senderOfficialAddress"]!=next{settings["senderOfficialAddress"]=next;changed=true;}
     Ok(changed)
 }
