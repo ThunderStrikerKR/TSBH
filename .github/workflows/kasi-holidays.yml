@@ -10,12 +10,12 @@ on:
       - scripts/refresh-kasi-holidays.py
 permissions:
   contents: write
-concurrency:
-  group: kasi-holiday-publish
-  cancel-in-progress: false
 jobs:
   refresh:
     if: github.ref == 'refs/heads/main'
+    concurrency:
+      group: kasi-holiday-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -34,3 +34,29 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "data: refresh official Korean holidays"
           git push origin HEAD:main
+  collect:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    concurrency:
+      group: juso-address-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+      - name: Collect public full and daily ZIPs and publish manifest last
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LINKAGE_MODE: ${{ vars.JUSO_LINKAGE_MODE }}
+          JUSO_UPDATE_APP_KEY: ${{ vars.JUSO_LINKAGE_MODE == 'staging' && secrets.JUSO_UPDATE_APP_KEY || '' }}
+        run: |
+          case "$LINKAGE_MODE" in
+            staging)
+              python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --linkage-stage
+              exit $?
+              ;;
+            ""|public) ;;
+            *) echo "Unsupported linkage mode" >&2; exit 1 ;;
+          esac
+          python3 scripts/collect-juso-public.py --out "${RUNNER_TEMP}/juso-release" --publish --refresh
