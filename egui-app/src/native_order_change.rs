@@ -343,6 +343,9 @@ pub fn prepare_cancellable(
        !evidence.get("candidates").is_some_and(Value::is_array) {
         return Err("선택한 거래처 기준 Rust 발주 인식 결과가 잘못되었습니다.".into());
     }
+    let address_enrichment=evidence.as_object_mut()
+        .ok_or("선택한 거래처 기준 Rust 발주 인식 결과가 잘못되었습니다.")?
+        .remove("localAddressEnrichment");
 
     // Establish a real Rust Order shape; an egui WorkingReception is NOT a
     // full business Order and cannot be passed directly to change_client.
@@ -366,7 +369,9 @@ pub fn prepare_cancellable(
     let source_recipients=evidence["recipients"].clone();
     // Manual rows are authoritative and are reapplied below; do not enrich
     // a provisional alternative to an existing manual model.
-    if source.manual_model.is_none(){crate::address_service::enrich_recognition(&mut evidence);}
+    if source.manual_model.is_none(){
+        crate::address_service::enrich_recognition(&mut evidence,&source.raw,address_enrichment.as_ref());
+    }
     let merged=gateway.execute(ReadOperation::MergeReceptionAnalysis,json!({
         "previous":selected, "evidence":&evidence,
         "sourceRecipients":source_recipients,
