@@ -2377,7 +2377,7 @@ impl SettingsView{
             bar.with_layout(Layout::right_to_left(Align::Center),|actions|{
                 let response=crate::button::action(
                     actions,"설정 저장",
-                    ButtonRole::Primary,!self.read_only()&&!self.busy()
+                    ButtonRole::Primary,!self.read_only()&&!self.busy()&&self.dirty()
                 );
                 if response.clicked(){
                     self.save(gateway.clone(),actions.ctx().clone());
