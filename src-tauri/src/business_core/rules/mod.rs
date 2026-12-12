@@ -311,10 +311,12 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "should_refresh_pricing" => Ok(json!({"refresh": pricing::should_refresh(&payload)?})),
         "assess_delivery_address" => {
             let value=required_str(&payload,"value")?;
+            let (_,status,parts)=super::recognition::address_relation::address_info(value);
+            let valid=issues::valid_address_status(value,&status);
             Ok(json!({
-                "valid":issues::valid_address(value),
-                "addressParts":manual_classification::manual_address_parts(value),
-                "addressStatus":if issues::valid_address(value){"COMPLETE"}else{"INCOMPLETE"},
+                "valid":valid,
+                "addressParts":parts,
+                "addressStatus":if valid{"COMPLETE"}else{"INCOMPLETE"},
             }))
         },
         "shipping_manager_view" => shipping::shipping_manager_view(&payload),

@@ -34,60 +34,8 @@ fn quantity_from_input(input: &str) -> Value {
 }
 // Port of parser.ts::addressParts, used by the manual recipient address cell.
 // Keys with no evidence must be absent (not null), matching JS undefined.
-pub(super) fn manual_address_parts(value: &str) -> Value {
-    let provinces = ["서울특별시","서울","부산광역시","부산","대구광역시","대구",
-        "인천광역시","인천","광주광역시","광주","대전광역시","대전",
-        "울산광역시","울산","세종특별자치시","세종","경기도","경기",
-        "강원특별자치도","강원도","강원","충청북도","충청남도",
-        "전북특별자치도","전라북도","전라남도","경상북도","경상남도",
-        "제주특별자치도","제주도","제주","충북","충남","전북",
-        "전남","경북","경남"];
-    let province=provinces.iter().find(|p|value.starts_with(**p) &&
-        (value.len()==p.len() || value[p.len()..].chars().next().is_some_and(char::is_whitespace)));
-    let rest=province.map_or(value,|p|value[p.len()..].trim());
-    let mut result=serde_json::Map::new();
-    if let Some(p)=province{result.insert("province".into(),json!(p));}
-    fn bounded_capture(re:&str,value:&str)->Option<String> {
-        let pattern=regex::Regex::new(re).ok()?;
-        let capture = pattern.captures_iter(value).find(|caps|
-            caps.get(1).is_some_and(|m|value[m.end()..].chars().next()
-                .is_none_or(char::is_whitespace))
-        ).and_then(|caps|caps.get(1).map(|m|m.as_str().to_owned()));
-        capture
-    }
-    for (key,pattern) in [
-        ("city",r"(?:^|\s)([가-힣]+(?:시|군))"),
-        ("district",r"(?:^|\s)([가-힣]+구)"),
-        ("town",r"(?:^|\s)([가-힣0-9]+(?:읍|면|동|리))")
-    ]{
-        if let Some(v)=bounded_capture(pattern,rest){result.insert(key.into(),json!(v));}
-    }
-    let road_re=regex::Regex::new(
-        r"([가-힣A-Za-z0-9·.]+(?:대로|로|길))\s+(\d+(?:-\d+)?)"
-    ).unwrap();
-    let road=road_re.captures_iter(rest).find(|caps|{
-        let end=caps.get(2).unwrap().end();
-        !rest[end..].chars().next().is_some_and(|c|c.is_ascii_digit()||c=='개'||c=='대')
-    });
-    let town=result.get("town").and_then(Value::as_str);
-    let lot=town.and_then(|town|{
-        regex::Regex::new(&format!(
-            r"{}\s+(?:산\s*)?(\d+(?:-\d+)?)",regex::escape(town)
-        )).ok()?.captures(rest)
-    });
-    let matched=road.as_ref().and_then(|c|c.get(0))
-        .or_else(||lot.as_ref().and_then(|c|c.get(0)));
-    if let Some(road)=road.as_ref(){
-        if let Some(r)=road.get(1){result.insert("road".into(),json!(r.as_str()));}
-    }
-    let building=road.as_ref().and_then(|c|c.get(2))
-        .or_else(||lot.as_ref().and_then(|c|c.get(1)));
-    if let Some(b)=building{result.insert("building".into(),json!(b.as_str()));}
-    if let Some(m)=matched {
-        let detail=rest[m.end()..].trim();
-        if !detail.is_empty(){result.insert("detail".into(),json!(detail));}
-    }
-    Value::Object(result)
+pub(super) fn manual_address_parts(value:&str)->Value{
+    super::super::recognition::address_relation::address_info(value).2
 }
 
 fn pending_quantity(model: &Value) -> bool {

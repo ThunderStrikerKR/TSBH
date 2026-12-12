@@ -4,8 +4,7 @@
 use std::collections::HashSet;
 use serde_json::{json,Map,Value};
 use super::{field,req,required_str,rows,set,str_field};
-#[path = "../address_relation.rs"]
-mod address_relation;
+use super::super::recognition::address_relation;
 
 fn evidence_value(value:&Value)->String {
     match value {
@@ -83,7 +82,10 @@ fn valid_contact(value:&str)->bool {
           (digits.starts_with("050")&&digits.len()==12)) &&
         (!digits.starts_with("010") || digits.len()==11)
 }
-pub(super) fn valid_address(value:&str)->bool {
+// Keep the former permissive marker scan only as a possible rival
+// in candidate review. An invalid address is not a valid delivery,
+// but an uncertain second destination must not disappear from review.
+fn possible_address_fragment(value:&str)->bool {
     let s=value.trim();
     if s.is_empty()||s.contains('#')||s.contains('@'){return false;}
     for marker in ["대로","로","길","사서함"]{
@@ -101,6 +103,20 @@ pub(super) fn valid_address(value:&str)->bool {
         if suffix.chars().next().is_some_and(|c|c.is_ascii_digit()){return true;}
     }
     false
+}
+// Preserve the existing postal-box delivery exception without adding a
+// new recognition kind or making its number a road/lot directory query.
+pub(super) fn valid_address_status(value:&str,status:&str)->bool{
+    if status=="COMPLETE"{return true;}
+    let s=value.trim();
+    !s.is_empty()&&!s.contains('#')&&!s.contains('@')&&
+        s.match_indices("사서함").any(|(i,marker)|s[i+marker.len()..].trim_start()
+            .chars().next().is_some_and(|c|c.is_ascii_digit()))
+}
+pub(super) fn valid_address(value:&str)->bool{
+    let s=value.trim();
+    let format=address_relation::address_format(s);
+    valid_address_status(s,address_relation::address_completeness(s,format))
 }
 /// Multiple evidence spans can describe ONE address (province/city, road,
 /// building/floor). The recognizer already joins these spans in row.address;
@@ -122,7 +138,8 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
     if parts.iter().all(|part|address_relation::extends(part,address))&&
         parts.iter().any(|part|normalized(part)==complete){return true;}
     if normalized(&parts.join(" "))!=complete{return false;}
-    if parts.iter().filter(|value|valid_address(value)).count()>1{return false;}
+    if parts.iter().filter(|value|valid_address(value)||
+        (!address_relation::detail_unit_text(value)&&possible_address_fragment(value))).count()>1{return false;}
 
     // Two different administrative starts or two districts are not one
     // unambiguous destination, even if an over-eager parser concatenated them.
