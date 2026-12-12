@@ -143,6 +143,23 @@ fn province(s:&str)->Option<&'static str>{
     PROVINCE_ALIASES.iter().find(|(name,aliases)|*name==s||aliases.contains(&s)).map(|(name,_)|*name)
 }
 
+// A written hyphen may separate the main and sub number even when the
+// employee inserts spaces. Only the final basic-address number is eligible.
+fn spaced_number(base:&str)->Option<(String,(u32,u32))>{
+    let (left,right)=base.split_once('-')?;
+    if right.contains('-'){return None}
+    let a=left.trim_end();
+    let b=right.trim_start();
+    if a.len()==left.len()&&b.len()==right.len(){return None}
+    let main_start=a.trim_end_matches(|c:char|c.is_ascii_digit()).len();
+    let main=&a[main_start..];
+    if !digits(main)||!digits(b){return None}
+    let pair=number(&format!("{main}-{b}"))?;
+    let joined=format!("{a}-{b}");
+    if !digit_runs(base).eq(digit_runs(&joined)){return None}
+    Some((joined,pair))
+}
+
 fn attached_number()->&'static regex::Regex{
     static ATTACHED:OnceLock<regex::Regex>=OnceLock::new();
     ATTACHED.get_or_init(||regex::Regex::new(r"^(.+(?:로|길|동|리|읍|면))(?:(지하|공중|수상|산))?([0-9]+(?:-[0-9]+)?)$").expect("search number"))
@@ -158,12 +175,14 @@ struct RoadJoin{
 }
 struct RoadJoins{
     base:String,detail:String,candidates:Vec<RoadJoin>,standalone:BTreeSet<String>,
+    spaced_number:Option<(u32,u32)>,
 }
 impl RoadJoins{
     // Only contiguous token boundaries, never arbitrary substrings. Keep
     // explicit regions, independent address numbers and level markers intact.
-    fn prepare(base:&str,detail:&str,attached:&regex::Regex)->Option<Self>{
-        let tokens=base.split_whitespace().collect::<Vec<_>>();
+    fn prepare(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex,
+        spaced_number:Option<(u32,u32)>)->Option<Self>{
+        let tokens=terms_base.split_whitespace().collect::<Vec<_>>();
         if tokens.len()<2||tokens.len()>16{return None}
         let roads=tokens.iter().map(|t|road_token(t,attached)).collect::<Vec<_>>();
         let standalone=roads.iter().flatten().map(|name|key(name)).collect::<BTreeSet<_>>();
@@ -189,7 +208,7 @@ impl RoadJoins{
             }
         }
         if candidates.is_empty(){return None}
-        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone})
+        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone,spaced_number})
     }
 
     fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,String>)->Result<Option<Query>,String>{
@@ -210,7 +229,8 @@ impl RoadJoins{
         if matching.next().is_some(){return Ok(None)}
         let Ok(mut q)=Query::from_base(&self.base,&self.detail,&candidate.terms_base,attached_number()) else{return Ok(None)};
         if q.terms.iter().filter(|t|road_word(t)).count()!=1||!q.terms.contains(&candidate.name)||
-            q.level.as_deref()==Some("산")||!self.detail.is_empty()&&q.number_parts.is_none(){return Ok(None)}
+            q.level.as_deref()==Some("산")||!self.detail.is_empty()&&q.number_parts.is_none()||
+            self.spaced_number.is_some_and(|pair|!q.accepts_spaced_number(pair)){return Ok(None)}
         q.confirmed_road=Some(candidate.name);
         Ok(Some(q))
     }
@@ -238,11 +258,30 @@ impl Query{
         }
         let normalized=normalize(base);
         let base=normalized.as_str();
-        let original=Self::from_base(base,detail,base,attached);
-        if let Some(joins)=RoadJoins::prepare(base,detail,attached){
+        let spaced=spaced_number(base);
+        let original=if let Some((joined,pair))=&spaced{
+            match Self::from_base(base,detail,joined,attached){
+                Ok(q) if q.accepts_spaced_number(*pair)=>Ok(q),
+                _=>Self::from_base(base,detail,base,attached),
+            }
+        }else{Self::from_base(base,detail,base,attached)};
+        let (terms_base,pair)=spaced.as_ref().map_or((base,None),|(joined,pair)|
+            (joined.as_str(),Some(*pair)));
+        if let Some(joins)=RoadJoins::prepare(base,detail,terms_base,attached,pair){
             return Ok((original,Some(joins)))
         }
         original.map(|q|(Ok(q),None))
+    }
+
+    // No free-text building-name or independent extra number is consumed.
+    // A split road name can qualify only after the existing dictionary join.
+    fn accepts_spaced_number(&self,pair:(u32,u32))->bool{
+        if self.postal||self.number_parts!=Some(pair)||
+            !self.terms.iter().all(|t|road_word(t)||region_word(t)){return false}
+        let roads=self.terms.iter().filter(|t|road_word(t)).count();
+        if roads==1{return self.level.as_deref()!=Some("산")}
+        roads==0&&self.terms.iter().any(|t|lot_word(t)&&province(t).is_none())&&
+            !matches!(self.level.as_deref(),Some("지하"|"공중"|"수상"))
     }
 
     fn from_base(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,String>{
