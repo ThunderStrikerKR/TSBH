@@ -286,30 +286,147 @@ pub(crate) fn management_searchable_dropdown<'a>(
     trigger
 }
 
-/// Suggestions attached to free text; only explicit selection changes the value.
-pub(crate) fn management_input_suggestions(owner:&mut Response,current:&mut String,options:&[&str]){
-    let width=owner.rect.width().max(220.0).min((owner.ctx.content_rect().width()-theme::SPACE_24).max(1.0));
-    let before=current.clone();
-    crate::overlay::show_input_menu(owner,!options.is_empty(),|menu|{
-        menu.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
-        configure_option_menu(menu);
-        // The account editor returns at most seven candidates. Reserve the
-        // same shared option-row budget irrespective of the search result.
-        let height=(7.0*(MANAGEMENT_DROPDOWN_OPTION_HEIGHT+theme::SPACE_4))
-            .min(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT);
-        crate::ui_layout::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
-            configure_option_rows(list);
-            // The fixed viewport is left-aligned, so a native selectable
-            // would otherwise shrink to its invisible label. Reserve the
-            // entire row for both the hit area and the visible caption.
-            let row_width=list.available_width().max(1.0);
-            for &name in options{
-                management_dropdown_option_inner(list,current,name.to_owned(),name,
-                    ManagementDropdownOptionStyle::FullWidth(row_width),None);
+/// Navigation belongs to the focused editor, not to the committed value.
+#[derive(Clone,Default)]
+struct InputSuggestionState{
+    popup:Option<egui::Id>,
+    active:Option<usize>,
+    query:String,
+    composing:bool,
+}
+
+/// Consume only this editor's navigation keys before native TextEdit.
+/// A composition/commit pass is left to the native IME.
+pub(crate) fn management_input_suggestions(
+    ui:&mut Ui,current:&mut String,width:f32,inline:bool,
+    choices:impl Fn(&str)->Vec<&'static str>,
+)->Response{
+    let editor_id=ui.next_auto_id().with("management-input-suggestion-editor");
+    let state_id=editor_id.with("suggestion-state");
+    let ctx=ui.ctx().clone();
+    let mut state=ctx.data(|d|d.get_temp::<InputSuggestionState>(state_id).unwrap_or_default());
+    let focused=ui.is_enabled()&&ctx.memory(|m|m.has_focus(editor_id)&&m.allows_interaction(ui.layer_id()));
+    let open=state.popup.is_some_and(|id|crate::overlay::input_menu_open(&ctx,id));
+    if !open||state.query!=*current{state.active=None;}
+    let previous=if focused&&open{choices(current)}else{Vec::new()};
+    let mut accept=None;
+    let mut dismiss=false;
+    let mut ime_event=false;
+    let mut composing=state.composing&&focused;
+    if focused{
+        ctx.input(|i|{
+            for event in &i.events{
+                if let egui::Event::Ime(ime)=event{
+                    ime_event=true;
+                    match ime{
+                        egui::ImeEvent::Enabled=>composing=true,
+                        egui::ImeEvent::Preedit(text)=>composing=!text.is_empty(),
+                        egui::ImeEvent::Commit(_)|egui::ImeEvent::Disabled=>composing=false,
+                    }
+                }
             }
         });
-    });
+    }
+    let ime_guard=(state.composing&&focused)||composing||ime_event;
+    state.composing=composing;
+    // Tab remains native focus traversal, never an implicit selection.
+    if open&&ctx.input(|i|i.key_pressed(egui::Key::Tab)){dismiss=true;}
+    if focused&&open&&!dismiss&&!ime_guard&&!previous.is_empty(){
+        ctx.input_mut(|i|{
+            // Do not confirm a stale candidate on the same pass as editing.
+            if i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_))){return;}
+            i.events.retain(|event|{
+                let egui::Event::Key{key,pressed:true,modifiers,..}=event else{return true;};
+                if *modifiers!=egui::Modifiers::NONE{return true;}
+                if accept.is_some()||dismiss{return !matches!(key,egui::Key::ArrowUp|egui::Key::ArrowDown|egui::Key::Enter|egui::Key::Escape);}
+                match key{
+                    egui::Key::ArrowDown=>{
+                        state.active=Some(state.active.map_or(0,|n|(n+1).min(previous.len()-1)));
+                        false
+                    }
+                    egui::Key::ArrowUp=>{
+                        state.active=Some(state.active.map_or(previous.len()-1,|n|n.saturating_sub(1)));
+                        false
+                    }
+                    egui::Key::Enter if state.active.is_some()=>{
+                        accept=state.active.filter(|&n|n<previous.len());
+                        false
+                    }
+                    egui::Key::Escape=>{dismiss=true;false}
+                    _=>true,
+                }
+            });
+        });
+    }
+    if dismiss{
+        if let Some(id)=state.popup{crate::overlay::dismiss_input_menu(&ctx,id);}
+        state.active=None;
+    }
+    let mut owner=crate::input::suggestion_text_field(ui,current,width,inline,editor_id,ime_guard);
+    let options=choices(current);
+    if owner.changed()||state.query!=*current||state.active.is_some_and(|n|n>=options.len()){
+        state.active=None;
+        accept=None;
+    }
+    let before=current.clone();
+    let mut chosen=false;
+    if !dismiss{
+        let width=owner.rect.width().max(220.0).min((ctx.content_rect().width()-theme::SPACE_24).max(1.0));
+        crate::overlay::show_input_menu(&owner,!options.is_empty(),|menu|{
+            menu.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
+            configure_option_menu(menu);
+            let height=(7.0*(MANAGEMENT_DROPDOWN_OPTION_HEIGHT+theme::SPACE_4))
+                .min(MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT);
+            crate::ui_layout::fixed_result_viewport(menu,"management-input-suggestions",height,|list|{
+                configure_option_rows(list);
+                let row_width=list.available_width().max(1.0);
+                for (index,&name) in options.iter().enumerate(){
+                    let row=management_dropdown_option_inner(list,current,name.to_owned(),name,
+                        ManagementDropdownOptionStyle::FullWidth(row_width,state.active==Some(index)),None);
+                    if row.clicked(){chosen=true;}
+                }
+                if !chosen{
+                    if let Some(name)=accept.and_then(|index|options.get(index)){
+                        *current=(*name).to_owned();
+                        chosen=true;
+                        crate::floating_notice::dropdown_option_selected(list.ctx());
+                        list.close();
+                    }
+                }
+            });
+        });
+    }
+    let popup_id=crate::overlay::input_menu_id(&owner);
+    if chosen{
+        crate::overlay::dismiss_input_menu(&ctx,popup_id);
+        owner.request_focus();
+        if let Some(mut editor)=egui::TextEdit::load_state(&ctx,owner.id){
+            let end=egui::text::CCursor::new(current.chars().count());
+            editor.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            editor.store(&ctx,owner.id);
+        }
+        state.active=None;
+        state.composing=false;
+        ctx.request_repaint();
+    }else if owner.lost_focus()||!owner.enabled(){
+        crate::overlay::dismiss_input_menu(&ctx,popup_id);
+        state.active=None;
+        state.composing=false;
+    }
     if *current!=before{owner.mark_changed();}
+    let open_now=crate::overlay::input_menu_open(&ctx,popup_id);
+    state.popup=open_now.then_some(popup_id);
+    if !open_now{state.active=None;}
+    if owner.has_focus(){
+        // egui 0.33.3 TextEdit sets its default focus filter while drawing.
+        // Override it for the following pass only while this menu owns Esc.
+        ctx.memory_mut(|m|m.set_focus_lock_filter(owner.id,egui::EventFilter{
+            horizontal_arrows:true,vertical_arrows:true,tab:false,escape:open_now||state.composing
+        }));
+    }
+    state.query=current.clone();
+    ctx.data_mut(|d|d.insert_temp(state_id,state));
+    owner
 }
 
 /// All menu options share native selection, optical text alignment and
@@ -319,7 +436,7 @@ pub(crate) fn management_input_suggestions(owner:&mut Response,current:&mut Stri
 enum ManagementDropdownOptionStyle {
     Standard,
     Status(Color32),
-    FullWidth(f32),
+    FullWidth(f32,bool),
     Compact(f32),
 }
 
@@ -334,9 +451,9 @@ fn management_dropdown_option_inner<T:PartialEq>(
     }else{
         typography::invisible_option_label(label).into()
     };
-    let selected=*current==value;
+    let selected=*current==value||matches!(style,ManagementDropdownOptionStyle::FullWidth(_,true));
     let response=match style{
-        ManagementDropdownOptionStyle::FullWidth(width)|ManagementDropdownOptionStyle::Compact(width)=>{
+        ManagementDropdownOptionStyle::FullWidth(width,_)|ManagementDropdownOptionStyle::Compact(width)=>{
             let mut response=ui.shared_add_sized(
                 Vec2::new(width,MANAGEMENT_DROPDOWN_OPTION_HEIGHT),
                 egui::Button::selectable(selected,invisible)
@@ -371,7 +488,7 @@ fn management_dropdown_option_inner<T:PartialEq>(
         )
     };
     let x=match style{
-        ManagementDropdownOptionStyle::Standard|ManagementDropdownOptionStyle::FullWidth(_)=>row.left()+theme::SPACE_8,
+        ManagementDropdownOptionStyle::Standard|ManagementDropdownOptionStyle::FullWidth(_,_)=>row.left()+theme::SPACE_8,
         ManagementDropdownOptionStyle::Compact(_)=>row.center().x-galley.size().x*0.5,
         ManagementDropdownOptionStyle::Status(color)=>{
             painter.circle_filled(

@@ -155,12 +155,12 @@ pub(super) fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,i
         matches!(event,eframe::egui::Event::Text(text)|eframe::egui::Event::Paste(text) if text.contains('-'))
     ));
     let history=before.is_some()&&crate::input::separator_history_shortcut_only(ui);
+    if key=="bank"{
+        return crate::dropdown::management_input_suggestions(ui,current,width,inline,suggestions);
+    }
     let mut response=if inline{crate::input::registry_text_field(ui,current,width)}
         else{crate::input::flexible_text_field(ui,current,width,"")};
-    if key=="bank"{
-        let candidates=suggestions(current);
-        crate::dropdown::management_input_suggestions(&mut response,current,&candidates);
-    }else if let Some(before)=before{
+    if let Some(before)=before{
         let id=response.id.with("account-number-live-edit");
         let ctx=ui.ctx();
         let mut state=ctx.data(|data|data.get_temp::<NumberEdit>(id).unwrap_or_default());

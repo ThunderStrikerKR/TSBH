@@ -104,6 +104,15 @@ pub fn show_menu<R>(owner:&Response,align:Option<egui::RectAlign>,
 }
 /// An editable field may open its own suggestions on a text change.
 /// Keep popup lifetime, ownership and outside-click handling in this module.
+pub(crate) fn input_menu_open(ctx:&Context,id:Id)->bool{
+    egui::Popup::is_id_open(ctx,id)
+}
+pub(crate) fn dismiss_input_menu(ctx:&Context,id:Id){
+    egui::Popup::close_id(ctx,id);
+}
+pub(crate) fn input_menu_id(owner:&Response)->Id{
+    egui::Popup::default_response_id(owner)
+}
 pub(crate) fn show_input_menu<R>(owner:&Response,has_choices:bool,
     content:impl FnOnce(&mut Ui)->R)->Option<egui::InnerResponse<R>>{
     let id=egui::Popup::default_response_id(owner);

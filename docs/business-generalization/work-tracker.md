@@ -731,3 +731,8 @@
 - 출고 방식 표시값은 '직접 출고 / 출고 요청'으로 확정. 설정의 표시 및 선택 옵션, Excel의 기존 범용 요청 탭 명칭, 해당 회신 오류 문구만 변경. 기존 공장/매장 운영 탭, 파일 보관 경로, 과거 업무 기록은 변경하지 않는다.
 - dispatchLocations, STORE/FACTORY, DIRECT/REQUEST, 참조/저장/CAS 및 출고 방식 변경 제한 유지. 입고 및 재고관리 신규 구현 없음. 출고 방식의 소속/변경 허용 및 DSP-A~F는 별도 미확정 검토로 남긴다. 명칭 변경과 업무 엔진 변경을 분리한다.
 - PATCH/STATIC. 기존 286차 및 287차 UI 변경 보존. 실행 화면/컴파일/후속 CI 미확인. 신규 검사/추가 빌드/수동 CI/Work 없음. MAIN 공동 사용 및 단일 [ci defer].
+
+### 286차 — 공통 입력 자동완성 키보드 UX 수습 (2026-12-12, 사용자 승인)
+- 기존 자동완성은 후보 표시/마우스 선택만 구현하여 HTML 시안의 방향키·Enter 기능을 누락했다. 공통 management_input_suggestions가 editor와 후보 탐색 상태를 소유하도록 변경. 동일 native singleline editor/36pt 입력/기존 registry 외곽선, 28pt 후보 행, 전체 폭 클릭/강조, 224pt 고정 후보 viewport 및 기존 overlay 소유권 유지.
+- 실제 열린 해당 입력칸의 후보만 ↑/↓로 탐색(끝에서 정지), Enter로 명시 선택, Esc로 입력 유지 후 닫기, Tab/Shift+Tab은 native 포커스 이동, 좌우 방향키 및 수정 단축키는 원래 editor에 전달. 입력 변경 시 탐색 초기화; 후보 선택 후 입력칸 포커스와 끝 커서 복원. 기존 계좌 관리 및 신규 이관 계좌에서 공통 호출. IME Enabled/Preedit/Commit/Disabled를 임시 상태로 추적하며 조합 중/확정 이벤트 pass에는 후보 키 가로채지 않고 native Enter 종료를 보류. egui 0.33.3 TextEdit/Memory focus lock API 기준.
+- 동시 MAIN 변경 93023785 보존. 계좌 형식/은행 후보 검색/업무 저장·이관 판단, 일반 드롭다운 및 다른 입력칸 레이아웃 변경 없음. 신규 의존성·DB·검사 예외 없음. PATCH/STATIC: 실제 Windows 한글 IME 및 키보드 탐색/Tab 순서, 후속 CI·컴파일 미확인. 추가 빌드/신규 검사/수동 CI/Work 없음. [ci defer] 유지.
