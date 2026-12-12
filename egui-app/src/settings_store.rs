@@ -319,7 +319,8 @@ fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<Stri
             "officialAddress":expected["senderOfficialAddress"]});
         let mut next=json!({"address":changes["senderAddress"],"postcode":changes["senderPostcode"],
             "officialAddress":changes["senderOfficialAddress"]});
-        notice=crate::address_service::verify_master_address(&previous,&mut next)?;
+        let message=crate::address_service::verify_master_address(&previous,&mut next)?;
+        if notice.is_none(){notice=message;}
         changes["senderPostcode"]=next.get("postcode").cloned().unwrap_or_else(||json!(""));
         changes["senderOfficialAddress"]=next["officialAddress"].clone();
     }
