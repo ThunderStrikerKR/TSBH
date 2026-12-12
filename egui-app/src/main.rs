@@ -14,6 +14,8 @@ mod navigation;
 mod holiday_calendar;
 mod address_service;
 mod address_search;
+#[allow(dead_code)] // Common chooser is connected to business screens in ASR-06.
+mod address_search_popup;
 mod composite_workflow;
 mod composite_client;
 mod composite_reception;

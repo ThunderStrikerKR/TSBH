@@ -311,23 +311,7 @@ pub(crate) fn management_input_suggestions(
     let previous=if focused&&open{choices(current)}else{Vec::new()};
     let mut accept=None;
     let mut dismiss=false;
-    let mut ime_event=false;
-    let mut composing=state.composing&&focused;
-    if focused{
-        ctx.input(|i|{
-            for event in &i.events{
-                if let egui::Event::Ime(ime)=event{
-                    ime_event=true;
-                    match ime{
-                        egui::ImeEvent::Enabled=>composing=true,
-                        egui::ImeEvent::Preedit(text)=>composing=!text.is_empty(),
-                        egui::ImeEvent::Commit(_)|egui::ImeEvent::Disabled=>composing=false,
-                    }
-                }
-            }
-        });
-    }
-    let ime_guard=(state.composing&&focused)||composing||ime_event;
+    let (composing,ime_guard)=crate::input::suggestion_ime_state(&ctx,focused,state.composing);
     state.composing=composing;
     // Tab remains native focus traversal, never an implicit selection.
     if open&&ctx.input(|i|i.key_pressed(egui::Key::Tab)){dismiss=true;}

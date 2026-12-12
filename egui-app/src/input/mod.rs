@@ -669,13 +669,40 @@ fn registry_field_outline(ui:&Ui,response:&Response){
     }
 }
 
+/// Shared native IME guard: composition and commit passes retain their keys.
+pub(crate) fn suggestion_ime_state(ctx:&egui::Context,focused:bool,was_composing:bool)->(bool,bool){
+    let mut ime_event=false;
+    let mut composing=was_composing&&focused;
+    if focused{
+        ctx.input(|i|{
+            for event in &i.events{
+                if let egui::Event::Ime(ime)=event{
+                    ime_event=true;
+                    match ime{
+                        egui::ImeEvent::Enabled=>composing=true,
+                        egui::ImeEvent::Preedit(text)=>composing=!text.is_empty(),
+                        egui::ImeEvent::Commit(_)|egui::ImeEvent::Disabled=>composing=false,
+                    }
+                }
+            }
+        });
+    }
+    let ime_guard=(was_composing&&focused)||composing||ime_event;
+    (composing,ime_guard)
+}
+
 /// Same native editor geometry; explicit ID lets the suggestion owner
 /// consume navigation keys before TextEdit handles them.
 pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
     id:egui::Id,ime_guard:bool)->Response{
+    suggestion_text_field_with_hint(ui,value,width,inline,id,ime_guard,"")
+}
+pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
+    id:egui::Id,ime_guard:bool,hint:&str)->Response{
     let width=form_field_width(ui,width);
     let mut edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         typography::form_input_text_margin()).frame(!inline).id(id);
+    if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}
     if ime_guard{edit=edit.return_key(None::<egui::KeyboardShortcut>);}
     let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
     if inline{registry_field_outline(ui,&response);}

@@ -1,0 +1,356 @@
+//! Shared, explicitly invoked address chooser. Owns only temporary UI state.
+//! The caller retains the edit draft and must validate the selection before
+//! applying it. ASR-06 connects the callers; this module never saves a record.
+use crate::{button,highlight,input,overlay,popup,theme,typography,ui_layout};
+use crate::latest_job::LatestJob;
+use crate::ui_layout::geometry::SharedAllocationExt as _;
+use eframe::egui::{self,Align,Context,Id,Layout,Rect,Sense,Ui,Vec2};
+use serde_json::Value;
+use std::time::{Duration,Instant};
+
+const WINDOW:&str="shared-address-search";
+const DEBOUNCE:Duration=Duration::from_millis(150);
+const PREFERRED_HEIGHT:f32=620.0;
+const SEARCH_BUTTON_WIDTH:f32=96.0;
+const POSTCODE_WIDTH:f32=76.0;
+const HINT:&str="도로명, 지번, 건물명, 우편번호 검색";
+
+pub(crate) struct AddressSelection{
+    pub candidate:Value,
+    pub data_date:String,
+    pub archive_chain:String,
+    pub detail_address:String,
+}
+pub(crate) enum Choice{Cancelled,Selected(AddressSelection)}
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Request{First,More}
+
+pub(crate) struct AddressSearchPopup{
+    query:String,
+    job:LatestJob<Value>,
+    request:Option<Request>,
+    due:Option<Instant>,
+    items:Vec<Value>,
+    next:Option<Value>,
+    selected:Option<usize>,
+    data_date:String,
+    archive_chain:String,
+    detail_address:String,
+    refine:bool,
+    searched:bool,
+    error:Option<String>,
+    focus_search:bool,
+    composing:bool,
+    scroll_selected:bool,
+    list_epoch:u64,
+}
+fn field<'a>(value:&'a Value,key:&str)->&'a str{value[key].as_str().unwrap_or("")}
+fn result_id(epoch:u64,index:usize)->Id{Id::new((WINDOW,"result",epoch,index))}
+impl AddressSearchPopup{
+    pub(crate) fn new(initial:&str)->Self{
+        Self{query:initial.to_owned(),job:LatestJob::default(),request:None,
+            due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
+            next:None,selected:None,data_date:String::new(),archive_chain:String::new(),
+            detail_address:String::new(),refine:false,searched:false,error:None,
+            focus_search:true,composing:false,scroll_selected:false,list_epoch:0}
+    }
+    fn reset_results(&mut self){
+        self.job.invalidate();
+        self.request=None;self.due=None;self.items.clear();self.next=None;self.selected=None;
+        self.data_date.clear();self.archive_chain.clear();self.detail_address.clear();
+        self.refine=false;self.searched=false;self.error=None;self.scroll_selected=false;
+        self.list_epoch=self.list_epoch.wrapping_add(1);
+    }
+    fn changed(&mut self){
+        self.reset_results();
+        if !self.query.trim().is_empty(){self.due=Some(Instant::now()+DEBOUNCE);}
+    }
+    fn search_now(&mut self,ctx:&Context){
+        if self.query.trim().is_empty()||self.job.pending(){return}
+        self.reset_results();
+        self.submit(ctx,Request::First,None);
+    }
+    fn submit(&mut self,ctx:&Context,request:Request,cursor:Option<Value>){
+        let query=self.query.clone();
+        self.request=Some(request);
+        self.error=None;
+        self.job.submit(ctx.clone(),move||crate::address_search::search(&query,cursor.as_ref()));
+    }
+    fn more(&mut self,ctx:&Context){
+        if self.job.pending()||self.due.is_some(){return}
+        if let Some(cursor)=self.next.clone(){self.submit(ctx,Request::More,Some(cursor));}
+    }
+    fn poll(&mut self){
+        let Some(answer)=self.job.poll()else{return};
+        let Some(request)=self.request.take()else{return};
+        match answer{
+            Err(error)=>{
+                // Do not leave selectable stale rows after a failed page.
+                self.reset_results();self.error=Some(error);
+            }
+            Ok(result)=>{
+                let date=field(&result,"dataDate");
+                let chain=field(&result,"archiveChain");
+                let detail=field(&result,"detailAddress");
+                let Some(rows)=result["items"].as_array()else{
+                    self.reset_results();self.error=Some("주소 검색 결과를 확인하지 못했습니다.".into());return
+                };
+                if date.is_empty()||chain.is_empty()||(request==Request::More&&
+                    (date!=self.data_date||chain!=self.archive_chain||detail!=self.detail_address)){
+                    self.reset_results();
+                    self.error=Some("주소 자료가 변경되었습니다. 다시 검색하세요.".into());return
+                }
+                self.data_date=date.to_owned();self.archive_chain=chain.to_owned();
+                self.detail_address=detail.to_owned();
+                for row in rows{
+                    if row["key"].is_object()&&!field(row,"roadAddress").is_empty()&&
+                        !self.items.iter().any(|old|old["key"]==row["key"]){
+                        self.items.push(row.clone());
+                    }
+                }
+                self.next=(!result["nextCursor"].is_null()).then(||result["nextCursor"].clone());
+                self.refine=result["requiresRefinement"].as_bool().unwrap_or(true)||
+                    !result["complete"].as_bool().unwrap_or(false);
+                self.searched=true;
+            }
+        }
+    }
+    fn tick(&mut self,ctx:&Context,ime_guard:bool){
+        if let Some(due)=self.due{
+            if ime_guard{return}
+            let now=Instant::now();
+            if now>=due{
+                self.due=None;self.submit(ctx,Request::First,None);
+            }else{ctx.request_repaint_after(due.saturating_duration_since(now));}
+        }
+    }
+    fn status(&self)->String{
+        if let Some(error)=&self.error{return error.clone()}
+        if self.job.pending(){
+            return if self.request==Some(Request::More){format!("{}건 표시 / 추가 검색 중…",self.items.len())}
+                else{"주소 검색 중…".into()}
+        }
+        if self.due.is_some(){return "주소 검색 중…".into()}
+        if !self.searched{return "도로명, 지번, 건물명 또는 우편번호를 입력하세요.".into()}
+        if self.refine{
+            return if self.items.is_empty(){"지역명이나 건물번호를 추가해 주세요.".into()}
+                else{format!("{}건 표시 / 검색 범위를 좁히면 더 정확하게 찾을 수 있습니다.",self.items.len())}
+        }
+        if self.items.is_empty(){return "검색 결과가 없습니다.".into()}
+        format!("{}건 표시",self.items.len())
+    }
+    fn selectable(&self)->bool{
+        self.selected.is_some_and(|i|i<self.items.len())&&self.due.is_none()&&
+            !self.job.pending()&&self.error.is_none()&&!self.data_date.is_empty()
+    }
+    fn choose(&mut self)->Option<Choice>{
+        if !self.selectable(){return None}
+        let candidate=self.items.get(self.selected?)?.clone();
+        let choice=Choice::Selected(AddressSelection{candidate,data_date:self.data_date.clone(),
+            archive_chain:self.archive_chain.clone(),detail_address:self.detail_address.clone()});
+        self.reset_results();Some(choice)
+    }
+    fn cancel(&mut self)->Choice{self.reset_results();Choice::Cancelled}
+    fn navigate(&mut self,down:bool){
+        if self.items.is_empty(){return}
+        let last=self.items.len()-1;
+        self.selected=Some(match (self.selected,down){
+            (None,true)=>0,(None,false)=>last,
+            (Some(i),true)=>(i+1).min(last),
+            (Some(i),false)=>i.saturating_sub(1),
+        });
+        self.scroll_selected=true;
+    }
+
+    /// Draw after the parent editor. In nested use, the caller must retain
+    /// and lock the parent, including its Escape/save/close handlers.
+    /// This is the same foreground policy as existing nested decisions;
+    /// no extra full-screen Foreground Area is introduced.
+    pub(crate) fn show(&mut self,ctx:&Context,work_area:Rect,nested:bool)->Option<Choice>{
+        if !nested{popup::modal_backdrop(ctx,"shared-address-search-backdrop",false);}
+        let width=popup::modal_wide_content_width(work_area.width());
+        let body_height=popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT));
+        let height=body_height+theme::MODAL_HEADER_HEIGHT+
+            theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();
+        let editor_id=Id::new((WINDOW,"query"));
+        let mut cancel=false;
+        let mut apply=false;
+        let mut ime_guard=false;
+        let mut window=if nested{popup::nested_modal_window(ctx,"주소 검색",WINDOW,work_area)}
+            else{popup::modal_window(ctx,"주소 검색",WINDOW,work_area)};
+        window=window.fixed_size(Vec2::new(width,height));
+        window.show(ctx,|ui|{
+            popup::modal_flow_workspace(ui,|master|{
+                cancel|=master.header("주소 검색","닫기",true);
+                master.body_region(|body|{
+                    let body_width=body.available_width();
+                    ui_layout::fixed_row(body,Vec2::new(body_width,body_height),
+                        Layout::top_down(Align::Min),|body|{
+                        let focused=self.focus_search||ctx.memory(|m|m.has_focus(editor_id));
+                        let (composing,guard)=input::suggestion_ime_state(ctx,focused,self.composing);
+                        self.composing=composing;ime_guard=guard;
+                        let mut immediate=false;
+                        let mut step=None;
+                        let mut result_enter=false;
+                        let focused_result=ctx.memory(|m|(0..self.items.len()).find(|&i|
+                            m.has_focus(result_id(self.list_epoch,i))));
+                        let result_focused=focused_result.is_some();
+                        // Don't process Enter or direction keys on a text
+                        // modification/IME pass. Left/right, Tab and undo
+                        // remain native editor operations.
+                        if !guard&&(focused||result_focused)&&!egui::Popup::is_any_open(ctx){
+                            ctx.input_mut(|i|{
+                                if i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|
+                                    egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_))){return}
+                                i.events.retain(|event|{
+                                    let egui::Event::Key{key,pressed:true,modifiers,..}=event else{return true};
+                                    if *modifiers!=egui::Modifiers::NONE{return true}
+                                    match key{
+                                        egui::Key::ArrowDown|egui::Key::ArrowUp if !self.items.is_empty()=>{
+                                            step=Some(*key==egui::Key::ArrowDown);false
+                                        }
+                                        egui::Key::Enter if focused=>{immediate=true;false}
+                                        egui::Key::Enter if result_focused=>{result_enter=true;false}
+                                        _=>true,
+                                    }
+                                });
+                            });
+                        }
+                        let search_width=SEARCH_BUTTON_WIDTH.min((body.available_width()/3.0).max(1.0));
+                        let (_,())=ui_layout::fixed_row(body,Vec2::new(body_width,theme::INPUT_HEIGHT),
+                            Layout::left_to_right(Align::Center),|row|{
+                            row.spacing_mut().item_spacing.x=theme::SPACE_8;
+                            let input_width=(row.available_width()-search_width-theme::SPACE_8).max(1.0);
+                            let response=input::suggestion_text_field_with_hint(row,&mut self.query,input_width,
+                                false,editor_id,guard,HINT);
+                            if self.focus_search{response.request_focus();self.focus_search=false;}
+                            if response.changed(){
+                                self.changed();step=None;result_enter=false;
+                            }
+                            if button::action_with_min_width(row,"검색",theme::ButtonRole::Standard,
+                                !self.query.trim().is_empty()&&!guard&&!self.job.pending(),search_width).clicked(){immediate=true;}
+                        });
+                        if immediate&&!guard{self.search_now(ctx);}
+                        self.tick(ctx,guard);
+                        // Poll after editing/invalidation so an old result
+                        // cannot be rendered or selected on a new query.
+                        self.poll();
+                        if let Some(down)=step{
+                            if let Some(i)=focused_result{self.selected=Some(i);}
+                            self.navigate(down);
+                        }
+                        if result_enter{
+                            if let Some(i)=focused_result{self.selected=Some(i);}
+                        }
+                        body.add_space(theme::SPACE_8);
+                        let status=self.status();
+                        let status_width=body.available_width();
+                        ui_layout::fixed_row(body,Vec2::new(status_width,theme::ACTION_STANDARD_HEIGHT),
+                            Layout::left_to_right(Align::Center),|row|{
+                            row.spacing_mut().item_spacing.x=0.0;
+                            let more_width=SEARCH_BUTTON_WIDTH.min((status_width/3.0).max(1.0));
+                            let text_width=(row.available_width()-more_width-theme::SPACE_8).max(1.0);
+                            let ink=if self.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
+                                else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
+                            ui_layout::fixed_status_slot(row,text_width,theme::ACTION_STANDARD_HEIGHT,
+                                Some(&status),Some(&status),ink);
+                            row.add_space(theme::SPACE_8);
+                            if self.next.is_some()&&button::action_with_min_width(row,"더 보기",
+                                theme::ButtonRole::Standard,!self.job.pending()&&self.due.is_none(),
+                                more_width).clicked(){self.more(ctx);}
+                        });
+                        body.add_space(theme::SPACE_8);
+                        let list_height=(body_height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-
+                            2.0*theme::SPACE_8).max(1.0);
+                        let epoch=self.list_epoch;
+                        body.push_id(epoch,|body|{
+                            ui_layout::fixed_result_viewport(body,"address-results",list_height,|list|{
+                                for (index,item) in self.items.iter().enumerate(){
+                                    let id=result_id(epoch,index);
+                                    let selected=self.selected==Some(index);
+                                    let response=result_row(list,id,item,selected);
+                                    if response.clicked(){
+                                        self.selected=Some(index);response.request_focus();
+                                    }
+                                    if selected&&self.scroll_selected{
+                                        response.request_focus();
+                                        response.scroll_to_me(Some(Align::Center));
+                                        self.scroll_selected=false;
+                                    }
+                                    crate::ui_primitives::soft_divider(list);
+                                }
+                            });
+                        });
+                        if result_enter&&self.selectable(){apply=true;}
+                    });
+                });
+                let enabled=self.selectable();
+                master.footer(|ui|{
+                    cancel|=button::action(ui,"취소",theme::ButtonRole::Standard,true).clicked();
+                },|ui|{
+                    apply|=button::action(ui,"적용",theme::ButtonRole::Primary,enabled).clicked();
+                });
+            });
+        });
+        popup::modal_foreground_for_window(ctx,WINDOW);
+        if !ime_guard&&overlay::take_modal_escape(ctx){cancel=true;}
+        if cancel{return Some(self.cancel())}
+        if apply{return self.choose()}
+        None
+    }
+}
+
+fn result_row(ui:&mut Ui,id:Id,item:&Value,selected:bool)->egui::Response{
+    let width=ui.available_width().max(1.0);
+    let pad=theme::SPACE_8;
+    let postcode=field(item,"postcode");
+    let postcode=if postcode.is_empty(){"미등록"}else{postcode};
+    let postcode_width=POSTCODE_WIDTH.min((width/3.0).max(1.0));
+    let address_width=(width-3.0*pad-postcode_width).max(1.0);
+    let selection=highlight::palette(highlight::Role::Selected);
+    let main_ink=if selected{selection.ink.unwrap_or_else(||
+        theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))}
+        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
+    let sub_ink=if selected{main_ink}else{
+        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
+    let road=ui.painter().layout(field(item,"roadAddress").to_owned(),
+        typography::body_font(),main_ink,address_width);
+    let postal=ui.painter().layout(postcode.to_owned(),typography::metadata_font(),sub_ink,postcode_width);
+    let first_height=road.size().y.max(postal.size().y);
+    let mut secondary=Vec::new();
+    let mut add_line=|label:&str,value:&str|{
+        if !value.is_empty(){
+            secondary.push(ui.painter().layout(format!("{label}  {value}"),typography::metadata_font(),
+                sub_ink,(width-2.0*pad).max(1.0)));
+        }
+    };
+    let jibun=field(item,"jibunAddress");
+    let matched=field(item,"matchedJibun");
+    add_line("지번",jibun);
+    add_line("건물명",field(item,"buildingName"));
+    if matched!=jibun{add_line("일치 지번",matched);}
+    if field(item,"matchType")=="NEAR"{add_line("","유사한 주소");}
+    let height=(2.0*pad+first_height+secondary.iter().map(|g|g.size().y+theme::SPACE_4).sum::<f32>())
+        .max(theme::MANAGEMENT_CHOOSER_ROW_HEIGHT);
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
+    let response=ui.interact(rect,id,Sense::click());
+    if selected{
+        highlight::paint(ui,rect,highlight::Geometry::TableRow,highlight::Role::Selected);
+    }else if response.hovered(){
+        highlight::paint(ui,rect,highlight::Geometry::TableRow,highlight::Role::RowHover);
+    }else if response.has_focus(){
+        highlight::paint_outline(ui.painter(),rect,highlight::Geometry::TableRow,highlight::Role::Focus);
+    }
+    let painter=ui.painter();
+    let mut y=rect.top()+pad;
+    painter.galley(egui::pos2(rect.left()+pad,y),road,main_ink);
+    painter.galley(egui::pos2(rect.right()-pad-postal.size().x,y),postal,sub_ink);
+    y+=first_height;
+    for line in secondary{
+        y+=theme::SPACE_4;
+        let h=line.size().y;
+        painter.galley(egui::pos2(rect.left()+pad,y),line,sub_ink);
+        y+=h;
+    }
+    response
+}
