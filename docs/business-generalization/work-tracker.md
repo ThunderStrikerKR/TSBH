@@ -998,3 +998,27 @@
 - 기존 4개 fixture(dealer_unconfirmed_is_empty_and_order_review_activates_first_lamp, independent_approved_stages_keep_their_green_lamps, primary_release_fallback_recovers_a_click_on_the_topmost_button_layer, compact_amount_hover_uses_common_padding_without_moving_text)는 원래 본문 그대로 composite owner의 cfg(test) compact_card_rendering_tests로 재귀속. 기존 board의 placeholder/overscan/ID/hover tests 유지. 회귀 source assertion은 실제 board→composite→button disclosure 경로 확인으로 갱신. 이동된 테스트의 전체 경로 변경 및 CI 실행 적격성은 F에서 확인.
 - 기존 shared-ui gate의 compact paint/버튼 계약을 composite owner로 이전, header auxiliary 실제 2회 요구, board에서 직접 fixed action hard fail. 이미 이전된 compact summary/divider local paint 허용 제거, 기타 과거 allowance 정리는 F로 유지. 기존 auditComposite에 group/pending의 각 compact rows/header/action 위임 및 top/bottom 전체 band 인수, 공통 height 참조 및 owner 내부 delegation 보호. 기존 visibility/forwarding rules에 이전된 private helper 반영. 관련 기존 self-test의 소유 경로/차단 기대값 조정, 기존 실행 의무 삭제 없음. API inventory에는 composite_workflow.rs 항목이 원래 없으므로 이번 범위에서 신규 명세 파일/owner inventory 추가하지 않음(G에서 검토).
 - 원래 카드 규격 및 상호작용의 소스 이전이지만 실제 gate/selftest/compile/Windows 실행하지 않았음. 4개 테스트의 경로 변경, shared-ui gate 및 기존 회귀 정합성/간접 우회/공개 API 비대화는 F/G 미종결. D4-A/B PATCH/STATIC, D4-C 유지, D4-D 필수 참조/주석 반영 및 나머지 F 인계. 기존 checkpoint FAIL/Windows NOT_VERIFIED 및 OWN-01 PARTIAL 유지. 추가 빌드/수동 CI/새 검사 파일/새 브랜치/Work/병렬 업무 개입 없음. [ci defer].
+
+## 설정 화면 배포 정리 — SET-01~07 최소 업무 등록 (2026-12-12, 사용자 Q1 승인)
+
+계좌 관리의 286/288차 승인된 실화면 규격을 기준으로 나머지 7개 설정 탭을 정리한다. 기존 STD-01/OWN-06 및 진행 중인 OWN-07, ACC/LAC/DSP/GEN/ASR의 업무 계약과 구현을 보존한다. 이전 36개는 검토 후보이며 확정 결함 수가 아니다. 별도 신규 UI 체계 및 중복 구현 금지. 다음 ID는 본 원장의 공식 업무 ID로 등록한다.
+
+| ID | 범위 | 상태 |
+|---|---|---|
+| SET-01 | 관리 목록 카드 폭, 버튼 폭, 연락처 가독성 및 상태 표시 | 범위 승인 / 아래 상세 설계 승인 대기 |
+| SET-02 | 입출고지/송하인 이전 팝업의 원본→연결 정보→변경 대상 위계, 기존 계좌 구조 재사용 | 범위 승인 / 상세 설계 대기 |
+| SET-03 | 입출고지/송하인/사업자/판매 경로 등록 및 수정 폼 정렬, 입력 폭, 선택 UX | 범위 승인 / 상세 설계 대기 |
+| SET-04 | 기본 설정의 프로그램 환경/업무 설정/가격 단계 정보 위계 | 범위 승인 / 상세 설계 대기 |
+| SET-05 | 파일 관리 경로/상태/버튼/하위 수신 경로 배치 | 범위 승인 / 상세 설계 대기 |
+| SET-06 | 시스템의 주소 데이터 관리 및 프로그램 정보 표시 위계 | 범위 승인 / 상세 설계 대기 |
+| SET-07 | 설정 전체 통합 정적 감사, 기존 실행 자료 기반 실제 화면 검수 및 잔여 증거 분리 | 범위 승인 / 미착수 |
+
+### SET-01 최소 상세 설계 (구현 승인 대기)
+
+- 조사 기준 MAIN 1ec56c55e1bd7e8db7c9c138ceb3295a9c2a1137. settings_registry.rs blob 2e190858:10~86, settings_view.rs 0dd8ef4a:705~778/914~967/1073~1124/1243~1291/1650~1724, theme.rs c3ed06e0:265~274/285/388, table/mod.rs a168a3a6:286~350/376~461/499~505, button/mod.rs:84~88/120~190, card/mod.rs:148~150/353~360, scrollbar/mod.rs:397~402 대조. 공통 reserved rows 10×42pt, 기존 header/8pt 텍스트 inset, 34pt 버튼, Toolbar 8pt 간격, action cell 좌우 6pt inset 및 공통 가로/세로 스크롤 유지.
+- SET-01A: 계좌 760pt/72pt 및 입출고지 1000pt/56pt/기존 열 [160,300,145,264] 그대로 KEEP. 나머지 Role::max_width(None) 및 action_width(0)만 개선. 사업자 카드 최대 840pt, 열 [220,190,140,200]; 판매 경로 최대 920pt, 열 [180,140,160,140,200]; 송하인 최대 1140pt, 열 [160,300,240,78,264]. 신규 카드 폭은 현재 available_width와 min() 기존 Bounded 방식으로 제한. 열은 기존 balanced_text stretch(사업자3/판매경로4/송하인3), 왼쪽 텍스트 헤더 및 송하인 상태 중앙 유지. 데이터 열 합+8pt 열간 간격 최소 폭 각각 774/852/1074pt, 카드 cap 대비 66/68/66pt 여유(카드 inset 및 기존 scroll gutter 포함 전의 산술 여유). 실제 폰트/배율/가로 rail 측정값 아님. 좁은 창에서는 기존 가로 스크롤을 유지하고 열을 임의 축소하지 않는다.
+- SET-01B: 사업자/판매경로/송하인 모두 기존 입출고지의 56pt 최소 버튼 폭 재사용. 사업자/판매경로 3개 버튼의 최소 열폭 3×56+2×8+2×6=196pt, 송하인 4개는 4×56+3×8+2×6=260pt. 각각 200/264pt 할당. button::action_with_min_width는 고정폭 아닌 최소폭이므로 실제 라벨과 폰트가 이를 초과하는 경우의 가시성은 미확인. 기존 라벨, 클릭 순서, enabled/disabled, 툴팁 및 업무 이벤트 보존. 계좌 72pt는 2버튼 여유 있는 독립 역할이므로 4버튼 목록에 강제하지 않는다.
+- SET-01C: 송하인 연락처 열 145→240pt, 주소 270→300pt. 기존 전화/휴대폰 결합값, 실제 원본 문자열과 overflow tooltip을 보존하고 42pt 1행 규격을 변경하지 않는다. 번호 별도 열/2줄 표시/데이터 재포맷은 이번 최소 범위 제외. 등록번호/대표자/플랫폼 등 다른 데이터 열의 기존 최소 폭은 유지.
+- SET-01D: 입출고지/사업자/판매 경로의 기존 '(사용 중지)' 명칭 접미사 및 Muted 행 유지. 송하인은 기존 독립 상태 열/중앙 정렬 유지하되 비활성 시 같은 Muted 텍스트 역할 적용 후보(상태 문구/툴팁 유지). 상태 전용 열을 다른 목록에 신규 추가하거나 색상만으로 상태를 구분하지 않는다. 기본 계좌 및 기존 기본 송하인 정리 영역의 내용/업무 동작 변경 없음. 후자는 SET-03 또는 관련 화면 검토에서 필요성에 따라 별도 승인.
+- 최소 구현 예상: settings_registry.rs 기존 Role width 정책, settings_view.rs 기존 3개 배열 및 송하인 muted 선택, theme.rs 기존 설정 토큰 영역에 3개 card max/column 값 추가 및 기존 56pt 규격 재사용(불필요한 동일값 중복 상수 금지). table/button/card/scrollbar/업무 Rust/DB/API/CI gate 수정 불필요. 신규 모듈/컴포넌트/의존성/검사/CI job 없음. 구현 승인 전 운영 수정 없음. 현 단계 수치는 승인용 설계값으로 실제 FHD/좁은 창 렌더링 검증 전 확정된 실측으로 취급하지 않는다.
+- SET-01~07의 범위는 승인되었으나 SET-01 상세 수치와 구현은 별도 승인 대기. SET-02~06의 세부 배치는 미확정. 전체 앱 전수 감사/실행 검증은 수행하지 않음. 기존 OWN-07 변경 보호, ASR-06F/07 상태 및 타 차수 업무 불변. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. 이번에는 공식 문서만 [skip ci].
