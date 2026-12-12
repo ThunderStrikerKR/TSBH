@@ -3636,7 +3636,7 @@ fn assess_product_owner(anchors:&[usize],events:&[Evidence],offset:usize,leading
     OwnerAssessment{selected,recommended,scores:candidates.iter().map(|c|c.3).collect(),
         separating,constrained:local_owner.is_some_and(|(_,reason)|reason=="explicit_selected_recipient_record"),competition}
 }
-fn unique_candidate(mut candidates:impl Iterator<Item=usize>)->Option<usize>{
+fn unique_candidate<T>(mut candidates:impl Iterator<Item=T>)->Option<T>{
     let first=candidates.next()?;
     candidates.next().is_none().then_some(first)
 }
