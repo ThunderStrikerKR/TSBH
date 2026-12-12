@@ -771,3 +771,10 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 
 - 사용자 첨부 콘솔 화면(image(20261212-112624).png): BANDO HUB egui isolated TEST execution, production SQLite 미선택이라는 launcher 표시, bando-data-access 및 bando-hub-egui 컴파일 시도 후 recognition/mod.rs:7969:33 E0271 및 :7965:21 E0308, unique_candidate 선언 :3639:50의 Iterator<Item=usize>/Option<usize>와 DocumentSpan 호출 불일치. bando-data-access lib 컴파일 실패, egui preview build or startup failed. CI 48965600163의 동일 원인과 일치. 로컬 HEAD/실행 시각 및 실제 DB 상태는 화면만으로 독립 확정하지 않음.
 - main a43063269a2fad773c249d055b0c7d7029b3bc88의 recognition/mod.rs blob 38a6e6bb 직접 대조: 동일 선언 및 호출 잔존. 294차 X7-D-F1 최소 수정 제안이 이미 공식 기록에 있으므로 중복 설계/수정하지 않는다. ASR-06F PARTIAL, ASR-07 PARTIAL/BLOCKED. 로컬 화면은 컴파일 차단 증거이며 ASR 검색/화면/저장 성공 증거가 아니다. 운영 코드/신규 검사/빌드/수동 CI/브랜치/Work 없음. 문서만 [skip ci].
+
+### 294차 후속 — ADDR-03D-X7-D-F1 승인 최소 복구 (2026-12-12)
+
+- 사용자 Q1 승인. main 부모 fa58ee5da5fb9f14d8fb258e756d662611efcf94, 운영 커밋 54ccd0a61051d32dd31f6d77811f8f2281c1ef8c ([ci defer]), main expected-head fast-forward 성공. recognition/mod.rs blob 38a6e6bb829d6dba127eaba32c6bbe180730258a -> 2f70cbbb66878c7eaccd73b8339850860354769a.
+- 실제 commit diff 확인: 운영 파일 1개, 함수 선언 1줄만 교체. fn unique_candidate<T>(mut candidates:impl Iterator<Item=T>)->Option<T>. 기존 first/next/then_some 본문 불변. 기존 usize 후보 선택 및 DocumentSpan 호출의 입력/반환 타입 대응, 소유권/순서/좌표/후보 수 판정 불변. 다른 함수, 기존 검사 및 업무 정책 변경 없음. 파일 내 기존 생산 호출 14개(usize 13, DocumentSpan 1) 및 테스트 호출 2개 유지. 이전 제안 기록의 참조 수는 선언 1개 포함 총 17개로 정정.
+- 48965600163에서 입증된 E0271/E0308의 선언/호출 타입 불일치 원인을 소스 수준에서 제거. 실제 최신 컴파일 및 관련 회귀 결과는 미확보이므로 F1 PATCH/STATIC, 실행 검증 미종결. 적격 후속 자동 full CI 또는 사용자 제공 기존 실행 자료는 54ccd0a6 이후 관련 최신 변경 포함 조건으로 회수. 공통 UI 선행 차단 및 ADDR-01/ASR/타 차수 상태는 변경하지 않는다. 신규 검사, 반복 실행, 추가 빌드, 수동 CI, 새 브랜치, Work 없음. 문서만 [skip ci].
+- 최종: F1 승인 수정 완료, X7-D OPEN/BLOCKED(적격 실행 증거 미확보), ADDR-03D-X 기존 개발 종결 범위 유지. 전체 컴파일 성공 또는 운영 종결 선언 금지.
