@@ -1122,13 +1122,14 @@ impl SettingsView{
                             body.add_enabled_ui(!busy,|form|{
                                 section(form,"사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
+                                    let original_number=number.clone();
                                     let (number_changed,lookup)=crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                                         let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
                                         let input_width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min((line.available_width()-width-theme::SPACE_8).max(1.0));
-                                        let changed=line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::flexible_text_field(line,&mut number,input_width,"")).inner.changed();
-                                        let valid=if changed{bando_data_access::business_lookup_number(&json!({"registrationNo":number.as_str()})).is_some()}
-                                            else{modal.number_key.len()==10&&modal.number_key.bytes().all(|b|b.is_ascii_digit())};
+                                        line.add_enabled_ui(!modal.number_locked,|line|
+                                            crate::input::flexible_text_field(line,&mut number,input_width,""));
+                                        let changed=!modal.number_locked&&number!=original_number;
+                                        let valid=bando_data_access::business_lookup_number(&json!({"registrationNo":number.as_str()})).is_some();
                                         let enabled=valid&&modal.key_available&&!modal.job.pending();
                                         let action=crate::button::action_with_min_width(line,"조회",ButtonRole::Standard,enabled,width);
                                         let clicked=action.clicked();
@@ -1221,6 +1222,9 @@ impl SettingsView{
                                         clicked
                                     });
                                     ui.label(typography::caption("입력한 사업자등록정보를 국세청에 전송하여 일치 여부를 확인합니다."));
+                                    if !modal.key_available{
+                                        ui.label(typography::caption("국세청 API 인증키가 설정되지 않아 확인할 수 없습니다."));
+                                    }
                                     if clicked{
                                         if let Ok(request)=modal.verification_request.clone(){modal.submit(ctx,Lookup::Verify(request));}
                                     }
