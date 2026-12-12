@@ -15,6 +15,7 @@ mod holiday_calendar;
 mod address_service;
 mod address_search;
 mod address_search_popup;
+mod business_registration_service;
 mod composite_workflow;
 mod composite_client;
 mod composite_reception;

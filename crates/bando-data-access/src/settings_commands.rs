@@ -676,6 +676,141 @@ pub fn transfer_dispatch_v2(conn:&mut Connection,request:&Value)->Result<Value,S
 pub fn business_registration_key(row:&Value)->String{
     row["registrationNo"].as_str().unwrap_or("").chars().filter(|c|!c.is_whitespace()&&*c!='-').collect()
 }
+
+const BUSINESS_VERIFY_FIELDS:[&str;8]=["b_no","start_dt","p_nm","b_nm","corp_no","b_sector","b_type","b_adr"];
+
+pub fn business_lookup_number(row:&Value)->Option<String>{
+    let number=business_registration_key(row);
+    (number.len()==10&&number.bytes().all(|b|b.is_ascii_digit())).then_some(number)
+}
+
+pub fn business_number_classification(number:&str)->Option<(&'static str,&'static str)>{
+    if number.len()!=10||!number.bytes().all(|b|b.is_ascii_digit()){return None;}
+    Some(match number[3..5].parse::<u8>().ok()?{
+        1..=79=>("개인사업자","개인 과세사업자 계열"),
+        90..=99=>("개인사업자","개인 면세사업자 계열"),
+        81|86|87|88=>("법인사업자","영리법인 본점"),
+        85=>("법인사업자","영리법인 지점"),
+        80=>("기타 사업자/단체","기타 개인 및 단체"),
+        82=>("기타 사업자/단체","비영리법인 및 단체"),
+        83=>("기타 사업자/단체","국가 및 지방자치단체"),
+        84=>("기타 사업자/단체","외국법인 계열"),
+        89=>("기타 사업자/단체","비법인 종교단체"),
+        _=>return None,
+    })
+}
+
+pub fn business_date(raw:&str)->Option<String>{
+    let raw=raw.trim();
+    let format=match raw.len(){
+        8 if raw.bytes().all(|b|b.is_ascii_digit())=>"%Y%m%d",
+        10 if raw.as_bytes()[4]==b'-'&&raw.as_bytes()[7]==b'-'
+            &&raw.bytes().enumerate().all(|(i,b)|i==4||i==7||b.is_ascii_digit())=>"%Y-%m-%d",
+        _=>return None,
+    };
+    let date=chrono::NaiveDate::parse_from_str(raw,format).ok()?;
+    if chrono::Datelike::year(&date)<1{return None;}
+    Some(date.format("%Y-%m-%d").to_string())
+}
+
+pub fn business_corporation_number(raw:&str)->Option<String>{
+    let digits=raw.chars().filter(|c|!c.is_whitespace()&&*c!='-').collect::<String>();
+    (digits.len()==13&&digits.bytes().all(|b|b.is_ascii_digit())).then_some(digits)
+}
+
+pub fn business_verification_request(row:&Value)->Result<Value,&'static str>{
+    let number=business_lookup_number(row).ok_or("사업자등록번호 10자리를 확인하세요.")?;
+    let date=business_date(row["openingDate"].as_str().unwrap_or(""))
+        .ok_or("개업일자를 확인하세요.")?;
+    let representative=row["representative"].as_str().unwrap_or("").trim();
+    if representative.is_empty(){return Err("대표자를 입력하세요.");}
+    let mut request=serde_json::json!({"b_no":number,"start_dt":date.replace('-',""),
+        "p_nm":representative});
+    for (key,api) in [("name","b_nm"),("corporationNo","corp_no"),("industry","b_sector"),("category","b_type"),("address","b_adr")]{
+        let raw=row[key].as_str().unwrap_or("").trim();
+        if raw.is_empty(){continue;}
+        request[api]=if key=="corporationNo"{
+            serde_json::json!(business_corporation_number(raw).ok_or("법인등록번호 13자리를 확인하세요.")?)
+        }else{serde_json::json!(raw)};
+    }
+    Ok(request)
+}
+
+pub fn business_verification_binding(request:&Value)->(Vec<String>,String){
+    use sha2::{Digest,Sha256};
+    let pairs:Vec<(&str,&str)>=BUSINESS_VERIFY_FIELDS.iter().filter_map(|&key|
+        request[key].as_str().map(|value|(key,value))).collect();
+    let bytes=serde_json::to_vec(&pairs).expect("string pairs serialize");
+    let digest=format!("{:x}",Sha256::digest(bytes));
+    (pairs.iter().map(|(key,_)|(*key).to_owned()).collect(),digest)
+}
+
+pub fn business_identity_format_error(row:&Value,prior:Option<&Value>)->Option<&'static str>{
+    for (key,error) in [("openingDate","개업일자 형식을 확인하세요."),("corporationNo","법인등록번호 13자리를 확인하세요.")]{
+        if prior.is_some_and(|old|old.get(key)==row.get(key)){continue;}
+        let Some(value)=row.get(key)else{continue};
+        let Some(raw)=value.as_str()else{return Some(error)};
+        if raw.trim().is_empty(){continue;}
+        let canonical=if key=="openingDate"{business_date(raw)}else{
+            business_corporation_number(raw).map(|n|format!("{}-{}",&n[..6],&n[6..]))
+        };
+        if canonical.as_deref()!=Some(raw){return Some(error);}
+    }
+    None
+}
+
+fn business_checked_at(value:&Value)->bool{
+    value.as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok())
+        .is_some_and(|dt|dt.offset().local_minus_utc()==0)
+}
+
+pub fn business_status_valid(status:&Value)->bool{
+    let Some(fields)=status.as_object()else{return false};
+    if !business_checked_at(&status["checkedAt"]){return false;}
+    match status["result"].as_str(){
+        Some("notFound")=>fields.len()==2,
+        Some("found")=>{
+            const TEXT:[&str;6]=["statusCode","statusName","taxTypeCode","taxTypeName","previousTaxTypeCode","previousTaxTypeName"];
+            const DATES:[&str;3]=["closedDate","taxTypeChangeDate","invoiceApplyDate"];
+            fields.keys().all(|key|matches!(key.as_str(),"result"|"checkedAt"|"unitTaxClosure")
+                ||TEXT.contains(&key.as_str())||DATES.contains(&key.as_str()))
+                &&TEXT[..4].iter().all(|key|status[*key].as_str().is_some_and(|s|!s.trim().is_empty()))
+                &&TEXT[4..].iter().all(|key|status.get(*key).is_some_and(|v|v.is_null()||v.as_str().is_some_and(|s|!s.trim().is_empty())))
+                &&DATES.iter().all(|key|status.get(*key).is_some_and(|v|v.is_null()||
+                    v.as_str().is_some_and(|s|business_date(s).as_deref()==Some(s))))
+                &&status.get("unitTaxClosure").is_some_and(|v|v.is_null()||v.is_boolean())
+        }
+        _=>false,
+    }
+}
+
+pub fn business_verification_valid(row:&Value,verification:&Value)->bool{
+    let Some(fields)=verification.as_object()else{return false};
+    if fields.len()!=4||!business_checked_at(&verification["checkedAt"])||
+        !matches!(verification["result"].as_str(),Some("matched"|"notMatched")){return false;}
+    let Ok(request)=business_verification_request(row)else{return false};
+    let (names,digest)=business_verification_binding(&request);
+    verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
+}
+
+pub fn business_official_error(row:&Value)->Option<&'static str>{
+    let info=row.get("officialBusiness")?;
+    let bad="국세청 조회 정보가 현재 입력과 일치하지 않습니다. 다시 조회하거나 확인 정보를 제거하세요.";
+    let Some(fields)=info.as_object()else{return Some(bad)};
+    let Some(number)=business_lookup_number(row)else{return Some(bad)};
+    if info["registrationNo"].as_str()!=Some(number.as_str())||
+        fields.keys().any(|key|!matches!(key.as_str(),"registrationNo"|"status"|"verification"))||
+        (info.get("status").is_none()&&info.get("verification").is_none()){
+        return Some(bad);
+    }
+    if info.get("status").is_some_and(|v|!business_status_valid(v))||
+        info.get("verification").is_some_and(|v|!business_verification_valid(row,v))||
+        (info["verification"]["result"]=="matched"&&info["status"]["result"]!="found"){
+        return Some(bad);
+    }
+    None
+}
+
 pub fn business_registration_error(rows:&[Value],row:&Value)->Option<&'static str>{
     let id=dispatch_text(row,"id");
     let number=business_registration_key(row);
@@ -750,6 +885,12 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
         let number=business_registration_key(row);
         let id=dispatch_text(row,"id");
         let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if let Some(error)=business_identity_format_error(row,prior){return Err(error.into());}
+        if row.get("officialBusiness").is_some()&&prior.is_none_or(|previous|
+            ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address","officialBusiness"]
+                .iter().any(|key|previous.get(*key)!=row.get(*key))){
+            if let Some(error)=business_official_error(row){return Err(error.into());}
+        }
         if let Some(previous)=prior{
             if previous.get("legacyCatalogKey").is_some()&&previous.get("legacyCatalogKey")!=row.get("legacyCatalogKey"){
                 return Err("확정된 기존 상품군 연결은 변경할 수 없습니다.".into());
