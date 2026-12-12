@@ -1725,7 +1725,9 @@ fn collect_address_candidates(line:&str,raw_start:Option<usize>,legacy_start:Opt
     phone:&Regex)->Vec<TextCandidate>{
     let mut candidates=Vec::new();
     let mut seen=BTreeSet::new();
+    let mut inputs=BTreeSet::new();
     let mut add=|start:usize,end:usize|{
+        if !inputs.insert((start,end)){return;}
         if let Some(candidate)=address_text_candidate(&line[..end],start,phone){
             if seen.insert(candidate.span){candidates.push(candidate);}
         }
@@ -2146,15 +2148,16 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                      (right.explicit_zone.is_none()&&right.raw_address.is_none()
                         &&right.contacts.is_empty()&&!right.address_detail&&supported(right)))
             };
+            let whole_has_independent_tail=std::cell::OnceCell::new();
             let lexical_destination_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
                 let bounded=|r:&LineCandidates<'_>|!r.ignored&&r.note.is_none()&&!r.dispatch
                     &&!matches!(r.explicit_zone,Some(SourceZone::Sender|SourceZone::Common))
                     &&r.independent_addresses().any(|c|
                         r.field_constraints.addresses.contains(&c.span)&&address_number(&c.value).is_some());
                 sender_active==Some(false)&&bounded(left)&&bounded(right)
-                    &&whole.address_candidates.iter().any(|c|
+                    &&*whole_has_independent_tail.get_or_init(||whole.address_candidates.iter().any(|c|
                         whole.field_constraints.invalid_addresses.contains(&c.span)
-                        &&independent_address_tail(&c.value).is_some())
+                        &&independent_address_tail(&c.value).is_some()))
             };
             let lexical_detail_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
                 sender_active==Some(false)&&left.raw_address.is_some()
@@ -2343,7 +2346,9 @@ fn explicit_detail_span(text:&str)->Option<(usize,usize)>{
 // are deliberately not accepted as independent destination evidence.
 fn independent_address_tail(value:&str)->Option<usize>{
     let (_,number)=address_number(value)?;
-    let end=number.get(2)?.end();
+    independent_address_tail_after_number(value,number.get(2)?.end())
+}
+fn independent_address_tail_after_number(value:&str,end:usize)->Option<usize>{
     let tail=&value[end..];
     let second=end+address_begin(tail)?;
     if !value[..second].chars().next_back().is_some_and(char::is_whitespace){return None;}
@@ -2371,15 +2376,16 @@ fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity
         [base]=>(base.end-line.start,false),
         []=>{
             let at=address_begin(text)?;
-            if let Some(second)=independent_address_tail(&text[at..]){
+            let (_,number)=address_number(&text[at..])?;
+            let number_end=number.get(2)?.end();
+            if let Some(second)=independent_address_tail_after_number(&text[at..],number_end){
                 return Some(at+second);
             }
             if quantities.is_empty(){return None;}
             // No directory observation: only an independently written
             // address number plus a bounded detail suffix may support
             // this additional item-partition proposal.
-            let (_,number)=address_number(&text[at..])?;
-            (at+number.get(2)?.end(),true)
+            (at+number_end,true)
         }
         _=>return None,
     };

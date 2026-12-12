@@ -505,7 +505,7 @@ pub(crate) fn verify_review_candidate(row:&Value,request:&Value)->Result<Value,S
 const NO_ADDRESS_MATCH:&str="공식 주소가 정확히 한 건 일치하지 않습니다.";
 const AMBIGUOUS_ADDRESS_MATCH:&str="공식 주소 후보가 여러 건입니다. 행정구역을 포함한 기본 주소를 확인하세요.";
 const UNSUPPORTED_ADDRESS_MATCH:&str="입력한 행정구역과 주소 번호를 유지하는 공식 주소를 확인할 수 없습니다.";
-fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
+fn directory_match(tx:&Transaction<'_>,query:&str)->Result<Value,String>{
     let mut rows=address_matches(tx,&[query.to_owned()],false)?;
     // Exact matches take precedence. If normalization is required, consider
     // all allowed keys together so an ambiguous provincial alias cannot
@@ -517,21 +517,34 @@ fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,exis
     }
     // Two results suffice to prove ambiguity; never choose the first one.
     if rows.len()>1{return Err(AMBIGUOUS_ADDRESS_MATCH.into());}
-    let mut info=rows.pop().ok_or(NO_ADDRESS_MATCH)?;
-    let matched=field(&info,"matchedAddress").to_owned();
-    if !is_supported_candidate(query,&matched){
+    let info=rows.pop().ok_or(NO_ADDRESS_MATCH)?;
+    if !is_supported_candidate(query,field(&info,"matchedAddress")){
         return Err(UNSUPPORTED_ADDRESS_MATCH.into());
     }
+    if !postal(field(&info,"postcode")){return Err("공식 우편번호가 확인되지 않았습니다.".into());}
+    Ok(info)
+}
+// The directory record is shared only within one read snapshot. The
+// suffix and verified address still belong to the individual row.
+fn address_match_result(mut info:Value,address:&str,end:usize,verified_at:&str,data_date:&str)->Value{
+    let matched=field(&info,"matchedAddress");
     let code=field(&info,"postcode").to_owned();
-    if !postal(&code){return Err("공식 우편번호가 확인되지 않았습니다.".into());}
-    if !existing_postcode.trim().is_empty()&&existing_postcode.trim()!=code{return Err("기존 우편번호와 공식 우편번호가 다릅니다.".into());}
     let normalized_address=format!("{matched}{}",&address[end..]);
     info["detailAddress"]=json!(address[end..].trim_start());
     // The lookup alone does not edit any saved or confirmed address.
     info["verifiedAddress"]=json!(address);
-    info["verifiedAt"]=json!(chrono::Utc::now().to_rfc3339());
-    info["dataDate"]=json!(meta(tx,"date")?.ok_or("주소 DB 기준일 누락")?);
-    Ok(json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address}))
+    info["verifiedAt"]=json!(verified_at);
+    info["dataDate"]=json!(data_date);
+    json!({"postcode":code,"officialAddress":info,"normalizedAddress":normalized_address})
+}
+fn lookup_in_snapshot(tx:&Transaction<'_>,query:&str,address:&str,end:usize,existing_postcode:&str)->Result<Value,String>{
+    let info=directory_match(tx,query)?;
+    if !existing_postcode.trim().is_empty()&&existing_postcode.trim()!=field(&info,"postcode"){
+        return Err("기존 우편번호와 공식 우편번호가 다릅니다.".into());
+    }
+    let verified_at=chrono::Utc::now().to_rfc3339();
+    let data_date=meta(tx,"date")?.ok_or("주소 DB 기준일 누락")?;
+    Ok(address_match_result(info,address,end,&verified_at,&data_date))
 }
 
 
@@ -1061,7 +1074,7 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
     if conn.busy_timeout(Duration::ZERO).is_err(){return false;}
     let Ok(tx)=conn.transaction()else{return false;};
     let Ok(Some(data_date))=meta(&tx,"date")else{return false;};
-    let mut cache:BTreeMap<(String,String,String),Result<Value,String>>=BTreeMap::new();
+    let mut cache:BTreeMap<String,Result<(Value,String),String>>=BTreeMap::new();
     let mut near_cache:BTreeMap<(String,String,String),Option<Value>>=BTreeMap::new();
     let mut changed=false;
     for row in rows{
@@ -1073,19 +1086,21 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
         let Some((base,end))=base else{continue;};
         let address=field(row,"address");
         let postcode=field(row,"postcode");
-        let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
-        // Read the directory's postcode independently of the written
-        // postcode, but never apply a conflicting value automatically.
-        let result=cache.entry(key.clone()).or_insert_with(||lookup_in_snapshot(&tx,&normalize(base),address,end,""));
+        let query=normalize(base);
+        // Exact lookup depends on the normalized query, not the row's
+        // detail suffix or written postcode. Preserve its observation time.
+        let result=cache.entry(query.clone()).or_insert_with(||directory_match(&tx,&query)
+            .map(|info|(info,chrono::Utc::now().to_rfc3339())));
         let result=match result.as_ref(){
-            Ok(result)=>result,
+            Ok((info,verified_at))=>address_match_result(info.clone(),address,end,verified_at,&data_date),
             Err(error)=>{
                 let kind=if error==AMBIGUOUS_ADDRESS_MATCH{"AMBIGUOUS_ADDRESS"}
                     else if error==NO_ADDRESS_MATCH||error==UNSUPPORTED_ADDRESS_MATCH{"BASE_UNVERIFIED"}
                     else{continue;}; // I/O or index failure is not address evidence.
                 let near=if error==NO_ADDRESS_MATCH{
+                    let key=(base.to_owned(),address.to_owned(),postcode.to_owned());
                     near_cache.entry(key).or_insert_with(||
-                        near_address_review(&tx,&normalize(base),address,end,postcode).ok().flatten()).as_ref()
+                        near_address_review(&tx,&query,address,end,postcode).ok().flatten()).as_ref()
                 }else{None};
                 let review=near.cloned().unwrap_or_else(||json!({
                     "kind":kind,"sourceAddress":address,"sourcePostcode":postcode,
@@ -1097,6 +1112,7 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
                 continue;
             }
         };
+        let result=&result;
         let code=field(result,"postcode");
         if !postcode.trim().is_empty()&&postcode.trim()!=code{
             let proposed=field(result,"normalizedAddress");
