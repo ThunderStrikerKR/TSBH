@@ -3199,6 +3199,11 @@ impl BandoEgui {
     fn start_review_inline_action(
         &mut self,target:InlineTarget,value:serde_json::Value,ctx:&egui::Context
     ){
+        self.start_review_inline_action_with_selection(target,value,None,ctx);
+    }
+    fn start_review_inline_action_with_selection(
+        &mut self,target:InlineTarget,value:serde_json::Value,selection:Option<serde_json::Value>,ctx:&egui::Context
+    ){
         if self.inline_editor.is_some() || self.inline_change.is_some(){
             self.report_review_action_error(ctx,"현재 셀 편집을 먼저 확정하거나 취소하세요.");
             return;
@@ -3243,8 +3248,8 @@ impl BandoEgui {
                 item_id:target.item_id,
                 field:target.field.to_owned(),value
             };
-            let outcome=manual_workspace::apply_inline(
-                gateway.as_ref(),&source,&request
+            let outcome=manual_workspace::apply_inline_with_selection(
+                gateway.as_ref(),&source,&request,selection.as_ref()
             );
             let _=tx.send(outcome);
             context.request_repaint();
@@ -11491,8 +11496,8 @@ impl eframe::App for BandoEgui {
                 if current{
                     match chooser.show(ctx,work_area,false){
                         Some(crate::address_search_popup::Choice::Selected(result))=>{
-                            self.start_review_inline_action(InlineTarget{recipient_id:rid,item_id:None,field:"address"},
-                                result["normalizedAddress"].clone(),ctx);
+                            self.start_review_inline_action_with_selection(InlineTarget{recipient_id:rid,item_id:None,field:"address"},
+                                result["normalizedAddress"].clone(),Some(result),ctx);
                         }
                         Some(crate::address_search_popup::Choice::Cancelled)=>{}
                         None=>self.reception_address_popup=Some((order,working_version,raw,rid,old,chooser)),
