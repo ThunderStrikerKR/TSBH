@@ -1140,3 +1140,33 @@
 - 기존 toolbar_pair의 582pt 이상 단일행/330~582pt 미만 2행 사용, 330pt 미만 기존 wrap fallback 유지. 카드별 key ID scope, 기존 action 문구/role/순서/활성 조건, 저장 경로 열기 및 draft 경로 제거 유지. 330pt 예산은 기존 수치이며 실제 글자 너비 검증 아님.
 - 공장 회신 하위 경로는 저장된 root와 기존 활성 REQUEST/FACTORY 제외/기존 경로 생성 함수 성공 조건 및 순서를 유지. peekable로 비어 있지 않을 때만 별도 구획 제목, 이름 body/경로 caption 및 기존 tooltip. 새 폴더/경로 생성 정책/존재 조회/복사/열기/중첩 스크롤 없음. choose_folder/open_folder/poll/저장 CAS/수신 엔진 변경 없음.
 - 운영 settings_view.rs/theme.rs 두 파일 및 공식 문서. SET-05 PATCH/STATIC, 실제 컴파일/CI/Windows 화면/버튼 fit/긴 경로/수신 실행 미검증. SET-01~04 유지, SET-06 설계 대기, SET-07 미착수. 신규 검사, 반복 검사, 추가 빌드, 수동 CI, 새 브랜치 및 Work 없음. [ci defer].
+
+
+### CLIP-06 — 첫 체크포인트 실행 증거 및 유지관리 전환 (2026-12-12)
+
+사용자 Q1 승인: 확보한 자동 CI 실행 증거를 공식 원장에 반영하고 CLIP의 적극적 구현을 종료하여 유지관리로 전환. 증거 대상은 구현 checkpoint bec3914acd619f4a5b2b506945b13757947d3301, Native CI run 48974595518, Windows compile job 150632940775. 기록 시 MAIN acf0d6d0a132c4bf9d6690bddd7474b31cb0fc30와 구분하며 이후 SET 변경의 성공으로 승계하지 않는다.
+
+| 필수 클리핑 회귀검사 | 실제 실행 증거 |
+| --- | --- |
+| button::regression_tests::shared_button_rendered_geometry_tests::registry_action_intrinsic_width_matches_native_button | PASS, 12:39:27.0843336Z ... ok, group 2/2 |
+| table::regression_tests::shared_table_rendered_geometry_tests::registry_action_minimum_preserves_data_columns | PASS, 12:39:23.6615964Z ... ok, group 3/3 |
+| ui_regressions::general_screen_geometry_tests::actual_settings_registry_actions_remain_complete | PASS, 12:39:53.3905305Z ... ok |
+| ui_test_support::shared_component_screen_trace_tests::registry_action_detector_rejects_clipped_surface_and_hit | NOT_VERIFIED, 필수 목록에 명시되어 있으나 개별 실행 결과 미회수 |
+
+- 실제 5개 설정 registry route, 합성 0/2/11행, 일반/좁은 viewport 및 native scroll 접근, 활성/비활성/hover, 버튼 수/셀 경계/페인팅·클릭 계약의 해당 테스트 통과. 실제 Windows runner의 egui paint-command 기반 검증이며 사용자 운영 바이너리 화면/픽셀 실측은 아님. 공통 버튼의 5개 배율 테스트 및 기존 데이터 열 최소폭 검증 통과. 전체 앱의 모든 clipping 해결 선언 금지.
+- Windows 운영 소스 compile step success. Windows/Linux unused gate의 production/test cargo exit 0, 기존 unused import 3건/테스트 1건으로 gate 자체 failure. CLIP 신규 컴파일 오류는 회수 증거에서 발견되지 않음. 기존 shared-ui enforcementPolicySelfTest의 이전 composite_reception unrelated fixture 4!=0 실패 이전에 신규 registry 자기검증 assertion 통과 확인. 전체 static ownership PASS는 아님.
+- 디자인 소유권 gate failure: ui_layout/geometry.rs:154의 cfg(test) trace 의존성 검사 1건(직접 부모 동일 blob). 별도 담당 업무로 유지. Rust output 28 pass/3 fail 및 기존 미사용 import는 CLIP의 수정 대상 아님. Mandatory shared design ownership and rendered control contracts step failure: 확보 로그에서 structural_divider_contract_tests::production_has_no_unreviewed_compact_divider_calls 및 typography::management_table_type_roles_tests::billable_row_totals_are_not_kpi_totals_at_call_sites failure 확인; 추가 원인/CLIP 연관성 미확정. 실제 Windows SQLite persistence step failure도 상세 원인 미확보. 타 업무 수정 금지.
+- 회수 제한: 동일 job 로그 반환 2,133,629 문자, 마지막 12:39:56.0296484Z, 이후 mandatory step은 종료 failure이나 뒤쪽 detector 개별 실행 및 exact required-name 최종 판정 로그 미확보. 검사 이름의 명령 echo 또는 group 존재만으로 PASS 금지. 같은 잘린 로그의 반복 회수 중단. 이후 기존 적격 자동 실행/완전한 기존 로그 증거만 증분 회수. 새 실험 CI/수동 재실행 금지.
+- 독립 보안 exact-SHA: dependency run 48974595351 success(5/5: Python, RustSec egui/packaging/data-access, XLSX resource), history run 48974595381 success(1/1). 이 SHA의 보안 6/6만 확인, Native CI 전체 성공/배포 승인 아님. 마지막 회수 시 Native CI 실행 중, workbook/freight SQLite/backup success 및 Windows persistence failure 확인. 이전 SHA의 결과를 최신 MAIN에 승계하지 않는다.
+
+| ID | 유지관리 판정 |
+| --- | --- |
+| CLIP-00 | STATIC DONE |
+| CLIP-01 | PASS (해당 checkpoint의 native button 회귀검사) |
+| CLIP-02 | PASS (해당 checkpoint의 column minimum 회귀검사) |
+| CLIP-03 | PARTIAL (역할별 자기검증 및 실제 화면 통과, 전체 static gate 미충족) |
+| CLIP-04 | PARTIAL (실제 화면 회귀 PASS, 검출기 자체 결과 미회수) |
+| CLIP-05 | PARTIAL (기존 강제 계약 반영, 전체 gate failure 및 exact-name 최종 로그 미회수) |
+| CLIP-06 | PARTIAL / MAINTENANCE (3/4 개별 PASS, 사용자 Windows 화면 NOT_VERIFIED) |
+
+즉시 추가 구현 0건. 구체적인 CLIP 결함 발견 및 별도 승인 없이 구조 변경/최적화/검사 확대 금지. SET-01~07, OWN-07, CT-03 및 주소·출력 등 다른 담당 업무 상태 불변. 관리자 권한까지 막는 절대적 우회 방지는 미적용. 이번 변경은 공식 원장 한 파일만 [skip ci], 운영 소스/CI 설정/DB 변경0, 추가 빌드/수동 CI/재실행/신규 검사/새 브랜치/Work 없음.
