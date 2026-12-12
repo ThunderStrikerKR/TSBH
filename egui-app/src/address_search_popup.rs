@@ -25,7 +25,7 @@ pub(crate) struct AddressSearchPopup{
     original_detail:Option<String>,
     original_base:Option<String>,
     form:String,
-    detail_policy:String,
+    query_detail:String,
     verified:Option<Value>,
     job:LatestJob<Value>,
     request:Option<Request>,
@@ -55,8 +55,8 @@ impl AddressSearchPopup{
             Some(field(official,"matchedAddress").to_owned())
         }else{None};
         let old_detail=detail.map(str::to_owned).or_else(||base.as_ref().map(|_|field(official,"detailAddress").to_owned()));
-        Self{query:initial.to_owned(),original:initial.to_owned(),original_detail:old_detail,
-            original_base:base,form:"ROAD".into(),detail_policy:String::new(),verified:None,
+        Self{query:base.clone().unwrap_or_else(||initial.to_owned()),original:initial.to_owned(),original_detail:old_detail,
+            original_base:base,form:"ROAD".into(),query_detail:String::new(),verified:None,
             job:LatestJob::default(),request:None,
             due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
             next:None,selected:None,data_date:String::new(),archive_chain:String::new(),
@@ -66,9 +66,9 @@ impl AddressSearchPopup{
     fn reset_results(&mut self){
         self.job.invalidate();
         self.request=None;self.due=None;self.items.clear();self.next=None;self.selected=None;
-        self.data_date.clear();self.archive_chain.clear();self.detail_address.clear();
+        self.data_date.clear();self.archive_chain.clear();self.query_detail.clear();self.detail_address.clear();
         self.refine=false;self.searched=false;self.error=None;self.scroll_selected=false;
-        self.form="ROAD".into();self.detail_policy.clear();self.verified=None;
+        self.form="ROAD".into();self.verified=None;
         self.list_epoch=self.list_epoch.wrapping_add(1);
     }
     fn changed(&mut self){
@@ -107,12 +107,12 @@ impl AddressSearchPopup{
                     self.reset_results();self.error=Some("주소 검색 결과를 확인하지 못했습니다.".into());return
                 };
                 if date.is_empty()||chain.is_empty()||(request==Request::More&&
-                    (date!=self.data_date||chain!=self.archive_chain||detail!=self.detail_address)){
+                    (date!=self.data_date||chain!=self.archive_chain||detail!=self.query_detail)){
                     self.reset_results();
                     self.error=Some("주소 자료가 변경되었습니다. 다시 검색하세요.".into());return
                 }
                 self.data_date=date.to_owned();self.archive_chain=chain.to_owned();
-                self.detail_address=detail.to_owned();
+                self.query_detail=detail.to_owned();
                 for row in rows{
                     if row["key"].is_object()&&!field(row,"roadAddress").is_empty()&&
                         !self.items.iter().any(|old|old["key"]==row["key"]){
@@ -151,77 +151,85 @@ impl AddressSearchPopup{
         if self.items.is_empty(){return "검색 결과가 없습니다.".into()}
         format!("{}건 표시",self.items.len())
     }
-    fn detail_options(&self)->(String,bool,bool){
-        let Some(item)=self.selected.and_then(|i|self.items.get(i))else{return (String::new(),false,false)};
+    // A known original suffix is only an initial value for the same
+    // official address. Never infer a detail from an unrelated address.
+    fn initial_detail(&self,item:&Value)->String{
+        if !self.query_detail.is_empty(){return self.query_detail.clone();}
         let bases=["roadAddress","jibunAddress","matchedJibun"].map(|k|field(item,k));
-        let boundary=|base:&str|!base.is_empty()&&self.original.strip_prefix(base)
-            .filter(|tail|tail.is_empty()||tail.starts_with(char::is_whitespace)).is_some();
-        let same=self.original_base.as_ref().is_some_and(|b|!b.is_empty()&&bases.contains(&b.as_str()))||
-            bases.iter().any(|b|boundary(b));
-        let inferred=bases.iter().filter(|b|boundary(b)).max_by_key(|b|b.len())
-            .and_then(|b|self.original.strip_prefix(*b)).map(|tail|tail.trim().to_owned());
-        let old=self.original_detail.clone().or(inferred);
-        let unknown=!self.original.trim().is_empty()&&old.is_none()&&!same;
-        let old=old.unwrap_or_default();
-        let new=self.detail_address.trim();
-        let conflict=unknown||(!old.is_empty()&&(!same||(!new.is_empty()&&old!=new)));
-        let detail=if conflict{match self.detail_policy.as_str(){
-            "KEEP"=>old.clone(),"NEW"=>new.to_owned(),_=>String::new()
-        }}else if !new.is_empty(){new.to_owned()}else{old.clone()};
-        (detail,conflict,unknown)
+        if let Some(base)=self.original_base.as_ref(){
+            if !base.is_empty()&&bases.contains(&base.as_str()){
+                return self.original_detail.clone().unwrap_or_default();
+            }
+            return String::new();
+        }
+        bases.into_iter().filter(|base|!base.is_empty())
+            .filter_map(|base|self.original.strip_prefix(base)
+                .filter(|tail|tail.is_empty()||tail.starts_with(char::is_whitespace))
+                .map(|tail|(base.len(),tail)))
+            .max_by_key(|(len,_)|*len)
+            .map(|(_,tail)|tail.trim().to_owned()).unwrap_or_default()
     }
     fn selectable(&self)->bool{
-        let (_,conflict,_)=self.detail_options();
         self.selected.is_some_and(|i|i<self.items.len())&&self.due.is_none()&&
-            !self.job.pending()&&self.error.is_none()&&!self.data_date.is_empty()&&
-            (!conflict||!self.detail_policy.is_empty())
+            !self.job.pending()&&self.error.is_none()&&!self.data_date.is_empty()
+            &&self.verified.is_none()
     }
     fn choose(&mut self,ctx:&Context){
         if !self.selectable(){return}
         let Some(candidate)=self.selected.and_then(|i|self.items.get(i)).cloned()else{return};
-        let (detail,_,_)=self.detail_options();
+        let detail=self.detail_address.clone();
         let date=self.data_date.clone();let chain=self.archive_chain.clone();let form=self.form.clone();
         self.request=Some(Request::Verify);
         self.job.submit(ctx.clone(),move||crate::address_search::verify_selection(&candidate,&date,&chain,&form,&detail));
     }
     fn select(&mut self,index:usize){
-        if self.selected!=Some(index){self.form="ROAD".into();self.detail_policy.clear();}
+        if self.selected==Some(index){return}
+        let Some(item)=self.items.get(index)else{return};
+        self.detail_address=if self.selected.is_none(){self.initial_detail(item)}else{String::new()};
+        self.form="ROAD".into();
         self.selected=Some(index);
     }
-    fn selection_controls(&mut self,ui:&mut Ui){
-        let Some(item)=self.selected.and_then(|i|self.items.get(i))else{
-            ui.label(typography::caption("주소를 선택하세요."));return
-        };
+    fn selection_controls(&mut self,ui:&mut Ui,detail_id:Id,ime_guard:bool,focus_detail:bool){
+        let item=self.selected.and_then(|i|self.items.get(i));
+        let editable=item.is_some()&&self.request!=Some(Request::Verify)&&self.verified.is_none();
         let mut choices=vec![("ROAD","도로명주소")];
-        if !field(item,"jibunAddress").is_empty(){choices.push(("LOT","지번주소"));}
-        if !field(item,"matchedJibun").is_empty()&&field(item,"matchedJibun")!=field(item,"jibunAddress"){
-            choices.push(("RELATED","일치 관련 지번"));
+        if let Some(item)=item{
+            if !field(item,"jibunAddress").is_empty(){choices.push(("LOT","지번주소"));}
+            if !field(item,"matchedJibun").is_empty()&&field(item,"matchedJibun")!=field(item,"jibunAddress"){
+                choices.push(("RELATED","일치 관련 지번"));
+            }
         }
-        let caption=choices.iter().find(|(k,_)|*k==self.form).map(|(_,v)|*v).unwrap_or("도로명주소");
-        let (_,conflict,unknown)=self.detail_options();
-        let original=self.original.clone();
-        let old_detail=self.original_detail.clone().unwrap_or_else(||original.clone());
-        let new_detail=self.detail_address.clone();
-        let mut form=self.form.clone();let mut policy=self.detail_policy.clone();
-        ui.horizontal(|row|{
-            let width=(row.available_width()-theme::SPACE_8).max(1.0);
-            let left=if conflict{width*0.36}else{width};
-            crate::dropdown::management_dropdown(row,caption,left,!self.job.pending(),|menu|{
+        let caption=if item.is_some(){
+            choices.iter().find(|(k,_)|*k==self.form).map(|(_,v)|*v).unwrap_or("도로명주소")
+        }else{"주소를 선택하세요."};
+        let mut form=self.form.clone();
+        popup::modal_form_row_spacing(ui);
+        popup::modal_labeled_row(ui,"주소 유형",|row|{
+            let width=row.available_width();
+            crate::dropdown::management_dropdown(row,caption,width,editable&&!ime_guard,|menu|{
                 for (k,v) in choices{crate::dropdown::management_dropdown_option(menu,&mut form,k.into(),v);}
             });
-            if conflict{
-                let caption=match policy.as_str(){
-                    "KEEP"=>"기존 상세주소 유지","NEW"=>"검색한 주소 적용","REMOVE"=>"상세주소 제외",_=>if unknown{"기존 주소 교체 여부 선택"}else{"상세주소 처리 선택"}
-                };
-                crate::dropdown::management_dropdown(row,caption,row.available_width(),!self.job.pending(),|menu|{
-                    if !unknown{crate::dropdown::management_dropdown_option(menu,&mut policy,"KEEP".into(),&format!("기존 상세주소 유지: {old_detail}"));}
-                    let label=if new_detail.is_empty(){"검색한 기본주소 적용".to_owned()}else{format!("검색한 상세주소 적용: {new_detail}")};
-                    crate::dropdown::management_dropdown_option(menu,&mut policy,"NEW".into(),&label);
-                    if !unknown{crate::dropdown::management_dropdown_option(menu,&mut policy,"REMOVE".into(),"상세주소 제외");}
-                });
-            }
         });
-        self.form=form;self.detail_policy=policy;
+        self.form=form;
+        let base_key=match self.form.as_str(){"LOT"=>"jibunAddress","RELATED"=>"matchedJibun",_=>"roadAddress"};
+        // Read-only values are derived from the current row, not draft fields.
+        for (label,key) in [("우편번호","postcode"),("기본주소",base_key)]{
+            let mut value=item.map(|row|field(row,key)).unwrap_or("").to_owned();
+            popup::modal_labeled_row(ui,label,|row|{
+                row.add_enabled_ui(false,|row|{
+                    let width=row.available_width();
+                    input::flexible_text_field(row,&mut value,width,"");
+                });
+            });
+        }
+        let response=popup::modal_labeled_row(ui,"상세주소",|row|{
+            row.add_enabled_ui(editable,|row|{
+                let width=row.available_width();
+                input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
+                    false,detail_id,ime_guard,"상세주소를 입력하세요.")
+            }).inner
+        });
+        if editable&&focus_detail{response.request_focus();}
     }
     fn cancel(&mut self)->Choice{self.reset_results();Choice::Cancelled}
     fn navigate(&mut self,down:bool){
@@ -246,6 +254,7 @@ impl AddressSearchPopup{
         let height=body_height+theme::MODAL_HEADER_HEIGHT+
             theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();
         let editor_id=Id::new((WINDOW,"query"));
+        let detail_id=Id::new((WINDOW,"detail"));
         let mut cancel=false;
         let mut apply=false;
         let mut ime_guard=false;
@@ -260,7 +269,8 @@ impl AddressSearchPopup{
                     ui_layout::fixed_row(body,Vec2::new(body_width,body_height),
                         Layout::top_down(Align::Min),|body|{
                         let focused=self.focus_search||ctx.memory(|m|m.has_focus(editor_id));
-                        let (composing,guard)=input::suggestion_ime_state(ctx,focused,self.composing);
+                        let detail_focused=ctx.memory(|m|m.has_focus(detail_id));
+                        let (composing,guard)=input::suggestion_ime_state(ctx,focused||detail_focused,self.composing);
                         self.composing=composing;ime_guard=guard;
                         let mut immediate=false;
                         let mut step=None;
@@ -271,7 +281,8 @@ impl AddressSearchPopup{
                         // Don't process Enter or direction keys on a text
                         // modification/IME pass. Left/right, Tab and undo
                         // remain native editor operations.
-                        if !guard&&(focused||result_focused)&&!egui::Popup::is_any_open(ctx){
+                        if !guard&&!detail_focused&&self.request!=Some(Request::Verify)
+                            &&(focused||result_focused)&&!egui::Popup::is_any_open(ctx){
                             ctx.input_mut(|i|{
                                 if i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|
                                     egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_))){return}
@@ -334,8 +345,9 @@ impl AddressSearchPopup{
                                 more_width).clicked(){self.more(ctx);}
                         });
                         body.add_space(theme::SPACE_8);
+                        let form_height=4.0*theme::INPUT_HEIGHT+3.0*theme::SPACING;
                         let list_height=(body_height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-
-                            3.0*theme::SPACE_8-theme::INPUT_HEIGHT).max(1.0);
+                            3.0*theme::SPACE_8-form_height).max(1.0);
                         let epoch=self.list_epoch;
                         let mut clicked=None;
                         body.push_id(epoch,|body|{
@@ -344,7 +356,7 @@ impl AddressSearchPopup{
                                     let id=result_id(epoch,index);
                                     let selected=self.selected==Some(index);
                                     let response=result_row(list,id,item,selected);
-                                    if response.clicked()&&self.request!=Some(Request::Verify){
+                                    if response.clicked()&&self.request!=Some(Request::Verify)&&self.verified.is_none(){
                                         clicked=Some(index);response.request_focus();
                                     }
                                     if selected&&self.scroll_selected{
@@ -358,12 +370,11 @@ impl AddressSearchPopup{
                         });
                         if let Some(index)=clicked{self.select(index);}
                         body.add_space(theme::SPACE_8);
-                        ui_layout::fixed_row(body,Vec2::new(body_width,theme::INPUT_HEIGHT),
-                            Layout::left_to_right(Align::Center),|row|self.selection_controls(row));
-                        if result_enter&&self.selectable(){apply=true;}
+                        ui_layout::fixed_row(body,Vec2::new(body_width,form_height),
+                            Layout::top_down(Align::Min),|form|self.selection_controls(form,detail_id,guard,result_enter));
                     });
                 });
-                let enabled=self.selectable();
+                let enabled=self.selectable()&&!ime_guard;
                 master.footer(|ui|{
                     cancel|=button::action(ui,"취소",theme::ButtonRole::Standard,true).clicked();
                 },|ui|{
