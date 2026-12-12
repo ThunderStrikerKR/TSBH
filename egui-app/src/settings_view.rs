@@ -93,7 +93,7 @@ struct BusinessModal{
     suggest_type:bool,
 }
 impl BusinessModal{
-    fn new(mut row:Value,number_locked:bool)->Self{
+    fn from_row(mut row:Value,number_locked:bool)->Self{
         let mut lookup_error=None;
         if bando_data_access::business_official_error(&row).is_some(){
             // Keep a valid independent status if only the verification is stale.
@@ -1050,7 +1050,7 @@ impl SettingsView{
         let mut open=None;let mut delete=None;let mut toggle=None;
         settings_registry::show(ui,settings_registry::Role::Business,editable,|form,added|{
                 if added{
-                    open=Some(BusinessModal::new(json!({"active":true}),false));
+                    open=Some(BusinessModal::from_row(json!({"active":true}),false));
                 }
             settings_registry::rows(form,settings_registry::Role::Business,"business-registry",["상호명","사업자등록번호","대표자",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_BUSINESS_COLUMNS,3).left_text_headings(),
@@ -1087,7 +1087,7 @@ impl SettingsView{
                         let response=actions.toggle(active,editable&&(!active||!current));
                         if response.clicked(){toggle=Some(i);}else if active&&current{let _=response.on_disabled_hover_text(&reason);}
                         if actions.edit(editable).clicked(){
-                            open=Some(BusinessModal::new(row.clone(),used&&!bando_data_access::business_registration_key(row).is_empty()));
+                            open=Some(BusinessModal::from_row(row.clone(),used&&!bando_data_access::business_registration_key(row).is_empty()));
                         }
                     });
                 });
@@ -2376,7 +2376,7 @@ impl SettingsView {
         match kind{
             0=>{
                 self.dispatch_usage["legacyCatalogs"]=json!([{"id":"legacy-geometry-0","name":"합성 상품군"}]);
-                self.business_modal=Some(BusinessModal::new(self.draft["businessProfiles"][0].clone(),false));
+                self.business_modal=Some(BusinessModal::from_row(self.draft["businessProfiles"][0].clone(),false));
             },
             1=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
             2=>self.sender_modal=Some(SenderModal::edit(self.draft["senderProfiles"][0].clone())),
