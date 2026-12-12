@@ -2142,6 +2142,16 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                      (right.explicit_zone.is_none()&&right.raw_address.is_none()
                         &&right.contacts.is_empty()&&!right.address_detail&&supported(right)))
             };
+            let lexical_destination_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
+                let bounded=|r:&LineCandidates<'_>|!r.ignored&&r.note.is_none()&&!r.dispatch
+                    &&!matches!(r.explicit_zone,Some(SourceZone::Sender|SourceZone::Common))
+                    &&r.independent_addresses().any(|c|
+                        r.field_constraints.addresses.contains(&c.span)&&address_number(&c.value).is_some());
+                sender_active==Some(false)&&bounded(left)&&bounded(right)
+                    &&whole.address_candidates.iter().any(|c|
+                        whole.field_constraints.invalid_addresses.contains(&c.span)
+                        &&independent_address_tail(&c.value).is_some())
+            };
             let lexical_detail_boundary=|left:&LineCandidates<'_>,right:&LineCandidates<'_>|{
                 sender_active==Some(false)&&left.raw_address.is_some()
                     &&!left.ignored&&left.note.is_none()&&!left.dispatch
@@ -2163,6 +2173,7 @@ impl<'a,'s> DocumentCandidates<'a,'s>{
                         (a.end<=b.start&&indexed(a)&&indexed(b)&&
                             (explicit_clauses||
                                 official_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
+                                lexical_destination_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
                                 lexical_detail_boundary(&self.rows[pair[0]],&self.rows[pair[1]])||
                                 supported(&self.rows[pair[0]])&&supported(&self.rows[pair[1]])))
                             .then_some((a,b))
@@ -2318,10 +2329,31 @@ fn detail_unit_text(text:&str)->bool{
     UNIT.get_or_init(||Regex::new(r"^(?:(?:본관|별관|신관|구관|[가-힣A-Za-z0-9·.\-]+(?:빌딩|아파트|타워|센터|건물))[ \t]+)?(?:(?:[0-9]+(?:-[0-9]+)?[ \t]*동|[A-Za-z가-힣][ \t]*동|(?:지하[ \t]*|[Bb])?[0-9]+[ \t]*층|[0-9]+(?:-[0-9]+)?[ \t]*호)[ \t]*)+(?:[가-힣A-Za-z0-9·.\-]+(?:실|팀|부서))?$|^(?:본관|별관|신관|구관)$")
         .expect("bounded address detail units")).is_match(text.trim())
 }
+// A bare facility/department name is only a candidate in an address
+// context; it may still be a consignee or catalogue identity.
+fn detail_named_text(text:&str)->bool{
+    static NAMED:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
+    NAMED.get_or_init(||Regex::new(r"^[가-힣A-Za-z0-9·.\-]+(?:빌딩|아파트|타워|센터|건물|실|팀|부서)$")
+        .expect("named detail hypothesis")).is_match(text.trim())
+}
 fn explicit_detail_span(text:&str)->Option<(usize,usize)>{
     static LABEL:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     let prefix=LABEL.get_or_init(||Regex::new(r"^\s*상세\s*주소\s*[:：]\s*").expect("detail label")).find(text)?;
     trim_span(text,prefix.end(),text.len())
+}
+// Do not treat a clearly written second numbered address as a detail.
+// Parenthesized alternate lot addresses and arbitrary intervening text
+// are deliberately not accepted as independent destination evidence.
+fn independent_address_tail(value:&str)->Option<usize>{
+    let (_,number)=address_number(value)?;
+    let end=number.get(2)?.end();
+    let tail=&value[end..];
+    let second=end+address_begin(tail)?;
+    if !value[..second].chars().next_back().is_some_and(char::is_whitespace){return None;}
+    let gap=&value[end..second];
+    if !gap.trim().is_empty()&&!detail_unit_text(gap){return None;}
+    address_number(&value[second..])?;
+    Some(second)
 }
 fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity],
     search:&mut ProductSearch<'a,'_>)->Option<usize>{
@@ -2341,11 +2373,14 @@ fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity
     let (end,lexical)=match bases{
         [base]=>(base.end-line.start,false),
         []=>{
+            let at=address_begin(text)?;
+            if let Some(second)=independent_address_tail(&text[at..]){
+                return Some(at+second);
+            }
             if quantities.is_empty(){return None;}
             // No directory observation: only an independently written
             // address number plus a bounded detail suffix may support
             // this additional item-partition proposal.
-            let at=address_begin(text)?;
             let (_,number)=address_number(&text[at..])?;
             (at+number.get(2)?.end(),true)
         }
@@ -2608,7 +2643,7 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
         let detail_span=if !sender_only&&contact_spans.is_empty()&&explicit_name.is_none()
             &&explicit_zone.is_none()&&!common_hint&&!text.contains([';','；','/','|']){
             explicit_detail_span(line.text).filter(|&(a,b)|address_number(&line.text[a..b]).is_none())
-                .or_else(||(raw_address.is_none()&&detail_unit_text(text))
+                .or_else(||(raw_address.is_none()&&(detail_unit_text(text)||detail_named_text(text)))
                     .then(||trim_span(line.text,0,line.text.len())).flatten())
         }else{None};
         let detail_span=detail_span.or_else(||legacy_detail.then(||trim_span(line.text,0,line.text.len())).flatten());
@@ -2626,6 +2661,19 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             product_slices:HashMap::new(),model_before_address:false};
         row.field_constraints=RecordFieldConstraints::collect(&row);
         merge_official_address_candidates(&mut row,&search.official_addresses,!sender_only);
+        if !sender_only{
+            // The legacy whole-tail hypothesis is not an address when
+            // it contains two independently written numbered bases.
+            // Keep the original envelope for ordinary document review.
+            let candidates=&row.address_candidates;
+            let fields=&mut row.field_constraints;
+            fields.addresses.retain(|&span|{
+                let multiple=candidates.iter().find(|c|c.span==span)
+                    .is_some_and(|c|independent_address_tail(&c.value).is_some());
+                if multiple{fields.invalid_addresses.push(span);}
+                !multiple
+            });
+        }
         row
     }).collect::<Vec<_>>();
     if !sender_only{
@@ -2755,10 +2803,16 @@ fn address_number(value:&str)->Option<(&'static str,regex::Captures<'_>)>{
         .is_none_or(|c|c.is_whitespace()||matches!(c,'('|')'|'['|']'|','|';'|'；'|'|'|'#'|'@'));
     let road=ROAD.get_or_init(||Regex::new(r"(?:^|[\s,:：])([가-힣A-Za-z0-9·.\-]+(?:대로|로|길))\s*(?:(?:지하|공중|수상)\s*)?([0-9]+(?:-[0-9]+)?)")
         .expect("road number"));
-    if let Some(c)=road.captures_iter(value).find(|c|bounded(c.get(2).expect("number"))){return Some(("ROAD",c));}
+    let road_match=road.captures_iter(value).find(|c|bounded(c.get(2).expect("number")));
+    // An earlier numbered lot is a distinct base, not a prefix of a
+    // later road. Inspect only the prefix before a recognized road.
+    let lot_end=road_match.as_ref().and_then(|c|c.get(1)).map_or(value.len(),|m|m.start());
     let lot=LOT.get_or_init(||Regex::new(r"(?:^|\s)([가-힣][가-힣0-9]*(?:읍|면|동|리))\s+(?:산\s*)?([0-9]+(?:-[0-9]+)?)")
         .expect("lot number"));
-    lot.captures_iter(value).find(|c|bounded(c.get(2).expect("number"))).map(|c|("LOT",c))
+    if let Some(c)=lot.captures_iter(&value[..lot_end]).find(|c|bounded(c.get(2).expect("number"))){
+        return Some(("LOT",c));
+    }
+    road_match.map(|c|("ROAD",c))
 }
 fn address_format(value:&str)->&'static str{
     address_number(value).map_or("UNKNOWN",|(kind,_)|kind)
@@ -7938,12 +7992,19 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                             &&matches!(other.kind,"name"|"phone"|"mobile"|"product"|"quantity"|"note")))
                         .map(|e|DocumentSpan{start:e.start,end:e.end}))
                 });
-            if parent.is_none()&&explicit_detail{
-                add_match(&mut deferred,line,a,b,"address",line.text[a..b].to_owned(),
-                    "상세주소의 기본주소 미확정; 확인 필요");
-                continue;
-            }
-            if let Some(parent)=parent{
+            // A rejected/ambiguous predecessor is still evidence of a
+            // possible continuation, not permission to infer an item
+            // from its unit numbers or to borrow another recipient.
+            let unresolved_parent=parent.is_none()&&record_index.checked_sub(1)
+                .and_then(|i|rows.get(i)).is_some_and(|prior|{
+                    let p=&prior.row.line;
+                    p.paragraph==line.paragraph&&p.number.abs_diff(line.number)<=1
+                        &&p.start+p.text.len()<=line.start
+                        &&(!prior.row.address_candidates.is_empty()||prior.row.detail_span.is_some())
+                        &&(prior.unresolved||deferred.iter().any(|e|e.kind=="address"
+                            &&p.start<=e.start&&e.end<=p.start+p.text.len()))
+                });
+            if parent.is_some()||explicit_detail||unresolved_parent{
                 let full=&line.text[a..b];
                 let mut exact_product=false;
                 if let Some(probe)=search.probes.get(line.text){
@@ -7951,17 +8012,28 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                         exact_product|=matches!(kind,"registered"|"alias")&&extent==(a,b);
                     });
                 }
-                if !explicit_detail&&(exact_product||!row.quantities.is_empty()){
-                    // Do not resolve a genuine catalogue/quantity rival
-                    // by declaring the entire row a structural address.
+                let named=!explicit_detail&&!detail_unit_text(full)&&detail_named_text(full);
+                let name_rival=named&&row.names.iter().any(|p|p.span==(a,b));
+                // A bare name following only a base needs independent
+                // evidence. A preceding accepted unit/section can
+                // support it, unless a written name or SKU competes.
+                let continued=parent.is_some_and(|base|details.last().is_some_and(|(e,p)|
+                    *p==base&&e.line.abs_diff(line.number)<=1));
+                if parent.is_none()||!explicit_detail&&(exact_product||!row.quantities.is_empty()
+                    ||named&&(!continued||name_rival)){
                     add_match(&mut deferred,line,a,b,"address",full.to_owned(),
-                        "상세주소와 상품 정보 상충; 확인 필요");
-                    if exact_product{add_match(&mut deferred,line,a,b,"product",full.to_owned(),
-                        "상세주소와 상품 정보 상충; 확인 필요");}
-                    for q in &row.quantities{add_match(&mut deferred,line,q.start,q.end,"quantity",q.value.to_string(),
-                        "상세주소와 상품 정보 상충; 확인 필요");}
+                        "상세주소 정보 또는 귀속 미확정; 확인 필요");
+                    if !explicit_detail{
+                        if name_rival{add_match(&mut deferred,line,a,b,"name",full.to_owned(),
+                            "상세주소와 수취인명 상충; 확인 필요");}
+                        if exact_product{add_match(&mut deferred,line,a,b,"product",full.to_owned(),
+                            "상세주소와 상품 정보 상충; 확인 필요");}
+                        for q in &row.quantities{add_match(&mut deferred,line,q.start,q.end,"quantity",q.value.to_string(),
+                            "상세주소와 상품 정보 상충; 확인 필요");}
+                    }
                     continue;
                 }
+                let parent=parent.expect("selected base span");
                 let field=evaluate_field_types(line.text,&[],&mut search,&mut trace,
                     &[("address",(a,b))],&row.quantities,None,None);
                 if field.selected.iter().any(|c|c.kind=="address"&&c.span==(a,b)){
@@ -8033,7 +8105,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // observed official bases available for document review.
         for &span in &row.field_constraints.invalid_addresses{
             if row.field_constraints.official_bases.iter()
-                .filter(|b|span.0<=b.0&&b.1<=span.1).take(2).count()>1{
+                .filter(|b|span.0<=b.0&&b.1<=span.1).take(2).count()>1
+                ||row.address_candidates.iter().find(|c|c.span==span)
+                    .is_some_and(|c|independent_address_tail(&c.value).is_some()){
                 add_match(&mut deferred,line,span.0,span.1,"address",line.text[span.0..span.1].to_owned(),
                     "독립 배송주소 상충; 확인 필요");
             }
