@@ -225,6 +225,8 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
     }else{
         let mut recognition_client=selected_client.clone();
         recognition_client["orderType"]=json!(kind);
+        recognition_client["explicitSalesSelection"]=json!(
+            crate::recognition::has_explicit_sales_selection(&previous));
         let evidence=crate::recognition::execute("analyze_order",json!({
             "raw":raw,"state":&state,"client":recognition_client,
             "senderReview":request.get("senderReview")

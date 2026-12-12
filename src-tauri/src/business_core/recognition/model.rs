@@ -442,18 +442,11 @@ fn brand_matches(text:&str,lower:&str,words:&[&str],deps:&mut Vec<(usize,usize)>
     false
 }
 fn filter_business_candidates<'a>(
-    bando:bool,branded:&[&Value],mut entries:Vec<Entry<'a>>
+    branded:&[&Value],mut entries:Vec<Entry<'a>>
 ) -> Vec<Entry<'a>> {
     if !branded.is_empty() {
         entries.retain(|e|branded.iter().any(|p|str_field(p,"id")==str_field(e.p,"id")));
-    } else if bando && entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")&&
-        entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL")&&
-        entries.first().is_some_and(|first|entries.iter().all(|e|
-            matches!(str_field(e.p,"catalog"),"BANDOSTAND"|"BANDOMALL")
-                &&e.span==first.span&&e.priority==first.priority)){
-        // Explicit legacy wording only, never infer the mall from its absence
-        // or erase a third catalog. Registered brand evidence takes precedence.
-        entries.retain(|e|str_field(e.p,"catalog")=="BANDOSTAND");
+
     }
     if entries.iter().any(|e|!variants(e.p).iter()
         .any(|v|str_field(v,"source")=="DEMO")) {
@@ -1401,6 +1394,16 @@ struct SourceIdentityEvaluation<'a>{
     review_conflict:Option<Value>,
     relation_candidates:Vec<ProductRelationCandidate>,
 }
+// A business/legacy tie must not resolve a missing or conflicting written category.
+fn category_compatible_for_tie(hypotheses:&ProductHypotheses<'_>,p:&Value)->bool{
+    let facts=&hypotheses.facts;
+    if !facts.category_ids.is_empty(){
+        hypotheses.category_index.matches(&facts.category_ids,p)
+    }else if let Some(declared)=facts.category{
+        category(&format!("{} {} {}",str_field(p,"category"),str_field(p,"subtitle"),
+            str_field(p,"name")))==Some(declared)
+    }else{true}
+}
 // One independent identity/option evaluation per immutable pool.
 fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->SourceIdentityEvaluation<'a>{
     let source=text;
@@ -1449,7 +1452,7 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
             hints.iter().all(|h|e.span.1<=h.span.0||h.span.1<=e.span.0));
         entries.extend(preferred);
     }
-    let legacy_brand=facts.bando&&explicit.is_none()&&!color_conflict&&proof.is_empty()&&aliases.is_empty();
+    let legacy_brand=facts.bando&&!*known_brand&&explicit.is_none()&&!color_conflict&&proof.is_empty()&&aliases.is_empty();
     entries=if independent_literals{
         // Options and brand defaults apply to one occurrence. Until
         // the record boundary distinguishes the items, they are not
@@ -1458,12 +1461,12 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
         strongest_source(text,facts,entries,None,|p,color|
             configuration_compatible(p,&no_proof,verified,color))
     }else{
-        strongest_source(text,facts,filter_business_candidates(legacy_brand,branded,entries),
+        strongest_source(text,facts,filter_business_candidates(branded,entries),
             explicit.as_deref(),&mut compatible_for)
     };
     let mut semantic_name=false;
     if entries.is_empty()&&aliases.is_empty()&&*semantic_allowed&&!semantic.is_empty(){
-        let filtered=strongest_source(text,facts,filter_business_candidates(false,branded,semantic.clone()),
+        let filtered=strongest_source(text,facts,filter_business_candidates(branded,semantic.clone()),
             explicit.as_deref(),&mut compatible_for);
         if !filtered.is_empty(){entries=filtered;semantic_name=true;}
     }
@@ -1475,6 +1478,19 @@ fn evaluate_identity_source<'a>(text:&str,hypotheses:&ProductHypotheses<'a>)->So
         ranked_entries=false;
     }
     if !independent_literals{entries.retain(|e|compatible_for(e.p,None));}
+    // Positive legacy wording is a last tie-break, not a prefilter that
+    // could remove a more specific registered description or category.
+    if legacy_brand&&!independent_literals&&!semantic_name
+        &&entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND")
+        &&entries.iter().any(|e|str_field(e.p,"catalog")=="BANDOMALL")
+        &&entries.first().is_some_and(|first|entries.iter().all(|e|
+            matches!(str_field(e.p,"catalog"),"BANDOSTAND"|"BANDOMALL")
+                &&e.span==first.span&&e.priority==first.priority&&e.priority>=2
+                &&(e.priority==3||model_names(e.p).iter().any(|name|
+                    model_key(name)==model_key(&text[e.span.0..e.span.1])))
+                &&category_compatible_for_tie(hypotheses,e.p))){
+        entries.retain(|e|str_field(e.p,"catalog")=="BANDOSTAND");
+    }
     let code_entries = entries.clone();
     // Existing dealer-specific scope has precedence over common aliases.
     // Within the applicable scope retain every independently registered
@@ -1765,14 +1781,8 @@ pub(super) fn evaluate_with_profile(text:&str,hypotheses:&ProductHypotheses<'_>,
         &&(!hypotheses.known_brand||!branded.is_empty())
         &&!(hypotheses.facts.bando&&available.iter().any(|e|str_field(e.p,"catalog")=="BANDOSTAND"))
         &&available.first().is_some_and(|first|available.iter().all(|e|{
-            let facts=&hypotheses.facts;
-            let category_ok=if !facts.category_ids.is_empty(){
-                hypotheses.category_index.matches(&facts.category_ids,e.p)
-            }else if let Some(declared)=facts.category{
-                category(&format!("{} {} {}",str_field(e.p,"category"),str_field(e.p,"subtitle"),
-                    str_field(e.p,"name")))==Some(declared)
-            }else{true};
-            e.priority>=2&&e.priority==first.priority&&e.span==first.span&&category_ok
+            e.priority>=2&&e.priority==first.priority&&e.span==first.span
+                &&category_compatible_for_tie(hypotheses,e.p)
                 &&(e.priority==3||model_names(e.p).iter().any(|name|
                     model_key(name)==model_key(&text[e.span.0..e.span.1])))
                 &&compatible_for(e.p,explicit.as_deref())

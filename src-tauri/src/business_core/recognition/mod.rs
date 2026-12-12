@@ -6671,12 +6671,18 @@ fn independent_document_structure(geometry:&SourceGeometry<'_>,document:&Documen
         structure
     }).unwrap_or(Value::Null)
 }
+// An explicit order-level selection is not the client's default.
+pub(crate) fn has_explicit_sales_selection(order:&Value)->bool{
+    order["salesChannelSelection"]!="AUTO"&&["businessId","salesChannelId"].iter().any(|key|
+        order[*key].as_str().is_some_and(|id|!id.trim().is_empty()))
+}
 // Business attribution refines only the final, source-backed item. It
 // must not enter the source identity, quantity, or partition competitions.
 fn apply_default_business_items(result:&mut Value,state:&Value,client:Option<&Value>,complete:bool){
     if !result["recipients"].as_array().into_iter().flatten().any(|row|
         row["items"].as_array().into_iter().flatten().any(|item|item.get("businessTie").is_some())){return;}
-    let preferred=client.filter(|c|matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER")))
+    let preferred=client.filter(|c|c["explicitSalesSelection"]!=true
+        &&matches!(c["orderType"].as_str(),Some("AGENCY"|"DEALER")))
         .and_then(|c|c["id"].as_str()).filter(|id|!id.is_empty())
         .and_then(|id|state["clients"].as_array()?.iter().find(|c|
             c["id"].as_str()==Some(id)&&c["active"]!=false&&c["deletedAt"].is_null()))
@@ -8841,6 +8847,9 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
     let mut client_context=client.cloned().unwrap_or_else(||json!({}));
     if let Some(mode)=old.get("orderType").filter(|v|matches!(v.as_str(),Some("AGENCY"|"DEALER"))){
         if client_context.is_object(){client_context["orderType"]=mode.clone();}
+    }
+    if client_context.is_object(){
+        client_context["explicitSalesSelection"]=json!(has_explicit_sales_selection(old));
     }
     let snapshot=&old["confirmationSnapshot"];
     let official=if snapshot["raw"].as_str()==Some(raw){

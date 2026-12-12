@@ -1537,6 +1537,25 @@ fn compare_inner(payload:&Value,approval:bool)->Result<Value,String>{
         o["auditEvidenceStatus"]=json!(status);
     }
     verify_learning_sources(&units,first,&mut observations);
+    // A routing default is not written SKU/variant evidence. Preserve
+    // independent type, quantity and ownership observations. A genuine
+    // source-grounded explicit correction remains subject to the existing audit.
+    let default_positions=|recipients:&Value|{
+        rows(recipients).flat_map(|row|rows(&row["items"]))
+            .filter(|item|item["match"]["kind"]=="DEFAULT_BUSINESS")
+            .flat_map(|item|rows(&item["sources"]))
+            .filter(|source|source["field"]=="product")
+            .filter_map(|source|span(&units,source)).collect::<BTreeSet<_>>()
+    };
+    let initial_defaults=default_positions(&first["recipients"]);
+    let final_defaults=default_positions(&snapshot["recipients"]);
+    for o in observations.iter_mut().filter(|o|o["eligibleForCandidateLearning"]==true
+        &&matches!(o["task"].as_str(),Some("product"|"variant"))){
+        if position(&units,&o["source"]).is_some_and(|s|final_defaults.contains(&s)
+            ||(initial_defaults.contains(&s)&&o["outcome"]!="explicit_correction_observed")){
+            withhold(o,"default_business_not_source_identity");
+        }
+    }
     revalidate_later_edits(payload,&units,&mut observations,approval)?;
     let coverage=audit_coverage(payload);
     if matches!(coverage,"invalid_manifest"|"incomplete_history") ||
