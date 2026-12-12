@@ -1,7 +1,7 @@
 //! Shared Settings registry composition, scoped to the Settings screen.
 use crate::{theme,table};
 use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt};
-use eframe::egui::{Align,Layout,Rect,Response,Ui,Vec2};
+use eframe::egui::{Rect,Response,Ui};
 
 pub(super) const VISIBLE_ROWS:usize=10;
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -67,17 +67,7 @@ pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,b
     let render=|ui:&mut Ui|{
         crate::card::measured_management_section_card(ui,|card|{
             let render_body=|form:&mut Ui|{
-                crate::popup::modal_form_row_spacing(form);
-                let width=form.available_width();
-                let (_,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
-                    Layout::left_to_right(Align::Center),|header|{
-                        crate::settings_help::heading(header,role.title());
-                        header.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                            crate::button::action(actions,role.add_label(),theme::ButtonRole::Standard,
-                                role==Role::Account||editable).clicked()
-                        }).inner
-                    });
-                crate::ui_primitives::section_divider(form);
+                let added=super::settings_layout::card_add_header(form,role.title(),role.add_label(),role==Role::Account||editable);
                 if role==Role::Account{
                     crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 }

@@ -659,33 +659,47 @@ impl SettingsView{
         if clicked{self.save(gateway,ui.ctx().clone());}
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
-        self.show_work_settings(ui,editable,gateway);
-        ui.add_space(theme::SPACE_12);
-        self.show_price_tiers(ui,editable&&self.source["mode"]=="business");
+        ui.scope(|ui|{
+            let width=ui.available_width().min(theme::SETTINGS_BASIC_CARD_MAX_WIDTH);
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
+            self.show_work_settings(ui,editable,gateway);
+            ui.add_space(theme::SPACE_12);
+            self.show_price_tiers(ui,editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business");
+        });
     }
     fn show_price_tiers(&mut self,ui:&mut Ui,editable:bool){
         let mut slots=bando_data_access::price_tiers::slots(&self.draft);
         let mut changed=false;
-        card(ui,"가격 단계 관리",|form|{
-            form.add_enabled_ui(editable,|form|{
-                let rows=slots.as_array_mut().expect("fixed price slots");
+        crate::card::measured_management_section_card(ui,|card|{
+            let width=card.available_width();
+            card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+            let rows=slots.as_array_mut().expect("fixed price slots");
+            let can_add=rows.iter().any(|row|row["active"]==false);
+            let added=settings_layout::card_add_header(card,"가격 단계 관리","＋ 가격 단계 추가",editable&&can_add);
+            card.add_enabled_ui(editable,|form|{
+                let delete_width=crate::button::registry_action_width(form,"삭제",ButtonRole::Danger,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                 for (index,row) in rows.iter_mut().enumerate(){
                     if row["active"]!=true{continue;}
                     form.push_id(("price-tier",index),|line|{
-                        line.horizontal(|line|{
+                        let label=if index<3{"기본 단계"}else{"추가 단계"};
+                        crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
+                                (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
                             let mut name=field(row,"name");
-                            if crate::input::flexible_text_field(line,&mut name,theme::SETTINGS_OPERATOR_FIELD_WIDTH,"").changed(){
+                            if crate::input::flexible_text_field(line,&mut name,width,"").changed(){
                                 row["name"]=json!(name);changed=true;
                             }
-                            if index>=3&&crate::button::action(line,"삭제",ButtonRole::Quiet,true).clicked(){
+                            if index>=3&&crate::button::action_with_min_width(line,"삭제",ButtonRole::Danger,true,delete_width).clicked(){
                                 row["name"]=json!(bando_data_access::price_tiers::name(settings(&self.source),bando_data_access::price_tiers::IDS[index]));
                                 row["active"]=json!(false);changed=true;
                             }
                         });
                     });
                 }
-                if let Some(row)=rows.iter_mut().find(|row|row["active"]==false){
-                    if crate::button::action(form,"가격 단계 추가",ButtonRole::Standard,true).clicked(){row["active"]=json!(true);changed=true;}
+                if added{
+                    if let Some(row)=rows.iter_mut().find(|row|row["active"]==false){
+                        row["active"]=json!(true);changed=true;
+                    }
                 }
             });
         });
@@ -1220,22 +1234,25 @@ impl SettingsView{
     fn show_work_settings(
         &mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>
     ){
-        crate::card::measured_management_section_card(ui,|card|{
-            let width=card.available_width();
-            card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
-            card.add_enabled_ui(editable,|form|{
-                section(form,"작업 환경",|content|{
-                    crate::popup::modal_form_row_spacing(content);
-                    self.scale_selector(content,Arc::clone(&gateway));
-                    self.effect_selector(content);
-                    edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,theme::MODAL_FORM_LABEL_WIDTH);
-                    let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
-                    directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false);
-                });
+        card(ui,"프로그램 환경",|form|{
+            let width=form.available_width();
+            form.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+            form.add_enabled_ui(editable,|content|{
+                self.scale_selector(content,Arc::clone(&gateway));
+                self.effect_selector(content);
+            });
+        });
+        ui.add_space(theme::SPACE_12);
+        card(ui,"기본 업무 설정",|form|{
+            let width=form.available_width();
+            form.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+            form.add_enabled_ui(editable&&!self.busy()&&!self.read_only(),|content|{
+                edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
+                directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false);
             });
         });
     }
-
     fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool){
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let mut open=None;let mut delete=None;let mut toggle=None;
@@ -1582,7 +1599,7 @@ impl SettingsView{
     fn scale_selector(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>){
         let mut scale=self.draft.get("uiScale").and_then(Value::as_u64)
             .unwrap_or(100);
-        crate::popup::modal_labeled_row(ui,"전체 UI 크기",|line|{
+        crate::popup::modal_labeled_row_with_width(ui,"전체 UI 크기",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
         crate::dropdown::management_dropdown(
             line,&format!("{scale}%"),
             theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH.min(line.available_width()),
@@ -1606,7 +1623,7 @@ impl SettingsView{
         use crate::ui_effects::{self,EffectLevel};
         let before=ui_effects::level(ui.ctx());
         let mut next=before;
-        crate::popup::modal_labeled_row(ui,"UI 이펙트 수준",|line|{
+        crate::popup::modal_labeled_row_with_width(ui,"UI 이펙트 수준",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
             crate::dropdown::management_dropdown(line,before.label(),
                 theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH.min(line.available_width()),
                 !self.read_only()&&!self.busy(),|choices|{

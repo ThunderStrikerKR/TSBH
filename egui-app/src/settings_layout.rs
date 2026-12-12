@@ -3,6 +3,21 @@ use crate::{theme,typography};
 use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
 use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
 
+/// Shared settings card heading and optional add action, before body edits.
+pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:bool)->bool{
+    crate::popup::modal_form_row_spacing(form);
+    let width=form.available_width();
+    let (_,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
+        Layout::left_to_right(Align::Center),|header|{
+            crate::settings_help::heading(header,title);
+            header.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                crate::button::action(actions,add_label,theme::ButtonRole::Standard,enabled).clicked()
+            }).inner
+        });
+    crate::ui_primitives::section_divider(form);
+    added
+}
+
 #[derive(Clone,Copy)]
 pub(super) enum TransferRole{Account,Dispatch,Sender}
 impl TransferRole{
