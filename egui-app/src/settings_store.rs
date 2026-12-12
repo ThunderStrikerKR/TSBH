@@ -292,22 +292,6 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
 // per-field CAS and business-directory validation. Never scan old rows.
 fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<String>,String>{
     let mut notice=None;
-    if changes.get("senderAddress").is_some()&&changes.get("senderPostcode").is_some()
-        &&expected.get("senderAddress").is_some()&&expected.get("senderPostcode").is_some()
-        &&expected.get("senderOfficialAddress").is_some(){
-        let previous=json!({"address":expected["senderAddress"],"postcode":expected["senderPostcode"]});
-        let mut next=json!({"address":changes["senderAddress"],"postcode":changes["senderPostcode"],
-            "officialAddress":changes["senderOfficialAddress"]});
-        // The existing explicit lookup already binds evidence to this pair.
-        let bound=next["officialAddress"].is_object()&&
-            next["officialAddress"]["verifiedAddress"]==next["address"]&&
-            next["officialAddress"]["postcode"]==next["postcode"];
-        if !bound&&(previous["address"]!=next["address"]||previous["postcode"]!=next["postcode"]){
-            notice=crate::address_service::verify_master_address(&previous,&mut next)?;
-            changes["senderPostcode"]=next.get("postcode").cloned().unwrap_or_else(||json!(""));
-            changes["senderOfficialAddress"]=next["officialAddress"].clone();
-        }
-    }
     if let Some(senders)=changes.get_mut("senderProfiles").and_then(Value::as_array_mut){
         let previous=expected["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         for sender in senders{
@@ -315,13 +299,33 @@ fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<Stri
             if id.is_empty(){continue;}
             let old=previous.iter().find(|row|row["id"].as_str()==Some(id)).unwrap_or(&Value::Null);
             if let Some(message)=crate::address_service::verify_master_address(old,sender)?{
-                // One existing status notice, not one new popup per row.
                 if notice.is_none(){notice=Some(message);}
             }
         }
     }
+    if bando_data_access::legacy_sender(changes).is_some(){
+        // The existing projection owns these legacy fields. Use the
+        // already checked profile instead of looking up the same address
+        // twice. Do not introduce new keys into the per-field CAS patch.
+        let mut projected=json!({"senderProfiles":changes["senderProfiles"]});
+        bando_data_access::project_legacy_sender(&mut projected)?;
+        for key in ["senderAddress","senderPostcode","senderOfficialAddress"]{
+            if changes.get(key).is_some(){changes[key]=projected[key].clone();}
+        }
+    }else if changes.get("senderAddress").is_some()&&changes.get("senderPostcode").is_some()
+        &&expected.get("senderAddress").is_some()&&expected.get("senderPostcode").is_some()
+        &&expected.get("senderOfficialAddress").is_some(){
+        let previous=json!({"address":expected["senderAddress"],"postcode":expected["senderPostcode"],
+            "officialAddress":expected["senderOfficialAddress"]});
+        let mut next=json!({"address":changes["senderAddress"],"postcode":changes["senderPostcode"],
+            "officialAddress":changes["senderOfficialAddress"]});
+        notice=crate::address_service::verify_master_address(&previous,&mut next)?;
+        changes["senderPostcode"]=next.get("postcode").cloned().unwrap_or_else(||json!(""));
+        changes["senderOfficialAddress"]=next["officialAddress"].clone();
+    }
     Ok(notice)
 }
+
 pub fn patch(mut changes:Value,expected:Value)->Result<Value,String>{
     // Model groups belong to the operating catalog/settings, never to the
     // isolated egui account/preferences SQLite domain.
