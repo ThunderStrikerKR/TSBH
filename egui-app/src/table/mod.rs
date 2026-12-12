@@ -1136,10 +1136,13 @@ fn management_readonly_table_row_advance()->f32{
 pub(crate) enum ManagementCellInset {
     Standard,
     LeadingSix,
+    SymmetricSix,
 }
 
 fn management_data_content(cell:Rect,align:egui::Align2,profile:ManagementCellInset)->Rect{
-    if matches!(profile,ManagementCellInset::LeadingSix)&&align==egui::Align2::LEFT_CENTER{
+    if matches!(profile,ManagementCellInset::SymmetricSix){
+        cell.shrink2(Vec2::new(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,0.0))
+    }else if matches!(profile,ManagementCellInset::LeadingSix)&&align==egui::Align2::LEFT_CENTER{
         Rect::from_min_max(
             egui::pos2(cell.left()+theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,cell.top()),
             egui::pos2(cell.right()-theme::SPACE_8,cell.bottom())
@@ -1157,6 +1160,91 @@ pub(crate) fn management_data_cell(
 ){
     paint_management_text_cell_with_state(ui,management_data_content(cell,align,profile),
         text,text,role,align,id,false,state);
+}
+
+/// Full-cell text that retains the original tooltip text when shortened.
+pub(crate) fn management_shortened_data_cell(
+    ui:&Ui,cell:Rect,text:&str,full:&str,role:typography::ManagementTableCellRole,
+    align:egui::Align2,id:impl std::hash::Hash,profile:ManagementCellInset
+){
+    paint_management_text_cell(ui,management_data_content(cell,align,profile),
+        text,full,role,align,id,text!=full);
+}
+
+/// Freight master breadcrumb: use the same inset for fitting and painting.
+pub(crate) fn management_category_cell(ui:&Ui,cell:Rect,full_text:&str,id:impl std::hash::Hash){
+    let clipped=management_data_content(cell,egui::Align2::LEFT_CENTER,ManagementCellInset::SymmetricSix);
+    let value=typography::fit_category_path(ui,full_text,(cell.width()-2.0*theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET).max(0.0),
+        typography::CategoryPathFont::FreightTableCell);
+    let role=typography::ManagementTableCellRole::Category;
+    let painter=ui.painter().with_shared_clip(clipped);
+    let (prefix,leaf)=match value.rfind('>'){
+        Some(index) if !value[index+1..].trim().is_empty()=>value.split_at(index+1),
+        _=>("",value.as_str()),
+    };
+    let prefix_galley=typography::management_table_cell_galley(
+        ui,prefix,typography::ManagementTableCellRole::Muted);
+    let leaf_galley=typography::management_table_cell_galley(ui,leaf,role);
+    let y=clipped.center().y-prefix_galley.size().y.max(leaf_galley.size().y)/2.0;
+    painter.galley(egui::pos2(clipped.left(),y),prefix_galley.clone(),
+        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
+    painter.galley(egui::pos2(clipped.left()+prefix_galley.size().x,y),leaf_galley,
+        theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+    let overflow=value!=full_text || text_exceeds_rect(
+        typography::management_table_cell_galley(ui,&value,role).size(),clipped.intersect(ui.clip_rect()));
+    overflow_region_tooltip(ui,clipped,ui.make_persistent_id(id),overflow,full_text);
+}
+
+/// Freight master membership summary. Preserve the existing overflow-only
+/// tooltip policy, including the original numbered full list.
+pub(crate) fn management_membership_cell(ui:&Ui,cell:Rect,names:&[String],id:impl std::hash::Hash){
+    let align=egui::Align2::LEFT_CENTER;
+    let content=management_data_content(cell,align,ManagementCellInset::SymmetricSix);
+    let preview=group_product_preview(ui,names,(cell.width()-2.0*theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET).max(0.0));
+    let full=names.iter().enumerate().map(|(index,name)|format!("{}. {name}",index+1))
+        .collect::<Vec<_>>().join("\n");
+    let role=if names.is_empty(){typography::ManagementTableCellRole::Muted}
+        else{typography::ManagementTableCellRole::Text};
+    paint_management_text_cell(ui,content,&preview,if names.is_empty(){&preview}else{&full},
+        role,align,id,false);
+}
+
+fn group_product_preview(ui:&Ui,names:&[String],available_width:f32)->String{
+    if names.is_empty(){return "소속 상품 없음".to_owned();}
+    let fits=|value:&str|{
+        typography::management_table_cell_galley(
+            ui,value,typography::ManagementTableCellRole::Text
+        ).size().x<=available_width
+    };
+    let mut visible=names[0].clone();
+    for shown in 1..=names.len(){
+        let mut candidate=names[..shown].join(" · ");
+        if shown<names.len(){
+            candidate.push_str(&format!(" · 외 {}개",names.len()-shown));
+        }
+        if fits(&candidate){
+            visible=candidate;
+        }else if shown==1 {
+            // Even an unusually long first name cannot hide the remaining
+            // member count outside the clipping rectangle.
+            let suffix=if names.len()>1 {
+                format!(" · 외 {}개",names.len()-1)
+            }else{String::new()};
+            let mut first=names[0].clone();
+            let shortened=loop {
+                let option=format!("{first}…{suffix}");
+                if fits(&option){break option;}
+                if first.pop().is_none(){
+                    break if fits(&format!("외 {}개",names.len())) {
+                        format!("외 {}개",names.len())
+                    }else{String::new()};
+                }
+            };
+            visible=shortened;
+            break;
+        }else{break;}
+    }
+    visible
 }
 
 /// Full-cell status entry for the existing standard inset and custom ink.
@@ -1588,4 +1676,71 @@ pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash
 pub(crate) fn money_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
     let inset=theme::SPACE_4/2.0;
     (cell.shrink2(Vec2::new(inset,0.0)),cell.intersect(scroll_clip))
+}
+
+#[cfg(test)]
+mod freight_membership_preview_tests{
+    use super::*;
+
+    #[test]
+    fn rate_summary_uses_real_font_width_and_reports_hidden_count(){
+        let ctx=egui::Context::default();
+        typography::install(&ctx);
+        let mut output=None;
+        let mut input=egui::RawInput::default();
+        input.screen_rect=Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,egui::vec2(1250.0,800.0)
+        ));
+        let _=ctx.run(input,|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let names=vec![
+                    "709 민판".to_owned(),
+                    "GT-1 보면대".to_owned(),
+                    "IS 자바라 모델".to_owned(),
+                    "SS 일반".to_owned()
+                ];
+                output=Some((
+                    group_product_preview(ui,&names,1000.0),
+                    group_product_preview(ui,&names,200.0),
+                    group_product_preview(ui,&[],500.0)
+                ));
+            });
+        });
+        let (wide,narrow,empty)=output.expect("preview measured");
+        assert!(wide.contains("709 민판"));
+        assert!(wide.contains("SS 일반"));
+        assert!(!wide.contains("외 "));
+        assert!(narrow.contains("709 민판"));
+        assert!(narrow.contains("외 "));
+        assert_eq!(empty,"소속 상품 없음");
+    }
+
+    #[test]
+    fn overlong_first_product_keeps_remaining_count_inside_cell(){
+        let ctx=egui::Context::default();
+        typography::install(&ctx);
+        let mut result=None;
+        let mut input=egui::RawInput::default();
+        input.screen_rect=Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,egui::vec2(1250.0,800.0)
+        ));
+        let _=ctx.run(input,|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let names=vec![
+                    "매우긴상품이름".repeat(30),
+                    "GT-1".to_owned(),
+                    "709".to_owned(),
+                ];
+                let preview=group_product_preview(ui,&names,220.0);
+                let measured=typography::management_table_cell_galley(
+                    ui,&preview,typography::ManagementTableCellRole::Text
+                ).size().x;
+                result=Some((preview,measured));
+            });
+        });
+        let (preview,measured)=result.expect("preview measured");
+        assert!(preview.contains("외 2개"),"{preview}");
+        assert!(measured<=220.0,"{preview} exceeds 220pt: {measured}");
+    }
+
 }

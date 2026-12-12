@@ -211,56 +211,6 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
 /// These table cells use the shared 14pt semantic regular-data roles.
 /// Only headings and explicit final results retain strong emphasis.
 
-/// One non-wrapping line anchored 6pt from the shared column origin. Keep
-/// the full content on hover without changing the cell's layout footprint.
-fn freight_assignment_text(
-    ui:&mut Ui,rect:egui::Rect,value:&str,full_text:&str,
-    role:typography::ManagementTableCellRole,id:impl std::hash::Hash
-) {
-    let clipped=rect.shrink2(egui::vec2(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,0.0));
-    if !matches!(role,typography::ManagementTableCellRole::Category){
-        crate::table::paint_management_text_cell(
-            ui,clipped,value,full_text,role,egui::Align2::LEFT_CENTER,
-            ("freight-cell",id),value!=full_text
-        );
-        return;
-    }
-    let painter=ui.painter().with_shared_clip(clipped);
-    match role {
-        typography::ManagementTableCellRole::Category=>{
-            // Show ancestry as muted context with a readable, regular leaf.
-            // Keep the original category text intact on hover.
-            let (prefix,leaf)=match value.rfind('>'){
-                Some(index) if !value[index+1..].trim().is_empty() =>
-                    value.split_at(index+1),
-                _=>("",value),
-            };
-            let prefix_galley=typography::management_table_cell_galley(
-                ui,prefix,typography::ManagementTableCellRole::Muted
-            );
-            let leaf_galley=typography::management_table_cell_galley(
-                ui,leaf,typography::ManagementTableCellRole::Category
-            );
-            let y=clipped.center().y-prefix_galley.size().y.max(
-                leaf_galley.size().y
-            )/2.0;
-            painter.galley(
-                egui::pos2(clipped.left(),y),
-                prefix_galley.clone(),theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-            );
-            painter.galley(
-                egui::pos2(clipped.left()+prefix_galley.size().x,y),
-                leaf_galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
-            );
-        }
-        _=>unreachable!("non-category cells use the common painter"),
-    }
-    let overflow=value!=full_text || crate::ui_primitives::text_exceeds_rect(
-        typography::management_table_cell_galley(ui,value,role).size(),clipped.intersect(ui.clip_rect()));
-    crate::ui_primitives::overflow_region_tooltip(ui,clipped,ui.make_persistent_id(("freight-cell",id)),
-        overflow,full_text);
-}
-
 fn rows(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
@@ -285,18 +235,6 @@ fn as_fee(value: &Value) -> String {
     value.as_i64().map(crate::display_format::display_won)
         .unwrap_or_else(|| "미등록".to_owned())
 }
- // Text, numeric, status and metadata share one fixed-height cell geometry.
-fn freight_rate_cell(
-    ui:&mut Ui,rect:egui::Rect,value:&str,align:egui::Align2,
-    role:typography::ManagementTableCellRole,id:impl std::hash::Hash,
-    full_tooltip:Option<&str>
-){
-    crate::table::paint_management_text_cell(
-        ui,rect.shrink2(egui::vec2(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,0.0)),value,full_tooltip.unwrap_or(value),
-        role,align,("freight-rate-cell",id),false
-    );
-}
-
 fn group_name<'a>(groups: &'a [Value], id: &str) -> &'a str {
     groups.iter().find(|g| active(g) && text(g, "id") == id)
         .map(|g| text(g, "name")).unwrap_or("그룹 미지정")
@@ -360,44 +298,6 @@ fn rate_editor_members(
 /// Any remainder is explicitly counted. Hover shows the COMPLETE membership
 /// list rather than a truncated cell string. The estimate uses egui's exact
 /// 14pt management-cell glyph metrics, never character counts.
-fn group_product_preview(ui:&Ui,names:&[String],available_width:f32)->String{
-    if names.is_empty(){return "소속 상품 없음".to_owned();}
-    let fits=|value:&str|{
-        typography::management_table_cell_galley(
-            ui,value,typography::ManagementTableCellRole::Text
-        ).size().x<=available_width
-    };
-    let mut visible=names[0].clone();
-    for shown in 1..=names.len(){
-        let mut candidate=names[..shown].join(" · ");
-        if shown<names.len(){
-            candidate.push_str(&format!(" · 외 {}개",names.len()-shown));
-        }
-        if fits(&candidate){
-            visible=candidate;
-        }else if shown==1 {
-            // Even an unusually long first name cannot hide the remaining
-            // member count outside the clipping rectangle.
-            let suffix=if names.len()>1 {
-                format!(" · 외 {}개",names.len()-1)
-            }else{String::new()};
-            let mut first=names[0].clone();
-            let shortened=loop {
-                let option=format!("{first}…{suffix}");
-                if fits(&option){break option;}
-                if first.pop().is_none(){
-                    break if fits(&format!("외 {}개",names.len())) {
-                        format!("외 {}개",names.len())
-                    }else{String::new()};
-                }
-            };
-            visible=shortened;
-            break;
-        }else{break;}
-    }
-    visible
-}
-
 struct RateEditor {
     id: String,
     name: String,
@@ -1784,29 +1684,22 @@ impl FreightManager {
                             || subtitle==text(product,"name") {
                             model.to_owned()
                         }else{format!("{model} / {subtitle}")};
-                        freight_assignment_text(
-                            row,cells[1],&product_title,&product_title,
-                            typography::ManagementTableCellRole::ProductName,(id,1)
+                        crate::table::management_data_cell(
+                            row,cells[1],&product_title,typography::ManagementTableCellRole::ProductName,
+                            egui::Align2::LEFT_CENTER,("freight-cell",(id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::SymmetricSix
                         );
                         // The narrow third column is color/option. The wide
                         // fourth column is the full canonical category path.
                         let colors=variant_colors(product);
-                        freight_assignment_text(
-                            row,cells[2],&colors,&colors,typography::ManagementTableCellRole::Option,(id,2)
+                        crate::table::management_data_cell(
+                            row,cells[2],&colors,typography::ManagementTableCellRole::Option,
+                            egui::Align2::LEFT_CENTER,("freight-cell",(id,2)),theme::TextState::Normal,crate::table::ManagementCellInset::SymmetricSix
                         );
                         let category=category_paths.for_product(product);
                         let category=if category.trim().is_empty(){
                             "분류 미지정"
                         }else{category};
-                        let visible_category=typography::fit_category_path(
-                            row,category,
-                            (cells[3].width()-theme::SPACE_12).max(0.0),
-                            typography::CategoryPathFont::FreightTableCell
-                        );
-                        freight_assignment_text(
-                            row,cells[3],&visible_category,category,
-                            typography::ManagementTableCellRole::Category,(id,3)
-                        );
+                        crate::table::management_category_cell(row,cells[3],category,("freight-cell",(id,3)));
 
                         // The group selector's own child UI shares the same
                         // left edge and vertical center as the painted cell.
@@ -2184,36 +2077,18 @@ impl FreightManager {
                         // Name owns its own column. Membership is
                                 // shown separately from the rate rule and
                                 // matches the registered product assignments.
-                                freight_rate_cell(
-                                    row,cells[0],text(group,"name"),
-                                    egui::Align2::LEFT_CENTER,
-                                    typography::ManagementTableCellRole::Text,
-                                    (id,0),None
-                                );
+                                crate::table::management_data_cell(
+                            row,cells[0],text(group,"name"),typography::ManagementTableCellRole::Text,
+                            egui::Align2::LEFT_CENTER,("freight-rate-cell",(id,0)),theme::TextState::Normal,crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let current=&group["current"];
-                                freight_rate_cell(
-                                    row,cells[1],&group_bundle_summary(current),
-                                    egui::Align2::RIGHT_CENTER,
-                                    typography::ManagementTableCellRole::Quantity,
-                                    (id,1),None
-                                );
+                                crate::table::management_data_cell(
+                            row,cells[1],&group_bundle_summary(current),typography::ManagementTableCellRole::Quantity,
+                            egui::Align2::RIGHT_CENTER,("freight-rate-cell",(id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let names=by_group.get(id).map(Vec::as_slice)
                                     .unwrap_or(&[]);
-                                let preview=group_product_preview(
-                                    row,names,(cells[2].width()-12.0).max(0.0)
-                                );
-                                let full=names.iter().enumerate()
-                                    .map(|(index,name)|format!("{}. {name}",index+1))
-                                    .collect::<Vec<_>>().join("\n");
-                                freight_rate_cell(
-                                    row,cells[2],&preview,egui::Align2::LEFT_CENTER,
-                                    if names.is_empty(){
-                                        typography::ManagementTableCellRole::Muted
-                                    }else{
-                                        typography::ManagementTableCellRole::Text
-                                    },(id,2),
-                                    if names.is_empty(){None}else{Some(&full)}
-                                );
+                                crate::table::management_membership_cell(row,cells[2],names,("freight-rate-cell",(id,2)));
                                 if editor.is_none()&&!*create_group_open{
                                     let hit=crate::table::editable_cell_hit(row,row_rect.intersect(row.clip_rect()),
                                         row.make_persistent_id(("freight-group-detail",id)),true,
@@ -2589,17 +2464,15 @@ impl FreightManager {
                         crate::table::paint_management_interactive_row_background(
                             row.painter(),rect,index,row.rect_contains_pointer(rect));
                     }
-                    history_cell(
-                        row,cells[0],text(record,"description"),
-                        text(record,"description"),egui::Align2::LEFT_CENTER,
-                        typography::ManagementTableCellRole::Text,(id,0)
-                    );
+                    crate::table::management_shortened_data_cell(
+                            row,cells[0],text(record,"description"),text(record,"description"),typography::ManagementTableCellRole::Text,
+                            egui::Align2::LEFT_CENTER,("freight-history-cell",(id,0)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                     for (column,key) in [(1,"charge"),(2,"actual")]{
                         let fee=as_fee(&record[key]);
-                        history_cell(
-                            row,cells[column],&fee,&fee,
-                            egui::Align2::RIGHT_CENTER,
-                            typography::ManagementTableCellRole::Money,(id,column)
+                        crate::table::management_shortened_data_cell(
+                            row,cells[column],&fee,&fee,typography::ManagementTableCellRole::Money,
+                            egui::Align2::RIGHT_CENTER,("freight-history-cell",(id,column)),crate::table::ManagementCellInset::SymmetricSix
                         );
                     }
                     let validity=projection["currentCombinations"]
@@ -2609,11 +2482,10 @@ impl FreightManager {
                         Some(false)=>"과거 이력",
                         None=>"운임 기준 조회 중",
                     };
-                    history_cell(
-                        row,cells[3],status,status,
-                        egui::Align2::CENTER_CENTER,
-                        typography::ManagementTableCellRole::Status,(id,3)
-                    );
+                    crate::table::management_shortened_data_cell(
+                            row,cells[3],status,status,typography::ManagementTableCellRole::Status,
+                            egui::Align2::CENTER_CENTER,("freight-history-cell",(id,3)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                     if exception.is_none(){
                         let rect=cells.iter().copied().reduce(|a,b|a.union(b)).unwrap_or(egui::Rect::NOTHING);
                         let hit=crate::table::editable_cell_hit(row,rect.intersect(row.clip_rect()),
@@ -2667,43 +2539,39 @@ impl FreightManager {
                                 let display_date=at.split('T').next()
                                     .filter(|date|!date.is_empty())
                                     .unwrap_or("날짜 미확인");
-                                history_cell(
-                                    row,cells[0],display_date,display_date,
-                                    egui::Align2::LEFT_CENTER,typography::ManagementTableCellRole::Text,
-                                    (group_id,index,0)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[0],display_date,display_date,typography::ManagementTableCellRole::Text,
+                            egui::Align2::LEFT_CENTER,("freight-history-cell",(group_id,index,0)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let bundle=group_bundle_summary(old);
-                                history_cell(
-                                    row,cells[1],&bundle,&bundle,
-                                    egui::Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Quantity,
-                                    (group_id,index,1)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[1],&bundle,&bundle,typography::ManagementTableCellRole::Quantity,
+                            egui::Align2::RIGHT_CENTER,("freight-history-cell",(group_id,index,1)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let fees=group_history_fee_summary(old);
-                                history_cell(
-                                    row,cells[2],&fees,&fees,
-                                    egui::Align2::LEFT_CENTER,typography::ManagementTableCellRole::Money,
-                                    (group_id,index,2)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[2],&fees,&fees,typography::ManagementTableCellRole::Money,
+                            egui::Align2::LEFT_CENTER,("freight-history-cell",(group_id,index,2)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let each=as_fee(&old["perItem"]);
-                                history_cell(
-                                    row,cells[3],&each,&each,
-                                    egui::Align2::RIGHT_CENTER,typography::ManagementTableCellRole::Money,
-                                    (group_id,index,3)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[3],&each,&each,typography::ManagementTableCellRole::Money,
+                            egui::Align2::RIGHT_CENTER,("freight-history-cell",(group_id,index,3)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let note=text(old,"notes");
-                                history_cell(
-                                    row,cells[4],if note.is_empty(){"-"}else{note},
-                                    note,egui::Align2::LEFT_CENTER,typography::ManagementTableCellRole::Description,(group_id,index,4)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[4],if note.is_empty(){"-"}else{note},note,typography::ManagementTableCellRole::Description,
+                            egui::Align2::LEFT_CENTER,("freight-history-cell",(group_id,index,4)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                                 let version=match old.get("version"){
                                     Some(Value::String(value))=>value.to_owned(),
                                     Some(value) if !value.is_null()=>value.to_string(),
                                     _=>"-".to_owned(),
                                 };
-                                history_cell(
-                                    row,cells[5],&version,&version,
-                                    egui::Align2::CENTER_CENTER,typography::ManagementTableCellRole::Status,(group_id,index,5)
-                                );
+                                crate::table::management_shortened_data_cell(
+                            row,cells[5],&version,&version,typography::ManagementTableCellRole::Status,
+                            egui::Align2::CENTER_CENTER,("freight-history-cell",(group_id,index,5)),crate::table::ManagementCellInset::SymmetricSix
+                        );
                             }
                         );
                     });
@@ -2726,19 +2594,6 @@ fn group_history_fee_summary(rule:&Value)->String{
         }else{as_fee(fee)})
     ).collect::<Vec<_>>();
     if fees.is_empty(){"운임 미등록".to_owned()}else{fees.join(" · ")}
-}
-
-/// Present a full archived value on hover even when the visible 14pt cell
-/// is clipped. This is only a view: no fee/status business decision is added.
-fn history_cell(
-    ui:&mut Ui,rect:egui::Rect,visible:&str,full:&str,
-    align:egui::Align2,role:typography::ManagementTableCellRole,
-    id:impl std::hash::Hash
-){
-    crate::table::paint_management_text_cell(
-        ui,rect.shrink2(egui::vec2(theme::MANAGEMENT_TABLE_TEXT_LEADING_INSET,0.0)),visible,full,role,align,
-        ("freight-history-cell",id),visible!=full
-    );
 }
 
 /// Common freight history table geometry, shared between combination history
@@ -3115,67 +2970,6 @@ mod rate_toolbar_tests{
         assert_eq!(indexed["group-b"],vec!["TS"]);
         assert_eq!(indexed.len(),2);
         assert!(!indexed.contains_key(""));
-    }
-
-    #[test]
-    fn rate_summary_uses_real_font_width_and_reports_hidden_count(){
-        let ctx=egui::Context::default();
-        typography::install(&ctx);
-        let mut output=None;
-        let mut input=egui::RawInput::default();
-        input.screen_rect=Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,egui::vec2(1250.0,800.0)
-        ));
-        let _=ctx.run(input,|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                let names=vec![
-                    "709 민판".to_owned(),
-                    "GT-1 보면대".to_owned(),
-                    "IS 자바라 모델".to_owned(),
-                    "SS 일반".to_owned()
-                ];
-                output=Some((
-                    group_product_preview(ui,&names,1000.0),
-                    group_product_preview(ui,&names,200.0),
-                    group_product_preview(ui,&[],500.0)
-                ));
-            });
-        });
-        let (wide,narrow,empty)=output.expect("preview measured");
-        assert!(wide.contains("709 민판"));
-        assert!(wide.contains("SS 일반"));
-        assert!(!wide.contains("외 "));
-        assert!(narrow.contains("709 민판"));
-        assert!(narrow.contains("외 "));
-        assert_eq!(empty,"소속 상품 없음");
-    }
-
-    #[test]
-    fn overlong_first_product_keeps_remaining_count_inside_cell(){
-        let ctx=egui::Context::default();
-        typography::install(&ctx);
-        let mut result=None;
-        let mut input=egui::RawInput::default();
-        input.screen_rect=Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,egui::vec2(1250.0,800.0)
-        ));
-        let _=ctx.run(input,|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                let names=vec![
-                    "매우긴상품이름".repeat(30),
-                    "GT-1".to_owned(),
-                    "709".to_owned(),
-                ];
-                let preview=group_product_preview(ui,&names,220.0);
-                let measured=typography::management_table_cell_galley(
-                    ui,&preview,typography::ManagementTableCellRole::Text
-                ).size().x;
-                result=Some((preview,measured));
-            });
-        });
-        let (preview,measured)=result.expect("preview measured");
-        assert!(preview.contains("외 2개"),"{preview}");
-        assert!(measured<=220.0,"{preview} exceeds 220pt: {measured}");
     }
 
     #[test]

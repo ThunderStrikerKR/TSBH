@@ -958,6 +958,12 @@ export function audit(source,file,checkTableContracts=false,review=null){
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
 const compositeContracts = {
+  "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1},
+  "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1},
+  "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
+  "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
+  "table/mod.rs:management_category_cell":{"management_data_content":1,"typography::fit_category_path":1,".galley":2,"overflow_region_tooltip":1},
+  "table/mod.rs:management_membership_cell":{"management_data_content":1,"group_product_preview":1,"paint_management_text_cell":1},
   "excel_manager.rs:management_items_table":{"table::management_data_cell":2},
   "excel_manager.rs:show_page":{"table::management_data_cell":6},
   "daily_settlement_manager.rs:report_table":{"table::management_data_cell":1},
@@ -1020,10 +1026,12 @@ const registryCompositionScopes=new Set(Object.keys(compositeContracts).filter(s
   scope==="account_fields.rs:edit_registry_cell"||scope==="table/mod.rs:registry_edit_cell"));
 const dataCellScopes=new Set([
   "excel_manager.rs:management_items_table","excel_manager.rs:show_page",
-  "daily_settlement_manager.rs:report_table","product_manager.rs:show_catalog_surface"
+  "daily_settlement_manager.rs:report_table","product_manager.rs:show_catalog_surface",
+  "freight_manager.rs:show_groups","freight_manager.rs:show_rates","freight_manager.rs:show_history"
 ]);
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
+  "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_result_viewport_with_stable_rail","ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_save_page"].includes(scope))]);
@@ -1035,6 +1043,9 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form"];
 const compositeRawBans = {
+  "freight_manager.rs:show_groups":["typography::fit_category_path",".galley","group_product_preview"],
+  "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview"],
+  "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
   "settings_view.rs:show_account_transfer":[".spacing_mut",".style_mut",".add_space",".new_child",".scope_builder",".restrict_shared_clip",".apply_shared_width",".with_layout",".horizontal","ui_layout::fixed_row","ui_layout::fixed_result_viewport","ui_layout::fixed_result_viewport_with_stable_rail","popup::modal_body_pair_with_gap","popup::modal_editor_workspace","ui_primitives::section_divider_symmetric",".on_hover_text","theme::role_surface_frame"],
   "settings_view.rs:show_basic":[".spacing_mut",".add_space",".horizontal",".with_layout","scrollbar::scroll_area","button::action","management_save_reserve"],
   ...Object.fromEntries([...registryCompositionScopes].filter(scope=>scope.startsWith("settings_view.rs:"))
@@ -1066,11 +1077,13 @@ export function auditComposite(source,file,requireCalls=false,review=null){
     if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
     const scope=file+":"+fn;
     if(dataCellScopes.has(scope)&&v[i]==="table"&&v[i+1]==="::"&&
-      ["management_data_cell","management_status_cell"].includes(v[i+2])&&v[i+3]==="("){
+      ["management_data_cell","management_status_cell","management_shortened_data_cell","management_category_cell","management_membership_cell"].includes(v[i+2])&&v[i+3]==="("){
       const args=v.slice(i+4,i+17).join(" ");
       const completeCell=scope==="daily_settlement_manager.rs:report_table"
         ? /^row , \* cell ,/.test(args)
-        : /^row , cells \[ (?:[0-9]+|offset \+ 2|action_column) \] ,/.test(args);
+        : scope==="freight_manager.rs:show_history"
+          ? /^row , cells \[ (?:[0-9]+|column) \] ,/.test(args)
+          : /^row , cells \[ (?:[0-9]+|offset \+ 2|action_column) \] ,/.test(args);
       if(!completeCell)flag(i,"management data cell must receive the complete column rectangle: "+scope);
     }
     for(const name of Object.keys(compositeContracts[scope]||{})){
@@ -1781,7 +1794,7 @@ const internalUiFunctions={
   "account_fields.rs":["edit"],
   "settings_registry.rs":["title","add_label","max_width","action_width","action"],
   "settings_layout.rs":["stage","transfer_content_width"],
-  "table/mod.rs":["management_data_content"],
+  "table/mod.rs":["management_data_content","group_product_preview"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const retiredProductionUiFunctions={
@@ -1807,9 +1820,11 @@ function forwardingContractViolations(source,file){
     /\bbutton :: paint_button_hover_corners\b/,
   ];
   for(const path of paths)if(path.test(code))hits.push("obsolete forwarding route: "+code.match(path)[0]);
-  if(["excel_manager.rs","daily_settlement_manager.rs","product_manager.rs"].includes(file)&&
+  if(["excel_manager.rs","daily_settlement_manager.rs","product_manager.rs","freight_manager.rs"].includes(file)&&
     /\b(?:paint_management_text_cell(?:_with_state)?|paint_management_status_cell|management_data_content)\b/.test(code))
     hits.push("management data geometry belongs to the full-cell table entry");
+  if(file==="freight_manager.rs"&&/\b(?:freight_assignment_text|freight_rate_cell|history_cell|group_product_preview|fit_category_path)\b/.test(code))
+    hits.push("freight text and preview geometry belongs to the full-cell table entry");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");
   if(["ui_layout.rs","ui_primitives.rs"].includes(file)&&/\bpub(?: \( [^)]* \))? use (?:crate :: ui_layout :: )?geometry ::/.test(code))
