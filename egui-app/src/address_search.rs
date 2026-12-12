@@ -752,19 +752,26 @@ pub(crate) fn verify_selection(candidate:&Value,date:&str,chain:&str,form:&str,d
         "LOT"=>c.jibun.clone(),
         "RELATED"=>{
             let lot=candidate["matchedJibun"].as_str().filter(|s|!s.is_empty()).ok_or("관련 지번 누락")?;
-            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM related_lots WHERE id=?1 AND road_code=?2 AND level=?3 AND road_main=?4 AND road_sub=?5 AND jibun=?6 AND active=1)",
-                rusqlite::params![id,road,level,main,sub,lot],|r|r.get(0)).map_err(db_error)?;
-            if !exists{return Err("관련 지번이 변경되었습니다. 다시 검색하세요.".into())}
+            if !related_matches(&tx,&c,lot)?{return Err("관련 지번이 변경되었습니다. 다시 검색하세요.".into())}
             lot.to_owned()
         }
         _=>return Err("주소 표기를 확인하세요.".into()),
     };
+    selection_result(&c,&base,detail,date)
+}
+
+fn related_matches(tx:&Transaction<'_>,c:&Candidate,lot:&str)->Result<bool,String>{
+    tx.query_row("SELECT EXISTS(SELECT 1 FROM related_lots WHERE id=?1 AND road_code=?2 AND level=?3 AND road_main=?4 AND road_sub=?5 AND jibun=?6 AND active=1)",
+        rusqlite::params![c.id.0,c.id.1,c.id.2,c.id.3,c.id.4,lot],|r|r.get(0)).map_err(db_error)
+}
+
+fn selection_result(c:&Candidate,base:&str,detail:&str,date:&str)->Result<Value,String>{
     if base.is_empty(){return Err("선택한 기본주소가 없습니다.".into())}
-    let combined=if detail.trim().is_empty(){base.clone()}else{format!("{base} {}",detail.trim())};
+    let combined=if detail.trim().is_empty(){base.to_owned()}else{format!("{base} {}",detail.trim())};
     let code=if c.postcode.len()==5&&digits(&c.postcode){c.postcode.clone()}else{String::new()};
     let official=if code.is_empty(){Value::Null}else{json!({
-        "roadAddressManagementNo":id,"roadAddress":c.road,"jibunAddress":c.jibun,
-        "postcode":code,"administrativeCode":c.legal_code,"roadCode":road,
+        "roadAddressManagementNo":c.id.0,"roadAddress":c.road,"jibunAddress":c.jibun,
+        "postcode":code,"administrativeCode":c.legal_code,"roadCode":c.id.1,
         "buildingName":c.building,"province":c.province,"district":c.district,
         "town":c.town,"village":c.village,"matchedAddress":base,
         "detailAddress":detail.trim(),"verifiedAddress":combined,
@@ -772,4 +779,31 @@ pub(crate) fn verify_selection(candidate:&Value,date:&str,chain:&str,form:&str,d
     })};
     Ok(json!({"baseAddress":base,"detailAddress":detail.trim(),"normalizedAddress":combined,
         "postcode":code,"officialAddress":official}))
+}
+
+/// Deferred master save: re-read the chosen official identity, not a search
+/// over the employee's address string. Existing evidence stores the road
+/// identity and exact official road spelling, not all five PK components.
+pub(crate) fn recheck_selected_address(info:&Value,address:&str,postcode:&str)->Result<Value,String>{
+    let id=info["roadAddressManagementNo"].as_str().filter(|s|!s.is_empty()).ok_or("주소 식별 정보 누락")?;
+    let road=info["roadCode"].as_str().filter(|s|!s.is_empty()).ok_or("도로 식별 정보 누락")?;
+    let official_road=info["roadAddress"].as_str().filter(|s|!s.is_empty()).ok_or("공식 도로명주소 누락")?;
+    let base=info["matchedAddress"].as_str().filter(|s|!s.is_empty()).ok_or("선택한 기본주소 누락")?;
+    let detail=info["detailAddress"].as_str().unwrap_or("");
+    let mut conn=open_read()?;
+    let tx=conn.transaction().map_err(db_error)?;
+    let date=meta(&tx,"date")?.ok_or("주소 자료 기준일 누락")?;
+    let mut stmt=tx.prepare(&format!("SELECT {COLS},'' FROM addresses a WHERE a.id=?1 AND a.road_code=?2 AND a.road=?3 AND a.active=1 LIMIT 2")).map_err(db_error)?;
+    let mut rows=stmt.query(rusqlite::params![id,road,official_road]).map_err(db_error)?;
+    let c=Candidate::from_row(rows.next().map_err(db_error)?.ok_or("선택한 공식 주소가 변경되었습니다. 다시 검색하세요.")?).map_err(db_error)?;
+    if rows.next().map_err(db_error)?.is_some(){return Err("선택한 공식 주소를 하나로 확인할 수 없습니다. 다시 검색하세요.".into())}
+    if base!=c.road&&base!=c.jibun&&!related_matches(&tx,&c,base)?{
+        return Err("선택한 기본주소가 변경되었습니다. 다시 검색하세요.".into())
+    }
+    let result=selection_result(&c,base,detail,&date)?;
+    if result["normalizedAddress"].as_str()!=Some(address)||result["postcode"].as_str()!=Some(postcode)
+        ||result["officialAddress"].is_null(){
+        return Err("선택한 주소 또는 우편번호가 변경되었습니다. 다시 검색하세요.".into())
+    }
+    Ok(result["officialAddress"].clone())
 }
