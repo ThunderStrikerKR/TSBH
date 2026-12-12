@@ -165,11 +165,12 @@ fn spaced_number(base:&str)->Option<(String,(u32,u32))>{
 fn region_suffix(s:&str)->bool{
     matches!(s,"시"|"군"|"구"|"읍"|"면"|"동"|"리"|"도"|"특별시"|"광역시"|"특별자치시"|"특별자치도")
 }
-fn joined_regions(terms_base:&str)->Option<(String,BTreeSet<String>)>{
+fn joined_regions(terms_base:&str)->Option<(String,BTreeSet<String>,u16)>{
     let tokens=terms_base.split_whitespace().collect::<Vec<_>>();
     if tokens.len()<2||tokens.len()>16||!tokens.iter().skip(1).any(|s|region_suffix(s)){return None}
     let mut terms=Vec::new();
     let mut regions=BTreeSet::new();
+    let mut protected=0u16;
     let mut i=0;
     while i<tokens.len(){
         let stem=tokens[i];
@@ -185,6 +186,7 @@ fn joined_regions(terms_base:&str)->Option<(String,BTreeSet<String>)>{
                     // Do not silently collapse a competing third suffix.
                     if tokens.get(i+2).is_some_and(|s|region_suffix(s)){return None}
                     regions.insert(joined.clone());
+                    protected|=3u16<<i;
                     terms.push(joined);
                     i+=2;
                     continue
@@ -196,7 +198,7 @@ fn joined_regions(terms_base:&str)->Option<(String,BTreeSet<String>)>{
     }
     if regions.is_empty()||regions.len()>8{return None}
     let joined=terms.join(" ");
-    digit_runs(terms_base).eq(digit_runs(&joined)).then_some((joined,regions))
+    digit_runs(terms_base).eq(digit_runs(&joined)).then_some((joined,regions,protected))
 }
 
 fn attached_number()->&'static regex::Regex{
@@ -210,7 +212,8 @@ fn road_token<'a>(token:&'a str,attached:&regex::Regex)->Option<&'a str>{
     road_word(name).then_some(name)
 }
 struct RoadJoin{
-    name:String,terms_base:String,
+    name:String,start:usize,end:usize,
+    raw:Option<String>,corrected:Option<String>,
 }
 struct RoadJoins{
     base:String,detail:String,candidates:Vec<RoadJoin>,standalone:BTreeSet<String>,keys:BTreeSet<String>,
@@ -221,37 +224,58 @@ impl RoadJoins{
     // explicit regions, independent address numbers and level markers intact.
     fn prepare(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex,
         spaced_number:Option<(u32,u32)>)->Option<Self>{
+        if base.split_whitespace().count()>16{return None}
+        let mut joins=Self{base:base.to_owned(),detail:detail.to_owned(),
+            candidates:Vec::new(),standalone:BTreeSet::new(),keys:BTreeSet::new(),spaced_number};
+        // A terminal number correction must not suppress a valid raw road join.
+        // Both spellings share one candidate/lookup budget.
+        if spaced_number.is_some(){joins.add_spelling(terms_base,attached,true)?;}
+        joins.add_spelling(base,attached,false)?;
+        (!joins.candidates.is_empty()).then_some(joins)
+    }
+    fn add_spelling(&mut self,terms_base:&str,attached:&regex::Regex,corrected:bool)->Option<()>{
         let tokens=terms_base.split_whitespace().collect::<Vec<_>>();
-        if tokens.len()<2||tokens.len()>16{return None}
+        if tokens.len()<2||tokens.len()>16{return Some(())}
         let roads=tokens.iter().map(|t|road_token(t,attached)).collect::<Vec<_>>();
-        let standalone=roads.iter().flatten().map(|name|key(name)).collect::<BTreeSet<_>>();
-        let mut keys=standalone.clone();
-        let mut candidates=Vec::new();
-        let regional=joined_regions(terms_base).map(|(_,terms)|terms);
+        for name in roads.iter().flatten(){
+            let name=key(name);
+            self.standalone.insert(name.clone());
+            self.keys.insert(name);
+            if self.keys.len()>MAX_NAMES{return None}
+        }
+        let regional=joined_regions(terms_base);
+        let protected=regional.as_ref().map_or(0,|(_,_,mask)|*mask);
         for (end,end_name) in roads.iter().enumerate(){
             let Some(end_name)=*end_name else{continue};
             for start in (0..end).rev(){
                 let part=tokens[start];
                 if region_word(part)||matches!(part,"지하"|"공중"|"수상"|"산")||
                     attached.is_match(part)||number(part).is_some()&&!digits(part){break}
+                if (start..=end).any(|i|protected&(1u16<<i)!=0){continue}
                 if digits(part){continue}
                 if roads[..start].iter().chain(&roads[end+1..]).any(Option::is_some){continue}
                 let name=tokens[start..end].iter().copied().chain(std::iter::once(end_name)).collect::<String>();
                 let combined=format!("{name}{}",&tokens[end][end_name.len()..]);
                 let joined=tokens[..start].iter().copied().chain(std::iter::once(combined.as_str()))
                     .chain(tokens[end+1..].iter().copied()).collect::<Vec<_>>().join(" ");
-                if !digit_runs(base).eq(digit_runs(&joined)){continue}
-                // A road join cannot absorb a separated administrative pair.
-                if regional.as_ref().is_some_and(|expected|
-                    joined_regions(&joined).is_none_or(|(_,remaining)|remaining!=*expected)){continue}
+                if !digit_runs(&self.base).eq(digit_runs(&joined)){continue}
+                // Preserve each original pair and reject newly changed region names.
+                if regional.as_ref().is_some_and(|(_,expected,_)|
+                    joined_regions(&joined).is_none_or(|(_,remaining,_)|remaining!=*expected)){continue}
                 let name=key(&name);
-                keys.insert(name.clone());
-                if keys.len()>MAX_NAMES||candidates.len()>=MAX_NAMES{return None}
-                candidates.push(RoadJoin{name,terms_base:joined});
+                self.keys.insert(name.clone());
+                if self.keys.len()>MAX_NAMES{return None}
+                if let Some(existing)=self.candidates.iter_mut().find(|c|
+                    c.start==start&&c.end==end&&c.name==name){
+                    if corrected{existing.corrected=Some(joined)}else{existing.raw=Some(joined)}
+                }else{
+                    if self.candidates.len()>=MAX_NAMES{return None}
+                    let (raw,corrected)=if corrected{(None,Some(joined))}else{(Some(joined),None)};
+                    self.candidates.push(RoadJoin{name,start,end,raw,corrected});
+                }
             }
         }
-        if candidates.is_empty(){return None}
-        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone,keys,spaced_number})
+        Some(())
     }
 
     fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,ParseFailure>)->Result<Option<Query>,String>{
@@ -268,12 +292,17 @@ impl RoadJoins{
         let mut matching=self.candidates.into_iter().filter(|c|found.contains(&c.name));
         let Some(candidate)=matching.next() else{return Ok(None)};
         if matching.next().is_some(){return Ok(None)}
-        let Ok(mut q)=Query::from_search_terms(&self.base,&self.detail,&candidate.terms_base,attached_number()) else{return Ok(None)};
-        if q.terms.iter().filter(|t|road_word(t)).count()!=1||!q.terms.contains(&candidate.name)||
-            q.level.as_deref()==Some("산")||!self.detail.is_empty()&&q.number_parts.is_none()||
-            self.spaced_number.is_some_and(|pair|!q.accepts_spaced_number(pair)){return Ok(None)}
-        q.confirmed_road=Some(candidate.name);
-        Ok(Some(q))
+        for (spelling,pair) in [(candidate.corrected.as_deref(),self.spaced_number),
+            (candidate.raw.as_deref(),None)]{
+            let Some(spelling)=spelling else{continue};
+            let Ok(mut q)=Query::from_search_terms(&self.base,&self.detail,spelling,attached_number()) else{continue};
+            if q.terms.iter().filter(|t|road_word(t)).count()!=1||!q.terms.contains(&candidate.name)||
+                q.level.as_deref()==Some("산")||!self.detail.is_empty()&&q.number_parts.is_none()||
+                pair.is_some_and(|n|!q.accepts_spaced_number(n)){continue}
+            q.confirmed_road=Some(candidate.name.clone());
+            return Ok(Some(q))
+        }
+        Ok(None)
     }
 }
 
@@ -357,7 +386,7 @@ impl Query{
     }
 
     fn from_search_terms(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,ParseFailure>{
-        if let Some((joined,regions))=joined_regions(terms_base){
+        if let Some((joined,regions,_))=joined_regions(terms_base){
             if let Ok(mut q)=Self::from_base(base,detail,&joined,attached){
                 if q.number_parts.is_some()&&q.explicit_address_context()&&
                     regions.iter().all(|t|q.terms.contains(t)){
@@ -649,6 +678,13 @@ fn number_matches(c:&Candidate,q:&Query)->(bool,bool){
 }
 fn rank(c:&Candidate,q:&Query,exact_keys:&BTreeSet<String>,base_key:&str)->Option<u8>{
     if q.postal{return (c.postcode==q.base).then_some(2)}
+    // An official road join is a condition on every result, including exact
+    // address spellings. A lot spelling alone cannot establish that road.
+    let confirmed_numbers=if let Some(confirmed)=q.confirmed_road.as_deref(){
+        let numbers=number_matches(c,q);
+        if !numbers.0||key(c.road_name())!=confirmed{return None}
+        Some(numbers)
+    }else{None};
     // Preserve the original exact/compact keys. A new regional hypothesis
     // still has to match the same spelling's official locality.
     let exact_regions=|v:&str,road:bool|q.joined_regions.is_empty()||
@@ -660,12 +696,12 @@ fn rank(c:&Candidate,q:&Query,exact_keys:&BTreeSet<String>,base_key:&str)->Optio
             q.joined_regions.iter().all(|t|base.split_whitespace().any(|field|aliases(field).contains(&t.as_str())))
         };
     for (v,road) in [(&c.road,true),(&c.jibun,false),(&c.related,false)]{
-        if *v==q.base&&exact_regions(v,road){return Some(0)}
+        if (road||q.confirmed_road.is_none())&&*v==q.base&&exact_regions(v,road){return Some(0)}
     }
     for (v,road) in [(&c.road,true),(&c.jibun,false),(&c.related,false)]{
-        if exact_keys.contains(&compact(v))&&digit_runs(&q.base).eq(digit_runs(v))&&exact_regions(v,road){return Some(1)}
+        if (road||q.confirmed_road.is_none())&&exact_keys.contains(&compact(v))&&digit_runs(&q.base).eq(digit_runs(v))&&exact_regions(v,road){return Some(1)}
     }
-    let (r,l)=number_matches(c,q);
+    let (r,l)=confirmed_numbers.unwrap_or_else(||number_matches(c,q));
     let has_road=q.terms.iter().any(|t|road_word(t));
     let has_lot=!has_road&&q.terms.iter().any(|t|lot_word(t)&&province(t).is_none());
     // Numeric tokens can also belong to the official building name.
@@ -679,7 +715,6 @@ fn rank(c:&Candidate,q:&Query,exact_keys:&BTreeSet<String>,base_key:&str)->Optio
     let road_name=r.then(||key(c.road_name()));
     let lot_name=(l&&!has_road).then(||key(c.lot_name()));
     let road_ok=road_name.as_deref().is_some_and(|name|
-        q.confirmed_road.as_deref().is_none_or(|confirmed|confirmed==name)&&
         q.terms.iter().all(|t|term_match_on(c,q,t,true,name,&building))&&
         (!has_road||q.terms.iter().filter(|t|road_word(t)).all(|t|name_match(c,t,true,name))));
     let lot_ok=lot_name.as_deref().is_some_and(|name|
@@ -997,7 +1032,7 @@ fn collect(tx:&Transaction<'_>,q:Option<&Query>,literal:Option<&str>)->Result<(V
             if !merge_ranked(&mut ranked,score,c){search.refine=true;break}
         }
     }
-    if ranked.is_empty(){
+    if ranked.is_empty()&&!search.refine{
         if let Some(base)=literal{
             collect_building_literal(tx,base,&mut ranked,&mut search.refine)?;
         }

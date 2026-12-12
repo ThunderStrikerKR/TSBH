@@ -166,6 +166,7 @@ impl AddressSearchPopup{
             }
             return String::new();
         }
+        if self.query.trim()!=self.original.trim(){return String::new()}
         bases.into_iter().filter(|base|!base.is_empty())
             .filter_map(|base|self.original.strip_prefix(base)
                 .filter(|tail|tail.is_empty()||tail.starts_with(char::is_whitespace))
