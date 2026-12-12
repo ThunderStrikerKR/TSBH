@@ -143,51 +143,92 @@ fn province(s:&str)->Option<&'static str>{
     PROVINCE_ALIASES.iter().find(|(name,aliases)|*name==s||aliases.contains(&s)).map(|(name,_)|*name)
 }
 
-// Only a separated numbered road suffix is eligible. Do not join independent
-// numeric runs or consume any other explicit road condition.
-fn split_road_name(base:&str,attached:&regex::Regex)->Option<(String,String)>{
-    static SPLIT_ROAD:OnceLock<regex::Regex>=OnceLock::new();
-    let pattern=SPLIT_ROAD.get_or_init(||regex::Regex::new(
-        r"(?:^| )(?P<stem>[^ ]+[로길])(?P<a> *)[0-9]+(?P<b> *)(?:번길|길)").expect("split road name"));
-    let mut found=None;
-    for captures in pattern.captures_iter(base){
-        if captures["a"].is_empty()&&captures["b"].is_empty(){continue}
-        let start=captures.name("stem")?.start();
-        let end=captures.get(0)?.end();
-        let tail=&base[end..];
-        let token_end=end+tail.find(' ').unwrap_or(tail.len());
-        let name=compact(&base[start..end]);
-        if token_end!=end{
-            let token=format!("{name}{}",&base[end..token_end]);
-            if !attached.captures(&token).is_some_and(|c|c.get(1).is_some_and(|m|m.as_str()==name.as_str())){
-                return None
+fn attached_number()->&'static regex::Regex{
+    static ATTACHED:OnceLock<regex::Regex>=OnceLock::new();
+    ATTACHED.get_or_init(||regex::Regex::new(r"^(.+(?:로|길|동|리|읍|면))(?:(지하|공중|수상|산))?([0-9]+(?:-[0-9]+)?)$").expect("search number"))
+}
+fn road_token<'a>(token:&'a str,attached:&regex::Regex)->Option<&'a str>{
+    if road_word(token){return Some(token)}
+    let c=attached.captures(token)?;
+    let name=c.get(1)?.as_str();
+    road_word(name).then_some(name)
+}
+struct RoadJoin{
+    name:String,terms_base:String,
+}
+struct RoadJoins{
+    base:String,detail:String,candidates:Vec<RoadJoin>,standalone:BTreeSet<String>,
+}
+impl RoadJoins{
+    // Only contiguous token boundaries, never arbitrary substrings. Keep
+    // explicit regions, independent address numbers and level markers intact.
+    fn prepare(base:&str,detail:&str,attached:&regex::Regex)->Option<Self>{
+        let tokens=base.split_whitespace().collect::<Vec<_>>();
+        if tokens.len()<2||tokens.len()>16{return None}
+        let roads=tokens.iter().map(|t|road_token(t,attached)).collect::<Vec<_>>();
+        let standalone=roads.iter().flatten().map(|name|key(name)).collect::<BTreeSet<_>>();
+        let mut keys=standalone.clone();
+        let mut candidates=Vec::new();
+        for (end,end_name) in roads.iter().enumerate(){
+            let Some(end_name)=*end_name else{continue};
+            for start in (0..end).rev(){
+                let part=tokens[start];
+                if region_word(part)||matches!(part,"지하"|"공중"|"수상"|"산")||
+                    attached.is_match(part)||number(part).is_some()&&!digits(part){break}
+                if digits(part){continue}
+                if roads[..start].iter().chain(&roads[end+1..]).any(Option::is_some){continue}
+                let name=tokens[start..end].iter().copied().chain(std::iter::once(end_name)).collect::<String>();
+                let combined=format!("{name}{}",&tokens[end][end_name.len()..]);
+                let joined=tokens[..start].iter().copied().chain(std::iter::once(combined.as_str()))
+                    .chain(tokens[end+1..].iter().copied()).collect::<Vec<_>>().join(" ");
+                if !digit_runs(base).eq(digit_runs(&joined)){continue}
+                let name=key(&name);
+                keys.insert(name.clone());
+                if keys.len()>MAX_NAMES||candidates.len()>=MAX_NAMES{return None}
+                candidates.push(RoadJoin{name,terms_base:joined});
             }
         }
-        if found.is_some()||base[..start].split_whitespace().chain(base[token_end..].split_whitespace())
-            .any(|t|road_word(t)||attached.captures(t).is_some_and(|c|road_word(c.get(1).unwrap().as_str()))){
-            return None
-        }
-        let joined=format!("{}{name}{}",&base[..start],&base[end..]);
-        if !digit_runs(base).eq(digit_runs(&joined)){return None}
-        found=Some((joined,key(&name)));
+        if candidates.is_empty(){return None}
+        Some(Self{base:base.to_owned(),detail:detail.to_owned(),candidates,standalone})
     }
-    found
+
+    fn resolve(self,tx:&Transaction<'_>,original:&Result<Query,String>)->Result<Option<Query>,String>{
+        let keys=self.standalone.iter().chain(self.candidates.iter().map(|c|&c.name))
+            .collect::<BTreeSet<_>>();
+        let bindings=(1..=keys.len()).map(|n|format!("?{n}")).collect::<Vec<_>>().join(",");
+        let mut stmt=tx.prepare(&format!(
+            "SELECT name FROM user_address_names WHERE kind=0 AND name IN ({bindings})")).map_err(db_error)?;
+        let found=stmt.query_map(rusqlite::params_from_iter(keys.iter().copied()),|row|row.get::<_,String>(0))
+            .map_err(db_error)?.collect::<rusqlite::Result<BTreeSet<_>>>().map_err(db_error)?;
+        let known=self.standalone.intersection(&found).count();
+        // A valid independent road condition or multiple distinct official
+        // names is not permission to swallow adjacent search terms.
+        if known>1||known==1&&original.as_ref().is_ok_and(|q|
+            q.terms.iter().filter(|t|road_word(t)).count()==1){return Ok(None)}
+        let mut matching=self.candidates.into_iter().filter(|c|found.contains(&c.name));
+        let Some(candidate)=matching.next() else{return Ok(None)};
+        if matching.next().is_some(){return Ok(None)}
+        let Ok(mut q)=Query::from_base(&self.base,&self.detail,&candidate.terms_base,attached_number()) else{return Ok(None)};
+        if q.terms.iter().filter(|t|road_word(t)).count()!=1||!q.terms.contains(&candidate.name)||
+            q.level.as_deref()==Some("산")||!self.detail.is_empty()&&q.number_parts.is_none(){return Ok(None)}
+        q.confirmed_road=Some(candidate.name);
+        Ok(Some(q))
+    }
 }
 
 struct Query{
     base:String,base_key:String,detail:String,terms:Vec<String>,number:Option<String>,
     number_parts:Option<(u32,u32)>,level:Option<String>,
-    postal:bool,exact_keys:BTreeSet<String>,
+    postal:bool,exact_keys:BTreeSet<String>,confirmed_road:Option<String>,
 }
 impl Query{
-    fn parse(raw:&str)->Result<(Self,Option<(String,Result<Self,String>)>),String>{
+    fn parse(raw:&str)->Result<(Result<Self,String>,Option<RoadJoins>),String>{
         if raw.chars().count()>160||raw.chars().any(char::is_control){return Err("검색어를 확인하세요.".into())}
         let input=raw.trim_start();
         if input.trim().is_empty(){return Err("주소 검색어를 입력하세요.".into())}
         static DETAIL:OnceLock<regex::Regex>=OnceLock::new();
-        static ATTACHED:OnceLock<regex::Regex>=OnceLock::new();
         let detail_re=DETAIL.get_or_init(||regex::Regex::new(r"(?P<detail>(?:\s+[0-9]+(?:-[0-9]+)?\s*(?:동|층|호))+\s*)$").expect("search detail"));
-        let attached=ATTACHED.get_or_init(||regex::Regex::new(r"^(.+(?:로|길|동|리|읍|면))(?:(지하|공중|수상|산))?([0-9]+(?:-[0-9]+)?)$").expect("search number"));
+        let attached=attached_number();
         let (mut base,mut detail)=(input.trim_end(),"");
         if let Some(m)=detail_re.find(input){
             let before=input[..m.start()].trim_end();
@@ -198,18 +239,10 @@ impl Query{
         let normalized=normalize(base);
         let base=normalized.as_str();
         let original=Self::from_base(base,detail,base,attached);
-        if let Some((joined,name))=split_road_name(base,attached){
-            if let Ok(query)=Self::from_base(base,detail,&joined,attached){
-                if query.terms.iter().filter(|term|road_word(term)).count()==1&&
-                    query.terms.contains(&name)&&query.level.as_deref()!=Some("산")&&
-                    (detail.is_empty()||query.number_parts.is_some()){
-                    // The alternate tokenization is only usable after exact
-                    // road-name confirmation in the search's read snapshot.
-                    return Ok((query,Some((name,original))))
-                }
-            }
+        if let Some(joins)=RoadJoins::prepare(base,detail,attached){
+            return Ok((original,Some(joins)))
         }
-        original.map(|q|(q,None))
+        original.map(|q|(Ok(q),None))
     }
 
     fn from_base(base:&str,detail:&str,terms_base:&str,attached:&regex::Regex)->Result<Self,String>{
@@ -244,7 +277,7 @@ impl Query{
         let exact_keys=normalized_candidate_keys(base).into_iter().collect();
         let number_parts=numbers.pop();
         let number=number_parts.map(|(main,sub)|numbered(main,sub));
-        Ok(Self{base:base.to_owned(),base_key:key(base),detail:detail.to_owned(),terms,number,number_parts,level,postal,exact_keys})
+        Ok(Self{base:base.to_owned(),base_key:key(base),detail:detail.to_owned(),terms,number,number_parts,level,postal,exact_keys,confirmed_road:None})
     }
 }
 #[derive(Clone,Eq,PartialEq,Ord,PartialOrd)]
@@ -487,6 +520,7 @@ fn rank(c:&Candidate,q:&Query)->Option<u8>{
     let road_name=r.then(||key(c.road_name()));
     let lot_name=(l&&!has_road).then(||key(c.lot_name()));
     let road_ok=road_name.as_deref().is_some_and(|name|
+        q.confirmed_road.as_deref().is_none_or(|confirmed|confirmed==name)&&
         q.terms.iter().all(|t|term_match_on(c,t,true,name,&building))&&
         (!has_road||q.terms.iter().filter(|t|road_word(t)).all(|t|name_match(c,t,true,name))));
     let lot_ok=lot_name.as_deref().is_some_and(|name|
@@ -562,6 +596,7 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     ranked:&mut BTreeMap<AddressKey,(u8,Candidate)>,work:&mut usize)->Result<(),String>{
     let explicit_road=q.terms.iter().any(|t|road_word(t));
     for (i,t) in q.terms.iter().enumerate(){
+        if q.confirmed_road.as_ref()==Some(t){continue}
         let len=t.chars().count();
         if province(t).is_some()||t.ends_with(['시','군','구'])||len<(if near{3}else{2})||len>40{continue}
         if explicit_road&&!road_word(t){continue}
@@ -789,16 +824,12 @@ fn search_snapshot(tx:&Transaction<'_>)->Result<(String,String),String>{
 
 /// Called by the shared chooser's existing read-job mechanism, not paint.
 pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
-    let (mut q,road_fallback)=Query::parse(raw)?;
+    let (original,joins)=Query::parse(raw)?;
     let mut conn=open_read()?;
     let tx=conn.transaction().map_err(db_error)?;
     let (data_date,archive_chain)=search_snapshot(&tx)?;
-    if let Some((name,original))=road_fallback{
-        let exists:bool=tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM user_address_names WHERE kind=?1 AND name=?2)",
-            rusqlite::params![Source::Road.kind(),name],|row|row.get(0)).map_err(db_error)?;
-        if !exists{q=original?;}
-    }
+    let resolved=match joins{Some(joins)=>joins.resolve(&tx,&original)?,None=>None};
+    let q=match resolved{Some(q)=>q,None=>original?};
     let (mut rows,refine)=collect(&tx,&q)?;
     // Keep the existing scope limitation: a short fragment with no hit
     // is not proof that no address exists.
