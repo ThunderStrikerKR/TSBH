@@ -1747,7 +1747,7 @@ fn collect_address_candidates(line:&str,raw_start:Option<usize>,legacy_start:Opt
 // Join physical observations to the existing record hypotheses. Do not
 // duplicate an existing address, split a detailed address, or treat a
 // directory match as an explicit structural field or a sender assignment.
-fn merge_official_address_candidates(row:&mut LineCandidates<'_>,observed:&[DocumentSpan]){
+fn merge_official_address_candidates(row:&mut LineCandidates<'_>,observed:&[DocumentSpan],recipient_only:bool){
     if observed.is_empty()||row.ignored||row.note.is_some()||row.dispatch||row.label_only
         ||row.labelled_postcode||row.address_detail||row.explicit_zone==Some(SourceZone::Common){return;}
     let base=row.line.start;
@@ -1765,7 +1765,7 @@ fn merge_official_address_candidates(row:&mut LineCandidates<'_>,observed:&[Docu
         row.field_constraints.official_addresses.push(span);
     }
     let bases=&row.field_constraints.official_bases;
-    if bases.len()>1{
+    if recipient_only&&bases.len()>1{
         let addresses=&mut row.field_constraints.addresses;
         let invalid=&mut row.field_constraints.invalid_addresses;
         addresses.retain(|&span|{
@@ -2315,7 +2315,7 @@ fn physical_line_contexts<'r,'a:'r>(geometry:&SourceGeometry<'_>,rows:impl IntoI
 // words or numbers. A catalogue collision remains a competing role.
 fn detail_unit_text(text:&str)->bool{
     static UNIT:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
-    UNIT.get_or_init(||Regex::new(r"^(?:(?:본관|별관|신관|구관)(?:[ \t]+|$))?(?:(?:[0-9]+(?:-[0-9]+)?[ \t]*동|[A-Za-z가-힣][ \t]*동|(?:지하[ \t]*|[Bb])?[0-9]+[ \t]*층|[0-9]+(?:-[0-9]+)?[ \t]*호)[ \t]*)+$|^(?:본관|별관|신관|구관)$")
+    UNIT.get_or_init(||Regex::new(r"^(?:(?:본관|별관|신관|구관|[가-힣A-Za-z0-9·.\-]+(?:빌딩|아파트|타워|센터|건물))[ \t]+)?(?:(?:[0-9]+(?:-[0-9]+)?[ \t]*동|[A-Za-z가-힣][ \t]*동|(?:지하[ \t]*|[Bb])?[0-9]+[ \t]*층|[0-9]+(?:-[0-9]+)?[ \t]*호)[ \t]*)+(?:[가-힣A-Za-z0-9·.\-]+(?:실|팀|부서))?$|^(?:본관|별관|신관|구관)$")
         .expect("bounded address detail units")).is_match(text.trim())
 }
 fn explicit_detail_span(text:&str)->Option<(usize,usize)>{
@@ -2341,6 +2341,7 @@ fn official_record_cut<'a>(line:&RecordSlice<'a>,quantities:&[quantity::Quantity
     let (end,lexical)=match bases{
         [base]=>(base.end-line.start,false),
         []=>{
+            if quantities.is_empty(){return None;}
             // No directory observation: only an independently written
             // address number plus a bounded detail suffix may support
             // this additional item-partition proposal.
@@ -2611,7 +2612,9 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
                     .then(||trim_span(line.text,0,line.text.len())).flatten())
         }else{None};
         let detail_span=detail_span.or_else(||legacy_detail.then(||trim_span(line.text,0,line.text.len())).flatten());
-        let address_detail=detail_span.is_some();
+        // Preserve the old sender/preliminary address flag until the
+        // physical recipient-detail context has been established.
+        let address_detail=legacy_detail;
         let ignored=is_money_or_header(text);
         let labelled_postcode=postcode::labelled_line(text).is_some();
         let postal_span=address_postcode_span(line.text,address);
@@ -2622,9 +2625,40 @@ fn collect_document_view<'a,'s>(geometry:&SourceGeometry<'a>,phone:&Regex,label:
             note,dispatch,address_detail,detail_span,ignored,labelled_postcode,postal_span,
             product_slices:HashMap::new(),model_before_address:false};
         row.field_constraints=RecordFieldConstraints::collect(&row);
-        merge_official_address_candidates(&mut row,&search.official_addresses);
+        merge_official_address_candidates(&mut row,&search.official_addresses,!sender_only);
         row
     }).collect::<Vec<_>>();
+    if !sender_only{
+        // A unit-looking SKU outside any address context must not
+        // introduce a new delivery role. Derive potential adjacency
+        // from the already collected record candidates, not a new scan.
+        let mut base_end=vec![usize::MAX;geometry.lines.len()];
+        let mut unit_rows=vec![false;geometry.lines.len()];
+        for row in &rows{
+            if row.ignored||row.note.is_some()||row.dispatch||row.common_hint
+                ||matches!(row.explicit_zone,Some(SourceZone::Sender|SourceZone::Common)){continue;}
+            let n=row.line.number;
+            for &(_,end) in row.field_constraints.addresses.iter().chain(&row.field_constraints.official_addresses){
+                base_end[n]=base_end[n].min(row.line.start+end);
+            }
+            unit_rows[n]|=row.detail_span.is_some();
+        }
+        let mut preceding=vec![false;geometry.lines.len()];
+        let mut chain=false;
+        for (n,line) in geometry.lines.iter().enumerate(){
+            preceding[n]=n>0&&chain&&geometry.lines[n-1].paragraph==line.paragraph;
+            chain=!line.text.trim().is_empty()&&(base_end[n]!=usize::MAX||preceding[n]&&unit_rows[n]);
+        }
+        for row in &mut rows{
+            if !row.address_detail{
+                let n=row.line.number;
+                row.detail_span=row.detail_span.filter(|&(a,b)|
+                    row.field_constraints.official_bases.is_empty()&&
+                    (explicit_detail_span(row.line.text)==Some((a,b))||preceding[n]||base_end[n]<=row.line.start+a));
+            }
+            row.address_detail=row.detail_span.is_some();
+        }
+    }
     let contexts=physical_line_contexts(geometry,&rows);
     for row in &mut rows{
         let line=&row.line;
@@ -2718,7 +2752,7 @@ fn address_number(value:&str)->Option<(&'static str,regex::Captures<'_>)>{
     static ROAD:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     static LOT:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     let bounded=|m:regex::Match<'_>|value[m.end()..].chars().next()
-        .is_none_or(|c|c.is_whitespace()||matches!(c,'('|')'|'['|']'|','|';'|'；'|'|'));
+        .is_none_or(|c|c.is_whitespace()||matches!(c,'('|')'|'['|']'|','|';'|'；'|'|'|'#'|'@'));
     let road=ROAD.get_or_init(||Regex::new(r"(?:^|[\s,:：])([가-힣A-Za-z0-9·.\-]+(?:대로|로|길))\s*(?:(?:지하|공중|수상)\s*)?([0-9]+(?:-[0-9]+)?)")
         .expect("road number"));
     if let Some(c)=road.captures_iter(value).find(|c|bounded(c.get(2).expect("number"))){return Some(("ROAD",c));}
@@ -7904,6 +7938,11 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                             &&matches!(other.kind,"name"|"phone"|"mobile"|"product"|"quantity"|"note")))
                         .map(|e|DocumentSpan{start:e.start,end:e.end}))
                 });
+            if parent.is_none()&&explicit_detail{
+                add_match(&mut deferred,line,a,b,"address",line.text[a..b].to_owned(),
+                    "상세주소의 기본주소 미확정; 확인 필요");
+                continue;
+            }
             if let Some(parent)=parent{
                 let full=&line.text[a..b];
                 let mut exact_product=false;
