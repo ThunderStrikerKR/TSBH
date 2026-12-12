@@ -323,7 +323,7 @@ pub fn analyze_order_with_stored_profiles(payload:Value,
     let reception=reception_state(state)?;
     let mut result=analyze_with_sender_review_bound(raw,&reception,payload.get("client"),
         payload["includeDecisionTrace"]==true,weights::BASELINE,false,payload.get("senderReview"),
-        payload.get("officialAddressEvidence"),load)?;
+        payload.get("officialAddressEvidence"),payload["includeLocalAddressEnrichment"]==true,load)?;
     if payload["includeCatalogInputDigest"]==true{
         result["catalogInputDigest"]=json!(learning_profile::catalog_input_digest(state)?);
     }
@@ -900,6 +900,8 @@ struct ProductSearch<'a,'s>{
     quantity_cache:HashMap<&'a str,Vec<quantity::Quantity>>,
     source:Option<&'a str>,
     official_addresses:Vec<DocumentSpan>,
+    // Native reception only; never enable this in ordinary analysis or replay.
+    capture_address_enrichment:bool,
     // Cache equality is textual; source occurrence identity is positional.
     source_ranges:BTreeSet<(usize,usize)>,
     // Saturation is explicit. An uncached probe is not a negative
@@ -915,7 +917,7 @@ impl<'a,'s> ProductSearch<'a,'s>{
     }
     fn with_catalog(state:&'s Value,client:&'s str,catalog:Arc<model::Catalog<'s>>)->Self{
         Self{state,client,probes:HashMap::new(),catalog,
-            quantity_cache:HashMap::new(),source:None,official_addresses:Vec::new(),source_ranges:BTreeSet::new(),truncated:false,trace:false,profile:weights::BASELINE}
+            quantity_cache:HashMap::new(),source:None,official_addresses:Vec::new(),capture_address_enrichment:false,source_ranges:BTreeSet::new(),truncated:false,trace:false,profile:weights::BASELINE}
     }
     fn quantities(&mut self,text:&'a str)->Vec<quantity::Quantity>{
         if let Some(q)=self.quantity_cache.get(text){return q.clone();}
@@ -5836,11 +5838,11 @@ fn analyze_with_profile(raw:&str,state:&Value,client:Option<&Value>,include_trac
 }
 fn analyze_with_sender_review(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool,review:Option<&Value>)->Result<Value,String>{
-    analyze_with_sender_review_bound(raw,state,client,include_trace,profile,experiment,review,None,|_,_|Vec::new())
+    analyze_with_sender_review_bound(raw,state,client,include_trace,profile,experiment,review,None,false,|_,_|Vec::new())
 }
 fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,include_trace:bool,
     profile:weights::Profile,experiment:bool,review:Option<&Value>,official_evidence:Option<&Value>,
-    load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
+    capture_address_enrichment:bool,load:impl FnOnce(&Value,Option<&str>)->Vec<StoredTypePolicy>)->Result<Value,String>{
     let original_geometry=SourceGeometry::new(raw);
     let official=official_address_spans(&original_geometry,official_evidence)?;
     // The catalog belongs to this state, not to either source coordinate space.
@@ -5886,6 +5888,7 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
     search.trace=include_trace;
     search.profile=profile;
     search.official_addresses=projection.project_spans(&official);
+    search.capture_address_enrichment=capture_address_enrichment;
     // Only an actual projection needs a separate coordinate index.
     let projected_geometry=(!projection_spans.is_empty()).then(||SourceGeometry::new(source));
     let geometry=projected_geometry.as_ref().unwrap_or(&original_geometry);
@@ -5907,6 +5910,16 @@ fn analyze_with_sender_review_bound(raw:&str,state:&Value,client:Option<&Value>,
             &shared_features,&person_label,&mut search,structure,None)?
     };
     projection.restore(&mut result,geometry,&original_geometry)?;
+    // An unresolved directory observation is not authority to enrich a
+    // different candidate. Until independently scoped, withhold the
+    // new multi-source path document-wide, retaining postcode blockers.
+    if capture_address_enrichment&&official_evidence.is_some_and(|e|
+        e["candidates"].as_array().into_iter().flatten().any(|c|
+            c["kind"]=="AMBIGUOUS"||c["sourceText"].as_str().is_some_and(|s|s.contains('\n')))){
+        if let Some(proofs)=result.get_mut("localAddressEnrichment").and_then(Value::as_array_mut){
+            for proof in proofs{if let Some(obj)=proof.as_object_mut(){obj.remove("base");obj.remove("details");}}
+        }
+    }
     attach_sender_preparation(&mut result,&original_geometry,prepared);
     if let Some(notice)=notice{result["senderReview"]=notice;}
     if official_evidence.is_some(){result["officialAddressEvidenceApplied"]=json!(true);}
@@ -6902,6 +6915,27 @@ fn evaluate_prepared<'a,'s>(raw:&'a str,state:&'s Value,client:Option<&Value>,
     result["documentStructure"]=structure;
     result["materialStates"]=final_material_states(&result,geometry,document);
     attach_source_material_states(&mut result);
+    if search.capture_address_enrichment{
+        // Material states describe presence, not absence of other
+        // unresolved destinations. Use the existing immutable occurrences
+        // and selected source ranges, not another address classifier.
+        let unresolved=result["candidates"].as_array().into_iter().flatten().any(|c|
+            c["kind"]=="address"&&c["recipientId"].is_null())
+            ||document.occurrences.iter().filter(|c|matches!(c.kind,"address"|"address_detail")).any(|c|{
+                let a=geometry.utf16(c.span.start) as u64;
+                let b=geometry.utf16(c.span.end) as u64;
+                !result["recipients"].as_array().into_iter().flatten()
+                    .flat_map(|row|row["sources"].as_array().into_iter().flatten())
+                    .any(|source|source["field"]=="address"&&
+                        source["start"].as_u64().zip(source["end"].as_u64())
+                            .is_some_and(|(x,y)|x<=a&&b<=y))
+            });
+        if unresolved||document.incomplete||shared_features.is_none(){
+            if let Some(proofs)=result.get_mut("localAddressEnrichment").and_then(Value::as_array_mut){
+                for proof in proofs{if let Some(obj)=proof.as_object_mut(){obj.remove("base");obj.remove("details");}}
+            }
+        }
+    }
     apply_default_business_items(&mut result,state,client,!document.incomplete&&shared_features.is_some());
     Ok(result)
 }
@@ -8731,6 +8765,7 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     // Attach only to a base that the existing composition actually
     // projected. An unresolved/conflicting base cannot acquire details.
     let mut detail_tail=HashMap::<DocumentSpan,String>::new();
+    let mut enrichment_links=Vec::<(usize,DocumentSpan,DocumentSpan)>::new();
     for (mut detail,parent) in details{
         let owner=(!manual_document).then(||events.iter().find(|e|
             e.kind=="address"&&e.start==parent.start&&e.end==parent.end)).flatten()
@@ -8751,6 +8786,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
                     "field":"address","value":detail.value,"label":detail.value,
                     "start":geometry.utf16(detail.start),"end":geometry.utf16(detail.end)}));
                 detail.recipient=Some(owner);
+                if search.capture_address_enrichment{
+                    enrichment_links.push((owner,parent,DocumentSpan{start:detail.start,end:detail.end}));
+                }
                 detail_tail.insert(parent,next_tail);
             }
         }
@@ -8762,7 +8800,30 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
         // Preserve the detail as an ordinary output source afterwards.
         deferred.push(detail);
     }
-    for (row,codes) in recipients.iter_mut().zip(postcodes) {
+    let mut enrichment=Vec::new();
+    for (owner,(row,codes)) in recipients.iter_mut().zip(postcodes).enumerate() {
+        if search.capture_address_enrichment{
+            let mut proof=json!({"recipientId":row["id"],"postcodeConflict":codes.len()>1});
+            let mut links=enrichment_links.iter().filter(|(i,_,_)|*i==owner);
+            if let Some((_,base,first))=links.next(){
+                let mut parts=vec![*first];
+                let same_base=links.all(|(_,parent,detail)|{
+                    parts.push(*detail);
+                    parent==base
+                });
+                let candidate_id=|span:DocumentSpan|json!({"id":format!("address:{}:{}",
+                    geometry.utf16(span.start),geometry.utf16(span.end))});
+                // All details must have actually projected to this one
+                // parent. No other independent address may share the row.
+                let count=row["candidates"].as_array().into_iter().flatten()
+                    .filter(|c|c["field"]=="address").count();
+                if same_base&&count==parts.len()+1{
+                    proof["base"]=candidate_id(*base);
+                    proof["details"]=json!(parts.into_iter().map(candidate_id).collect::<Vec<_>>());
+                }
+            }
+            enrichment.push(proof);
+        }
         if codes.len()==1 {
             row["postcode"]=json!(codes.into_iter().next().unwrap());
         }
@@ -9005,6 +9066,9 @@ fn evaluate_record_composition<'a,'s>(raw:&'a str,state:&'s Value,client:Option<
     let mut result=json!({"recipients":recipients,"candidates":candidates,"unassigned":unassigned,
         "recipientOwnerTrace":{"schemaVersion":1,"decisions":owner_trace},
         "documentStructure":null});
+    if search.capture_address_enrichment{
+        result["localAddressEnrichment"]=Value::Array(enrichment);
+    }
     if replay.is_some(){
         result["competitionInputs"]=Value::Array(competitions.into_iter().chain(type_competitions).map(|input|input.wire()).collect());
     }
@@ -9117,7 +9181,7 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
         snapshot["recognitionBaseline"]["initialAnalysis"]["recognitionContext"].get("officialAddressEvidence")
     }else{None};
     let analysis = analyze_with_sender_review_bound(raw,state,Some(&client_context),false,
-        weights::BASELINE,false,old.get("senderReview"),official,|_,_|Vec::new())?;
+        weights::BASELINE,false,old.get("senderReview"),official,false,|_,_|Vec::new())?;
     // Null is a completed analysis with no sender, not a legacy order.
     next["senderReview"]=analysis["senderReview"].clone();
     let mut incoming = analysis["recipients"].as_array().cloned().unwrap_or_default();
