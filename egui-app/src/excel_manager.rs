@@ -548,7 +548,9 @@ impl ExcelManager{
             let mut current=(std::mem::take(&mut self.query),self.sort_queue.take(),std::mem::take(&mut self.selected));
             crate::view_state::exchange_tab(&mut self.tab_filters,&mut current,previous,next);
             (self.query,self.sort_queue,self.selected)=current;
-            self.queue_origin.clear();
+            // Preserve the restored selection when the preferred origin is
+            // still valid. The visible choices reconcile a changed mode below.
+            self.queue_origin=self.tab.origin().to_owned();
             // An actual-freight edit panel is not a read-only navigation snapshot.
             self.managed_order=None;self.confirm_delete=false;
         }
@@ -1049,7 +1051,8 @@ impl ExcelManager{
             if !choices.iter().any(|(id,_)|id==&selected){
                 selected=choices.first().map(|(id,_)|id.clone()).unwrap_or_default();
             }
-            if choices.len()>1{
+            if choices.len()>1||choices.first().is_some_and(|(id,label)|
+                id!=self.tab.origin()||label!=if self.tab==Tab::Factory{"공장"}else{"매장"}){
                 let caption=choices.iter().find(|(id,_)|id==&selected)
                     .map(|(_,label)|label.clone()).unwrap_or_default();
                 crate::ui_layout::management_top_content(ui,|top|{
