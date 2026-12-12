@@ -11,7 +11,7 @@
 ## 최초 설계 책임
 | ID | 책임 | 상태 | 근거 및 다음 업무 |
 |---|---|---|---|
-| ADDR-01 | 공통 주소 API·설정 | PARTIAL — S1~S5 구현 반영 / 자동 수집·운영 수용 미확인 | 기존 배포·전수 대조·개발 앱 PASS 재사용. 연속 prefix, 정상 대기, 영수증 재사용, 다중 예약 연결. 기존 실제 예약 결과 회수 대기. 268차 제외. |
+| ADDR-01 | 공통 주소 API·설정 | PARTIAL — Workflow 파일명 교체 / 자동 수집·운영 수용 미확인 | S1~S5 구현 유지. 기존 예약 0건, juso-address-sync.yml로 동일 blob 이동. 신규 등록 및 실제 예약 성공, 운영 설치 증거 미확보. 268차 제외. |
 | ADDR-02 | 저장·DB 연계 | CLOSED | 02A~02E 종결, 구현 8be00a6c, 설정 수정 852a6be8, 후속 747ce8d5 CI 48502130971 Windows compile 및 필수 UI 계약 PASS. 268차 성능 개선 제외. |
 | ADDR-03 | 발주서 분석·우편번호 자동입력 | CLOSED — 명시된 안전 범위 | c24855db 구현, 기존 수동 분류 PASS, 직접 자동 CI 9/10 PASS 및 92ca2dcb 승계 의존성 보안 PASS. 인접 2행 기본주소는 조회·문서 검토 전용. 3행 이상/불명확한 경계는 기존 인식 유지. 아래 최종 종결 심사 참조. |
 | ADDR-04 | 수동 주소 입력·편집 시 공식 주소 검증 연계 | CLOSED — 기존 CI 승계 | 4cb5fe5b 6/11 PASS, 5 취소. cabc3036 후속 성공으로 11개 검사 책임 충족. 수동 원문/상세주소 보호 및 기존 검토 연결 유지. 별도 검색 UI·팝업 제외. |
@@ -261,3 +261,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - S4: 단일 기존 workflow의 KST 05:07/09:07/13:17/18:07/23:07 cron, 마지막 예약 및 기존 수동 이벤트에만 --refresh. 기존 permissions/checkout pin/timeout 30분/concurrency 보호 그대로. 수동 실행 없음.
 - S5: prepare-juso-release.py, 원본 ZIP/CRC/CP949/행 수/날짜 검증 경로, schema1, 불변 SHA256 ZIP, 원본 영수증 유지. 배포 직전 기존 release 재조회로 hard regression guard 및 asset 크기 재대조, 모든 후보 검증 이후 영수증/manifest 마지막 순서 게시. 기존 clobber 비원자성 한계 유지, manifest 접근/교체 오류 FAILED(자동으로 새 release 취급하지 않음). 새 캐시/저장소/엔진 없음. 공개된 과거 ZIP과 운영 DB 수정/삭제 없음.
 - 구현만 반영, 실행 기반 검증 미확인. 기존 예약 결과 및 운영 설치 수용 증거 필요, 전체 CLOSED 8/9(88.9%) 유지. 신규 검증/기존 검사 반복/추가 빌드/수동 CI/268차 개입/Work 없음. 기존 exact-SHA 보안 자동 등록 정책 유지.
+
+## 275차 ADDR-01 예약 Workflow 재등록 유도 (2026-12-12)
+- 10:11 KST 기존 repository schedule 실행 조회 총 1건(공휴일 run 48738143499 성공), 주소 workflow ID 447970560 예약 0건. 기존 active, updated_at 2026-12-11 13:53:43 KST. 기존 address-data-v1 manifest updated_at 2026-12-10T05:39:53Z, 최신 일변동 자산 20261209. 내부 스케줄러 원인 미확정. 사용자 승인에 따라 기존 .github/workflows/juso-address-data.yml 삭제와 .github/workflows/juso-address-sync.yml 추가를 동일 Git tree/commit으로 반영하여 신규 등록 유도. 원래 YAML blob d2e49540b1e81483710c625cc2bec7434937b7f9 그대로 재사용(바이트 변경 0), 표시 이름/cron 05:07,09:07,13:17,18:07,23:07 KST/concurrency/권한/checkout/timeout/실행 인수 유지. MAIN에 구·신 파일 동시 존재하지 않도록 단일 커밋으로 교체. GitHub의 과거 Workflow 기록은 삭제 대상 아님; 신규 등록 자체 및 기존 등록의 내부 정리 여부는 미확인. 파일명 교체가 예약 문제를 해결한다는 보장 없음.
+- collector/prepare/공휴일 workflow/기존 release 및 운영 DB 변경 없음. 268차 개입 없음. 기존 예약 실행 성공 및 운영 설치 수용 증거 미확보로 ADDR-01 PARTIAL, CLOSED 8/9(88.9%) 유지. 신규 검증/추가 빌드/수동 CI/기존 검사 반복/Work 없음. [skip ci] 및 기존 exact-SHA 보안 자동 등록 정책 유지.
