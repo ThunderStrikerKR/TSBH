@@ -25,7 +25,7 @@ impl Role{
         }
     }
     fn action_order(self)->&'static [ActionKind]{
-        use ActionKind::*;
+        use ActionKind::{Delete,Toggle,Transfer,Edit};
         // Right-to-left allocation; preserve the existing business order.
         match self{
             Self::Account=>&[Delete,Transfer],

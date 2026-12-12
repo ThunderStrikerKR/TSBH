@@ -544,6 +544,18 @@ pub(crate) fn assert_registry_actions(output:&egui::FullOutput,samples:&[Compone
 pub(crate) fn form_trace_start()->Option<usize>{
     COMPONENT_TRACE.with(|trace|trace.borrow().as_ref().map(Vec::len))
 }
+/// Insert the actual returned fixed row before its descendants, preserving
+/// the original trace order without a dependency from low-level geometry.
+pub(crate) fn record_fixed_layout_row(start:Option<usize>,rect:Rect,clip:Rect){
+    if let Some(start)=start{
+        COMPONENT_TRACE.with(|trace|{
+            if let Some(samples)=trace.borrow_mut().as_mut(){
+                samples.insert(start,ComponentGeometry{role:"fixed layout row",rect,clip,
+                    minimum_height:None,hit:None,registry:None,form:None});
+            }
+        });
+    }
+}
 pub(crate) fn record_form_viewport(start:Option<usize>,outer:Rect,inner:Rect,layer:egui::LayerId){
     if let Some(start)=start{
         COMPONENT_TRACE.with(|trace|{

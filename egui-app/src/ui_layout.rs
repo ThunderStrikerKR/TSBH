@@ -208,7 +208,12 @@ pub(crate) fn apply_manual_workspace_spacing(ui:&mut Ui,direct_input:bool){
 
 /// Fixed row delegates the immutable parent allocation to geometry.
 pub(crate) fn fixed_row<R>(ui:&mut Ui,size:Vec2,layout:Layout,add_contents:impl FnOnce(&mut Ui)->R)->(Rect,R){
-    geometry::fixed_detached_row(ui,size,layout,add_contents)
+    #[cfg(test)]
+    let trace=(crate::ui_test_support::form_trace_start(),ui.clip_rect());
+    let result=geometry::fixed_detached_row(ui,size,layout,add_contents);
+    #[cfg(test)]
+    crate::ui_test_support::record_fixed_layout_row(trace.0,result.0,trace.1);
+    result
 }
 
 /// Fixed result viewport uses the shared scrollbar owner.

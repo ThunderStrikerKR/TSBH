@@ -30,12 +30,17 @@ fn fixed_native_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->(egui::Rect,egui::containers::scroll_area::ScrollAreaOutput<R>){
     let width=ui.available_width();
-    crate::ui_layout::geometry::fixed_detached_row(ui,egui::Vec2::new(width,height),egui::Layout::top_down(egui::Align::Min),|pane|{
+    #[cfg(test)]
+    let trace=(crate::ui_test_support::form_trace_start(),ui.clip_rect());
+    let result=crate::ui_layout::geometry::fixed_detached_row(ui,egui::Vec2::new(width,height),egui::Layout::top_down(egui::Align::Min),|pane|{
         crate::ui_layout::geometry::reserve_min_height(pane,height);
         scroll_area(ScrollAxes::Vertical).id_salt(id)
             .max_height(height).auto_shrink([false,false])
             .show(pane,render)
-    })
+    });
+    #[cfg(test)]
+    crate::ui_test_support::record_fixed_layout_row(trace.0,result.0,trace.1);
+    result
 }
 
 /// Fixed input form: reserve the complete rail before native layout, even

@@ -1597,6 +1597,58 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
                 "{file}: unsupported entity delete must not be invented");
         }
     }
+    // SET-04: removing an additional price tier is an inline setting
+    // change, not a record-editor delete. Match the exact approved owner,
+    // row, width reservation and guard; return only that one call's offset.
+    // This follows the repository's existing indented function convention.
+    fn price_tier_row_delete(source:&str,action:&regex::Regex)->Option<usize>{
+        let owner=regex::Regex::new(r"(?ms)^    fn show_price_tiers\([^\n]*\)\s*\{.*?^    \}").unwrap();
+        let mut owners=owner.find_iter(source);
+        let scope=owners.next()?;
+        if owners.next().is_some(){return None;}
+        let mut deletes=action.find_iter(scope.as_str());
+        let hit=deletes.next()?;
+        if deletes.next().is_some(){return None;}
+        let compact=|text:&str|text.split_whitespace().collect::<String>();
+        // Require the actual nested row, including the reserved width and
+        // the additional-slot-only guard, not just the button caption.
+        let required=r#"
+            card.add_enabled_ui(editable,|form|{
+                let delete_width=crate::button::registry_action_width(form,"삭제",ButtonRole::Danger,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
+                for (index,row) in rows.iter_mut().enumerate(){
+                    if row["active"]!=true{continue;}
+                    form.push_id(("price-tier",index),|line|{
+                        let label=if index<3{"기본 단계"}else{"추가 단계"};
+                        crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
+                                (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
+                            let mut name=field(row,"name");
+                            if crate::input::flexible_text_field(line,&mut name,width,"").changed(){
+                                row["name"]=json!(name);changed=true;
+                            }
+                            if index>=3&&crate::button::action_with_min_width(line,"삭제",ButtonRole::Danger,true,delete_width).clicked(){
+                                row["name"]=json!(bando_data_access::price_tiers::name(settings(&self.source),bando_data_access::price_tiers::IDS[index]));
+                                row["active"]=json!(false);changed=true;
+                            }
+                        });
+                    });
+                }
+        "#;
+        if !compact(scope.as_str()).contains(&compact(required)){return None;}
+        Some(scope.start()+hit.start())
+    }
+    let settings=crate::ui_test_support::production_source_for_contract(include_str!("../settings_view.rs"));
+    assert!(price_tier_row_delete(&settings,&direct_delete).is_some(),"SET-04 inline delete contract missing");
+    for (from,to) in [
+        ("fn show_price_tiers(","fn other_price_tiers("),
+        ("if index>=3&&crate::button::action_with_min_width(line,\"삭제\"","if index>=0&&crate::button::action_with_min_width(line,\"삭제\""),
+        ("ButtonRole::Danger,true,delete_width).clicked()","ButtonRole::Danger,true,1.0).clicked()"),
+        ("crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{","other_row(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{"),
+    ]{
+        let changed=settings.replace(from,to);
+        assert_ne!(changed,settings,"missing SET-04 negative fixture: {from}");
+        assert!(price_tier_row_delete(&changed,&direct_delete).is_none(),"accepted invalid SET-04 row: {to}");
+    }
     // A future screen must not introduce a direct red record-delete button
     // outside the shared leading callback. Account rows are an explicit
     // collection-item exception, not a detail editor.
@@ -1611,7 +1663,11 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
             let source=std::fs::read_to_string(&p).expect("read Rust source");
             if source.starts_with("#![cfg(test)]"){continue;}
             let production=crate::ui_test_support::production_source_for_contract(&source);
+            let price_tier_delete=if name=="settings_view.rs"{
+                Some(price_tier_row_delete(&production,action).expect("SET-04 inline delete owner/guard/width contract"))
+            }else{None};
             for hit in action.captures_iter(&production){
+                if price_tier_delete==Some(hit.get(0).unwrap().start()){continue;}
                 if name=="settings_view.rs"&&&hit[2]=="계좌 삭제"{continue;}
                 let position=hit.get(0).unwrap().start();
                 let prefix=&production[..position];
