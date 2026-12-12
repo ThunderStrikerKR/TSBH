@@ -2496,7 +2496,6 @@ mod structural_divider_contract_tests {
             ("automatic_message_manager.rs",1), // fixed footer
             ("order_history_detail.rs",1), // repeated payment records
             ("freight_manager.rs",1), // compact context menu
-            ("workflow_board_ui.rs",2), // compact expanded card boundaries
             ("category_dropdown.rs",2), // compact menu
             ("navigation.rs",1), // compact calendar header/grid boundary
         ];

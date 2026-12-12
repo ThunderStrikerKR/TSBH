@@ -91,7 +91,11 @@ jobs:
       - name: Verify recipient hover uses the production typography context
         run: cargo test --locked --manifest-path egui-app/Cargo.toml recipient_source_reverse_hover_tests -- --nocapture
       - name: Verify pending workflow card uses the production typography context
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml pending_matching_tests -- --nocapture
+        run: |
+          cargo test --locked --manifest-path egui-app/Cargo.toml pending_matching_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml composite_workflow::compact_card_rendering_tests:: -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify persisted product price history across SQLite reopen
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_product_price_history_cell_detail_reopen_and_stale_guard -- --nocapture
@@ -122,7 +126,11 @@ jobs:
       - name: Verify conditional status and action rows preserve exact egui Rects
         run: cargo test --locked --manifest-path egui-app/Cargo.toml fixed_layout_slot_contract_tests -- --nocapture
       - name: Verify shared action tooltip semantics
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml common_action_tooltip_tests -- --nocapture
+        run: |
+          cargo test --locked --manifest-path egui-app/Cargo.toml common_action_tooltip_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path egui-app/Cargo.toml table::regression_tests::owned_caption_tooltip_tests:: -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Reject state-dependent reception control layout drift over 0.5pt
         run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_state_layout_invariance_tests -- --nocapture
       - name: Reject result list state-dependent geometry drift

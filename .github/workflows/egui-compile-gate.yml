@@ -312,6 +312,7 @@ jobs:
             'ui_regressions::shared_selection_interaction_tests::',
             'ui_regressions::shared_tag_chip_contract_tests::',
             'ui_regressions::common_action_tooltip_tests::',
+            'table::regression_tests::owned_caption_tooltip_tests::',
             'table::regression_tests::shared_table_rendered_geometry_tests::',
             'checkbox::regression_tests::shared_checkbox_rendered_geometry_tests::',
             'card::regression_tests::shared_card_rendered_geometry_tests::',

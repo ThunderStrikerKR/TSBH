@@ -15,8 +15,6 @@ const compact = new Map(Object.entries({
   "automatic_message_manager.rs:show:body":1,
   "order_history_detail.rs:payment_panel:ui":1,
   "popup/mod.rs:detail_divider:self":1,
-  "workflow_board_ui.rs:group_frame:ui":1,
-  "workflow_board_ui.rs:pending_frame:ui":1,
   "category_dropdown.rs:menu_body:menu":1,
   "category_dropdown.rs:explorer_body:menu":1, // existing picker divider moved into shared body
   "navigation.rs:date_calendar:calendar":1
@@ -156,16 +154,11 @@ const componentContractCalls = new Set(Object.entries(tableContracts)
 const workflowPaintMethods = new Set(["rect_filled","rect_stroke","rect","line_segment","hline","vline","circle_filled","circle_stroke","galley","text","layout_no_wrap","interact","add_sized","add_enabled"]);
 const workflowThemePaintMethods = new Set(["paint_bordered_surface","paint_button_hover","paint_button_hover_corners","paint_surface_outline","paint_soft_rule","action","action_with_min_width","action_full_width","review_action"]);
 const workflowPaintAllowance = new Map([
-  ["workflow_card:rect_filled ( Rect :: from_min_max ( Pos2 :: new ( r . left ( ) , r . top ( ) + theme :: SOFT_DIVIDER_WIDTH ) , Pos2 :: new ( r . left ( ) + theme :: WORKFLOW_SELECTED_STRIPE , r . bottom ( ) - theme :: SOFT_DIVIDER_WIDTH ) , ) , 0.0 , if preview { theme :: linked_preview_palette ( ) . border } else { theme :: WORKFLOW_SELECTED_BORDER } )",1],
   ["workflow_header:galley ( Pos2 :: new ( text_rect . left ( ) , text_rect . center ( ) . y - galley . size ( ) . y / 2.0 ) , galley , theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) )",1],
   ["workflow_header:paint_bordered_surface ( ui . painter ( ) , block , theme :: WORKFLOW_SIGNAL_BLOCK_RADIUS , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . fill , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . border )",1],
   ["workflow_header:paint_bordered_surface ( ui . painter ( ) , lamp , theme :: WORKFLOW_SIGNAL_RADIUS , fill , border )",1],
-  ["shipment_line:rect_filled ( Rect :: from_min_max ( Pos2 :: new ( rect . left ( ) , rect . top ( ) ) , Pos2 :: new ( rect . left ( ) + theme :: WORKFLOW_SELECTED_STRIPE , rect . bottom ( ) ) ) , 0.0 , color )",1],
-  ["shipment_line:rect_stroke ( rect . shrink ( 0.5 ) , theme :: CONTROL_RADIUS as f32 , egui :: Stroke :: new ( source_highlight :: ACTIVE_BORDER_WIDTH , theme :: linked_preview_palette ( ) . border ) , egui :: StrokeKind :: Inside , )",1],
   ["group_frame:interact ( label . rect , Id :: new ( ( <literal> , ship . id . as_str ( ) , in_preview ) ) , egui :: Sense :: click ( ) )",1],
-  ["group_frame:paint_button_hover ( ui , & response , 0.0 )",1],
   ["pending_frame:interact ( response . rect , Id :: new ( ( <literal> , draft . id . as_str ( ) , 0 usize , in_preview ) ) , egui :: Sense :: click ( ) )",1],
-  ["pending_frame:paint_button_hover ( ui , & action , 0.0 )",2],
   ["pending_frame:interact ( response . rect , Id :: new ( ( <literal> , draft . id . as_str ( ) , index , in_preview ) ) , egui :: Sense :: click ( ) )",1],
 ]);
 const compactWorkflowScopes=new Set(["workflow_auxiliary_at","workflow_primary_at","workflow_header","workflow_action_line","workflow_compact_rows"]);
@@ -665,7 +658,6 @@ const indirectHeightAllowances=new Map([
   ["order_history_detail.rs:show:ui.add_space(PANE_GAP)",1],
   ["workflow_board_ui.rs:workflow_details:ui.add_space(theme::WORKFLOW_CARD_PADDING_Y)",2],
   ["workflow_board_ui.rs:workflow_details:row.add_space(theme::WORKFLOW_CARD_PADDING_X)",1],
-  ["workflow_board_ui.rs:reserve_compact_card:ui.allocate_space(Vec2::new(ui.available_width(),compact_card_height()))",1],
   ["workflow_board_ui.rs:reserve_compact_card:ui.add_space(theme::WORKFLOW_CARD_GAP)",1],
   ["workflow_board_ui.rs:show:ui.add_space(theme::WORKFLOW_CARD_GAP)",2],
 ]);
@@ -1175,8 +1167,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope.startsWith("composite_workflow.rs:")),
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
     scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
-    scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"||
-    scope==="composite_workflow.rs:workflow_shipment_row"),
+    scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
@@ -2076,6 +2067,7 @@ const lockedPrivatePaths={
     "paint_management_status_cell","paint_editable_cell_text","reception_item_columns",
     "reception_item_text_clip","shipment_detail_content","control_cell",...internalUiConstants["table/mod.rs"]],
   "ui_layout.rs":["management_save_reserve","toolbar_slot"],
+  "composite_workflow.rs":internalUiFunctions["composite_workflow.rs"],
 };
 const retiredProductionUiFunctions={
   "typography.rs":["management_table_cell_color","freight_summary_large_number_galley","numeric_editor_font"],
@@ -2103,7 +2095,7 @@ function forwardingContractViolations(source,file){
   if(!testOnlyUiFile(file)){
     const imports=code.match(/\b(?:pub(?: \( [^)]* \))? )?use [^;]+;/g)||[];
     for(const [owner,names] of Object.entries(lockedPrivatePaths)){
-      const module=owner==="table/mod.rs"?"table":"ui_layout";
+      const module=dependencyOwner(owner);
       for(const name of names){
         const direct=new RegExp("\\b"+module+" :: "+name+"\\b");
         // Named imports (including grouped imports and aliases) cannot
@@ -2147,12 +2139,17 @@ function forwardingContractSelfTest(){
   assert.equal(forwardingContractViolations("pub(crate) use crate::ui_primitives::{CardWidthPolicy,UiWidthPolicyExt,apply_width_policy};","card/mod.rs").length,1);
   assert.equal(forwardingContractViolations("pub(crate) use crate::highlight::painter as highlight_painter;","ui_primitives.rs").length,1);
   assert.equal(forwardingContractViolations("fn show(){crate::typography::numeric_editor_font();}","screen.rs").length,1);
-  assert.equal(forwardingContractViolations("pub(crate) use self::{control_cell as raw_cell};","table/mod.rs").length,1);
+  for(const [owner,module,helper] of [
+    ["table/mod.rs","table","control_cell"],
+    ["composite_workflow.rs","composite_workflow","workflow_compact_summary"]
+  ]){
+    assert.equal(forwardingContractViolations("pub(crate) use self::{"+helper+" as raw_cell};",owner).length,1);
+    assert.equal(forwardingContractViolations("use crate::{"+module+"::{"+helper+" as raw_cell}};","screen.rs").length,1);
+    assert.equal(forwardingContractViolations("fn render(){crate::"+module+"::"+helper+"::<R>();}","screen.rs").length,1);
+    assert.equal(forwardingContractViolations("#[cfg(test)] pub(crate) use self::"+helper+";",owner).length,0);
+    assert.equal(forwardingContractViolations('fn render(){let text="'+module+'::'+helper+'";}',"screen.rs").length,0);
+  }
   assert.equal(forwardingContractViolations("pub(crate) use self::DETAIL_ACTIONS_GAP;","table/mod.rs").length,1);
-  assert.equal(forwardingContractViolations("use crate::{table::{control_cell as raw_cell}};","screen.rs").length,1);
-  assert.equal(forwardingContractViolations("fn render(){crate::table::control_cell::<R>();}","screen.rs").length,1);
-  assert.equal(forwardingContractViolations("#[cfg(test)] pub(crate) use self::control_cell;","table/mod.rs").length,0);
-  assert.equal(forwardingContractViolations('fn render(){let text="table::control_cell";}',"screen.rs").length,0);
 }
 function visibilityContractViolations(source,file){
   const code=productionTokens(source).map(t=>t.v).join(" ");
