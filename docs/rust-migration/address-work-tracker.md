@@ -414,3 +414,9 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - C1-B: 소비 및 재보관의 revision 이름을 working_version으로 변경하고 d.working_version==working_version으로 비교. 기존 active id/raw/row raw/확정 및 삭제 잠금/inline 상태/수취인 ID와 주소 대조 유지. 수취인 비교는 실제 ID를 사용하고 현재 선택 수취인과 일치하도록 기존 get(selected_recipient) 경로 재사용. 기존 guard를 임의로 삭제하지 않는다. ItemDialog admission에는 명시 승인 InlineEdit 예외가 있으므로 모든 셀 편집이 자동 차단된다고 단정할 수 없고, 기존 inline guard 및 popup/overlay ownership은 유지. 강제 화면 이동 등 전 경로 우회 여부는 F에서 별도 감사하며 이번 컴파일 복구를 위한 새 방어 계층은 만들지 않는다.
 - C1-C: 기존 take -> start_review_inline_action 재-admission -> apply_inline -> set_manual_recipient_field 경로 그대로. working_version은 기존 native row CAS의 관측값 비교일 뿐 전체 로컬 변경 버전이나 새 CAS 실행이 아니다. 실제 운영 소스 수정 대상 main.rs 1개, 선언/생성/소비/재보관 부분만. 이전 C1의 analysis_request/type 추가와 별도 open guard 추가는 본 축소안으로 대체한다. 공통 정책, DB, 발주서 분석, 기존 검사, C/D/E evidence 보존 및 F의 나머지 업무 미변경.
 - 설계만 갱신 [skip ci]. 구현 승인 대기, ASR-06E/07 미종결. 신규 검사, 추가 빌드, 수동 CI, 타 차수 개입, Work 없음. 실제 컴파일 및 UI 실행 미확인.
+
+## 289차 — ASR-06E-C1 축소안 구현 및 실제 diff 재감사 (2026-12-12)
+
+- 사용자 축소안 구현 승인. 운영 소스 커밋 cee204a35d0c710c6640da0c177865185c02c218 [ci defer], main.rs 1개 파일, 실제 diff 3 hunk/6줄 교체(추가 6, 삭제 6), 다른 파일 변경 없음. 기존 blob 4fa784265e1ff67ef7ddace034ee3f514b317875 -> d72b997cbae4eb9be27f666b9c7c455c57039775. 없는 revision 필드 참조 2곳 제거; 기존 tuple의 두 번째 값만 Option<u64> 및 working_version으로 통일. 현재 선택 수취인은 기존 selected_recipient 조회 후 ID/주소 대조로 확인. 미저장 None 정상 보존.
+- 실제 커밋 diff 재감사: 기존 active order ID/raw/draft raw/확정·삭제 잠금/inline guard 및 take/취소/재보관/기존 start_review_inline_action 경로 유지. analysis_request, 접수 유형, 신규 revision/lock/DB/API/검사/상태 필드 및 공통 admission 변경 없음. 주소검색 자체는 검색/명시 선택/취소에 집중하고 호출 화면은 대상 식별 및 기존 저장 기능을 재사용하는 책임 경계를 유지한다. 기존 공통 차단을 기능별로 반복 설계하지 않는다. C1 PATCH/STATIC, 기존 E0609의 두 잘못된 참조는 소스상 제거; 실제 컴파일 및 CI PASS 미확인. 공식 선택 evidence 보존(C/D/E) 및 팝업 수명/입력 권한(F), ASR-07 PARTIAL 유지. 다른 차수의 UI 및 출력 실패 미개입.
+- 문서 [skip ci], 신규 검사/추가 빌드/수동 CI/Work 없음. 이후 기존 자동 CI 증거만 회수한다.
