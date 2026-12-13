@@ -109,6 +109,8 @@ struct BusinessModal{
     notice_origin:Option<crate::floating_notice::Anchor>,
     mismatch_fields:Vec<String>,
     input_error_field:Option<&'static str>,
+    // One-shot native header override: reset on a new dialog, reveal on an error.
+    optional_open_override:Option<bool>,
     cancelled:Option<Arc<std::sync::atomic::AtomicBool>>,
     confirmation:BusinessConfirmation,
     number_key:String,
@@ -135,7 +137,8 @@ impl BusinessModal{
         let mut confirmation=BusinessConfirmation::from_row(&row);
         if had_verification&&confirmation==BusinessConfirmation::Unchecked{confirmation=BusinessConfirmation::Stale;}
         Self{row,number_locked,job:Default::default(),lookup:None,lookup_error,
-            notice_origin:None,mismatch_fields:Vec::new(),input_error_field:None,cancelled:None,
+            notice_origin:None,mismatch_fields:Vec::new(),input_error_field:None,
+            optional_open_override:Some(false),cancelled:None,
             confirmation,number_key,classification,suggest_type}
     }
     fn remove_verification(&mut self){
@@ -158,6 +161,12 @@ impl BusinessModal{
     }
     fn needs_attention(&self,key:&str)->bool{
         self.input_error_field==Some(key)||self.mismatch_fields.iter().any(|field|field==key)
+    }
+    fn reveal_optional_errors(&mut self,ctx:&Context){
+        if ["address","industry","category"].iter().any(|key|self.needs_attention(key)){
+            self.optional_open_override=Some(true);
+            ctx.request_repaint();
+        }
     }
     // Edits invalidate evidence and pending work; they never build a new API request.
     fn identity_changed(&mut self,ctx:&Context,number_edited:bool){
@@ -215,6 +224,7 @@ impl BusinessModal{
             Err(_)=>{
                 if let Some((field,error))=bando_data_access::business_lookup_input_error(&self.row){
                     self.input_error_field=Some(field);
+                    self.reveal_optional_errors(ctx);
                     floating_notice::publish(ctx,"settings.business.lookup",Tone::Validation,error);
                     return;
                 }
@@ -275,6 +285,7 @@ impl BusinessModal{
                     if let Some(result)=info["verification"]["result"].as_str(){
                         self.mismatch_fields=info["mismatchFields"].as_array().into_iter().flatten()
                             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+                        self.reveal_optional_errors(ctx);
                         if result=="matched"{
                             self.lookup_notice(ctx,Tone::Success,"사업자 등록정보 확인 완료");
                         }else if let Some(error)=info["diagnosticError"].as_str(){
@@ -1284,22 +1295,29 @@ impl SettingsView{
                                     for (key,label) in [("representative","대표자"),("openingDate","개업일자")]{
                                         modal.edit_identity(ui,key,label,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH);
                                     }
-                                    for (key,label) in [("industry","업태"),("category","종목")]{
-                                        modal.edit_identity(ui,key,label,f32::INFINITY);
-                                    }
                                 });
-                                section(form,"주소 및 연락처",|ui|{
-                                    let before=modal.row.get("address").cloned();
-                                    let required=modal.needs_attention("address");
-                                    let open=ui.add_enabled_ui(!modal.job.pending(),|ui|address_search_field_with_required(ui,&mut modal.row,"사업장 주소",required)).inner;
-                                    if modal.row.get("address")!=before.as_ref(){modal.identity_changed(ctx,false);}
-                                    if open{
-                                        self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
-                                    }
+                                section(form,"추가 정보",|ui|{
                                     edit_input_width(ui,&mut modal.row,"email","이메일",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
                                     edit_input_width(ui,&mut modal.row,"subBusinessNo","종사업장번호",theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
                                     ui.label(typography::caption("종사업장번호는 해당하는 경우에만 입력하세요."));
                                 });
+                                crate::button::collapsing_header("선택 정보")
+                                    .id_salt("business-editor-optional")
+                                    .default_open(false)
+                                    .open(modal.optional_open_override.take())
+                                    .show_unindented(form,|ui|{
+                                        crate::popup::modal_form_row_spacing(ui);
+                                        let before=modal.row.get("address").cloned();
+                                        let required=modal.needs_attention("address");
+                                        let open=ui.add_enabled_ui(!modal.job.pending(),|ui|address_search_field_with_required(ui,&mut modal.row,"사업장 주소",required)).inner;
+                                        if modal.row.get("address")!=before.as_ref(){modal.identity_changed(ctx,false);}
+                                        if open{
+                                            self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
+                                        }
+                                        for (key,label) in [("industry","업태"),("category","종목")]{
+                                            modal.edit_identity(ui,key,label,f32::INFINITY);
+                                        }
+                                    });
                                 section(form,"국세청 등록정보",|ui|{
                                     let status=if modal.job.pending(){"확인 중"}else{modal.confirmation.caption()};
                                     let clicked=crate::popup::modal_labeled_row_with_width(ui,"등록정보 확인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1378,6 +1396,14 @@ impl SettingsView{
                 .or_else(||bando_data_access::business_identity_format_error(&modal.row,prior))
                 .or_else(||bando_data_access::business_official_error(&modal.row));
             if let Some(error)=error{
+                // The optional rows can be hidden when a stored value fails the
+                // apply-time format check. Reveal only the field causing this error.
+                if let Some((field,reason))=bando_data_access::business_lookup_input_error(&modal.row){
+                    if reason==error&&matches!(field,"address"|"industry"|"category"){
+                        modal.input_error_field=Some(field);
+                        modal.reveal_optional_errors(ctx);
+                    }
+                }
                 crate::floating_notice::publish(ctx,"settings.business.apply",crate::floating_notice::Tone::Validation,error);
                 self.business_modal=Some(modal);return;
             }

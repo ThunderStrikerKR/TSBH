@@ -1481,3 +1481,10 @@
 - 기존 verification_request 캐시, key_available 스냅샷, verification_current 및 verification_stale bool 쌍 제거. 단일 BusinessConfirmation 표시 상태(미확인/재확인/일치/불일치)와 기존 LatestJob/취소 토큰/실행 요청만 유지. 팝업 초기 기존 증거 검증 1회 단계, 조회 클릭에서만 신규 실행용 request 생성 및 입력 오류 분류/키 확인. 실제 응답 수신 시 canonical request 및 번호 재대조, 공식 evidence 검증 유지(입력 중 계산하지 않음). SHA-256 및 진위확인 업무 연산의 렌더 경로 없음. UI 표시용 날짜 서식/선택지 필터/번호 및 개업일자 입력 자동 서식 등은 기존 유지.
 - 적용 버튼 활성(상위 주소검색 모달 제외). 클릭 시 상호명/등록번호/입력 형식/공식 evidence/기존 directory 검사, 오류 및 조회 중에는 해당 적용 버튼 기준 공통 토스트. 조회 중 저장은 계속 차단. 저장 대상 목록 clone도 적용 클릭으로 이동; 기존 실제 SQLite transition/CAS 검증 불변. 신규 저장 의무 추가 없음, 상태조회와 전체 진위확인 분리 유지. 팝업 종료 시 두 버튼 source 토스트만 정리.
 - BIZ-O01 PATCH/STATIC 재편, F09~13 및 이전 BIZ 업무 계약 유지. 운영 파일 1개와 추적표만 [ci defer], 신규 DB/의존성/검사/새 브랜치/Work/수동 CI/추가 빌드 없음. 실제 컴파일, UI, 국세청 호출, SQLite 및 성능 실측 미확인; 02 LIC BLOCKED, 10 OPEN. 
+
+
+### BIZ-298-O02 — 선택 정보 접기 방식으로 확정 및 구현 (2026-12-13)
+
+- 사용자 결정 변경: 주소/업태/종목 삭제 또는 기능 비활성화 대신 기본 접힘의 선택 정보 영역으로 유지. Q1 승인, 기준 MAIN 47006fb2c5a6d3d61e0bdd23be0b8ef1e647e749. 이전 비활성화 정책안(BusinessFieldPolicy, 검증 범위 축소)은 미채택. 기존 상품 상세의 고급 정보에서 사용하는 button::collapsing_header 및 공통 chevron, modal_form_row_spacing, 입력/주소검색 컴포넌트 재사용. egui 0.33.3 native show_unindented로 폼 라벨 정렬 유지 의도. 신규 모달마다 일회성 open override false, 이후 native 접기 상태 사용, 오류 발생 시에만 true 강제 펼침. 새로운 설정/DB/지속 상태 없음(egui 자체 상태는 매 팝업 재설정).
+- 사업장 주소/업태/종목만 선택 정보 본문으로 이동, 이메일/종사업장번호는 항상 표시되는 기존 추가 정보 영역 유지(제목만 변경). 완전히 접힌 본문은 native collapse가 호출하지 않으며 기존 native 전환 애니메이션 중에는 일시 렌더 가능. 접기/펼치기 자체는 입력 변경/조회/검증 무효화 이벤트 아님. 입력 및 저장 데이터, 주소검색, 기존 진위확인 요청, 최대 6회 진단 및 hash 범위 모두 유지(접혀도 입력된 선택값은 검증). 조회 시 선택 항목 형식 오류 또는 응답 불일치, 적용 시 해당 선택 항목 형식 오류는 자동 펼침 및 기존 RequiredInput 강조. 일회성 강제 펼침 후 수동 접기 허용. 부분 진단 및 공통 저장 검증 불변.
+- O02 PATCH/STATIC: settings_view.rs 및 본 원장만 [ci defer], 기능 삭제/DB 변경/공통 컴포넌트 변경/신규 브랜치/Work/수동 CI/추가 빌드/검사 변경 없음. 주소검색 증거 보존 등 기존 별도 발견 사항은 이번 접기 작업에 포함하지 않음. 실제 Windows 화면, 전환 중 클리핑/스크롤, 포커스, 재개 기본 접힘, 자동 펼침, 컴파일 및 국세청 응답 미검증. BIZ-298-02 LIC BLOCKED, 10 OPEN.
