@@ -289,6 +289,7 @@ enum Role {
     Navigation,
     NavigationActive,
     Section,
+    StructuralSection,
     Subsection,
     Body,
     FieldLabel,
@@ -323,6 +324,10 @@ fn spec(role: Role) -> TypeSpec {
         },
         Role::Section => TypeSpec {
             size: FONT_SECTION_HEADING, line: 23.0, tracking: -0.20,
+            ink_role: TextRole::Heading, weight: Weight::Emphasis,
+        },
+        Role::StructuralSection => TypeSpec {
+            size: 18.0, line: 23.0, tracking: -0.20,
             ink_role: TextRole::Heading, weight: Weight::Emphasis,
         },
         Role::Subsection => TypeSpec {
@@ -403,6 +408,9 @@ pub fn brand_galley(ui: &egui::Ui, text: &str) -> std::sync::Arc<egui::Galley> {
 pub fn page_heading(text: &str) -> RichText { render(text, Role::Page) }
 pub fn modal_title(text: &str) -> RichText { render(text, Role::ModalTitle) }
 pub fn section_heading(text: &str) -> RichText { render(text, Role::Section) }
+/// Structural headings are rendered only by the shared section title owner.
+/// Data emphasis and existing card headings retain the 16pt Section role.
+pub(crate) fn structural_section_heading(text: &str) -> RichText { render(text, Role::StructuralSection) }
 
 pub fn subsection_heading(text: &str) -> RichText { render(text, Role::Subsection) }
 /// Working-order dealer title: 16pt emphasized section-heading face.

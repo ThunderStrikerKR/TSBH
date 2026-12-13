@@ -1471,6 +1471,19 @@ pub(crate) mod general_screen_geometry_tests {
                     let statuses=samples.iter().filter(|s|s.role=="settings editor status").collect::<Vec<_>>();
                     assert_eq!(statuses.len(),if needs_status{1}else{0},"settings form {kind}: status owner");
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
+                    let accents=samples.iter().filter(|s|s.role=="section title accent").collect::<Vec<_>>();
+                    let titles=samples.iter().filter(|s|s.role=="section title text").collect::<Vec<_>>();
+                    assert_eq!(accents.len(),expected,"one accent per native section");
+                    assert_eq!(titles.len(),expected,"one title per native section");
+                    for ((accent,title),group) in accents.iter().zip(&titles).zip(&groups){
+                        assert!((accent.rect.width()-3.0).abs()<=0.5
+                            &&(accent.rect.height()-23.0).abs()<=0.5
+                            &&(accent.rect.left()-group.rect.left()).abs()<=0.5
+                            &&(title.rect.left()-accent.rect.right()-10.0).abs()<=0.5
+                            &&(title.rect.center().y-accent.rect.center().y).abs()<=1.0
+                            &&group.rect.expand(0.5).contains_rect(title.rect),
+                            "section title geometry {kind}/{width}/{scale}: {:?} {:?}",accent.rect,title.rect);
+                    }
                     assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
                     assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}

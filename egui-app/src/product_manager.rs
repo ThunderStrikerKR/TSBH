@@ -2641,9 +2641,9 @@ impl ProductManager {
                                 }
                                 if !is_new {
                                     let history=rows(&draft["priceHistory"]);
-                                    advanced.label(typography::section_heading(
+                                    crate::ui_primitives::section_title(advanced,
                                         &format!("가격 변경 이력 {}건",history.len())
-                                    ));
+                                    );
                                     if history.is_empty(){
                                         crate::ui_primitives::management_body_state_inline(advanced,"가격 변경 이력이 없습니다.");
                                     }else{

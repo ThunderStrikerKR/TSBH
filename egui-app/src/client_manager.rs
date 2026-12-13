@@ -633,11 +633,11 @@ impl ClientManager {
     }
     fn editor_fields(&mut self,ui:&mut Ui,draft:&mut Value) {
         crate::popup::modal_form_row_spacing(ui);
-        ui.label(typography::section_heading("거래처 식별"));
+        crate::ui_primitives::section_title(ui,"거래처 식별");
         label_edit(ui,draft,"name","거래처명");
         self.search_tag_editor(ui,draft);
         crate::ui_primitives::section_divider(ui);
-        ui.label(typography::section_heading("주소 / 전화번호"));
+        crate::ui_primitives::section_title(ui,"주소 / 전화번호");
         let mut address=field(draft,"address").to_owned();
         let (changed,open)=client_form_row(ui,"주소",|line|{
             let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
@@ -655,7 +655,7 @@ impl ClientManager {
             |left,draft|label_edit(left,draft,"phone","전화번호"),
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
         crate::ui_primitives::section_divider(ui);
-        ui.label(typography::section_heading("거래 조건"));
+        crate::ui_primitives::section_title(ui,"거래 조건");
         client_form_pair(ui,draft,|ui,draft|client_tier_edit(ui,draft,&self.state["settings"]),client_payment_edit);
         let accounts=self.state.pointer("/settings/accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
@@ -698,7 +698,7 @@ impl ClientManager {
             let next=client_reference_picker(ui,"기본 사업자",selected,&business_choices);
             if next!=selected{draft["defaultBusinessId"]=json!(next);}
             crate::ui_primitives::section_divider(ui);
-            ui.label(typography::section_heading("사업자별 추천 계좌"));
+            crate::ui_primitives::section_title(ui,"사업자별 추천 계좌");
             let mut overrides=draft["businessAccountIds"].as_object().cloned().unwrap_or_default();
             for business in &businesses{
                 let id=field(business,"id");
@@ -724,7 +724,7 @@ impl ClientManager {
         });
         if field(draft,"tier")=="special" {
             crate::ui_primitives::section_divider(ui);
-            ui.label(typography::section_heading("특수 / 예외 품목 단가"));
+            crate::ui_primitives::section_title(ui,"특수 / 예외 품목 단가");
             let mut remove=None;
             if let Some(overrides)=draft.get("overrides").and_then(Value::as_object) {
                 for (id,price) in overrides {

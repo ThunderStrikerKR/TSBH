@@ -2484,7 +2484,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(body,"fn section",1);expect(body,"fn",1);expect(code,"ModalSectionStack",4);
       expect(body,"let content_width=self.content_width;");
       expect(body,"if self.started{let (_strip,_rule)=self.form.ui.scope(|divider|{divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;");
-      expect(body,"self.started=true;self.form.compact_group(|group|{group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);group.label(typography::section_heading(title));");
+      expect(body,"self.started=true;self.form.compact_group(|group|{group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_title(group,title);");
       expect(body,"section_divider_symmetric(",1);expect(body,"section_divider(",0);
       expect(body,"apply_shared_width(",2);
       for(const forbidden of ["restrict_shared_clip","set_clip_rect","shrink2","set_width"])
@@ -2720,7 +2720,7 @@ function settingsSectionSelfTest(){
         crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;}
       self.started=true;self.form.compact_group(|group|{
         group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
-        group.label(typography::section_heading(title));contents(group)})}}
+        crate::ui_primitives::section_title(group,title);contents(group)})}}
     pub(crate) fn modal_section_stack<R>(ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
       ui.scope(|form|{modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
@@ -2732,6 +2732,40 @@ function settingsSectionSelfTest(){
   assert.ok(ownerAudit(owner.replace("Fixed,content_width);","Fixed,divider.available_width());")).length>0);
   assert.ok(ownerAudit(owner.replace("group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);","")).length>0);
   assert.ok(ownerAudit(owner.replace("contents(group)","group.restrict_shared_clip(rect);contents(group)")).length>0);
+}
+
+// SHD: preserve explicit non-structural text roles; structural headings
+// have one paint owner and no local opt-out. Counts protect the existing
+// compact data/card exceptions; semantic audits still govern new screens.
+function auditSectionTitle(source,file){
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
+  const hits=[],flag=rule=>hits.push({line:1,rule:"section title ownership: "+rule});
+  const allowed={"typography.rs":1,"card/mod.rs":2,"settings_help.rs":1,"settings_layout.rs":1,
+    "freight_manager.rs":3,"order_history_detail.rs":2,"daily_settlement_manager.rs":2,
+    "automatic_message_manager.rs":6,"excel_manager.rs":1,"navigation.rs":1};
+  const count=name=>v.filter(t=>t===name).length;
+  if(count("section_heading")!==(allowed[file]??0))flag("unreviewed bare section text role");
+  if(count("structural_section_heading")!==(["typography.rs","ui_primitives.rs"].includes(file)?1:0))
+    flag("structural text must remain inside its shared renderer");
+  if(file==="ui_primitives.rs"){
+    const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("renderer requires "+pattern);};
+    expect("pub(crate) fn section_title(ui:&mut Ui,title:&str)");
+    expect("let accent_width=3.0_f32.min(width);");
+    expect("row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));");
+    expect("row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());");
+    expect("row.add(truncated_label(typography::structural_section_heading(title)));");
+    expect("row.painter().rect_filled(accent,0.0,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));");
+  }
+  if(file==="popup/mod.rs"&&contractCount(code,"crate::ui_primitives::section_title(ui,title);")!==1)
+    flag("boxed/parallel/master section heading must share the renderer");
+  return hits;
+}
+function sectionTitleSelfTest(){
+  assert.equal(auditSectionTitle("fn render(){crate::ui_primitives::section_title(ui,title);}","new_screen.rs").length,0);
+  assert.ok(auditSectionTitle("fn render(){ui.label(typography::section_heading(title));}","new_screen.rs").length>0);
+  assert.ok(auditSectionTitle("fn render(){ui.label(typography::structural_section_heading(title));}","new_screen.rs").length>0);
+  assert.ok(auditSectionTitle("fn render(){ui.label(typography::section_heading(title));}","client_manager.rs").length>0);
+  assert.ok(auditSectionTitle("fn section_title(ui:&mut Ui,title:&str){}","ui_primitives.rs").length>0);
 }
 
 function enforcementPolicySelfTest(){
@@ -3258,6 +3292,7 @@ function main(){
   managedLayoutSelfTest();
   dependencyBoundarySelfTest();
   selfTest();
+  sectionTitleSelfTest();
   designTokenSelfTest();
   compositeSelfTest();
   contextLockSelfTest();
@@ -3296,7 +3331,7 @@ function main(){
       else{failures++;console.error(file+": "+rule);}
     }
     const review=[];
-    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditSectionTitle(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}

@@ -4666,13 +4666,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     close=workspace.header("최초 분석 및 수정 이력","닫기",true
                     );
                     workspace.scroll_region("reception-correction-history-body",(work_area.height()*0.6).min(crate::popup::modal_body_height_budget(work_area.height(),false)),|body|{
-                                body.label(typography::section_heading("최초 분석"));
+                                crate::ui_primitives::section_title(body,"최초 분석");
                                 body.add(egui::Label::new(
                                     typography::body(&serde_json::to_string_pretty(&original)
                                         .unwrap_or_default())
                                 ).selectable(true));
                                 crate::ui_primitives::section_divider(body);
-                                body.label(typography::section_heading("현재 수정 결과"));
+                                crate::ui_primitives::section_title(body,"현재 수정 결과");
                                 body.add(egui::Label::new(
                                     typography::body(&serde_json::to_string_pretty(&latest)
                                         .unwrap_or_default())

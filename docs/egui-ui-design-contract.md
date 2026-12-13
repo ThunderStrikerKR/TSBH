@@ -733,3 +733,10 @@
 
 - 사업자, 판매 경로, 송하인, 입출고지 편집 및 송하인 이관 신규 등록 내부 폼은 popup 소유의 연속 섹션 stack을 사용한다. 실제 표시된 N개 그룹 사이에 N-1개 구분선을 자동 할당하며 첫 그룹 전 및 마지막 그룹 뒤에는 별도의 그룹 경계를 생성하지 않는다. 제목 아래 반복 구분선 대신 이전 본문과 다음 제목 사이에 기존 SECTION_DIVIDER_GAP(12pt), SOFT_DIVIDER_WIDTH(1pt), 12pt를 적용한다. 그룹 내부는 기존 compact form 8pt 간격과 section heading typography를 재사용한다. 팝업 헤더/푸터, 스크롤 및 이관 외부의 승인된 16pt 경계, 일반 카드 및 기존 heading-rule 역할은 변경하지 않는다.
 - 화면은 제목과 내용을 전달하고 상위 stack geometry를 직접 소유하지 않는다. 선택 정보는 사업자 추가 정보의 내부 내용, 조건부 송하인 출고지는 실제 표시 그룹으로 처리한다. 기존 정적 검사 및 실제 설정 폼 geometry 회귀 검증을 함께 사용하며 Windows 실제 시각 검증은 별도다.
+
+### 306차 후속 SHD — 구획 소제목 B안 (2026-12-14 KST, 사용자 Q1 승인)
+
+- 기준 MAIN ccd5eddc28bcdd9cae70071d7a247fa590c1ebde. 기존 16pt Section은 카드 최상위 제목/데이터 강조/달력/숫자와 공유되어 전역 크기 변경 금지. StructuralSection 18pt/23pt/기존 Emphasis 및 Heading ink #EDEDED, 공통 ui_primitives::section_title에서 3pt × 23pt 무채색 accent(기존 Label #B9B9B9)와 10pt gap을 한 native row에 배치. 좁은 폭은 available width 내 예약 및 공통 elision 사용. 기존 12pt divider, 폼 rail/label/scroll, 상위 카드 제목과 disclosure 보존. 별도 배경/새 모듈 없음.
+- ModalSectionStack 및 modal_section_heading_with_rule 두 기존 공통 경로 연결(사업자/입출고지/판매 경로/송하인 및 단독/병렬 팝업 구획). 기존 bare section_heading 중 거래처 등록 5개, 상품 가격 변경 이력, 접수 수정 이력 2개, 알림센터 회신 배송 검토를 공유 renderer로 편입. 나머지 카드/고정 패널/데이터 강조/달력 role은 그대로 유지. 다른 차수 업무 엔진 및 제품 데이터 변경 없음.
+- 기존 shared UI gate에서 LUI section 계약을 새 canonical 호출로 대체하고 structural role 단일 owner 및 기존 bare role 소비 수 동결/변형 self-test 추가. API inventory에는 실제 두 선언만 추가. 기존 modal rule paint 및 settings scroll geometry fixture에 실제 제목/accent 1개, 크기/간격/정렬/폭 계약을 추가하며 기존 검증 보존. 호출 수 검사는 임의 UI 의미를 완전하게 추론하지 못하므로 절대적 우회 방지로 표현하지 않음.
+- SHD-01~05 및 SHD-06 검사 반영 PATCHED / NOT_VERIFIED. 기존 자동 CI의 실제 JS/Rust/Windows 렌더 검증 및 SHD-07 실제 제품 화면 검수 전 종결 금지. Work/새 브랜치/수동 CI/추가 빌드 없음.

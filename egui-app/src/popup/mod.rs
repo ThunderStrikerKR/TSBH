@@ -840,7 +840,7 @@ impl ModalSectionStack<'_>{
         self.started=true;
         self.form.compact_group(|group|{
             group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
-            group.label(typography::section_heading(title));
+            crate::ui_primitives::section_title(group,title);
             let result=contents(group);
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry(
@@ -963,7 +963,7 @@ pub(crate) fn modal_master_body<R>(
 /// Its content gets a separate scope to prevent an implicit extra 8pt gap.
 fn modal_section_heading_with_rule(ui:&mut Ui,title:&str){
     ui.spacing_mut().item_spacing.y=0.0;
-    ui.label(typography::section_heading(title));
+    crate::ui_primitives::section_title(ui,title);
     section_divider(ui);
 }
 

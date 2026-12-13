@@ -329,17 +329,20 @@ mod modal_editor_workspace_geometry_tests {
     }
     // Inspect paint commands emitted by the real shared section/chrome,
     // not the spacing constants or a second implementation of the renderer.
-    fn collect_modal_paint(shape:&egui::Shape,rules:&mut Vec<Rect>,heading:&mut Vec<Rect>){
+    fn collect_modal_paint(shape:&egui::Shape,rules:&mut Vec<Rect>,heading:&mut Vec<Rect>,accents:&mut Vec<Rect>){
         match shape{
             egui::Shape::Rect(rect) if rect.fill==theme::border_ink(theme::BorderRole::Divider)
                 &&rect.rect.height()<=2.0&&rect.rect.width()>100.0=>{
                 rules.push(rect.rect);
             }
+            egui::Shape::Rect(rect) if rect.fill==theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
+                &&(rect.rect.width()-3.0).abs()<=0.5=>accents.push(rect.rect),
             egui::Shape::Text(text) if text.galley.text()=="검증 섹션"=>{
+                assert!(text.galley.job.sections.iter().all(|section|section.format.font_id.size==18.0));
                 heading.push(Rect::from_min_size(text.pos,text.galley.size()));
             }
             egui::Shape::Vec(shapes)=>for shape in shapes{
-                collect_modal_paint(shape,rules,heading);
+                collect_modal_paint(shape,rules,heading,accents);
             },
             _=>{}
         }
@@ -379,8 +382,9 @@ mod modal_editor_workspace_geometry_tests {
                 });
                 let mut rules=Vec::new();
                 let mut headings=Vec::new();
+                let mut accents=Vec::new();
                 for shape in &output.shapes{
-                    collect_modal_paint(&shape.shape,&mut rules,&mut headings);
+                    collect_modal_paint(&shape.shape,&mut rules,&mut headings,&mut accents);
                 }
                 let rules=rules.into_iter().filter(|rect|
                     outer.contains(rect.center())).collect::<Vec<_>>();
@@ -388,6 +392,15 @@ mod modal_editor_workspace_geometry_tests {
                 let rule=rules[0];
                 let title=headings.into_iter().find(|rect|outer.contains(rect.center()))
                     .expect("actual section heading");
+                let accents=accents.into_iter().filter(|rect|outer.contains(rect.center())).collect::<Vec<_>>();
+                assert_eq!(accents.len(),1,"one actual section title accent");
+                let accent=accents[0];
+                close_pt(accent.width(),3.0,"accent width");
+                close_pt(accent.height(),23.0,"accent line box");
+                close_pt(accent.left(),rule.left(),"accent/rule left alignment");
+                close_pt(title.left()-accent.right(),10.0,"accent/title gap");
+                close_pt(accent.center().y,title.center().y,"accent/title vertical center");
+                assert!(outer.contains_rect(accent)&&outer.contains_rect(title),"section title outside frame");
                 close_pt(rule.height(),1.0,"rule thickness");
                 close_pt(rule.top()-title.bottom(),12.0,"heading to rule");
                 close_pt(first.top()-rule.bottom(),12.0,"rule to first field");
