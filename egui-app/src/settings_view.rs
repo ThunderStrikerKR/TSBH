@@ -514,7 +514,7 @@ fn account_table_columns()->[f32;4]{
 
 fn card_section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
     crate::popup::modal_form_row_spacing(ui);
-    crate::settings_help::heading(ui,title);
+    crate::settings_help::card_heading(ui,title);
     crate::ui_primitives::section_divider(ui);
     body(ui);
 }

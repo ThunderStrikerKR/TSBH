@@ -1467,7 +1467,7 @@ pub(crate) mod general_screen_geometry_tests {
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
-                    let expected:usize=match kind{0|7|6=>3,1|3=>2,2=>4,_=>0};
+                    let expected:usize=match kind{0|4|5|7=>3,1|3=>2,2=>4,6=>6,_=>0};
                     let statuses=samples.iter().filter(|s|s.role=="settings editor status").collect::<Vec<_>>();
                     assert_eq!(statuses.len(),if needs_status{1}else{0},"settings form {kind}: status owner");
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
@@ -1475,7 +1475,13 @@ pub(crate) mod general_screen_geometry_tests {
                     let titles=samples.iter().filter(|s|s.role=="section title text").collect::<Vec<_>>();
                     assert_eq!(accents.len(),expected,"one accent per native section");
                     assert_eq!(titles.len(),expected,"one title per native section");
-                    for ((accent,title),group) in accents.iter().zip(&titles).zip(&groups){
+                    for (accent,title) in accents.iter().zip(&titles){
+                        // In a new-sender transfer, the target group contains
+                        // its own three shared sections. Match actual title
+                        // geometry, not the post-order group trace index.
+                        let group=groups.iter().find(|g|g.rect.expand(0.5).contains_rect(accent.rect)
+                            &&(g.rect.top()-accent.rect.top()).abs()<=1.0)
+                            .expect("native title must begin its owning group");
                         assert!((accent.rect.width()-3.0).abs()<=0.5
                             &&(accent.rect.height()-23.0).abs()<=0.5
                             &&(accent.rect.left()-group.rect.left()).abs()<=0.5
@@ -1484,10 +1490,11 @@ pub(crate) mod general_screen_geometry_tests {
                             &&group.rect.expand(0.5).contains_rect(title.rect),
                             "section title geometry {kind}/{width}/{scale}: {:?} {:?}",accent.rect,title.rect);
                     }
-                    assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
-                    assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
+                    let expected_stacks=if kind==6{2}else if expected>0{1}else{0};
+                    assert_eq!(rules.len(),expected.saturating_sub(expected_stacks),"settings form {kind}: section boundaries");
+                    assert_eq!(stacks.len(),expected_stacks,"settings form {kind}: section owner");
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
-                    if let Some(stack)=stacks.first(){
+                    if let Some(stack)=stacks.last(){
                         let near=|a:f32,b:f32|(a-b).abs()<=1.0;
                         let right=(form.outer.right()-30.0).min(form.inner.right()-12.0);
                         // The real business editor, including optional sections, must
@@ -1549,8 +1556,10 @@ pub(crate) mod general_screen_geometry_tests {
                         for (i,rule) in rules.iter().enumerate(){
                             let clip=rule.clip;
                             let rule=rule.rect;
-                            let before=groups[i].rect;
-                            let after=groups[i+1].rect;
+                            let before=groups.iter().find(|g|near(rule.top()-g.rect.bottom(),theme::SECTION_DIVIDER_GAP))
+                                .expect("section boundary must follow its actual preceding group").rect;
+                            let after=groups.iter().find(|g|near(g.rect.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP))
+                                .expect("section boundary must precede its actual following group").rect;
                             assert!(near(rule.top()-before.bottom(),theme::SECTION_DIVIDER_GAP)
                                 &&near(after.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP),
                                 "settings form {kind}: section clearance {before:?} {rule:?} {after:?}");

@@ -26,7 +26,7 @@ pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:boo
     let width=form.available_width();
     let (_,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
         Layout::left_to_right(Align::Center),|header|{
-            crate::settings_help::heading(header,title);
+            crate::settings_help::card_heading(header,title);
             header.with_layout(Layout::right_to_left(Align::Center),|actions|{
                 crate::button::action(actions,add_label,theme::ButtonRole::Standard,enabled).clicked()
             }).inner
@@ -186,24 +186,14 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
     (cancel,apply)
 }
 
-pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
-    body.add_enabled_ui(enabled,|form|{
-        crate::popup::modal_master_controlled_spacing(form);
-        draw(form)
-    }).inner
+pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,
+    draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>)->R
+)->R{
+    body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner
 }
 
-fn stage<R>(form:&mut Ui,title:&str,draw:impl FnOnce(&mut Ui)->R)->R{
-    form.scope(|content|{
-        crate::popup::modal_form_row_spacing(content);
-        crate::settings_help::heading(content,title);
-        content.add_space(theme::SPACE_4);
-        draw(content)
-    }).inner
-}
-
-pub(super) fn transfer_summary(form:&mut Ui,role:TransferRole,identity:&str,number:&str){
-    stage(form,role.sections().0,|content|{
+pub(super) fn transfer_summary(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,identity:&str,number:&str){
+    form.section(role.sections().0,|content|{
         let width=content.available_width();
         crate::ui_layout::fixed_row(content,Vec2::new(width,2.0*theme::INPUT_HEIGHT+theme::SPACING),
             Layout::top_down(Align::Min),|slot|{
@@ -216,12 +206,11 @@ pub(super) fn transfer_summary(form:&mut Ui,role:TransferRole,identity:&str,numb
                 });
             });
     });
-    crate::ui_primitives::section_divider_symmetric(form,theme::SPACE_16);
 }
 
-pub(super) fn transfer_choices<const N:usize>(form:&mut Ui,role:TransferRole,counts:[usize;N],selected:&mut [bool;N],labels:[&str;N]){
+pub(super) fn transfer_choices<const N:usize>(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,counts:[usize;N],selected:&mut [bool;N],labels:[&str;N]){
     let (_,title,total_id,note,_)=role.sections();
-    stage(form,title,|content|{
+    form.section(title,|content|{
         let all_available=counts.iter().any(|n|*n>0);
         let mut all=all_available&&counts.iter().zip(*selected).all(|(n,s)|*n==0||s);
         crate::ui_layout::fixed_row_with_deferred_trailing(content,total_id,selected,
@@ -272,11 +261,10 @@ pub(super) fn transfer_choices<const N:usize>(form:&mut Ui,role:TransferRole,cou
             });
         content.label(typography::caption(note));
     });
-    crate::ui_primitives::section_divider_symmetric(form,theme::SPACE_16);
 }
 
-pub(super) fn transfer_target<R>(form:&mut Ui,role:TransferRole,draw:impl FnOnce(&mut Ui)->R)->R{
-    stage(form,role.sections().4,draw)
+pub(super) fn transfer_target<R>(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,draw:impl FnOnce(&mut Ui)->R)->R{
+    form.section(role.sections().4,draw)
 }
 
 pub(super) fn transfer_status(ui:&mut Ui,status:&str,state:theme::TextState){

@@ -1207,7 +1207,7 @@ const compositeContracts = {
   "settings_layout.rs:address_search_controls":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:fulfillment_choices":{"popup::modal_labeled_row_with_width":1,"checkbox::compact_group":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
-  "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
+  "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
   "settings_layout.rs:transfer_status":{"ui_primitives::overflow_tooltip":1},
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
   "ui_layout.rs:management_scroll_page":{"scroll_area":1},
@@ -1219,7 +1219,7 @@ const compositeContracts = {
   "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
   "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
   "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
-  "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::heading":1,"button::action":1,"ui_primitives::section_divider":1},
+  "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
   "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
@@ -1299,7 +1299,7 @@ const registryActionRoles={
 const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_space",".shrink2",
   ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
-  "ui_primitives::section_divider","settings_help::heading","table::registry_table",
+  "ui_primitives::section_divider","settings_help::card_heading","table::registry_table",
   "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
   "table::registry_detail_row","table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
@@ -2233,7 +2233,6 @@ const internalUiFunctions={
   "card/mod.rs":["workflow_group_card_frame"],
   "account_fields.rs":["edit"],
   "settings_registry.rs":["title","add_label","max_width","action_width","action_order","caption","button_role","measured_action_width","action"],
-  "settings_layout.rs":["stage"],
   "table/mod.rs":["management_data_content","group_product_preview","paint_management_text_cell",
     "paint_management_text_cell_with_state","paint_management_status_cell","paint_editable_cell_text",
     "reception_item_columns","reception_item_text_clip","shipment_detail_content","control_cell"],
@@ -2495,7 +2494,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     return hits;
   }
   if(file==="settings_layout.rs"){
-    expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
+    expect(code,"ModalSectionStack",5);expect(code,"modal_section_stack",2);
     expect(code,"fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{preferred.min((ui.available_width()-theme::SPACE_8-action_min).max(1.0))}");
     expect(code,"let label_width=action_label_width(ui,label_width,button_width);");
     // The closed command owner alone chooses labels, order and semantic roles.
@@ -2583,7 +2582,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     const scope=scopes[i],record=seen.get(scope);
     if(v[i]==="card_section"&&isCall(i)&&!["card","show_sender_settings"].includes(scope))
       flag(i,"card-only helper used outside cards");
-    if(["section_divider","section_divider_symmetric","section_divider_with_top_gap","soft_divider","heading"].includes(v[i])&&isCall(i)&&scope!=="card_section")
+    if(["section_divider","section_divider_symmetric","section_divider_with_top_gap","soft_divider","heading","card_heading"].includes(v[i])&&isCall(i)&&scope!=="card_section")
       flag(i,"direct heading/divider outside card owner");
     if(v[i]==="fixed_form_region"&&isCall(i))flag(i,"settings editor must use restricted editor_sections");
     if(v[i]==="editor_sections"&&isCall(i)){
@@ -2636,7 +2635,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   }
   // Follow local calls and local function aliases from the restricted form,
   // not identically named variables or unrelated UI roles.
-  const forbidden=new Set(["card","card_section","section_heading","heading","section_divider","section_divider_symmetric",
+  const forbidden=new Set(["card","card_section","section_heading","heading","card_heading","section_divider","section_divider_symmetric",
     "section_divider_with_top_gap","soft_divider","modal_master_body_section","modal_form_stack","compact_group",
     "painter","label","add_space","spacing_mut","set_clip_rect","restrict_shared_clip","new_child","scope_builder",
     "with_layout","allocate_ui","allocate_ui_at_rect","fixed_form_region","body_region"]);
@@ -2758,6 +2757,34 @@ function auditSectionTitle(source,file){
   }
   if(file==="popup/mod.rs"&&contractCount(code,"crate::ui_primitives::section_title(ui,title);")!==1)
     flag("boxed/parallel/master section heading must share the renderer");
+  // A settings card title is not a structural subheading. Lock the only
+  // two approved callers, not the previous ambiguous heading adapter.
+  const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  for(let i=0;i<v.length;i++){
+    if(v[i]==="heading"&&v[i-2]==="settings_help"&&v[i-1]==="::")
+      flag("retired settings heading path");
+    if(v[i]==="card_heading"){
+      const valid=(file==="settings_help.rs"&&v[i-1]==="fn")
+        ||(v[i-2]==="settings_help"&&v[i-1]==="::"&&
+          ((file==="settings_layout.rs"&&scopes[i]==="card_add_header")||
+           (file==="settings_view.rs"&&scopes[i]==="card_section")));
+      if(!valid)flag("card-only title cannot render a structural section");
+    }
+  }
+  if(file==="settings_layout.rs"){
+    const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("transfer stack requires "+pattern);};
+    expect("body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner");
+    expect("form.section(role.sections().0,|content|{");
+    expect("form.section(title,|content|{");
+    expect("form.section(role.sections().4,draw)");
+    if(count("stage")!==0)flag("retired duplicate transfer stage");
+    for(let i=0;i<v.length;i++){
+      if(["transfer_form","transfer_summary","transfer_choices","transfer_target"].includes(scopes[i])&&
+         ["section_title","section_heading","section_divider","section_divider_symmetric","heading","card_heading"].includes(v[i])
+         &&v[i+1]==="("&&!(scopes[i]==="transfer_summary"&&v[i]==="section_heading"&&v[i-2]==="typography"))
+        flag("transfer sections must delegate chrome to the canonical stack");
+    }
+  }
   return hits;
 }
 function sectionTitleSelfTest(){
@@ -2766,6 +2793,9 @@ function sectionTitleSelfTest(){
   assert.ok(auditSectionTitle("fn render(){ui.label(typography::structural_section_heading(title));}","new_screen.rs").length>0);
   assert.ok(auditSectionTitle("fn render(){ui.label(typography::section_heading(title));}","client_manager.rs").length>0);
   assert.ok(auditSectionTitle("fn section_title(ui:&mut Ui,title:&str){}","ui_primitives.rs").length>0);
+  assert.ok(auditSectionTitle("fn render(){settings_help::heading(ui,title);}","new_screen.rs").length>0);
+  assert.ok(auditSectionTitle("fn render(){settings_help::card_heading(ui,title);}","new_screen.rs").length>0);
+  assert.ok(auditSectionTitle("fn stage(){settings_help::card_heading(ui,title);}","settings_layout.rs").length>0);
 }
 
 function enforcementPolicySelfTest(){

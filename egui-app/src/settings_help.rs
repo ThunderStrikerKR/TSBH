@@ -299,7 +299,8 @@ fn content(ui:&mut Ui,title:&str,help:HelpInfo){
         ui.label(typography::table_cell(caution));
     }
 }
-pub fn heading(ui:&mut Ui,title:&str){
+/// Top-level settings card title only; structural form groups use ModalSectionStack.
+pub fn card_heading(ui:&mut Ui,title:&str){
     ui.horizontal(|heading|{
         heading.spacing_mut().item_spacing.x=theme::SPACE_8;
         heading.label(typography::section_heading(title));

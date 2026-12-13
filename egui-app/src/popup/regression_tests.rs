@@ -480,7 +480,7 @@ mod modal_editor_workspace_geometry_tests {
                     });
                     rules.clear();
                     for shape in &output.shapes{
-                        collect_modal_paint(&shape.shape,&mut rules,&mut Vec::new());
+                        collect_modal_paint(&shape.shape,&mut rules,&mut Vec::new(),&mut Vec::new());
                     }
                 }
                 let (geometry,(input,action))=measured.expect("real flow workspace");
