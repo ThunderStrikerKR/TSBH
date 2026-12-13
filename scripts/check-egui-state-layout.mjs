@@ -133,8 +133,10 @@ const recipientStateEquivalences=[
   // Exact clip forwarding changes paint/hit behavior, not layout allocation.
   // Full original fingerprints and independent clip contracts are retained.
   ["manual_workspace.rs","show",
-    `fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`,
-    `fields,response.rect,response.interact_rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`],
+    `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
+      fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`,
+    `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
+      fields,response.rect,response.interact_rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`],
   ["manual_workspace.rs","show",
     "manual_assignment_drop_hit(fields,response.rect,drag_pointer)",
     "manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer)"],

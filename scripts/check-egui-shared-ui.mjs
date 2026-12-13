@@ -2941,7 +2941,10 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     [".frame(true)",0],["highlight::field_outline(",0]
   ]);
   check("input/mod.rs","suggestion_text_field",[
-    ['suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"")',1]
+    ['suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"",false)',1]
+  ]);
+  check("input/mod.rs","suggestion_text_field_with_hint",[
+    ["suggestion_text_field_inner(ui,value,width,None,id,ime_guard,hint,required)",1]
   ]);
   check("input/mod.rs","suggestion_text_field_inner",[
     ["let inline=registry_margin.is_some();",1],
@@ -2949,7 +2952,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["let width=if inline{width}else{form_field_width(ui,width)};",1],
     ["let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);",1],
     ["singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,margin).frame(!inline).id(id)",1],
-    ["allocate_singleline_field(ui,Vec2::new(width,height),edit,None)",1],
+    ["allocate_singleline_field_with_required(ui,Vec2::new(width,height),edit,required&&!inline)",1],
     [".frame(true)",0],["highlight::field_outline(",0]
   ]);
   // Same money-cell owner in both actual screens; preserve the approved
@@ -3006,6 +3009,10 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["flexible_text_field_with_required(ui,value,width,placeholder,false)",1]
   ]);
   check("input/mod.rs","flexible_text_field_with_required",[
+    ["allocate_singleline_field_with_required(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,required)",1],
+    ["highlight::field_outline(",0]
+  ]);
+  check("input/mod.rs","allocate_singleline_field_with_required",[
     ["if !required{return allocate_singleline_field(ui,size,edit,None);}",1],
     ["allocate_singleline_field(ui,size,edit.frame(false),None)",1],
     ["ui.painter().set(background,crate::highlight::required_input_frame(response.rect,fill))",1],
@@ -3111,7 +3118,7 @@ function registryInputMutationSelfTest(sources){
     ["message double outline","automatic_message_manager.rs","message_editor_surface",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{crate::highlight::paint_outline(ui.painter(),rect,geometry,role);"],
-    ["required native frame","input/mod.rs","flexible_text_field_with_required",
+    ["required native frame","input/mod.rs","allocate_singleline_field_with_required",
       "allocate_singleline_field(ui,size,edit.frame(false),None)","allocate_singleline_field(ui,size,edit,None)"],
     ["direct adapter bypass","input/mod.rs","reception_text_editor_at_click",adapter,"edit.show(&mut placed)"],
     ["required role dropped","highlight/mod.rs","required_input_frame",

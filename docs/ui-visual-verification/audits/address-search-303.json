@@ -3,10 +3,13 @@
   "id": "address-search-303",
   "screen": "주소 검색 및 상세주소 완성",
   "files": [
-    "egui-app/src/address_search_popup.rs"
+    "egui-app/src/address_search_popup.rs",
+    "egui-app/src/input/mod.rs",
+    "egui-app/src/automatic_message_manager.rs",
+    "egui-app/src/input/regression_tests.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Two-stage address selection and compact inline detail editor implemented; actual Windows screenshots, focus, wrapping, scroll restoration and DPI verification are not yet available.",
+  "reason": "Address completion required-field and fixed form rail correction; shared input perimeter refactoring, test caller corrections and existing fixture expansion. Windows visual evidence and exact-checkpoint runtime results are not yet available.",
   "review": null,
   "defects": []
 }

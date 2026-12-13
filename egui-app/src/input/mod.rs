@@ -305,7 +305,7 @@ mod phone_format_tests{
             egui::CentralPanel::default().show(ctx,|ui|{
                 let response=if inline{
                     let (rect,_)=ui.allocate_exact_size(Vec2::new(260.0,theme::INPUT_HEIGHT),egui::Sense::hover());
-                    reception_recipient_inline_cell_editor(ui,rect,value,false,None,true,false)
+                    reception_recipient_inline_cell_editor(ui,rect,rect,value,false,None,true,false)
                 }else{phone_field(ui,value,260.0,None)};
                 id=Some(response.id);
             });
@@ -659,7 +659,14 @@ pub(crate) fn flexible_text_field_with_required(
     let width=form_field_width(ui,width);
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         typography::form_input_text_margin()).hint_text(input_placeholder(placeholder));
-    let size=Vec2::new(width,theme::INPUT_HEIGHT);
+    allocate_singleline_field_with_required(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,required)
+}
+
+/// One owner for the native or required perimeter, including explicit-ID
+/// suggestion fields. Replace the background in place; never add an overlay.
+fn allocate_singleline_field_with_required(
+    ui:&mut Ui,size:Vec2,edit:egui::TextEdit<'_>,required:bool
+)->Response{
     if !required{return allocate_singleline_field(ui,size,edit,None);}
     let fill=ui.visuals().text_edit_bg_color();
     let background=ui.painter().add(egui::Shape::Noop);
@@ -757,14 +764,14 @@ pub(crate) fn suggestion_ime_state(ctx:&egui::Context,focused:bool,was_composing
 /// consume navigation keys before TextEdit handles them.
 pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     id:egui::Id,ime_guard:bool)->Response{
-    suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"")
+    suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"",false)
 }
 pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,
-    id:egui::Id,ime_guard:bool,hint:&str)->Response{
-    suggestion_text_field_inner(ui,value,width,None,id,ime_guard,hint)
+    id:egui::Id,ime_guard:bool,hint:&str,required:bool)->Response{
+    suggestion_text_field_inner(ui,value,width,None,id,ime_guard,hint,required)
 }
 fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
-    id:egui::Id,ime_guard:bool,hint:&str)->Response{
+    id:egui::Id,ime_guard:bool,hint:&str,required:bool)->Response{
     let inline=registry_margin.is_some();
     let height=if inline{ui.max_rect().height()}else{theme::INPUT_HEIGHT};
     let width=if inline{width}else{form_field_width(ui,width)};
@@ -773,7 +780,7 @@ fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_m
         margin).frame(!inline).id(id);
     if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}
     if ime_guard{edit=edit.return_key(None::<egui::KeyboardShortcut>);}
-    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)
+    allocate_singleline_field_with_required(ui,Vec2::new(width,height),edit,required&&!inline)
 }
 
 /// Shared date text field used inside the management date-group master.

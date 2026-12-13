@@ -370,13 +370,19 @@ mod shared_input_rendering_tests{
             check_stable(&normal,&disabled);
             assert_eq!(draft,value,"focus/permission changes must not edit data");
         }
-        // Required inputs use one visible perimeter in every state.
-        for scale in [1.0,1.25,1.5,2.0]{
+        // Required inputs use one visible perimeter in every state. Keep
+        // the existing DPI sweep; the address suggestion path shares the
+        // same perimeter owner with one representative fractional DPI.
+        for (scale,suggestion) in [(1.0,false),(1.25,false),(1.5,false),(2.0,false),(1.25,true)]{
             let ctx=test_context();
             let mut draft="검증 상호".to_owned();
             let mut render=|required,enabled,pointer|draw_input_at_dpi(&ctx,"검증 상호",pointer,scale,|ui|{
-                ui.add_enabled_ui(enabled,|ui|crate::input::flexible_text_field_with_required(
-                    ui,&mut draft,240.0,"",required)).inner
+                ui.add_enabled_ui(enabled,|ui|{
+                    if suggestion{
+                        crate::input::suggestion_text_field_with_hint(ui,&mut draft,240.0,
+                            egui::Id::new("required-address-suggestion"),false,"",required)
+                    }else{crate::input::flexible_text_field_with_required(ui,&mut draft,240.0,"",required)}
+                }).inner
             });
             let normal=render(false,true,None);
             let required=render(true,true,None);

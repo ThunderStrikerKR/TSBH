@@ -256,6 +256,7 @@ impl AddressSearchPopup{
         let Some(base)=self.form.address(item)else{return false};
         let width=ui.available_width().max(1.0);
         let editable=!self.selection_locked();
+        let required=self.detail_pending&&self.detail_address.trim().is_empty();
         let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
         let metadata=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
@@ -274,9 +275,9 @@ impl AddressSearchPopup{
                     editable&&!ime_guard,button_width).clicked();
             });
         ui.add_space(theme::SPACE_8);
-        let base_galley=ui.painter().layout(base.to_owned(),typography::body_font(),ink,f32::INFINITY);
+        let base_galley=ui.painter().layout(base.to_owned(),typography::body_font(),ink,width);
         let base_width=base_galley.size().x.ceil();
-        let response=if base_width+theme::SPACE_8+DETAIL_INPUT_MIN_WIDTH<=width{
+        let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+DETAIL_INPUT_MIN_WIDTH<=width{
             ui_layout::fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),
                 Layout::left_to_right(Align::Center),|row|{
                     row.spacing_mut().item_spacing.x=theme::SPACE_8;
@@ -288,17 +289,18 @@ impl AddressSearchPopup{
                     let input_width=row.available_width().max(1.0);
                     row.add_enabled_ui(editable,|row|
                         input::suggestion_text_field_with_hint(row,&mut self.detail_address,input_width,
-                            detail_id,ime_guard,"상세주소를 입력하세요.")).inner
+                            detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
                 }).1
         }else{
             // A long base is never elided, truncated, or allowed to squeeze
             // the editor. The compact detail viewport can scroll if needed.
-            paint_address_text(ui,base,typography::body_font(),ink);
+            let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
+            ui.painter().galley(rect.min,base_galley,ink);
             ui.add_space(theme::SPACE_8);
             ui.add_enabled_ui(editable,|row|{
                 let input_width=row.available_width().max(1.0);
                 input::suggestion_text_field_with_hint(row,&mut self.detail_address,input_width,
-                    detail_id,ime_guard,"상세주소를 입력하세요.")
+                    detail_id,ime_guard,"상세주소를 입력하세요.",required)
             }).inner
         };
         if editable&&self.focus_detail{
@@ -354,36 +356,34 @@ impl AddressSearchPopup{
         window.show(ctx,|ui|{
             popup::modal_flow_workspace(ui,|master|{
                 cancel|=master.header("주소 검색","닫기",true);
-                master.body_region(|body|{
-                    let body_width=body.available_width();
-                    ui_layout::fixed_row(body,Vec2::new(body_width,body_height),
-                        Layout::top_down(Align::Min),|body|{
-                        let focused=!detail_stage&&(self.focus_search||ctx.memory(|m|m.has_focus(editor_id)));
-                        let detail_focused=detail_stage&&ctx.memory(|m|m.has_focus(detail_id));
-                        let (composing,guard)=input::suggestion_ime_state(ctx,focused||detail_focused,self.composing);
-                        self.composing=composing;ime_guard=guard;
-                        if detail_stage{
-                            // The Enter used to select a result is consumed
-                            // in the search phase. Held-key repeats and IME
-                            // commits must not apply an address on entry.
-                            if detail_focused&&!self.focus_detail&&!guard&&!self.selection_locked()
-                                &&!egui::Popup::is_any_open(ctx)&&!ctx.input(|i|
-                                    i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_)))){
-                                ctx.input_mut(|i|i.events.retain(|event|{
-                                    if let egui::Event::Key{key:egui::Key::Enter,pressed:true,repeat,modifiers,..}=event{
-                                        if *modifiers==egui::Modifiers::NONE{
-                                            apply|=!*repeat;
-                                            return false
-                                        }
-                                    }
-                                    true
-                                }));
+                let focused=!detail_stage&&(self.focus_search||ctx.memory(|m|m.has_focus(editor_id)));
+                let detail_focused=detail_stage&&ctx.memory(|m|m.has_focus(detail_id));
+                let (composing,guard)=input::suggestion_ime_state(ctx,focused||detail_focused,self.composing);
+                self.composing=composing;ime_guard=guard;
+                if detail_stage{
+                    // The Enter used to select a result is consumed
+                    // in the search phase. Held-key repeats and IME
+                    // commits must not apply an address on entry.
+                    if detail_focused&&!self.focus_detail&&!guard&&!self.selection_locked()
+                        &&!egui::Popup::is_any_open(ctx)&&!ctx.input(|i|
+                            i.events.iter().any(|e|matches!(e,egui::Event::Text(_)|egui::Event::Paste(_)|egui::Event::Cut|egui::Event::Ime(_)))){
+                        ctx.input_mut(|i|i.events.retain(|event|{
+                            if let egui::Event::Key{key:egui::Key::Enter,pressed:true,repeat,modifiers,..}=event{
+                                if *modifiers==egui::Modifiers::NONE{
+                                    apply|=!*repeat;
+                                    return false
+                                }
                             }
-                            ui_layout::fixed_result_viewport(body,"address-detail",body_height,|form|{
-                                back=self.detail_controls(form,detail_id,guard);
-                            });
-                            return
-                        }
+                            true
+                        }));
+                    }
+                    back=master.fixed_form_region("address-detail",body_height,|form|
+                        self.detail_controls(form,detail_id,guard));
+                }else{
+                    master.body_region(|body|{
+                        ui_layout::fixed_row(body,Vec2::new(body.available_width(),body_height),
+                            Layout::top_down(Align::Min),|body|{
+                        let body_width=body.available_width();
                         let mut immediate=false;
                         let mut step=None;
                         let mut result_enter=false;
@@ -426,7 +426,7 @@ impl AddressSearchPopup{
                             let input_width=(row.available_width()-search_width-theme::SPACE_8).max(1.0);
                             let response=row.add_enabled_ui(!self.selection_locked(),|row|
                                 input::suggestion_text_field_with_hint(row,&mut self.query,input_width,
-                                    editor_id,guard,HINT)).inner;
+                                    editor_id,guard,HINT,false)).inner;
                             if self.focus_search{response.request_focus();self.focus_search=false;}
                             if response.changed(){
                                 self.changed();step=None;result_enter=false;
@@ -448,7 +448,7 @@ impl AddressSearchPopup{
                             if result_enter{
                                 if let Some(target)=focused_result{self.select(target);}
                             }
-                        }else{result_enter=false;}
+                        }
                         body.add_space(theme::SPACE_8);
                         let status=self.status();
                         let status_width=body.available_width();
@@ -497,8 +497,9 @@ impl AddressSearchPopup{
                         });
                         if let Some(target)=clicked{self.select(target);}
                         if self.detail_open{ctx.request_repaint();}
+                        });
                     });
-                });
+                }
                 let enabled=self.selectable()&&!ime_guard;
                 master.footer(|ui|{
                     cancel|=button::action(ui,"취소",theme::ButtonRole::Standard,true).clicked();

@@ -1186,7 +1186,7 @@ pub(crate) fn verify_message_editor_perimeters(){
             let focus=egui::Stroke::new(2.0,theme::border_ink(theme::BorderRole::Focus));
             let check=|frame:&(Rect,egui::Pos2,egui::FullOutput),stroke|{
                 assert_rect_geometry("message outer footprint",frame.0,normal.0,0.5);
-                assert_eq!(assert_single_input_perimeter(&frame.2,normal.0,screen,Some(stroke)),
+                assert_eq!(assert_single_input_perimeter(&frame.2,normal.0,screen,screen,Some(stroke)),
                     egui::CornerRadius::same(theme::CONTROL_RADIUS));
             };
             check(&normal,resting);
