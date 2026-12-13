@@ -135,8 +135,27 @@ jobs:
         run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_state_layout_invariance_tests -- --nocapture
       - name: Reject result list state-dependent geometry drift
         run: cargo test --locked --manifest-path egui-app/Cargo.toml result_viewport_invariance_tests -- --nocapture
+      - name: Set up Node for existing CT-04 source contracts
+        id: ct04_targeted_node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Verify pending-state actions, errors and edit evidence survive async transitions
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml management_async_behavior_regression_tests -- --nocapture
+        if: ${{ !cancelled() && (success() || steps.ct04_targeted_node.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          $sourceCode = 0
+          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success') {
+            $sourceCode = 1
+            Write-Error 'CT-04 source audit unavailable: Node setup not successful' -ErrorAction Continue
+          } else {
+            node scripts/check-egui-shared-ui.mjs --contracts targeted-pending
+            $sourceCode = $LASTEXITCODE
+          }
+          cargo test --locked --manifest-path egui-app/Cargo.toml management_async_behavior_regression_tests -- --nocapture
+          $rustCode = $LASTEXITCODE
+          if ($rustCode -ne 0) { exit $rustCode }
+          if ($sourceCode -ne 0) { exit $sourceCode }
       - name: Verify client-tier KPIs distinguish loading and failed reads from true zero counts
         run: cargo test --locked --manifest-path egui-app/Cargo.toml client_async_kpi_tests -- --nocapture
       - name: Verify settings conflict recovery keeps a fixed title and tab geometry
@@ -264,7 +283,20 @@ jobs:
       - name: Verify shared concise product-name table header
         run: cargo test --locked --manifest-path egui-app/Cargo.toml table::regression_tests::management_toolbar_geometry_tests::product_name_column_header -- --nocapture
       - name: Verify all repeating table rows including billed totals use Regular
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml typography::management_table_type_roles_tests -- --nocapture
+        shell: pwsh
+        run: |
+          $sourceCode = 0
+          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success') {
+            $sourceCode = 1
+            Write-Error 'CT-04 source audit unavailable: Node setup not successful' -ErrorAction Continue
+          } else {
+            node scripts/check-egui-shared-ui.mjs --contracts targeted-typography
+            $sourceCode = $LASTEXITCODE
+          }
+          cargo test --locked --manifest-path egui-app/Cargo.toml typography::management_table_type_roles_tests -- --nocapture
+          $rustCode = $LASTEXITCODE
+          if ($rustCode -ne 0) { exit $rustCode }
+          if ($sourceCode -ne 0) { exit $sourceCode }
       - name: Verify read-only order history date, row expansion and label rules
         run: cargo test --locked --manifest-path egui-app/Cargo.toml order_history_manager::tests -- --nocapture
       - name: Verify daily settlement Seoul date navigation and view-only sort rules

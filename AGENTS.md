@@ -35,6 +35,12 @@
 - 보안/의존성/잠금 파일, OCR 독립 승인 요청, 배포·Packager·Release 및 CI/검사 계약 변경은 보류 금지. 해당 실제 변경 커밋에서 `[ci checkpoint]`를 사용한다. 특히 경로 트리거 승인 파일은 후속 커밋으로 검증을 미루지 않는다. 보류 커밋과 문서 skip 커밋의 보안 성공을 가정하지 않으며 기존 exact-SHA 실제 성공 6 Job 조건을 유지한다.
 - 기존 자동 CI를 회수하여 판정하고, 중복 검사·추가 빌드·수동 CI는 사용자 별도 승인 없이는 실행하지 않는다. 다른 세션의 작업과 무단 병합하지 않으며 최신 MAIN과 원자적 CAS를 사용한다. PATCH/실제 검사/배포 승인을 구분한다. 세부 예외와 미종결 관리 방식은 공식 추적표가 단일 원본이다.
 
+## CT-04 정적 검사 및 Rust 실행 검사 책임 분리 — 299차 사용자 승인 (2026-12-13)
+
+- 전체 개발 검증은 기존 `npm test`(또는 `node scripts/check-egui-shared-ui.mjs`로 해당 UI 소스 계약 검사)와 해당 기존 Rust 실행 검사를 모두 실행하여 각각 종료 코드와 증거를 확인한다. Windows PowerShell에서는 각 명령의 종료 코드를 확인한다. CI에서 승인된 CT-04 A~D 소스 규격은 기존 Node 검사 프로그램의 동일 계약으로 관리한다. Node22 기준, 신규 npm 설치/의존성 및 운영 앱/배포의 Node 요구사항을 도입하지 않는다.
+- 현재 이관 연결 단계에서는 기존 Rust 검사 세 개와 B의 혼합 소스 assertion을 유지한다. 직접 PR/dispatch 및 선택 계약의 동등성 확인 후 승인된 제거 대상만 정리한다. 제거 이후 bare cargo test는 이관된 A~D 소스 규격 전체 검증을 제공하지 않으며 Rust 기능/렌더링 및 나머지 검사 책임은 그대로 유지한다. build.rs, Cargo subprocess 및 별도 hook으로 Node를 우회 연결하지 않는다.
+- MAIN 전체 Node 감사는 기존 layout job 1회로 유지한다. 독립 compile/manual/targeted 경로는 각 기존 검사 범위에 해당하는 고정 scope를 사용한다. 필수 source 누락, 선택 미실행, 실제 실패 및 Node setup 실패를 성공으로 취급하지 않는다. [공식 CI 업무추적표](docs/ci-test-routing.md)를 단일 이관 원장으로 사용하며, 직접 실행 증거 및 검증 단계 없이 삭제 완료/전체 PASS로 판정하지 않는다.
+
 ## UI 완료 판정 강제 — 84차 실화면 품질 사고 재발 방지
 
 - **검증 규격 원본:** [UI 실화면 검증 및 완료 판정 계약](docs/ui-visual-verification/README.md) 및 [자동 검사](scripts/check-ui-visual-verification.mjs)를 먼저 확인한다.

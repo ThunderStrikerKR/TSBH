@@ -819,10 +819,45 @@ function cardWidthSelfTest(){
   console.log("EGUI_CARD_WIDTH_SELFTEST_PASS",cases.length+7);
 }
 
+// CT-04-A: a single lexical owner for the full and standalone audit.
+function auditDividerContracts(tokens,file){
+  const v=tokens.map(t=>t.v);
+  const hits=[],used=new Map();
+  const flag=(i,rule)=>hits.push({line:tokens[i].line,rule});
+  const pairs=v.some(x=>["soft_divider","soft_rule","divider","separator"].includes(x))?delimiterPairs(v):null;
+  const scopes=pairs?functionScopes(v,pairs):null;
+  if(!pairs)return hits;
+  for(let i=0;i<v.length;i++){
+    if(v[i]==="soft_divider"&&!(file==="ui_primitives.rs"&&v[i-1]==="fn")){
+      if(v[i-2]==="ui_primitives"&&v[i-1]==="::"&&v[i+1]==="("&&pairs.has(i+1)){
+        const args=callPrefix(v,pairs,i+1,2).args;
+        const key=file+":"+scopes[i]+":"+args[0];
+        const count=(used.get(key)||0)+1;used.set(key,count);
+        if(args.length!==1||count>(compact.get(key)||0))flag(i,"unreviewed compact divider: "+key);
+      }else flag(i,"compact divider requires direct ui_primitives::soft_divider call");
+    }
+    // Preserve the original top-level Rust raw-divider boundary as well
+    // as the recursive Node screen scan. Actual theme implementation is
+    // exempt; shared table paint_soft_rule is a separate owner contract.
+    if(file==="theme.rs")continue;
+    if(v[i]==="soft_rule"||v[i]==="divider"){
+      if(v[i-2]!=="theme"||v[i-1]!=="::"||v[i+1]!=="(")continue;
+      const args=pairs.has(i+1)?callPrefix(v,pairs,i+1,2).args:[];
+      if(file==="ui_primitives.rs"&&scopes[i]==="soft_divider"&&
+         v[i]==="soft_rule"&&args.length===1&&args[0]==="ui"&&
+         v[pairs.get(i+1)+1]===";")continue;
+      flag(i,"raw divider bypass: theme :: "+v[i]+" (");
+    }
+    if(v[i]==="separator"&&v[i-1]==="."&&v[i+1]==="(")
+      flag(i,"raw divider bypass: . separator (");
+  }
+  return hits;
+}
+
 export function audit(source,file,checkTableContracts=false,review=null){
   const tokens=productionTokens(source);
   const v=tokens.map(t=>t.v);
-  const hits=[],used=new Map(),paintUsed=new Map(),sharedCalls=new Map();
+  const hits=auditDividerContracts(tokens,file),paintUsed=new Map(),sharedCalls=new Map();
   const is=(i,pattern)=>v.slice(i,i+pattern.split(" ").length).join(" ")===pattern;
   const flag=(i,rule)=>hits.push({line:tokens[i].line,rule});
   const workflow=file==="workflow_board_ui.rs";
@@ -841,23 +876,9 @@ export function audit(source,file,checkTableContracts=false,review=null){
     }
     return v.length-1;
   };
-  const dividerPairs=v.includes("soft_divider")?delimiterPairs(v):null;
-  const dividerScopes=dividerPairs?functionScopes(v,dividerPairs):null;
   let fn="";
   for(let i=0;i<v.length;i++){
     if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
-    // Compact dividers must use the exact reviewed direct owner call, even
-    // when the caller requests advisory output for unrelated legacy rules.
-    if(v[i]==="soft_divider" && !(file==="ui_primitives.rs"&&v[i-1]==="fn")){
-      if(v[i-2]==="ui_primitives"&&v[i-1]==="::"&&v[i+1]==="("&&dividerPairs.has(i+1)){
-        const args=callPrefix(v,dividerPairs,i+1,2).args;
-        const key=file+":"+dividerScopes[i]+":"+args[0];
-        const count=(used.get(key)||0)+1;used.set(key,count);
-        if(args.length!==1||count>(compact.get(key)||0))flag(i,"unreviewed compact divider: "+key);
-      }else flag(i,"compact divider requires direct ui_primitives::soft_divider call");
-    }
-    if(file==="components.rs")for(const pattern of ["theme :: soft_rule (","theme :: divider (",". separator ("])
-      if(is(i,pattern))flag(i,"raw divider bypass: "+pattern);
     for(const pattern of retired)if(is(i,pattern))flag(i,"retired UI entry: "+pattern);
     if(v[i+1]==="::"&&retiredControlAliases[v[i]]?.includes(v[i+2]))
       flag(i,"retired component alias: "+v[i]+"::"+v[i+2]);
@@ -996,11 +1017,9 @@ export function audit(source,file,checkTableContracts=false,review=null){
         !(file==="card/mod.rs"&&fn==="preview_surface_frame"&&pattern==="Frame :: new (")&&
         !extractedControlOwners.has(pattern))
         flag(i,"raw shared control: "+pattern);
-      for(const pattern of ["theme :: soft_rule (","theme :: divider (",". separator (",
-        ". on_hover_text (",". on_hover_text_at_pointer ("])
+      for(const pattern of [". on_hover_text (",". on_hover_text_at_pointer ("])
         if(is(i,pattern)&&!(file==="ui_primitives.rs"&&
-          ((fn==="soft_divider"&&pattern==="theme :: soft_rule (")||
-           (fn==="overflow_tooltip"&&pattern===". on_hover_text ("))))
+           fn==="overflow_tooltip"&&pattern===". on_hover_text ("))
           flag(i,"raw divider/tooltip: "+pattern);
       if(headerScreens.has(file)&&is(i,"theme :: TABLE_HEADER_OUTLINE"))
         flag(i,"local managed header outline");
@@ -1533,6 +1552,7 @@ function selfTest(){
       const review=[];
       assert.equal(audit(source,file,false,review).length,count,source);
       assert.equal(review.filter(hit=>hit.rule.includes("compact divider")).length,0,source);
+      assert.equal(auditDividerContracts(productionTokens(source),file).length,count,source);
     }else assert.equal(audit(source,file).length,count,source);
   }
   // This synthetic file omits both the list and the detail renderer.
@@ -2403,13 +2423,48 @@ function contractRange(values,start,end){
   if(last<0)throw Error("Missing contract end: "+end);
   return values.slice(first+a.length,last);
 }
-function auditMigratedSourceContracts(sources){
-  const failures=[];
+const migratedContractFiles=Object.freeze({
+  B:["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs"],
+  C:["freight_manager.rs","product_manager.rs","settings_view.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs"],
+  D:["manual_workspace.rs","main.rs","composite_reception.rs"]
+});
+const contractScopes=new Map([
+  ["compile",["A","B","C"]],
+  ["manual",["D"]],
+  ["targeted-pending",["C"]],
+  ["targeted-typography",["B"]]
+]);
+function requiredContractFiles(ids){
+  return new Set(ids.flatMap(id=>migratedContractFiles[id]??[]));
+}
+function selectedContracts(args){
+  if(args.length===0)return null;
+  if(args.length===1&&args[0]==="--self-test")return null;
+  if(args.length===2&&args[0]==="--contracts"&&contractScopes.has(args[1]))
+    return {scope:args[1],ids:contractScopes.get(args[1])};
+  throw Error("Expected no arguments, --self-test, or --contracts <compile|manual|targeted-pending|targeted-typography>");
+}
+function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
+  const failures=[],executed=[];
   const source=file=>{
     if(!sources.has(file))throw Error("Missing contract source: "+file);
-    return contractValues(sources.get(file));
+    const values=contractValues(sources.get(file));
+    if(!values.length)throw Error("Empty production contract source: "+file);
+    // A mandatory source cannot be satisfied by a test-only crate/module,
+    // including leading comments, whitespace or other inner attributes.
+    let i=0;
+    while(values[i]==="#"&&values[i+1]==="!"&&values[i+2]==="["){
+      const end=delimiterPairs(values).get(i+2);
+      if(end===undefined)throw Error("Unclosed inner attribute: "+file);
+      if(values.slice(i+3,end).join(" ")==="cfg ( test )")
+        throw Error("Test-only source cannot satisfy "+file);
+      i=end+1;
+    }
+    return values;
   };
-  const check=(label,fn)=>{
+  const check=(id,label,fn)=>{
+    if(!ids.includes(id))return;
+    executed.push(id);
     try{fn();}catch(error){failures.push(label+": "+error.message);}
   };
   const expect=(values,pattern,count)=>{
@@ -2419,7 +2474,7 @@ function auditMigratedSourceContracts(sources){
   };
   const required=(v,patterns)=>patterns.forEach(p=>expect(v,p));
   const forbidden=(v,patterns)=>patterns.forEach(p=>expect(v,p,0));
-  check("CT-04-B billing roles",()=>{
+  check("B","CT-04-B billing roles",()=>{
     const history=source("order_history_manager.rs"),table=source("table/mod.rs"),settlement=source("daily_settlement_manager.rs");
     expect(history,"crate::table::history_amount_cell(",1);
     expect(history,'crate::table::history_amount_cell(ui,columns[4],area,&total,theme::TextState::value(row["total"].as_i64().is_some()),&warning,ui.make_persistent_id(("history-billing-caution",id)))',1);
@@ -2432,7 +2487,7 @@ function auditMigratedSourceContracts(sources){
     expect(settlement,"ManagementTableCellRole::RowTotal",1);
     required(settlement,['report_table(section,"settlement-orders",','typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::RowTotal,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money]','won(&order["subtotal"]),won(&order["shippingCharge"]),won(&order["vat"]),won(&order["total"]),won(&order["paidAllocated"]),won(&order["outstanding"])']);
   });
-  check("CT-04-C pending state ownership",()=>{
+  check("C","CT-04-C pending state ownership",()=>{
     required(source("freight_manager.rs"),["crate::card::management_pending_primary_card(ui);","floating_notice::sync(","gateway.mutate_shipping("]);
     required(source("product_manager.rs"),["crate::status_notice::management_body_state_overlay(",'self.start_write("set_price"','self.start_write("upsert_brand"','self.start_write("save_alias"',"crate::card::management_pending_primary_card(ui);"]);
     const settings=source("settings_view.rs");
@@ -2453,7 +2508,7 @@ function auditMigratedSourceContracts(sources){
     required(menu,["let enabled=!self.busy()&&allowed;","menu.workbook_action(","self.start(ctx,move||export_file(native.as_ref(),client));","self.start(ctx,move||preview_file(native.as_ref(),client));"]);
     expect(menu,"let client=self.client;",2);
   });
-  check("CT-04-D manual reception ownership",()=>{
+  check("D","CT-04-D manual reception ownership",()=>{
     const manual=source("manual_workspace.rs"),intake=source("main.rs"),owner=source("composite_reception.rs");
     const render=contractRange(manual,"pub fn show(","fn manual_hover_target(");
     const activeIntake=contractRange(intake,"fn details_and_freight(","fn request_draft_confirmation(");
@@ -2483,10 +2538,55 @@ function auditMigratedSourceContracts(sources){
     required(header,["reception_recipient_navigator_with_feedback(","navigation_feedback","rows.len(),can_switch"]);
     forbidden(header,["self.direct_input"]);forbidden(navigator,["add_enabled_ui("]);
   });
-  return failures;
+  if(executed.length!==ids.length||ids.some(id=>!executed.includes(id)))
+    throw Error("Incomplete migrated source contract selection");
+  return {failures,executed};
 }
 
+// Only read the fixed source set; A keeps the full production traversal.
+// The regular full audit uses the same helpers without a second scan.
+function auditSelectedContracts(root,selection){
+  const {scope,ids}=selection;
+  const src=resolve(root,"egui-app/src");
+  const sources=new Map(),executed=[];
+  const failures=[];
+  const required=requiredContractFiles(ids);
+  const paths=ids.includes("A")?walkRustFiles(src):[...required].map(file=>resolve(src,file));
+  let productionCount=0;
+  for(const path of paths){
+    const file=relative(src,path).replaceAll("\\","/");
+    const source=readFileSync(path,"utf8");
+    if(source.startsWith("#![cfg(test)]")){
+      if(required.has(file))throw Error("Test-only source cannot satisfy "+file);
+      continue;
+    }
+    productionCount++;
+    if(required.has(file))sources.set(file,source);
+    if(ids.includes("A"))
+      for(const hit of auditDividerContracts(productionTokens(source),file))
+        failures.push("CT-04-A "+file+":"+hit.line+" "+hit.rule);
+  }
+  if(ids.includes("A")){
+    if(!productionCount)throw Error("No production source available for CT-04-A");
+    executed.push("A");
+  }
+  for(const file of required)if(!sources.has(file))throw Error("Missing production contract source: "+file);
+  const result=auditMigratedSourceContracts(sources,ids.filter(id=>id!=="A"));
+  executed.push(...result.executed);failures.push(...result.failures);
+  if(!ids.length||executed.length!==ids.length||ids.some(id=>!executed.includes(id)))
+    throw Error("Incomplete contract scope: "+scope);
+  for(const rule of failures)console.error(rule);
+  console.log("EGUI_SOURCE_CONTRACT_AUDIT",JSON.stringify({scope,selected:ids,executed,files:productionCount,failures:failures.length}));
+  if(failures.length)process.exitCode=1;
+}
+function walkRustFiles(p){
+  return readdirSync(p,{withFileTypes:true}).flatMap(e=>
+    e.isDirectory()?walkRustFiles(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
+}
 function main(){
+  const selection=selectedContracts(process.argv.slice(2));
+  const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
+  if(selection){auditSelectedContracts(root,selection);return;}
   enforcementPolicySelfTest();
   globImportSelfTest();
   forwardingContractSelfTest();
@@ -2503,14 +2603,11 @@ function main(){
   indirectCardHeightSelfTest();
   cardWidthSelfTest();
   if(process.argv.includes("--self-test"))return;
-  const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
-  const walk=p=>readdirSync(p,{withFileTypes:true}).flatMap(e=>
-    e.isDirectory()?walk(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
-  const files=walk(resolve(root,"egui-app/src"));
+  const files=walkRustFiles(resolve(root,"egui-app/src"));
   let failures=0,advisories=0;
   const graph=new Map();
   const contractSources=new Map();
-  const contractFiles=new Set(["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs","freight_manager.rs","product_manager.rs","settings_view.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs","manual_workspace.rs","main.rs","composite_reception.rs"]);
+  const contractFiles=requiredContractFiles(["B","C","D"]);
   const advise=(file,rule)=>{advisories++;console.warn("ADVISORY: "+file+" "+rule);};
   for(const path of files){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
@@ -2540,7 +2637,7 @@ function main(){
     }
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
   }
-  for(const rule of auditMigratedSourceContracts(contractSources)){failures++;console.error(rule);}
+  for(const rule of auditMigratedSourceContracts(contractSources).failures){failures++;console.error(rule);}
   for(const cycle of dependencyCycles(graph)){
     failures++;console.error("shared UI dependency cycle: "+cycle.join(" -> "));
   }

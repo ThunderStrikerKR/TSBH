@@ -612,9 +612,31 @@ jobs:
       - name: Verify direct input shares the manual worksheet without source evidence
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui direct_input_workspace_tests -- --nocapture
+      - name: Set up Node for existing CT-04 source contracts
+        id: ct04_manual_node
+        if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && success() }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Verify intake and manual share the current editable worksheet master
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
-        run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_cards_reuse_the_real_reception_renderers -- --nocapture
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || steps.ct04_manual_node.outcome == 'failure'))) }}
+        shell: pwsh
+        run: |
+          $sourceCode = 0
+          if (-not ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main')) {
+            if ('${{ steps.ct04_manual_node.outcome }}' -ne 'success') {
+              $sourceCode = 1
+              Write-Error 'CT-04 manual source audit unavailable: Node setup not successful' -ErrorAction Continue
+            } else {
+              node scripts/check-egui-shared-ui.mjs --contracts manual
+              $sourceCode = $LASTEXITCODE
+            }
+          }
+          # Retain the Rust comparison until direct execution evidence exists.
+          cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_cards_reuse_the_real_reception_renderers -- --nocapture
+          $rustCode = $LASTEXITCODE
+          if ($rustCode -ne 0) { exit $rustCode }
+          if ($sourceCode -ne 0) { exit $sourceCode }
       - name: Verify shared telephone paste and native editing
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh

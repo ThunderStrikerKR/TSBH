@@ -343,6 +343,12 @@ jobs:
           }
           if ($failed.Count -gt 0) { throw "Mandatory UI regression failures: $($failed -join '; ')" }
 
+      - name: Set up Node for existing CT-04 source contracts
+        id: ct04_compile_node
+        if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && steps.compile_source.outcome == 'success' && steps.packager_candidate.outcome == 'success' && steps.packager_cmd.outcome == 'success' && env.CI_EGUI_BIN_COMPILE_FAILED != 'true' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Mandatory shared design ownership and rendered control contracts
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_EGUI_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.compile_source.outcome == 'success' && steps.packager_candidate.outcome == 'success' && steps.packager_cmd.outcome == 'success' && env.CI_EGUI_BIN_COMPILE_FAILED != 'true'))) }}
         shell: pwsh
@@ -394,6 +400,15 @@ jobs:
           $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $failed = @()
+          # MAIN already owns this source audit in the existing layout job.
+          if (-not ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main')) {
+            if ('${{ steps.ct04_compile_node.outcome }}' -ne 'success') {
+              $failed += 'CT-04 source audit (Node setup not successful)'
+            } else {
+              node scripts/check-egui-shared-ui.mjs --contracts compile
+              if ($LASTEXITCODE -ne 0) { $failed += 'CT-04 source audit (compile)' }
+            }
+          }
           foreach ($group in $groups) {
             $matching = @($listed | Where-Object { $_ -like "$group*" -and $_ -like "*: test" })
             if ($matching.Count -eq 0) { $failed += "$group (missing)"; continue }
