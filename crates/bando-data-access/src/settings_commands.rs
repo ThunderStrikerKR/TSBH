@@ -719,6 +719,11 @@ pub fn business_corporation_number(raw:&str)->Option<String>{
 }
 
 pub fn business_verification_request(row:&Value)->Result<Value,&'static str>{
+    business_verification_request_inner(row,false)
+}
+
+// Preserve the exact historical request binding without sending hidden legacy fields.
+fn business_verification_request_inner(row:&Value,legacy:bool)->Result<Value,&'static str>{
     let number=business_lookup_number(row).ok_or("사업자등록번호 10자리를 확인하세요.")?;
     let date=business_date(row["openingDate"].as_str().unwrap_or(""))
         .ok_or("개업일자를 확인하세요.")?;
@@ -726,7 +731,11 @@ pub fn business_verification_request(row:&Value)->Result<Value,&'static str>{
     if representative.is_empty(){return Err("대표자를 입력하세요.");}
     let mut request=serde_json::json!({"b_no":number,"start_dt":date.replace('-',""),
         "p_nm":representative});
+    if !legacy&&row["name"].as_str().is_none_or(|s|s.trim().is_empty()){
+        return Err("상호명을 입력하세요.");
+    }
     for (key,api) in [("name","b_nm"),("corporationNo","corp_no"),("industry","b_sector"),("category","b_type"),("address","b_adr")]{
+        if !legacy&&key=="corporationNo"{continue;}
         let raw=row[key].as_str().unwrap_or("").trim();
         if raw.is_empty(){continue;}
         request[api]=if key=="corporationNo"{
@@ -755,6 +764,13 @@ pub fn business_identity_format_error(row:&Value,prior:Option<&Value>)->Option<&
             business_corporation_number(raw).map(|n|format!("{}-{}",&n[..6],&n[6..]))
         };
         if canonical.as_deref()!=Some(raw){return Some(error);}
+    }
+    if !prior.is_some_and(|old|old.get("subBusinessNo")==row.get("subBusinessNo")){
+        if let Some(value)=row.get("subBusinessNo"){
+            if value.as_str().is_none_or(|s|!s.is_empty()&&(s.len()!=4||!s.bytes().all(|b|b.is_ascii_digit()))){
+                return Some("종사업장번호는 숫자 4자리를 입력하세요.");
+            }
+        }
     }
     None
 }
@@ -788,9 +804,12 @@ pub fn business_verification_valid(row:&Value,verification:&Value)->bool{
     let Some(fields)=verification.as_object()else{return false};
     if fields.len()!=4||!business_checked_at(&verification["checkedAt"])||
         !matches!(verification["result"].as_str(),Some("matched"|"notMatched")){return false;}
-    let Ok(request)=business_verification_request(row)else{return false};
-    let (names,digest)=business_verification_binding(&request);
-    verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
+    // Old evidence remains readable but does not become evidence of a different request.
+    [false,true].into_iter().any(|legacy|{
+        let Ok(request)=business_verification_request_inner(row,legacy)else{return false};
+        let (names,digest)=business_verification_binding(&request);
+        verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
+    })
 }
 
 pub fn business_official_error(row:&Value)->Option<&'static str>{

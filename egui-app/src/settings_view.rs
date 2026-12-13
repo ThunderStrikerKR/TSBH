@@ -153,9 +153,6 @@ impl BusinessModal{
         let raw=field(&self.row,key);
         match key{
             "openingDate"=>if let Some(date)=bando_data_access::business_date(&raw){self.row[key]=json!(date);},
-            "corporationNo"=>if let Some(number)=bando_data_access::business_corporation_number(&raw){
-                self.row[key]=json!(format!("{}-{}",&number[..6],&number[6..]));
-            },
             _=>{},
         }
         self.refresh_identity();
@@ -1123,33 +1120,18 @@ impl SettingsView{
                                 section(form,"사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
-                                    let (number_changed,lookup)=crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-                                        let input_width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min((line.available_width()-width-theme::SPACE_8).max(1.0));
+                                    crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
                                         line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::flexible_text_field(line,&mut number,input_width,""));
-                                        let changed=!modal.number_locked&&number!=original_number;
-                                        let valid=bando_data_access::business_lookup_number(&json!({"registrationNo":number.as_str()})).is_some();
-                                        let enabled=valid&&modal.key_available&&!modal.job.pending();
-                                        let action=crate::button::action_with_min_width(line,"조회",ButtonRole::Standard,enabled,width);
-                                        let clicked=action.clicked();
-                                        if !enabled{
-                                            let _=action.on_disabled_hover_text(if !modal.key_available{"국세청 API 인증키(NTS_SERVICE_KEY)를 설정하세요."}
-                                                else if !valid{"사업자등록번호 10자리를 입력하세요."}else{"조회 중입니다."});
-                                        }
-                                        (changed,clicked)
+                                            crate::input::flexible_text_field(line,&mut number,width,""));
                                     });
+                                    let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
                                         modal.row["registrationNo"]=json!(number);
                                         if let Some(digits)=bando_data_access::business_lookup_number(&modal.row){
                                             modal.row["registrationNo"]=json!(format!("{}-{}-{}",&digits[..3],&digits[3..5],&digits[5..]));
                                         }
                                         modal.refresh_identity();
-                                    }
-                                    if lookup{
-                                        if let Some(number)=bando_data_access::business_lookup_number(&modal.row){
-                                            modal.submit(ctx,Lookup::Status(number));
-                                        }
                                     }
                                     let old=field(&modal.row,"businessType");let mut kind=old.clone();let mut chosen=false;
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자 유형",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1184,7 +1166,7 @@ impl SettingsView{
                                         crate::input::flexible_text_field(line,&mut alias,width,"내부 사용자의 업무용 식별 명칭")
                                     });
                                     if response.changed(){modal.row["alias"]=json!(alias);}
-                                    for (key,label) in [("representative","대표자"),("openingDate","개업일자"),("corporationNo","법인등록번호")]{
+                                    for (key,label) in [("representative","대표자"),("openingDate","개업일자")]{
                                         modal.edit_identity(ui,key,label,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH);
                                     }
                                     for (key,label) in [("industry","업태"),("category","종목")]{
@@ -1198,35 +1180,47 @@ impl SettingsView{
                                     if open{
                                         self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                     }
-                                    for (key,label,width) in [("phone","전화번호",theme::RECIPIENT_MOBILE_INPUT_WIDTH),("email","이메일",f32::INFINITY)]{
-                                        edit_input_width(ui,&mut modal.row,key,label,width,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
-                                    }
+                                    edit_input_width(ui,&mut modal.row,"email","이메일",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                                    edit_input_width(ui,&mut modal.row,"subBusinessNo","종사업장번호",theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                                    ui.label(typography::caption("종사업장번호는 해당하는 경우에만 입력하세요."));
                                 });
                                 section(form,"국세청 등록정보",|ui|{
-                                    let status=match modal.row["officialBusiness"]["verification"]["result"].as_str(){
-                                        Some("matched")=>"확인 완료",
-                                        Some("notMatched")=>"등록정보 확인 불가",
+                                    let evidence=&modal.row["officialBusiness"]["verification"];
+                                    let current=modal.verification_request.as_ref().ok().is_some_and(|request|{
+                                        let (names,digest)=bando_data_access::business_verification_binding(request);
+                                        evidence["fields"]==json!(names)&&evidence["requestDigest"].as_str()==Some(digest.as_str())
+                                    });
+                                    let status=match (evidence["result"].as_str(),current){
+                                        (Some("matched"),true)=>"확인 완료",
+                                        (Some("notMatched"),true)=>"등록정보 확인 불가",
+                                        (Some(_),false)=>"재확인 필요",
                                         _=>"미확인",
                                     };
+                                    let status_only=modal.verification_request.is_err();
+                                    let number_valid=bando_data_access::business_lookup_number(&modal.row).is_some();
                                     let clicked=crate::popup::modal_labeled_row_with_width(ui,"등록정보 확인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                                         let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
                                         let request_error=modal.verification_request.as_ref().err().copied();
-                                        let enabled=modal.key_available&&request_error.is_none()&&!modal.job.pending()&&self.address_popup.is_none();
+                                        let enabled=modal.key_available&&number_valid&&!modal.job.pending()&&self.address_popup.is_none();
                                         let label_width=(line.available_width()-width-theme::SPACE_8).max(1.0);
                                         crate::ui_layout::fixed_status_slot(line,label_width,theme::INPUT_HEIGHT,Some(status),Some(status),
                                             theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-                                        let action=crate::button::action_with_min_width(line,"진위확인",ButtonRole::Standard,enabled,width);
+                                        let action=crate::button::action_with_min_width(line,if status_only{"상태 조회"}else{"정보 확인"},ButtonRole::Standard,enabled,width);
                                         let clicked=action.clicked();
-                                        if !enabled{let _=action.on_disabled_hover_text(if !modal.key_available{"국세청 API 인증키(NTS_SERVICE_KEY)를 설정하세요."}
-                                            else{request_error.unwrap_or("조회 중입니다.")});}
+                                        if !enabled{let _=action.on_disabled_hover_text(if !modal.key_available{"국세청 조회 연결이 준비되지 않았습니다."}
+                                            else if !number_valid{request_error.unwrap_or("사업자등록번호 10자리를 입력하세요.")}
+                                            else{"조회 중입니다."});}
                                         clicked
                                     });
-                                    ui.label(typography::caption("입력한 사업자등록정보를 국세청에 전송하여 일치 여부를 확인합니다."));
+                                    ui.label(typography::caption(if status_only{
+                                        "번호, 상호명, 대표자, 개업일자를 모두 입력하면 등록정보를 확인할 수 있습니다."
+                                    }else{"입력한 사업자등록정보를 국세청에 전송하여 일치 여부를 확인합니다."}));
                                     if !modal.key_available{
-                                        ui.label(typography::caption("국세청 API 인증키가 설정되지 않아 확인할 수 없습니다."));
+                                        ui.label(typography::caption("국세청 조회 연결이 준비되지 않았습니다."));
                                     }
                                     if clicked{
                                         if let Ok(request)=modal.verification_request.clone(){modal.submit(ctx,Lookup::Verify(request));}
+                                        else if let Some(number)=bando_data_access::business_lookup_number(&modal.row){modal.submit(ctx,Lookup::Status(number));}
                                     }
                                     let status_time=business_checked_caption(&modal.row["officialBusiness"]["status"]["checkedAt"]);
                                     let verify_time=business_checked_caption(&modal.row["officialBusiness"]["verification"]["checkedAt"]);
