@@ -30,7 +30,8 @@ impl Role{
         match self{
             Self::Account=>&[Delete,Transfer],
             Self::Business|Self::Channel=>&[Delete,Toggle,Edit],
-            Self::Dispatch|Self::Sender=>&[Delete,Toggle,Transfer,Edit],
+            Self::Sender=>&[Delete,Toggle,Transfer,Edit],
+            Self::Dispatch=>&[],
         }
     }
     fn action_width(self)->f32{
@@ -95,6 +96,7 @@ pub(super) struct RowActions{
 pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
     columns:table::RegistryColumns<N>,count:usize,reveal:Option<usize>,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect,RowActions))->Rect{
+    assert!(role!=Role::Dispatch,"detail registries do not reserve row buttons");
     let width=measured_action_width(ui,role);
     let columns=columns.with_registry_action_minimum(width,role.action_order().len());
     table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|false,
@@ -106,6 +108,17 @@ pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,l
                 index,
             };
             draw(row,cells,index,rect,action_row);
+        })
+}
+/// Detail lists retain the shared table, with one whole-row target.
+pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
+    columns:table::RegistryColumns<N>,count:usize,enabled:bool,
+    mut draw:impl FnMut(&mut Ui,[Rect;N],usize,bool))->Rect{
+    assert!(role==Role::Dispatch,"only the reviewed detail role may use this entry");
+    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,|_|false,
+        |row,cells,index,rect|{
+            let clicked=table::registry_detail_row(row,rect,cells[N-1],row.id().with("detail"),enabled).clicked();
+            draw(row,cells,index,clicked);
         })
 }
 /// No raw Ui, width, spacing, label or painter is exposed to the callback.

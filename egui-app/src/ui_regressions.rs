@@ -1457,7 +1457,7 @@ pub(crate) mod general_screen_geometry_tests {
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
-                    let expected:usize=match kind{0|7|6=>3,1=>1,2=>4,3=>2,_=>0};
+                    let expected:usize=match kind{0|7|6=>3,1|3=>2,2=>4,_=>0};
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
                     assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
                     assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
@@ -1668,7 +1668,7 @@ pub(crate) mod general_screen_geometry_tests {
     fn actual_settings_registry_actions_remain_complete(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
-        for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,4)]{
+        for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,0)]{
             for (width,count,scale,read_only) in [(1400.0,2,1.0,false),
                 (1400.0,2,1.5,true),(720.0,2,1.25,false),(1400.0,11,2.0,false),(1400.0,0,1.0,false)]{
                 let ctx=test_context();ctx.set_pixels_per_point(scale);
@@ -1686,6 +1686,8 @@ pub(crate) mod general_screen_geometry_tests {
                         let mut events=vec![egui::Event::PointerMoved(pos)];
                         if wheel{events.push(egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
                             delta:egui::vec2(-1500.0,0.0),modifiers:egui::Modifiers::NONE});}
+                        if tab==7&&frame>=14{events.push(egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                            pressed:frame==14,modifiers:egui::Modifiers::NONE});}
                         events
                     });
                     let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.1),
@@ -1712,6 +1714,23 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!((card.rect.bottom()-save.rect.bottom()-theme::SECTION_PADDING-theme::FRAME_STROKE_WIDTH).abs()<=1.0,
                         "save must align with card inner bottom");
                     assert!((save.rect.height()-theme::ACTION_PRIMARY_HEIGHT).abs()<=0.5);
+                    if tab==7{
+                        assert!(registry.is_empty(),"detail list must not render old row buttons");
+                        let grid=samples.iter().filter(|s|s.role=="registry grid row").collect::<Vec<_>>();
+                        let detail=samples.iter().filter(|s|s.role=="registry row").collect::<Vec<_>>();
+                        assert_eq!(detail.len(),grid.len(),"one actual row target per rendered row");
+                        if count==0{assert!(detail.is_empty());continue;}
+                        if count==2{assert_eq!(detail.len(),2);}
+                        for (hit,row) in detail.iter().zip(&grid){
+                            crate::ui_test_support::assert_rect_geometry("whole registry row",hit.rect,row.rect,0.5);
+                        }
+                        complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();
+                        if frame==13{target=detail.iter().find_map(|hit|{
+                            let rect=hit.rect.intersect(hit.clip);rect.is_positive().then(||rect.center())
+                        });assert!(target.is_some(),"detail row must be reachable");}
+                        if frame==15{assert_eq!(page.has_dispatch_modal(),!read_only,"native row click respects edit permission");}
+                        continue;
+                    }
                     if count==0{assert!(registry.is_empty(),"empty registry rendered actions");continue;}
                     assert!(!registry.is_empty(),"populated settings tab {tab} did not render any native actions");
                     assert_eq!(registry.len()%buttons,0,"incomplete action group");
@@ -1722,7 +1741,7 @@ pub(crate) mod general_screen_geometry_tests {
                         let toggle=if row%2==0{"중지"}else{"재개"};
                         let expected:Vec<&str>=match tab{
                             2=>vec!["삭제","이전"],1|4=>vec!["삭제",toggle,"수정"],
-                            3|7=>vec!["삭제",toggle,"이전","수정"],_=>unreachable!(),
+                            3=>vec!["삭제",toggle,"이전","수정"],_=>unreachable!(),
                         };
                         assert_eq!(group.iter().map(|s|s.registry.unwrap().label).collect::<Vec<_>>(),expected);
                         assert!(group.iter().all(|s|s.registry.unwrap().row==row));

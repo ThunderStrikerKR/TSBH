@@ -1196,7 +1196,7 @@ const compositeContracts = {
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
-  "settings_view.rs:show_dispatch_modal":{"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
+  "settings_view.rs:show_dispatch_modal":{"settings_layout::detail_actions":1,"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1},
@@ -1211,7 +1211,7 @@ const compositeContracts = {
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
   "ui_layout.rs:management_scroll_page":{"scroll_area":1},
   "settings_layout.rs:card_save_footer":{"ui_layout::fixed_row":1,"button::action":1},
-  "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
+  "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::detail_rows":1},
   "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
   "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
   "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
@@ -1220,6 +1220,9 @@ const compositeContracts = {
   "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
   "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
+  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
+  "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
+  "settings_layout.rs:detail_actions":{"popup::modal_labeled_row":1,"button::action_with_min_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
   "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
   "settings_registry.rs:action":{"button::action_with_min_width":1},
@@ -1398,11 +1401,13 @@ export function auditComposite(source,file,requireCalls=false,review=null){
     const registryRole=registryActionRoles[scope];
     if(registryRole&&v[i]==="settings_registry"&&v[i+1]==="::"&&open>=0){
       const call=v[i+2];
-      if(call==="rows"||call==="show"){
+      if(call==="rows"||call==="detail_rows"||call==="show"){
         const args=callPrefix(v,pairs,open,2).args;
         if(args[1]!=="settings_registry :: Role :: "+registryRole)
           flag(i,"registry action reservation must use its owning role: "+scope);
       }
+      if(registryRole==="Dispatch"&&["rows","actions"].includes(call))
+        flag(i,"dispatch detail list cannot use the legacy row-button path");
       if(call==="actions"&&callPrefix(v,pairs,open,2).args[1]!=="action_row")
         flag(i,"registry actions must consume the opaque row token: "+scope);
     }
@@ -2519,7 +2524,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     }
   }
   const expected=new Map([
-    ["show_dispatch_modal",{role:"dispatch",titles:["입출고지 정보"],sender:0}],
+    ["show_dispatch_modal",{role:"dispatch",titles:["입출고지 정보","상세 관리"],sender:0}],
     ["show_business_modal",{role:"business",titles:["사업자 정보","추가 정보","기본 업무 설정"],sender:0}],
     ["show_channel_modal",{role:"channel",titles:["판매 경로 정보","기본 업무 설정"],sender:0}],
     ["sender_fields",{role:null,titles:["기본 정보","주소 정보","연락처 정보"],sender:0}],
@@ -2565,6 +2570,10 @@ function auditSettingsSectionContracts(source,file,partial=false){
         const prefix=contractValues("if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){");
         if(parents[parent]!==root||code.slice(parent-prefix.length+1,parent+1).join(" ")!==prefix.join(" "))
           flag(i,"only the reviewed sender location condition may own an optional group");
+      }else if(scope==="show_dispatch_modal"&&tokens[i+2]?.literal===JSON.stringify("상세 관리")){
+        const prefix=contractValues("if let Some(original)=original{");
+        if(parents[parent]!==root||code.slice(parent-prefix.length+1,parent+1).join(" ")!==prefix.join(" "))
+          flag(i,"dispatch detail group is allowed only for an existing record");
       }else if(parent!==root||!["{",";","}"].includes(v[i-3]))flag(i,"required section is not a direct callback statement");
     }
     if(v[i]==="sender_fields"&&isCall(i)){

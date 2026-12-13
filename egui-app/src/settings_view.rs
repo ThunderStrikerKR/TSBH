@@ -968,75 +968,30 @@ impl SettingsView{
         revision
     }
     fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
-        let revision=self.ensure_directory_usage(ui,gateway);
+        let _=self.ensure_directory_usage(ui,gateway);
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
-        let saved=canonical("dispatchLocations",settings(&self.source).get("dispatchLocations"));
-        let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["locations"].is_object();
-        let dirty=self.dirty();
-        let mut open=None;let mut delete=None;let mut toggle=None;
+        let mut open=None;
         settings_registry::show(ui,settings_registry::Role::Dispatch,editable,|form,added|{
-                    if added{
-                        open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
-                    }
-            settings_registry::rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식",""],
+            if added{
+                open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
+            }
+            settings_registry::detail_rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식",""],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,4).left_text_headings(),
-                rows.len(),None,|row,cells,i,_,action_row|{
-                    let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
-                    let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
-                    let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
-                        serde_json::from_value(self.dispatch_usage["locations"][&id].clone()).ok()
-                    }else{None};
-                    let channel_count=bando_data_access::channel_dispatch_reference_count(&self.draft,&id);
-                    let used=counts.is_none_or(|c|c.iter().any(|n|*n>0))||!field(location,"senderId").is_empty()||channel_count>0;
-                    let reason=if legacy{"기존 출고 방식에 연결된 출고지입니다.".to_owned()}else if let Some(c)=counts{
-                        let mut reasons=["상품","개별 운임","배송 그룹","기본 송하인"].into_iter().zip(c)
-                            .filter_map(|(name,n)|(n>0).then(||format!("{name} {n}개에서 사용 중"))).collect::<Vec<_>>();
-                        if c[5]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
-                        if c[3]==0&&!field(location,"senderId").is_empty(){reasons.push("기본 송하인에서 사용 중".into());}
-                        if channel_count>0{reasons.push(format!("판매 경로 {channel_count}개에서 사용 중"));}
-                        reasons.join("\n")
-                    }else{"입출고지 연결 정보 확인 중 또는 조회 실패".into()};
+                rows.len(),editable,|row,cells,i,clicked|{
+                    let location=&rows[i];let id=field(location,"id");
                     let active=location["active"]!=false;
-                    let name=if active{field(location,"name")}else{format!("{} (사용 중지)",field(location,"name"))};
-                    let values=[name,field(location,"address"),dispatch_mode_label(location).into(),dispatch_fulfillment_label(location)];
+                    let name=if active{field(location,"name")}else{format!("{} (일시 중지)",field(location,"name"))};
+                    let address=field(location,"address");
+                    let address=if address.trim().is_empty(){"—".into()}else{address};
+                    let values=[name,address,dispatch_mode_label(location).into(),dispatch_fulfillment_label(location)];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
-                    settings_registry::actions(row,action_row,|actions|{
-                        let response=actions.delete(editable&&!legacy&&!used);
-                        if response.clicked(){delete=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
-                        let response=actions.toggle(active,editable&&!legacy&&(!active||!used));
-                        if response.clicked(){toggle=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
-                        let transfer_reason=if self.source["mode"]!="business"{
-                            Some("업무 DB에서만 입출고지를 이전할 수 있습니다.")
-                        }else if dirty{
-                            Some("설정을 저장한 후 이전하세요.")
-                        }else if !editable{
-                            Some("현재 설정을 변경할 수 없습니다.")
-                        }else if counts.is_none()||revision.is_none(){
-                            Some(if self.dispatch_usage_job.pending(){"연결 정보를 확인하고 있습니다."}
-                                else{"연결 정보를 확인하지 못했습니다. 설정을 다시 불러오세요."})
-                        }else if !counts.is_some_and(|c|c[..5].iter().any(|n|*n>0)){
-                            Some("이전할 연결 정보가 없습니다.")
-                        }else if !rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false){
-                            Some("이전할 다른 활성 입출고지가 없습니다.")
-                        }else{None};
-                        let response=actions.transfer(transfer_reason.is_none());
-                        if response.clicked(){
-                            if let (Some(revision),Some(counts))=(revision,counts){
-                                open=Some(DispatchModal{row:location.clone(),mode_locked:true,transfer:Some(DispatchTransfer{
-                                    source:id.clone(),revision,counts,selected:std::array::from_fn(|i|counts[i]>0),choice:String::new()
-                                }),pending:None,error:None});
-                            }
-                        }else if let Some(reason)=transfer_reason{let _=response.on_disabled_hover_text(reason);}
-                        if actions.edit(editable).clicked(){
-                            open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
-                        }
-                    });
+                    if clicked{
+                        open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
+                    }
                 });
-            if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["dispatchLocations"]=json!(next);}
-            else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["dispatchLocations"]=json!(next);}
             if let Some(modal)=open{self.dispatch_modal=Some(modal);}
             Some(self.save_enabled())
         })
@@ -1068,6 +1023,10 @@ impl SettingsView{
             row["id"]==modal.row["id"]&&row.get("fulfillmentMethods").is_none());
         let title=if modal.transfer.is_some(){"입출고지 이전"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
         let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
+        let original=rows.iter().find(|row|!field(&modal.row,"id").is_empty()&&row["id"]==modal.row["id"]);
+        let can_manage=!self.read_only()&&!self.busy()&&!busy;
+        let mut detail_action=None;
+        let mut detail_transfer=None;
         if let Some(transfer)=modal.transfer.as_mut(){
             let role=settings_layout::TransferRole::Dispatch;
             let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body|{
@@ -1138,6 +1097,53 @@ impl SettingsView{
                                             modal.error=None;
                                         }
                                     });
+                                    if let Some(original)=original{
+                                        sections.section("상세 관리",|ui|{
+                                            let id=field(original,"id");
+                                            let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
+                                            let saved=canonical("dispatchLocations",settings(&self.source).get("dispatchLocations"));
+                                            let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
+                                            let revision=self.source["revision"].as_u64();
+                                            let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["locations"].is_object();
+                                            let counts:Option<[usize;6]>=if !persisted{Some([0;6])}else if ready{
+                                                serde_json::from_value(self.dispatch_usage["locations"][&id].clone()).ok()
+                                            }else{None};
+                                            let channel_count=bando_data_access::channel_dispatch_reference_count(&self.draft,&id);
+                                            let used=counts.is_none_or(|c|c.iter().any(|n|*n>0))||!field(original,"senderId").is_empty()||channel_count>0;
+                                            let reason=if legacy{"기존 출고 방식에 연결된 출고지입니다.".to_owned()}else if let Some(c)=counts{
+                                                let mut reasons=["상품","개별 운임","배송 그룹","기본 송하인"].into_iter().zip(c)
+                                                    .filter_map(|(name,n)|(n>0).then(||format!("{name} {n}개에서 사용 중"))).collect::<Vec<_>>();
+                                                if c[5]>0{reasons.push("기존 업무 기록에서 사용 중".into());}
+                                                if c[3]==0&&!field(original,"senderId").is_empty(){reasons.push("기본 송하인에서 사용 중".into());}
+                                                if channel_count>0{reasons.push(format!("판매 경로 {channel_count}개에서 사용 중"));}
+                                                if used&&reasons.is_empty(){reasons.push("연결된 업무 정보에서 사용 중".into());}
+                                                reasons.join("\n")
+                                            }else{"입출고지 연결 정보 확인 중 또는 조회 실패".into()};
+                                            let active=original["active"]!=false;
+                                            let blocked=if !can_manage||self.address_popup.is_some(){Some("현재 설정을 변경할 수 없습니다.")}
+                                                else if &modal.row!=original{Some("수정 내용을 적용한 후 실행하세요.")}
+                                                else{None};
+                                            let transfer_reason=blocked.or_else(||{
+                                                if self.source["mode"]!="business"{Some("업무 DB에서만 입출고지를 이전할 수 있습니다.")}
+                                                else if self.dirty(){Some("설정을 저장한 후 이전하세요.")}
+                                                else if counts.is_none()||revision.is_none(){
+                                                    Some(if self.dispatch_usage_job.pending(){"연결 정보를 확인하고 있습니다."}
+                                                        else{"연결 정보를 확인하지 못했습니다. 설정을 다시 불러오세요."})
+                                                }else if !counts.is_some_and(|c|c[..5].iter().any(|n|*n>0)){Some("이전할 연결 정보가 없습니다.")}
+                                                else if !rows.iter().any(|r|r["id"]!=original["id"]&&r["active"]!=false){Some("이전할 다른 활성 입출고지가 없습니다.")}
+                                                else{None}
+                                            });
+                                            let toggle_reason=blocked.or_else(||(legacy||(active&&used)).then_some(reason.as_str()));
+                                            let delete_reason=blocked.or_else(||(legacy||used).then_some(reason.as_str()));
+                                            detail_action=settings_layout::detail_actions(ui,active,transfer_reason,toggle_reason,delete_reason);
+                                            if detail_action==Some(settings_layout::DetailAction::Transfer){
+                                                if let (Some(revision),Some(counts))=(revision,counts){
+                                                    detail_transfer=Some(DispatchTransfer{source:id,revision,counts,
+                                                        selected:std::array::from_fn(|i|counts[i]>0),choice:String::new()});
+                                                }
+                                            }
+                                        });
+                                    }
                             let duplicate=dispatch_duplicate(&rows,&modal.row);
                                 let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 입출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
                                 (status,theme::message_ink(theme::MessageInkRole::Danger))
@@ -1160,6 +1166,27 @@ impl SettingsView{
             self.dispatch_modal=Some(modal);return;
         }
         if cancel&&!busy&&modal.pending.is_none(){return;}
+        if let Some(action)=detail_action{
+            if can_manage&&!self.busy()&&!self.read_only()&&original.is_some_and(|row|row==&modal.row){
+                match action{
+                    settings_layout::DetailAction::Transfer=>{
+                        if let Some(transfer)=detail_transfer{
+                            modal.mode_locked=true;modal.transfer=Some(transfer);modal.error=None;
+                            self.dispatch_modal=Some(modal);return;
+                        }
+                    }
+                    settings_layout::DetailAction::Toggle|settings_layout::DetailAction::Delete=>{
+                        if let Some(i)=rows.iter().position(|row|row["id"]==modal.row["id"]){
+                            let mut next=rows;
+                            if action==settings_layout::DetailAction::Delete{next.remove(i);}
+                            else{let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);}
+                            self.draft["dispatchLocations"]=json!(next);return;
+                        }
+                    }
+                }
+            }
+            self.dispatch_modal=Some(modal);return;
+        }
         if apply&&!busy&&modal.pending.is_none(){
             if let Some(request)=request{
                 let (tx,rx)=mpsc::channel();let ctx=ctx.clone();modal.pending=Some(rx);modal.error=None;

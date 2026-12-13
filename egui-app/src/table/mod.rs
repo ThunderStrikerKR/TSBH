@@ -78,6 +78,16 @@ fn finish(ui:&Ui,header:Rect,body:Rect){
     paint_frame(ui,outline_bounds(header,body));
 }
 
+/// One row target and passive chevron: no competing hit regions.
+pub(crate) fn registry_detail_row(ui:&Ui,rect:Rect,cell:Rect,id:egui::Id,enabled:bool)->egui::Response{
+    let response=registry_row_hit(ui,rect,id,enabled);
+    crate::ui_primitives::paint_management_chevron_with_color(
+        &ui.painter().with_shared_clip(cell.intersect(ui.clip_rect())),cell.center(),
+        crate::ui_primitives::ManagementChevronDirection::Right,
+        theme::icon_ink(theme::IconRole::Secondary,theme::VisualState::enabled(enabled)));
+    response
+}
+
 fn paint_frame(ui:&Ui,bounds:Rect){
     paint_frame_with_painter(ui.painter(),bounds);
 }

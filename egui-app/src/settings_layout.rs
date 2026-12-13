@@ -54,6 +54,27 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
     });
 }
 
+/// Closed detail commands; the caller supplies permission reasons only.
+#[derive(Clone,Copy,PartialEq,Eq)]
+pub(super) enum DetailAction{Transfer,Toggle,Delete}
+pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<&str>,
+    toggle_reason:Option<&str>,delete_reason:Option<&str>)->Option<DetailAction>{
+    let mut selected=None;
+    for (action,label,caption,role,reason) in [
+        (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason),
+        (DetailAction::Toggle,"운영 관리",if active{"일시 중지"}else{"사용 재개"},theme::ButtonRole::Standard,toggle_reason),
+        (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
+    ]{
+        let response=crate::popup::modal_labeled_row(ui,label,|line|{
+            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
+            crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
+        });
+        if response.clicked(){selected=Some(action);}
+        else if let Some(reason)=reason{let _=response.on_disabled_hover_text(reason);}
+    }
+    selected
+}
+
 /// Only the section stack is available to the editor callback. Validation
 /// returns borrowed status data, not another raw layout callback.
 pub(super) fn editor_sections<'a,S>(
