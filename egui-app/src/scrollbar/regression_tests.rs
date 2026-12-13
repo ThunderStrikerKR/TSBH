@@ -81,6 +81,9 @@ mod shared_scrollbar_rendered_geometry_tests{
                     if let Some(old)=baseline{assert_rect_geometry("stable form input",field.rect,old,0.5);}
                     else{baseline=Some(field.rect);}
                     assert_geometry_value("form","action right",button.rect.right(),field.rect.right(),0.5);
+                    // Independent approved footprint: 10pt rail + 4pt inner + 4pt outer + 12pt clearance.
+                    let outer=field.form.expect("native form bounds").outer;
+                    assert_geometry_value("form","stable total rail budget",outer.right()-field.rect.right(),30.0,0.5);
                     assert_painted_caption(&output,"주소 검색",button.rect);
                     let form=field.form.unwrap();
                     assert_rect_inside("stable form outer",form.outer,screen,0.5);
@@ -103,7 +106,8 @@ mod shared_scrollbar_rendered_geometry_tests{
                             for (rail,clip) in rails{
                                 assert_rect_inside("form rail",rail,form.outer,1.0);
                                 assert_rect_inside("form rail paint",rail,clip,1.0);
-                                assert!(rail.left()>=field.rect.right()+crate::theme::SPACE_4-0.5);
+                                assert!(rail.left()>=field.rect.right()+16.0-0.5,
+                                    "actual painted rail must preserve 16pt form clearance: {rail:?} {:?}",field.rect);
                             }
                         }else{
                             assert_geometry_value("form","hidden rail",reserved,0.0,1.0);

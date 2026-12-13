@@ -740,3 +740,9 @@
 - ModalSectionStack 및 modal_section_heading_with_rule 두 기존 공통 경로 연결(사업자/입출고지/판매 경로/송하인 및 단독/병렬 팝업 구획). 기존 bare section_heading 중 거래처 등록 5개, 상품 가격 변경 이력, 접수 수정 이력 2개, 알림센터 회신 배송 검토를 공유 renderer로 편입. 나머지 카드/고정 패널/데이터 강조/달력 role은 그대로 유지. 다른 차수 업무 엔진 및 제품 데이터 변경 없음.
 - 기존 shared UI gate에서 LUI section 계약을 새 canonical 호출로 대체하고 structural role 단일 owner 및 기존 bare role 소비 수 동결/변형 self-test 추가. API inventory에는 실제 두 선언만 추가. 기존 modal rule paint 및 settings scroll geometry fixture에 실제 제목/accent 1개, 크기/간격/정렬/폭 계약을 추가하며 기존 검증 보존. 호출 수 검사는 임의 UI 의미를 완전하게 추론하지 못하므로 절대적 우회 방지로 표현하지 않음.
 - SHD-01~05 및 SHD-06 검사 반영 PATCHED / NOT_VERIFIED. 기존 자동 CI의 실제 JS/Rust/Windows 렌더 검증 및 SHD-07 실제 제품 화면 검수 전 종결 금지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 307차 SGR — 공통 고정 폼 스크롤바 시각적 유격 (2026-12-14 KST, Q1 승인)
+
+- 사용자 사업자 수정 캡처의 본문-스크롤바 간 약 8px 유격을 개선. 현재 MAIN b51a9b3 기준 설정 editor는 editor_sections → fixed_form_region → fixed_form_viewport 공통 경로를 정상 소비. 기존 4pt body clearance가 Standard inner margin 4pt와 합쳐 8pt에 불과했던 문제이며 컴포넌트 우회로 판정하지 않음.
+- 공통 fixed_form_viewport의 추가 body clearance만 SPACE_4 → SPACE_12. native rail 10pt/inner 4pt/outer 4pt 유지, 총 예약 30pt 및 시각적 최소 유격 16pt. 스크롤바 숨김/애니메이션/표시 상태에 동일 body 폭 유지. 기존 Standard 일반 스크롤 및 Table 역할, 팝업 외곽/푸터, 업무 데이터/명령/저장 불변. 개별 화면 padding, clip, 새 API/모듈 없음.
+- 기존 stable_form_rail_preserves_native_width_during_transitions에 독립 30pt 예약 및 실제 native paint 16pt 최소 거리, 기존 assert_form_controls 및 actual_settings_scroll_forms_reserve_rail_space에 독립 30/12pt 경계, 사업자 실제 overflow 폼의 settled paint 거리 검사 추가. 기존 DPI/도달성/구획/clip/공통 소유권 검사 유지. 검사 기대값은 운영 spacing token에서 파생하지 않음. PATCHED / NOT_VERIFIED, 기존 자동 CI의 실제 결과와 Windows 제품 창 검수 전 종결 금지. Work/새 브랜치/수동 CI/추가 빌드 없음.

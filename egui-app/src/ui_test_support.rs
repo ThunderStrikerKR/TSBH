@@ -720,9 +720,9 @@ fn assert_form_control_bounds(sample:&ComponentGeometry,tolerance:f32)->bool{
     let form=sample.form.expect("form owner");
     // Check the independently measured outer slot and actual native inner
     // rectangle, not an already clipped intersection or reported budget.
-    let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
-    let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
-        .min(form.inner.right()-theme::SPACE_4);
+    // Independent approved 30pt total reservation and 12pt native-inner
+    // clearance; do not derive the expectation from the production spacing token.
+    let right=(form.outer.right()-30.0).min(form.inner.right()-12.0);
     assert!(sample.rect.is_positive()&&sample.rect.left()>=form.inner.left()-tolerance
         &&sample.rect.right()<=right+tolerance,
         "{}: form control {:?} crosses reserved rail boundary {right}",sample.role,sample.rect);

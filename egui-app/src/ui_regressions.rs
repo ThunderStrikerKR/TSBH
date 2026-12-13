@@ -1489,9 +1489,30 @@ pub(crate) mod general_screen_geometry_tests {
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
                     if let Some(stack)=stacks.first(){
                         let near=|a:f32,b:f32|(a-b).abs()<=1.0;
-                        let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
-                        let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
-                            .min(form.inner.right()-theme::SPACE_4);
+                        let right=(form.outer.right()-30.0).min(form.inner.right()-12.0);
+                        // The real business editor, including optional sections, must
+                        // paint a native rail with the approved clearance at settled scroll.
+                        if kind==0&&frame==19&&height<=650.0{
+                            fn collect_form_rails(shape:&egui::Shape,clip:Rect,inner:Rect,outer:Rect,out:&mut Vec<Rect>){
+                                match shape{
+                                    egui::Shape::Rect(r) if (r.rect.width()-10.0).abs()<=1.0
+                                        &&r.rect.height()>=40.0&&r.rect.left()>=inner.right()-0.5
+                                        &&r.rect.right()<=outer.right()+0.5
+                                        &&r.rect.intersect(clip).intersect(outer).is_positive()=>out.push(r.rect),
+                                    egui::Shape::Vec(shapes)=>for s in shapes{collect_form_rails(s,clip,inner,outer,out);},
+                                    _=>{},
+                                }
+                            }
+                            let mut rails=Vec::new();
+                            for shape in &_output.shapes{
+                                collect_form_rails(&shape.shape,shape.clip_rect,form.inner,form.outer,&mut rails);
+                            }
+                            assert!(!rails.is_empty(),"overflowing business form must paint its native rail");
+                            for rail in rails{
+                                assert!(rail.left()-stack.rect.right()>=16.0-0.5,
+                                    "business form actual rail clearance: {rail:?} {:?}",stack.rect);
+                            }
+                        }
                         assert!(near(stack.rect.left(),form.inner.left())&&near(stack.rect.right(),right),
                             "settings form {kind}, width {width}, scale {scale}: stack {:?} disagrees with independent rail {right}",stack.rect);
                         if let Some(status)=statuses.first(){

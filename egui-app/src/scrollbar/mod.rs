@@ -45,16 +45,18 @@ fn fixed_native_viewport<R>(
 
 /// Fixed input form: reserve the complete rail before native layout, even
 /// while it is absent or animating. The caller cannot omit the width policy.
+/// Keep 16pt between the form content and native rail: 12pt body clearance
+/// plus the existing 4pt Standard inner margin. Table rails are unchanged.
 pub(crate) fn fixed_form_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->R{
     apply_management_scroll_role(ui,ManagementScrollRole::Standard);
     let rail=scroll_rail_geometry(ManagementScrollRole::Standard);
-    let reserved=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-crate::theme::SPACE_4).max(1.0);
+    let reserved=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-crate::theme::SPACE_12).max(1.0);
     #[cfg(test)]
     let start=crate::ui_test_support::form_trace_start();
     let (_outer,output)=fixed_native_viewport(ui,id,height,|body|{
-        let width=reserved.min((body.available_width()-crate::theme::SPACE_4).max(1.0));
+        let width=reserved.min((body.available_width()-crate::theme::SPACE_12).max(1.0));
         body.apply_shared_width(CardWidthPolicy::Bounded,width);
         render(body)
     });
