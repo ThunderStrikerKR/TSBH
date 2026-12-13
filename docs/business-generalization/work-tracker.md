@@ -1687,3 +1687,6 @@
 
 ### 305차 F-09 — compact checkbox 테스트 타입 추론 정정 (2026-12-14 KST)
 - Q1 승인. 기준 MAIN b4067dad335a463da42690254d9760ba05a350a4. Native CI 49166079295의 Windows/Ubuntu unused 및 navigation 실패 공통 rustc E0282, checkbox/regression_tests.rs:155:111 old 역참조의 타입 추론 불가. 원인 커밋 63cbbca의 compact fixture에서 previous=None의 tuple/Vec 타입 미명시. previous:Option<(Vec<Rect>,Rect)> 한 줄 명시하여 기존 3개 native hit/후속 row의 기하 비교 및 모든 체크/활성 상태 검증 유지. 운영 checkbox/layout/테스트 허용오차/CI workflow 미변경. F-10 별도. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 304차 LUI-F01 — 상태 좌표 trace 계약 정합화 (2026-12-14 KST)
+- Q1 승인, 기준 MAIN aa4eac8625a7d6535dba6739bb98d0d121c3c35e. CI 49165493314/job 151243928597 및 후속 49166079295/job 151245816886의 실제 실패는 editor_sections의 승인된 #[cfg(test)] 상태 좌표 수집 구문과 정적 전체 adapter 계약 불일치. 기존 productionTokens가 인라인 test probe를 보존하므로 정확한 trace 문장만 기존 계약에 포함. 생산 Rust/기존 테스트/검사기 tokenizer/허용오차/CI workflow 변경 없음. 동시 반영된 303차 checkbox E0282 수정 aa4eac86 보존. PATCHED / NOT_VERIFIED, 실제 자동 정적 검사와 최신 Windows 기하 검증 증거 회수 필요. Work/새 브랜치/수동 CI/추가 빌드 없음.

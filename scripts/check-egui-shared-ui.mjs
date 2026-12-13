@@ -2543,6 +2543,8 @@ function auditSettingsSectionContracts(source,file,partial=false){
         }).inner;
         let paint_status=|slot:&mut Ui|{
             let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+            #[cfg(test)]
+            crate::ui_test_support::record_component_geometry("settings editor status",_rect,slot.clip_rect(),None);
         };
         if !status_enabled{body.add_enabled_ui(false,paint_status);}
         else{paint_status(body);}
