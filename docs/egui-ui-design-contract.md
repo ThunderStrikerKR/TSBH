@@ -759,3 +759,9 @@
 - 기준 MAIN 0cdd211914fa65edf9dc4983c6466b00cfe6b6e3. 승인 HTML F안: 전체 group #292929, selected #29485C, inactive #B9B9B9, active #EDEDED, 개별 기본 테두리 없음, 기존 hover/focus owner 재사용. 일반 버튼/Kakao/날짜 navigation 불변. Native 기존 44/38pt hit height와 관리 master Y 정렬을 유지하기 위해 시안의 상하 3pt padding 생략, 좌우 3pt만 적용. 외곽 4pt/내부 2pt, 가로 gap 0. 두 caption weight 중 큰 값 선측정, main minimum width도 동일 owner 산식.
 - button::navigation_strip 단일 renderer. main_navigation_tabs, management_tabs, management_subtabs는 main font/height 및 wrapping 차이만 전달. 별도 subtab underline 제거(F 선택 배경으로 통합). main Page::ALL, leave guards, disabled state, 업무 기능 보존. 기존 static ownership 및 API inventory 갱신, 기존 mandatory native button regression에 idle strip/selection paint 및 geometry invariance 보강. 신규 Workflow/Job/파일/브랜치 없음. Work/수동 CI/추가 빌드 없음.
 - NAV-F PATCHED / NOT_VERIFIED. Native compile 및 actual paint/hit/기하/실제 화면 검수 전 종결 금지. SHD 이전 검증 책임 유지.
+
+### 306차 NAV-F-R01 — 네비게이션 그룹 여백과 헤더 정렬 (2026-12-14 KST, 사용자 Q1 승인)
+
+- 기준 MAIN 746cf3387003b752ec34b224f68acc3f34714359. 사용자 실제 제품 캡처: global tab strip 하향 치우침 및 selected fill의 외곽 밀착. 공통 frame 내 3pt 사방 여백, 외곽 기존 CONTROL_RADIUS 6pt, 내부 navigation radius 4pt, 미선택 글자 #CCCCCC 전용 palette. 기존 #292929 group/#29485C selected, gap 0, idle border 없음, blue hover/focus 유지.
+- native hit 높이 44/38pt 보존, outer footprint 50/44pt로 +6pt. 관리 primary card offset에 같은 inset 반영. global 62pt header는 기존 center-aligned horizontal layout 내 공유 fixed_row(top_down child)로 group footprint를 독립 예약, 기존 브랜드/OS drag/button routing/width budget 불변. native hit area는 상단 8pt drag strip과 겹치지 않아야 함. 기존 공통 renderer만 사용, 다른 버튼/날짜/카카오톡 제어 불변.
+- 기존 NAV-F static gate 및 mandatory actual button fixture에 사방 paint gap, 실제 main brand center/drag clearance 확인 추가. PATCHED / NOT_VERIFIED. 실제 Windows compile/geometry/제품 화면 증거 미확보. Work/새 브랜치/수동 CI/추가 빌드 없음.

@@ -2791,10 +2791,12 @@ function auditNavigationStrip(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=rule=>hits.push({line:1,rule:"navigation strip ownership: "+rule});
   if(file==="button/mod.rs"){
-    for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(ui,labels,true,false)","navigation_strip(ui,labels,false,false)","navigation_strip(ui,labels,false,true)"])
+    for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(slot,labels,true,false)","navigation_strip(ui,labels,false,false)","navigation_strip(ui,labels,false,true)"])
       if(contractCount(code,pattern)!==1)flag("shared renderer requires "+pattern);
+    if(contractCount(code,"crate::ui_layout::fixed_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|navigation_strip(slot,labels,true,false)).1")!==1)
+      flag("main strip must occupy the centered fixed header footprint");
   }else if(file==="theme.rs"){
-    if(contractCount(code,"Frame::new().fill(RAISED).corner_radius(4).inner_margin(egui::Margin::symmetric(3,0))")!==1)flag("missing common resting strip");
+    if(contractCount(code,"Frame::new().fill(RAISED).corner_radius(CONTROL_RADIUS).inner_margin(egui::Margin::same(NAVIGATION_STRIP_INSET))")!==1)flag("missing common resting strip");
   }else if(file!=="highlight/mod.rs"){
     const roles=new Set(["Navigation","ActiveNavigation","ManagementTab","ActiveManagementTab"]);
     for(let i=0;i<v.length;i++)if(roles.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ButtonRole")flag("direct tab role outside shared button owner");

@@ -785,7 +785,16 @@ fn navigation_strip(ui:&mut Ui,labels:&[(&str,bool,bool)],main:bool,wrap:bool)->
 }
 
 pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
-    navigation_strip(ui,labels,true,false)
+    // The horizontal header centers this exact footprint. Draw the frame
+    // inside a top-down child so the inherited horizontal cross-axis
+    // cannot expand its body toward the header's bottom edge.
+    let role=ButtonRole::Navigation;
+    let width=labels.iter().map(|(label,_,_)|navigation_intrinsic_width(ui,label,role)).sum::<f32>();
+    let margin=theme::navigation_strip_frame().inner_margin;
+    let size=Vec2::new(width+f32::from(margin.left)+f32::from(margin.right),
+        theme::NAV_HEIGHT+f32::from(margin.top)+f32::from(margin.bottom));
+    crate::ui_layout::fixed_row(ui,size,egui::Layout::top_down(egui::Align::Min),
+        |slot|navigation_strip(slot,labels,true,false)).1
 }
 
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {

@@ -887,15 +887,29 @@ mod shared_selection_interaction_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
         let renderers:[fn(&mut egui::Ui,&[(&str,bool,bool)])->Option<usize>;3]=[
             crate::button::main_navigation_tabs,crate::button::management_tabs,crate::button::management_subtabs];
-        for render in renderers{
+        for (kind,render) in renderers.into_iter().enumerate(){
             let ctx=test_context();
             let mut previous:Vec<Rect>=Vec::new();
             for selected in [0,1]{
                 let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,400.0));
+                let mut header_slot=None;
                 let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                     begin_component_geometry();
                     egui::CentralPanel::default().show(ctx,|ui|{
-                        assert_eq!(render(ui,&[("등록된 계좌 선택",selected==0,true),("신규 계좌 등록",selected==1,true),("사용 불가",false,false)]),None);
+                        let labels=[("등록된 계좌 선택",selected==0,true),("신규 계좌 등록",selected==1,true),("사용 불가",false,false)];
+                        if kind==0{
+                            // Same 62pt horizontal allocation and brand slot
+                            // as the native global header.
+                            use crate::ui_layout::geometry::SharedAllocationExt as _;
+                            ui.shared_allocate_ui_with_layout(Vec2::new(ui.available_width(),theme::HEADER_HEIGHT),
+                                egui::Layout::left_to_right(egui::Align::Center),|bar|{
+                                let (_,brand)=bar.shared_allocate_space(Vec2::new(180.0,theme::HEADER_HEIGHT));
+                                header_slot=Some(brand);
+                                assert_eq!(render(bar,&labels),None);
+                            });
+                        }else{
+                            assert_eq!(render(ui,&labels),None);
+                        }
                     });
                 });
                 let samples=finish_component_geometry(screen);
@@ -907,11 +921,22 @@ mod shared_selection_interaction_tests {
                 }
                 previous=buttons.clone();
                 let union=buttons.iter().copied().reduce(|a,b|a.union(b)).unwrap();
+                if let Some(header)=header_slot{
+                    assert!((union.center().y-header.center().y).abs()<=0.5,"main tabs must share the brand slot center");
+                    assert!(union.top()>=header.top()+theme::HEADER_DRAG_STRIP-0.5,"tab hit area must avoid header drag strip");
+                }
                 fn collect(shape:&egui::Shape,clip:Rect,union:Rect,selected:Rect,strip:&mut usize,active:&mut usize){
                     match shape{
                         egui::Shape::Rect(r)=>{
                             if r.fill==egui::Color32::from_rgb(41,41,41)&&r.stroke.width==0.0
-                                &&r.rect.expand(0.5).contains_rect(union)&&clip.expand(0.5).contains_rect(union){*strip+=1;}
+                                &&r.rect.expand(0.5).contains_rect(union)&&clip.expand(0.5).contains_rect(union){
+                                let inset=f32::from(theme::NAVIGATION_STRIP_INSET);
+                                for gap in [union.left()-r.rect.left(),r.rect.right()-union.right(),
+                                    union.top()-r.rect.top(),r.rect.bottom()-union.bottom()]{
+                                    assert!((gap-inset).abs()<=0.5,"navigation strip inset {gap}, expected {inset}");
+                                }
+                                *strip+=1;
+                            }
                             if r.fill==egui::Color32::from_rgb(41,72,92)&&r.stroke.width==0.0
                                 &&(r.rect.left()-selected.left()).abs()<=0.5
                                 &&(r.rect.right()-selected.right()).abs()<=0.5{*active+=1;}

@@ -105,6 +105,7 @@ const CARD_BORDER:Color32=DIVIDER;
 // Restore the original shared blue pointer feedback; focus stays independent.
 const BUTTON_HOVER_BG:Color32=Color32::from_rgb(47,62,74);
 const ACTIVE_NAVIGATION_BG:Color32=Color32::from_rgb(41,72,92);
+const NAVIGATION_REST_TEXT:Color32=Color32::from_gray(204);
 // Strong pointer feedback belongs to controls, not the subdued table/sort tint.
 const BUTTON_HOVER_TINT:Color32=Color32::from_rgba_unmultiplied_const(112,180,255,66);
 const BUTTON_HOVER_LIGHT_BG:Color32=Color32::from_rgb(143,197,255);
@@ -451,6 +452,7 @@ pub const RECEPTION_VAT_LIST_SCREEN_RESERVE: f32 = 256.0;
 pub const RECEPTION_TOTAL_HEIGHT: f32 = 56.0;
 pub const HEADER_HEIGHT: f32 = 62.0;
 pub const NAV_HEIGHT: f32 = 44.0;
+pub(crate) const NAVIGATION_STRIP_INSET: i8 = 3;
 // Both navigation levels remain comfortable click targets; hierarchy comes
 // from placement, active colors and the 18pt/16pt typography difference.
 const MANAGEMENT_TAB_HEIGHT: f32 = 38.0;
@@ -476,7 +478,7 @@ pub fn management_primary_card_top_offset(available_width: f32) -> f32 {
         + rows.saturating_sub(1) as f32 * SPACE_8;
     MANAGEMENT_REFERENCE_HEADING_LINE_HEIGHT
         + (SPACE_12-PANEL_GAP) + SPACE_8
-        + MANAGEMENT_TAB_HEIGHT + SPACE_12
+        + MANAGEMENT_TAB_HEIGHT + 2.0*f32::from(NAVIGATION_STRIP_INSET) + SPACE_12
         + summary_height + SPACE_12 + SPACING * 3.0
 }
 
@@ -957,9 +959,9 @@ pub(crate) fn button_visual(
         #[cfg(test)]
         ButtonRole::Ghost => (ACTION_PRIMARY_HEIGHT, Color32::TRANSPARENT, if enabled {SECONDARY} else {DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::Danger => (ACTION_STANDARD_HEIGHT, DANGER_ACTION_BG, ERROR_TEXT, Stroke::new(FRAME_STROKE_WIDTH,DANGER_ACTION_BORDER)),
-        ButtonRole::Navigation => (NAV_HEIGHT, RAISED, if enabled{SECONDARY}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::Navigation => (NAV_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ActiveNavigation => (NAV_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
-        ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, if enabled{SECONDARY}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ActiveManagementTab => (MANAGEMENT_TAB_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::KakaoControl => (KAKAO_CONTROL_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
         ButtonRole::ActiveKakaoControl => (KAKAO_CONTROL_HEIGHT, RAISED, TEXT, Stroke::new(FRAME_STROKE_WIDTH,BORDER)),
@@ -1105,8 +1107,8 @@ pub fn navigation_header_frame()->Frame{
 }
 /// One quiet surface for the entire navigation group.
 pub(crate) fn navigation_strip_frame()->Frame{
-    Frame::new().fill(RAISED).corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(3,0))
+    Frame::new().fill(RAISED).corner_radius(CONTROL_RADIUS)
+        .inner_margin(egui::Margin::same(NAVIGATION_STRIP_INSET))
 }
 pub fn management_page_host_frame()->Frame{
     Frame::new().inner_margin(0)
