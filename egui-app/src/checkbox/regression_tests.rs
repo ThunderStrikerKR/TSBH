@@ -113,6 +113,51 @@ mod shared_checkbox_rendered_geometry_tests{
                 assert_rect_geometry("following row",next,old_next,0.5);
             }else{baseline=Some((hit,ink,next));}
         }
+        // A grouped form is intentionally denser than an independent
+        // input row. Render the real native controls, not a height estimate.
+        let mut previous=None;
+        for (checked,enabled) in [(false,true),(true,true),(true,false),(false,false)]{
+            let mut values=[checked;3];
+            let mut actual=None;
+            let output=ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,500.0))),
+                ..Default::default()
+            },|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.spacing_mut().interact_size.y=36.0;
+                    ui.spacing_mut().item_spacing.y=8.0;
+                    let hits=checkbox::compact_group(ui,|group|{
+                        let mut rects=Vec::new();
+                        for (value,label) in values.iter_mut().zip(["택배","직접 배송","방문 수령"]){
+                            let response=checkbox::checkbox(group,value,label,enabled);
+                            assert_eq!(response.enabled(),enabled);
+                            rects.push(response.rect);
+                        }
+                        rects
+                    });
+                    assert_eq!(ui.spacing().interact_size.y,36.0);
+                    assert_eq!(ui.spacing().item_spacing.y,8.0);
+                    let next=ui.allocate_exact_size(Vec2::new(80.0,20.0),Sense::hover()).0;
+                    actual=Some((hits,next));
+                });
+            });
+            let (hits,next)=actual.expect("compact checkbox geometry");
+            for (hit,label) in hits.iter().zip(["택배","직접 배송","방문 수령"]){
+                assert_geometry_value("compact checkbox","height",hit.height(),24.0,0.5);
+                assert_painted_caption(&output,label,*hit);
+            }
+            for pair in hits.windows(2){
+                assert_geometry_value("compact checkbox","gap",pair[1].top()-pair[0].bottom(),4.0,0.5);
+            }
+            assert_geometry_value("compact checkbox","group height",hits[2].bottom()-hits[0].top(),80.0,1.0);
+            assert!(next.top()>=hits[2].bottom()+7.5);
+            if let Some((old_hits,old_next))=&previous{
+                for (hit,old) in hits.iter().zip(old_hits){assert_rect_geometry("compact checkbox state",*hit,*old,0.5);}
+                assert_rect_geometry("compact following row",next,*old_next,0.5);
+            }
+            previous=Some((hits,next));
+            assert_eq!(values,[checked;3]);
+        }
     }
 
     #[test]

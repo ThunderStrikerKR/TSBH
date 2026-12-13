@@ -4,9 +4,12 @@
   "screen": "설정 출고지 관리 및 이관",
   "files": [
     "egui-app/src/settings_view.rs",
-    "egui-app/src/main.rs"
+    "egui-app/src/main.rs",
+    "egui-app/src/checkbox/mod.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/checkbox/regression_tests.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "공통 목록·고정 팝업·삭제 보호·이관 선택 및 오류의 Windows 화면 미확인. 사용 정보 재조회와 동일 이름 기존 자료 호환 경로 보완 후 컴파일 및 실환경 동작 미확인.",
+  "reason": "기존 입출고지 관리 검수 미완료. 상품 인도 방식 공통 체크박스 그룹 24pt/4pt 적용 후 실제 Windows 정렬, DPI, 좁은 작업공간 및 스크롤 확인 필요.",
   "releaseDecision": "NOT_APPROVED"
 }

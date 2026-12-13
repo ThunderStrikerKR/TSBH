@@ -72,6 +72,18 @@ pub(crate) fn checkbox(
     response
 }
 
+/// Compact form choices are one semantic group, not separate 36pt inputs.
+/// Only the child inherits this density. Native checkbox painting, IDs and
+/// permissions remain owned by checkbox(); table and single-field roles
+/// keep their existing dimensions.
+pub(crate) fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
+    ui.with_layout(Layout::top_down(Align::Min),|group|{
+        group.spacing_mut().interact_size.y=theme::SPACE_24;
+        group.spacing_mut().item_spacing.y=theme::SPACE_4;
+        render(group)
+    }).inner
+}
+
 /// One full-width, fixed-height checkbox-list row with stable identity.
 /// The row layout is shared while the caller retains domain-specific updates.
 pub(crate) fn checkbox_list_row(

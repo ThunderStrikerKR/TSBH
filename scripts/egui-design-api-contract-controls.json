@@ -79,6 +79,7 @@
   "checkbox/mod.rs": [
     "module | pub ( crate ) fn checkbox ( ui : & mut Ui , checked : & mut bool , label : & str , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn checkbox_list_row ( ui : & mut Ui , id : impl std :: hash :: Hash , checked : & mut bool , label : & str , enabled : bool , height : f32 ) -> Response {",
+    "module | pub ( crate ) fn compact_group < R > ( ui : & mut Ui , render : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "module | pub ( crate ) fn management_table_checkbox ( ui : & mut Ui , cell : Rect , vertical_area : Rect , checked : & mut bool , enabled : bool , id : impl std :: hash :: Hash ) -> Response {"
   ],
   "dropdown/mod.rs": [
