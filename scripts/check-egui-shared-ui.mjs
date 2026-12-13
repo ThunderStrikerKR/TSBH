@@ -890,7 +890,7 @@ function directUiCopy(source,file){
         k=pairs.get(k);continue;
       }
       const raw=tokens[k].literal;
-      if(!raw||! /^(?:r#*|b)?" /.test(raw.replace(/^(r#*|b)?"/,"if(!raw||!/^(?:r#*|b)?"/.test(raw))continue; ")))continue;
+      if(!raw||!/^(?:r#*|b)?"/.test(raw))continue;
       if(!prose(raw)&&!rejectedUiCopy.some(copy=>raw.includes(copy)))continue;
       hits.push({line:tokens[k].line,key:file+":"+fn+":"+v[i]+":"+raw,raw});
     }
@@ -898,10 +898,13 @@ function directUiCopy(source,file){
   return hits;
 }
 function auditUiCopy(source,file,previous=""){
+  const hits=directUiCopy(source,file);
+  if(source===previous)return hits.filter(hit=>rejectedUiCopy.some(copy=>hit.raw.includes(copy)))
+    .map(hit=>({line:hit.line,rule:"rejected permanent UI guidance: "+hit.raw}));
   const allowed=new Map(approvedUiCopy);
   for(const hit of directUiCopy(previous,file))allowed.set(hit.key,(allowed.get(hit.key)||0)+1);
   const violations=[];
-  for(const hit of directUiCopy(source,file)){
+  for(const hit of hits){
     if(rejectedUiCopy.some(copy=>hit.raw.includes(copy))){
       violations.push({line:hit.line,rule:"rejected permanent UI guidance: "+hit.raw});continue;
     }
