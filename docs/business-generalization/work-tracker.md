@@ -1684,3 +1684,6 @@
 ### 305차 FUL-A05 — 입출고지 목록 native 검증 보강 (2026-12-14 KST)
 - 기준 MAIN 63cbbca36078fd23c08393493da0721093dc82da. 304차 상세형 목록 5열 [160,300,125,220,32], 8pt 간격 4개, 최소 869pt/카드 최대 960pt. 기존 registry_cell → paint_management_caption → overflow_region_tooltip 경로 및 FUL canonical label 유지. 운영 표시/UI/업무 엔진 수정 불필요.
 - Q1 승인: 기존 mandatory actual_settings_registry_actions_remain_complete에서 별도 합성 fixture로 6개 역순 저장/일시 중지, 단일 택배, legacy missing 검증. 1400pt/100%, 720pt/125% native 표/가로 스크롤, 실제 paint 원문/clip 및 muted ink, hover 시간으로 fitting tooltip 중복 방지/overflow 전체 원문 단일 표시, 해당 셀 native 클릭으로 원래 행 상세 진입/데이터 불변을 검사. 기존 fixture 및 검증 유지. 생산 코드/공통 table/tooltip/304차 UI/CI workflow 변경 없음. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 305차 F-09 — compact checkbox 테스트 타입 추론 정정 (2026-12-14 KST)
+- Q1 승인. 기준 MAIN b4067dad335a463da42690254d9760ba05a350a4. Native CI 49166079295의 Windows/Ubuntu unused 및 navigation 실패 공통 rustc E0282, checkbox/regression_tests.rs:155:111 old 역참조의 타입 추론 불가. 원인 커밋 63cbbca의 compact fixture에서 previous=None의 tuple/Vec 타입 미명시. previous:Option<(Vec<Rect>,Rect)> 한 줄 명시하여 기존 3개 native hit/후속 row의 기하 비교 및 모든 체크/활성 상태 검증 유지. 운영 checkbox/layout/테스트 허용오차/CI workflow 미변경. F-10 별도. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.

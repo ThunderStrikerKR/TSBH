@@ -115,7 +115,7 @@ mod shared_checkbox_rendered_geometry_tests{
         }
         // A grouped form is intentionally denser than an independent
         // input row. Render the real native controls, not a height estimate.
-        let mut previous=None;
+        let mut previous:Option<(Vec<Rect>,Rect)>=None;
         for (checked,enabled) in [(false,true),(true,true),(true,false),(false,false)]{
             let mut values=[checked;3];
             let mut actual=None;
