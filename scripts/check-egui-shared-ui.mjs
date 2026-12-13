@@ -1197,9 +1197,9 @@ const compositeContracts = {
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_dispatch_modal":{"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
-  "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1},
-  "settings_view.rs:show_page":{"ui_layout::management_save_page":1},
-  "settings_view.rs:show_basic":{"ui_layout::management_save_page":1},
+  "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
+  "settings_view.rs:show_page":{"settings_layout::page":1},
+  "settings_view.rs:show_basic":{"settings_layout::page":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
@@ -1208,14 +1208,15 @@ const compositeContracts = {
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
   "settings_layout.rs:transfer_status":{"ui_primitives::overflow_tooltip":1},
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
-  "ui_layout.rs:management_save_page":{"management_save_reserve":1,"scroll_area":1,"button::action":1},
+  "settings_layout.rs:page":{"scrollbar::scroll_area":1},
+  "settings_layout.rs:card_save_footer":{"ui_layout::fixed_row":1,"button::action":1},
   "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
   "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
   "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
   "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
   "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
   "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
-  "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1},
+  "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
   "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
@@ -1280,7 +1281,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
-    ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_save_page"].includes(scope))]);
+    ["ui_layout.rs:fixed_row_with_deferred_trailing"].includes(scope))]);
 const registryActionRoles={
   "settings_view.rs:show_dispatch_locations":"Dispatch",
   "settings_view.rs:show_business_registry":"Business",
@@ -1316,7 +1317,7 @@ const compositeRawBans = {
   "freight_manager.rs:show_rates":["typography::fit_category_path",".galley","group_product_preview",".text"],
   "freight_manager.rs:show_history":["typography::fit_category_path",".galley","group_product_preview"],
   "settings_view.rs:show_account_transfer":[".spacing_mut",".style_mut",".add_space",".new_child",".scope_builder",".restrict_shared_clip",".apply_shared_width",".with_layout",".horizontal","ui_layout::fixed_row","ui_layout::fixed_result_viewport","ui_layout::fixed_result_viewport_with_stable_rail","popup::modal_body_pair_with_gap","popup::modal_editor_workspace","ui_primitives::section_divider_symmetric",".on_hover_text","theme::role_surface_frame"],
-  "settings_view.rs:show_basic":[".spacing_mut",".add_space",".horizontal",".with_layout","scrollbar::scroll_area","button::action","management_save_reserve"],
+  "settings_view.rs:show_basic":[".spacing_mut",".add_space",".horizontal",".with_layout","scrollbar::scroll_area","button::action"],
   ...Object.fromEntries([...registryCompositionScopes].filter(scope=>scope.startsWith("settings_view.rs:"))
     .map(scope=>[scope,registryScreenRawBans])),
   "composite_reception.rs:reception_item_row":[
@@ -2211,7 +2212,7 @@ function colorOwnershipSelfTest(){
 // Lock reviewed private implementation boundaries, independently of caller counts.
 // A test-only declaration disappears from productionTokens by design.
 const internalUiFunctions={
-  "ui_layout.rs":["reception_items_body","paint_dock_axis_line","reception_fixed_viewport","management_save_reserve","toolbar_slot"],
+  "ui_layout.rs":["reception_items_body","paint_dock_axis_line","reception_fixed_viewport","toolbar_slot"],
   "ui_layout/geometry.rs":["aligned_extent","aligned_allocation_size"],
   "checkbox/mod.rs":["management_table_checkbox_rect"],
   "scrollbar/mod.rs":["management_single_list_scroll_height_geometry","management_scroll_style","fixed_native_viewport"],
@@ -2237,7 +2238,7 @@ const lockedPrivatePaths={
   "table/mod.rs":["paint_management_text_cell","paint_management_text_cell_with_state",
     "paint_management_status_cell","paint_editable_cell_text","reception_item_columns",
     "reception_item_text_clip","shipment_detail_content","control_cell",...internalUiConstants["table/mod.rs"]],
-  "ui_layout.rs":["management_save_reserve","toolbar_slot"],
+  "ui_layout.rs":["toolbar_slot"],
   "composite_workflow.rs":internalUiFunctions["composite_workflow.rs"],
 };
 const retiredProductionUiFunctions={
@@ -2773,16 +2774,24 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     required(source("freight_manager.rs"),["crate::card::management_pending_primary_card(ui);","floating_notice::sync(","gateway.mutate_shipping("]);
     required(source("product_manager.rs"),["crate::status_notice::management_body_state_overlay(",'self.start_write("set_price"','self.start_write("upsert_brand"','self.start_write("save_alias"',"crate::card::management_pending_primary_card(ui);"]);
     const settings=source("settings_view.rs");
-    const page=contractRange(settings,"pub fn show_page(","fn show_basic("),basic=contractRange(settings,"fn show_basic(","fn show_basic_body(");
-    required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}","let has_save=self.tab!=SettingsTab::System;",'crate::ui_layout::management_save_page(ui,("settings-view",self.tab.label()),has_save,']);
-    required(basic,['crate::ui_layout::management_save_page(ui,"settings-basic-body",true,']);
+    const page=contractRange(settings,"pub fn show_page(","fn save_enabled("),basic=contractRange(settings,"fn show_basic(","fn show_basic_body(");
+    required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}",'settings_layout::page(ui,("settings-view",self.tab.label()),',"SettingsTab::System=>{self.show_system(scroll);false}"]);
+    required(basic,['settings_layout::page(ui,"settings-basic-body",']);
+    required(settings,["fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"]);
     for(const body of [page,basic]){
-      expect(body,"crate::ui_layout::management_save_page(",1);
-      required(body,["!self.read_only()&&!self.busy()&&self.dirty()","if clicked{self.save(gateway,ui.ctx().clone());}"]);
-      forbidden(body,["self.save_bar("]);
+      expect(body,"settings_layout::page(",1);
+      required(body,["if clicked{self.save(gateway,ui.ctx().clone());}"]);
+      forbidden(body,["self.save_bar(","management_save_page("]);
     }
-    const layout=contractRange(source("ui_layout.rs"),"fn management_save_page(","fn fixed_status_slot(");
-    required(layout,["if has_save{management_save_reserve()}else{0.0}",".max_height(body_height).auto_shrink([false,false]).show(ui,body).inner","if !has_save{return false;}","bar.with_layout(Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled).clicked()']);
+    const layout=source("settings_layout.rs");
+    const viewport=contractRange(layout,"fn page(","fn card_save_footer(");
+    required(viewport,["let height=ui.available_height().max(1.0);",".max_height(height).auto_shrink([false,false]).show(ui,body).inner"]);
+    const footer=contractRange(layout,"fn card_save_footer(","fn card_add_header(");
+    required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"theme::ACTION_PRIMARY_HEIGHT"]);
+    const registry=source("settings_registry.rs");
+    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))"]);
+    required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);
+    forbidden(source("ui_layout.rs"),["fn management_save_page(","fn management_save_reserve("]);
     const messages=source("automatic_message_manager.rs");
     required(messages,["if !self.loaded{","crate::card::measured_management_section_card(ui,|card|{","crate::button::management_subtabs(body,","self.start_save(","pub fn show_confirmation("]);
     forbidden(messages,["align_management_primary_card("]);

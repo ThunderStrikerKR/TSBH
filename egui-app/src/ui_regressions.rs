@@ -421,20 +421,18 @@ mod management_async_behavior_regression_tests {
             .split("fn show_basic(").next().unwrap();
         let basic=settings.split("fn show_basic(").nth(1).unwrap()
             .split("fn show_basic_body(").next().unwrap();
-        assert!(page.contains("let has_save=self.tab!=SettingsTab::System;"));
-        assert!(page.contains("crate::ui_layout::management_save_page(ui,(\"settings-view\",self.tab.label()),has_save,"));
-        assert!(basic.contains("crate::ui_layout::management_save_page(ui,\"settings-basic-body\",true,"));
+        assert!(page.contains("settings_layout::page(ui,(\"settings-view\",self.tab.label()),"));
+        assert!(page.contains("SettingsTab::System=>{self.show_system(scroll);false}"));
+        assert!(basic.contains("settings_layout::page(ui,\"settings-basic-body\","));
+        assert!(settings.contains("fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"));
         for body in [page,basic]{
-            assert!(body.contains("!self.read_only()&&!self.busy()&&self.dirty()"));
             assert!(body.contains("if clicked{self.save(gateway,ui.ctx().clone());}"));
         }
-        let layout=include_str!("ui_layout.rs");
-        let owner=layout.split("fn management_save_page(").nth(1).unwrap()
-            .split("fn fixed_status_slot(").next().unwrap();
-        assert!(owner.contains("if has_save{management_save_reserve()}else{0.0}"));
-        assert!(owner.contains(".max_height(body_height).auto_shrink([false,false]).show(ui,body).inner"));
-        assert!(owner.contains("if !has_save{return false;}"));
-        assert!(owner.contains("crate::button::action(actions,\"설정 저장\",theme::ButtonRole::Primary,enabled).clicked()"));
+        let layout=include_str!("settings_layout.rs");
+        assert!(layout.contains(".max_height(height).auto_shrink([false,false]).show(ui,body).inner"));
+        assert!(layout.contains("Layout::right_to_left(Align::Center),|actions|"));
+        assert!(layout.contains("crate::button::action(actions,\"설정 저장\",theme::ButtonRole::Primary,enabled)"));
+        assert!(!include_str!("ui_layout.rs").contains("fn management_save_page("));
 
         let messages=include_str!("automatic_message_manager.rs");
         assert!(messages.contains("if !self.loaded{"));
@@ -1634,6 +1632,16 @@ pub(crate) mod general_screen_geometry_tests {
                     let registry=samples.iter().filter(|s|s.registry.is_some()).collect::<Vec<_>>();
                     if frame<2{continue;}
                     let visible=assert_registry_actions(&output,&samples);
+                    let saves=samples.iter().filter(|s|s.role=="settings card save").collect::<Vec<_>>();
+                    assert_eq!(saves.len(),1,"one save inside the registry card, tab {tab}");
+                    let save=saves[0];
+                    let card=samples.iter().find(|s|s.role=="card"&&s.rect.contains_rect(save.rect))
+                        .expect("save must be inside the card");
+                    assert!((card.rect.right()-save.rect.right()-theme::SECTION_PADDING-theme::FRAME_STROKE_WIDTH).abs()<=1.0,
+                        "save must align with card inner right");
+                    assert!((card.rect.bottom()-save.rect.bottom()-theme::SECTION_PADDING-theme::FRAME_STROKE_WIDTH).abs()<=1.0,
+                        "save must align with card inner bottom");
+                    assert!((save.rect.height()-theme::ACTION_PRIMARY_HEIGHT).abs()<=0.5);
                     if count==0{assert!(registry.is_empty(),"empty registry rendered actions");continue;}
                     assert!(!registry.is_empty(),"populated settings tab {tab} did not render any native actions");
                     assert_eq!(registry.len()%buttons,0,"incomplete action group");

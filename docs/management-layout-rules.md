@@ -131,3 +131,8 @@
 6. **소스 반영·CI·Windows 실제 캡처·실제 동작**을 구분해서 보고한다. 어느 하나만 통과하면 전체 완료로 보고하지 않는다.
 
 **적용 상태(문서 개편 시점):** 운임 관리 편성 화면을 레퍼런스로 **확정**, 다른 하위 탭은 **순차 적용 예정/미검수**. 과거 React 관리 화면 단계별 작업 목록은 git 이력에서 확인하며 현재 egui 완료 목록으로 승계하지 않는다.
+
+### 302차 확정 — 설정 카드 내부 저장 버튼 (2026-12-14)
+
+- 사용자 지정: 작업공간 최하단 우측 저장 제거, 현재 탭의 마지막 카드 내부 우측 하단에 기존 Primary 설정 저장 버튼 1개. 36pt, 콘텐츠 뒤 8pt 목표, 신규 구분선/안내/아이콘 없음. 실제 공통 section_frame inset은 SECTION_PADDING=12pt(+ 기존 frame stroke)로 확인되어 기존 전체 카드 inset 유지(제안 당시 16pt 설명은 정정). 카드 폭, 기존 10행 list viewport 및 scroll rail 유지. 바깥 페이지는 전체 남은 높이로 스크롤, 카드 footer는 표 내부 스크롤 밖이며 작은 창에서는 페이지 스크롤을 따름.
+- 5개 registry 공통 settings_registry::show가 draft 변경 반영 후 optional footer를 호출, 기본 설정 마지막 가격 단계 카드, 파일 마지막 발주 이미지 카드, 송하인 legacy review가 있으면 마지막 legacy 카드(연결 성공 프레임에는 정리 카드)만 소유. System 기존 미사용, 로딩 상태 미사용. 기존 dirty/read-only/busy 및 save gateway 흐름 유지. 전체 페이지 footer/reserve 폐기. 기존 async/registry geometry 검사와 static CT 계약 갱신. PATCH/STATIC, 실제 compile/CI/Windows 화면 검증 미회수. Work/새 브랜치/수동 CI/추가 빌드 없음.

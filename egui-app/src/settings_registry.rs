@@ -63,26 +63,24 @@ fn measured_action_width(ui:&Ui,role:Role)->f32{
     })
 }
 /// Existing add event is resolved before rendering the body.
-pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)){
-    let render=|ui:&mut Ui|{
+pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)->Option<bool>)->bool{
+    ui.scope(|ui|{
+        let width=ui.available_width().min(role.max_width());
+        ui.apply_shared_width(CardWidthPolicy::Bounded,width);
         crate::card::measured_management_section_card(ui,|card|{
             let render_body=|form:&mut Ui|{
                 let added=super::settings_layout::card_add_header(form,role.title(),role.add_label(),role==Role::Account||editable);
                 if role==Role::Account{
                     crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 }
-                body(form,added);
+                body(form,added)
             };
-            if role==Role::Account{
-                card.add_enabled_ui(editable,render_body);
-            }else{render_body(card);}
-        });
-    };
-    ui.scope(|ui|{
-        let width=ui.available_width().min(role.max_width());
-        ui.apply_shared_width(CardWidthPolicy::Bounded,width);
-        render(ui);
-    });
+            let save=if role==Role::Account{
+                card.add_enabled_ui(editable,render_body).inner
+            }else{render_body(card)};
+            save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))
+        }).inner
+    }).inner
 }
 /// Single-use row token ties reservation to rendering. Screen callbacks
 /// cannot substitute a smaller rectangle, width, or a different action role.

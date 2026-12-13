@@ -20,9 +20,6 @@ mod logical_alignment_tests{
 
     #[test]
     fn shared_size_constraints_preserve_native_layout_semantics(){
-        // The save footer budget is owned by this layout module.
-        assert_eq!(management_save_reserve(),
-            crate::button::action_style(theme::ButtonRole::Primary,true,false).0+theme::SPACE_8);
         let ctx=crate::ui_test_support::test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(600.0,500.0));
         let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
@@ -244,28 +241,6 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
         });
     following(ui,state);
     trailing(&mut result,state);
-}
-
-fn management_save_reserve()->f32{
-    crate::button::action_style(theme::ButtonRole::Primary,true,false).0+theme::SPACE_8
-}
-
-/// One owner for the scroll budget and the actual save footer. The body
-/// returns the current enabled state *after* its editors have run.
-pub(crate) fn management_save_page(
-    ui:&mut Ui,id:impl std::hash::Hash,has_save:bool,body:impl FnOnce(&mut Ui)->bool
-)->bool{
-    let body_height=(ui.available_height()-if has_save{management_save_reserve()}else{0.0}).max(1.0);
-    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
-    let enabled=scroll_area(ScrollAxes::Vertical).id_salt(id)
-        .max_height(body_height).auto_shrink([false,false]).show(ui,body).inner;
-    if !has_save{return false;}
-    ui.add_space(theme::SPACE_8);
-    ui.horizontal(|bar|{
-        bar.with_layout(Layout::right_to_left(Align::Center),|actions|{
-            crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled).clicked()
-        }).inner
-    }).inner
 }
 
 /// One-line status slot for state-dependent text. It always reserves the

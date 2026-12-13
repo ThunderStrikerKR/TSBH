@@ -869,49 +869,44 @@ impl SettingsView{
         if self.tab==SettingsTab::Basic{
             self.show_basic(ui,editable,Arc::clone(&gateway));
         }else{
-            let has_save=self.tab!=SettingsTab::System;
-            let clicked=crate::ui_layout::management_save_page(ui,("settings-view",self.tab.label()),has_save,|scroll|{
+            let clicked=settings_layout::page(ui,("settings-view",self.tab.label()),|scroll|{
                     match self.tab{
-                        SettingsTab::Business=>{
-                            self.show_business_registry(scroll,editable,Arc::clone(&gateway));
-                        },
+                        SettingsTab::Business=>self.show_business_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
-
                         SettingsTab::Senders=>{
-                            self.show_sender_registry(scroll,editable);
-                            self.show_legacy_sender_review(scroll,editable);
+                            let registry=self.show_sender_registry(scroll,editable);
+                            let legacy=self.show_legacy_sender_review(scroll,editable);
+                            registry||legacy
                         },
                         SettingsTab::Channels=>self.show_channel_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Files=>self.show_files(scroll,editable),
-                        SettingsTab::System=>self.show_system(scroll),
+                        SettingsTab::System=>{self.show_system(scroll);false},
                         SettingsTab::Origins=>self.show_dispatch_locations(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Basic=>unreachable!(),
                     }
-                    !self.read_only()&&!self.busy()&&self.dirty()
                 });
             if clicked{self.save(gateway,ui.ctx().clone());}
         }
         });
     }
-    /// Keep the save control outside the page viewport. The account list
-    /// has its own bounded viewport; the page can still scroll at small sizes.
+    fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}
+    /// The last card owns the save action; the page scrolls normally.
     fn show_basic(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
-        let clicked=crate::ui_layout::management_save_page(ui,"settings-basic-body",true,|body|{
-            self.show_basic_body(body,editable,Arc::clone(&gateway));
-            !self.read_only()&&!self.busy()&&self.dirty()
+        let clicked=settings_layout::page(ui,"settings-basic-body",|body|{
+            self.show_basic_body(body,editable,Arc::clone(&gateway))
         });
         if clicked{self.save(gateway,ui.ctx().clone());}
     }
-    fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         ui.scope(|ui|{
             let width=ui.available_width().min(theme::SETTINGS_BASIC_CARD_MAX_WIDTH);
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             self.show_work_settings(ui,editable,gateway);
             ui.add_space(theme::SPACE_12);
-            self.show_price_tiers(ui,editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business");
-        });
+            self.show_price_tiers(ui,editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business")
+        }).inner
     }
-    fn show_price_tiers(&mut self,ui:&mut Ui,editable:bool){
+    fn show_price_tiers(&mut self,ui:&mut Ui,editable:bool)->bool{
         let mut slots=bando_data_access::price_tiers::slots(&self.draft);
         let mut changed=false;
         crate::card::measured_management_section_card(ui,|card|{
@@ -946,8 +941,9 @@ impl SettingsView{
                     }
                 }
             });
-        });
-        if changed{self.draft["priceTiers"]=slots;}
+            if changed{self.draft["priceTiers"]=slots;}
+            settings_layout::card_save_footer(card,self.save_enabled())
+        }).inner
     }
     fn ensure_directory_usage(&mut self,ui:&Ui,gateway:Arc<dyn BandoGateway>)->Option<u64>{
         let revision=self.source["revision"].as_u64();
@@ -960,7 +956,7 @@ impl SettingsView{
         }
         revision
     }
-    fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn show_dispatch_locations(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         let revision=self.ensure_directory_usage(ui,gateway);
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
         let saved=canonical("dispatchLocations",settings(&self.source).get("dispatchLocations"));
@@ -1028,10 +1024,11 @@ impl SettingsView{
                         }
                     });
                 });
-        });
-        if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["dispatchLocations"]=json!(next);}
-        else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["dispatchLocations"]=json!(next);}
-        if let Some(modal)=open{self.dispatch_modal=Some(modal);}
+            if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["dispatchLocations"]=json!(next);}
+            else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["dispatchLocations"]=json!(next);}
+            if let Some(modal)=open{self.dispatch_modal=Some(modal);}
+            Some(self.save_enabled())
+        })
     }
     pub fn has_dispatch_modal(&self)->bool{self.dispatch_modal.is_some()}
     pub fn show_dispatch_modal(&mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>){
@@ -1159,7 +1156,7 @@ impl SettingsView{
         self.dispatch_modal=Some(modal);
     }
 
-    fn show_business_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn show_business_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         let revision=self.ensure_directory_usage(ui,gateway);
         let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
         let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -1208,10 +1205,11 @@ impl SettingsView{
                         }
                     });
                 });
-        });
-        if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["businessProfiles"]=json!(next);}
-        else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["businessProfiles"]=json!(next);}
-        if let Some(modal)=open{self.business_modal=Some(modal);}
+            if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["businessProfiles"]=json!(next);}
+            else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["businessProfiles"]=json!(next);}
+            if let Some(modal)=open{self.business_modal=Some(modal);}
+            Some(self.save_enabled())
+        })
     }
     pub fn has_business_modal(&self)->bool{self.business_modal.is_some()}
     pub fn show_business_modal(&mut self,ctx:&Context,area:egui::Rect){
@@ -1397,7 +1395,7 @@ impl SettingsView{
         }
         self.business_modal=Some(modal);
     }
-    fn show_channel_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn show_channel_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         let revision=self.ensure_directory_usage(ui,gateway);
         let rows=self.draft["salesChannels"].as_array().cloned().unwrap_or_default();
         let saved=settings(&self.source)["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -1444,10 +1442,11 @@ impl SettingsView{
                         }
                     });
                 });
-        });
-        if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["salesChannels"]=json!(next);}
-        else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["salesChannels"]=json!(next);}
-        if let Some(modal)=open{self.channel_modal=Some(modal);}
+            if let Some(i)=delete{let mut next=rows.clone();next.remove(i);self.draft["salesChannels"]=json!(next);}
+            else if let Some(i)=toggle{let mut next=rows.clone();let active=next[i]["active"]!=false;next[i]["active"]=json!(!active);self.draft["salesChannels"]=json!(next);}
+            if let Some(modal)=open{self.channel_modal=Some(modal);}
+            Some(self.save_enabled())
+        })
     }
     pub fn has_channel_modal(&self)->bool{self.channel_modal.is_some()}
     pub fn show_channel_modal(&mut self,ctx:&Context,area:egui::Rect){
@@ -1567,7 +1566,7 @@ impl SettingsView{
             });
         });
     }
-    fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool){
+    fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool)->bool{
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let mut open=None;let mut delete=None;let mut toggle=None;
         settings_registry::show(ui,settings_registry::Role::Sender,editable,|form,added|{
@@ -1607,24 +1606,29 @@ impl SettingsView{
                         }
                     });
                 });
-        });
-        if let Some(i)=delete{
-            if let Some(rows)=self.draft["senderProfiles"].as_array_mut(){rows.remove(i);}
-        }else if let Some(i)=toggle{
-            let active=rows[i]["active"]!=false;
-            self.draft["senderProfiles"][i]["active"]=json!(!active);
-        }
-        if let Some(modal)=open{self.sender_modal=Some(modal);}
+            if let Some(i)=delete{
+                if let Some(rows)=self.draft["senderProfiles"].as_array_mut(){rows.remove(i);}
+            }else if let Some(i)=toggle{
+                let active=rows[i]["active"]!=false;
+                self.draft["senderProfiles"][i]["active"]=json!(!active);
+            }
+            if let Some(modal)=open{self.sender_modal=Some(modal);}
+            (!self.has_legacy_sender_review()).then(||self.save_enabled())
+        })
     }
-    fn show_legacy_sender_review(&mut self,ui:&mut Ui,editable:bool){
-        if bando_data_access::legacy_sender(&self.draft).is_some(){return;}
+    fn has_legacy_sender_review(&self)->bool{
+        if bando_data_access::legacy_sender(&self.draft).is_some(){return false;}
         let legacy=legacy_sender_row(&self.draft);
-        let present=!field(&legacy,"name").trim().is_empty()&&["address","postcode","phone","mobile"].iter()
-            .any(|key|!field(&legacy,key).trim().is_empty());
-        if !present{return;}
+        !field(&legacy,"name").trim().is_empty()&&["address","postcode","phone","mobile"].iter()
+            .any(|key|!field(&legacy,key).trim().is_empty())
+    }
+    fn show_legacy_sender_review(&mut self,ui:&mut Ui,editable:bool)->bool{
+        if !self.has_legacy_sender_review(){return false;}
+        let legacy=legacy_sender_row(&self.draft);
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
         let mut choice=None;
+        let mut clicked=false;
         card(ui,"기존 기본 송하인 정리",|form|{
             form.label(typography::body("기존 기본 송하인을 등록 목록에 연결합니다. 정리 후 저장하면 이 영역은 표시되지 않습니다."));
             form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
@@ -1640,20 +1644,25 @@ impl SettingsView{
                     }
                 }
             }
-        });
-        if let Some(row)=choice{
-            let mut next=self.draft.clone();
-            let mut rows=rows;
-            if let Some(old)=rows.iter_mut().find(|r|r["id"]==row["id"]){*old=row;}else{rows.push(row);}
-            next["senderProfiles"]=json!(rows);
-            match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
-                Ok(())=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
-                Err(error)=>self.error=Some(error),
+            if let Some(row)=choice{
+                let mut next=self.draft.clone();
+                let mut rows=rows;
+                if let Some(old)=rows.iter_mut().find(|r|r["id"]==row["id"]){*old=row;}else{rows.push(row);}
+                next["senderProfiles"]=json!(rows);
+                match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
+                    Ok(())=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
+                    Err(error)=>self.error=Some(error),
+                }
             }
-        }
+            // A successful import makes this the last rendered card for this frame.
+            if bando_data_access::legacy_sender(&self.draft).is_some(){
+                clicked=settings_layout::card_save_footer(form,self.save_enabled());
+            }
+        });
         // Keep the old input/lookup available only until the user explicitly
         // reviews the import. Nothing is migrated during load.
-        if bando_data_access::legacy_sender(&self.draft).is_none(){self.show_sender_settings(ui,editable);}
+        if bando_data_access::legacy_sender(&self.draft).is_none(){return self.show_sender_settings(ui,editable);}
+        clicked
     }
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
     fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value){
@@ -1869,7 +1878,7 @@ impl SettingsView{
         }
         self.sender_modal=Some(modal);
     }
-    fn show_sender_settings(&mut self,ui:&mut Ui,editable:bool){
+    fn show_sender_settings(&mut self,ui:&mut Ui,editable:bool)->bool{
         crate::card::measured_management_section_card(ui,|card|{
             let width=card.available_width();
             card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
@@ -1889,7 +1898,8 @@ impl SettingsView{
                     }
                 });
             });
-        });
+            settings_layout::card_save_footer(card,self.save_enabled())
+        }).inner
     }
     pub fn has_address_popup(&self)->bool{self.address_popup.is_some()}
     pub fn show_legacy_address_popup(&mut self,ctx:&Context,area:egui::Rect){
@@ -1954,7 +1964,7 @@ impl SettingsView{
             }
         }
     }
-    fn show_accounts(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
+    fn show_accounts(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         settings_registry::show(ui,settings_registry::Role::Account,editable,|form,added|{
                 let mut added_account=None;
                         if added{
@@ -1968,7 +1978,8 @@ impl SettingsView{
                             self.draft["accounts"]=json!(accounts);
                         }
                 self.show_account_rows(form,Arc::clone(&gateway),added_account.as_deref());
-        });
+                Some(self.save_enabled())
+        })
     }
     /// One account per compact registry row. The common table owns the
     /// header, row height, clipping and both scroll axes.
@@ -2209,7 +2220,7 @@ impl SettingsView{
         }
         self.account_transfer=Some(transfer);
     }
-    fn show_files(&mut self,ui:&mut Ui,editable:bool){
+    fn show_files(&mut self,ui:&mut Ui,editable:bool)->bool{
         let sections=[
             ("excelDirectory","Excel 보관함 위치",
               "설정되지 않음","보관함 폴더 선택"),
@@ -2218,6 +2229,7 @@ impl SettingsView{
             ("orderImageInboxDirectory","발주 이미지 자동 수신 폴더",
               "미설정: 이미지 폴더 자동 수신 중지","수신 폴더 선택"),
         ];
+        let mut clicked=false;
         ui.scope(|ui|{
             let width=ui.available_width().min(theme::SETTINGS_FILE_CARD_MAX_WIDTH);
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
@@ -2293,10 +2305,14 @@ impl SettingsView{
                                 }
                             }
                         }
+                        if index+1==sections.len(){
+                            clicked=settings_layout::card_save_footer(area,self.save_enabled());
+                        }
                     });
                 });
             }
         });
+        clicked
     }
     pub fn has_reload_confirmation(&self)->bool{
         self.reload_confirmation

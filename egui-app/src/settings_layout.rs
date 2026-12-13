@@ -3,6 +3,29 @@ use crate::{theme,typography};
 use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
 use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
 
+/// The page viewport owns only scrolling. Save belongs to the last card.
+pub(super) fn page(ui:&mut Ui,id:impl std::hash::Hash,body:impl FnOnce(&mut Ui)->bool)->bool{
+    let height=ui.available_height().max(1.0);
+    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+    crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical).id_salt(id)
+        .max_height(height).auto_shrink([false,false]).show(ui,body).inner
+}
+
+/// Last card action, after draft changes, using the card's existing inset.
+pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
+    let gap=(theme::SPACE_8-(card.cursor().top()-card.min_rect().bottom())).max(0.0);
+    card.add_space(gap);
+    let width=card.available_width();
+    let (_,clicked)=crate::ui_layout::fixed_row(card,Vec2::new(width,theme::ACTION_PRIMARY_HEIGHT),
+        Layout::right_to_left(Align::Center),|actions|{
+            let response=crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled);
+            #[cfg(test)]
+            crate::ui_test_support::record_component_geometry("settings card save",response.rect,actions.clip_rect(),None);
+            response.clicked()
+        });
+    clicked
+}
+
 /// Shared settings card heading and optional add action, before body edits.
 pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:bool)->bool{
     crate::popup::modal_form_row_spacing(form);
