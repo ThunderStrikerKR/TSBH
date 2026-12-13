@@ -2477,15 +2477,19 @@ function auditSettingsSectionContracts(source,file,partial=false){
   if(file==="popup/mod.rs"){
     try{
       const fields=contractRange(code,"pub(crate) struct ModalSectionStack<'a>","impl ModalSectionStack<'_>");
-      if(fields.join(" ")!==contractValues("{form:ModalFormStack<'a>,started:bool,}").join(" "))
+      if(fields.join(" ")!==contractValues("{form:ModalFormStack<'a>,started:bool,content_width:f32,}").join(" "))
         flag(0,"section stack fields must remain private");
       const body=contractRange(code,"impl ModalSectionStack<'_>","pub(crate) fn modal_section_stack");
       const entry=contractRange(code,"pub(crate) fn modal_section_stack","pub(crate) fn modal_form_row_spacing");
       expect(body,"fn section",1);expect(body,"fn",1);expect(code,"ModalSectionStack",4);
-      expect(body,"if self.started{let (_strip,_rule)=crate::ui_primitives::section_divider_symmetric(self.form.ui,theme::SECTION_DIVIDER_GAP);");
-      expect(body,"self.started=true;self.form.compact_group(|group|{group.label(typography::section_heading(title));");
+      expect(body,"let content_width=self.content_width;");
+      expect(body,"if self.started{let (_strip,_rule)=self.form.ui.scope(|divider|{divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;");
+      expect(body,"self.started=true;self.form.compact_group(|group|{group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);group.label(typography::section_heading(title));");
       expect(body,"section_divider_symmetric(",1);expect(body,"section_divider(",0);
-      expect(entry,"contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false})");
+      expect(body,"apply_shared_width(",2);
+      for(const forbidden of ["restrict_shared_clip","set_clip_rect","shrink2","set_width"])
+        expect(body,forbidden+"(",0);
+      expect(entry,"let bounds=form.available_rect_before_wrap();let content_width=bounds.width();let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});");
       expect(entry,"modal_master_controlled_spacing(form);");
     }catch(error){flag(0,error.message);}
     return hits;
@@ -2696,6 +2700,26 @@ function settingsSectionSelfTest(){
   assert.ok(audit(dispatch.replace("detail_action=settings_layout","button::action(ui,caption,role,true);detail_action=settings_layout")).length>0);
   assert.ok(audit(dispatch.replace("detail_action=settings_layout","let alias=ui;extra(alias);detail_action=settings_layout")).length>0);
   assert.ok(audit(dispatch.replace("detail_actions(ui,active","detail_actions(other,active")).length>0);
+  const owner=`pub(crate) struct ModalSectionStack<'a>{form:ModalFormStack<'a>,started:bool,content_width:f32,}
+    impl ModalSectionStack<'_>{pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
+      let content_width=self.content_width;
+      if self.started{let (_strip,_rule)=self.form.ui.scope(|divider|{
+        divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
+        crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;}
+      self.started=true;self.form.compact_group(|group|{
+        group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
+        group.label(typography::section_heading(title));contents(group)})}}
+    pub(crate) fn modal_section_stack<R>(ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
+      ui.scope(|form|{modal_master_controlled_spacing(form);
+        let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
+        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});result}).inner}
+    pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}`;
+  const ownerAudit=s=>auditSettingsSectionContracts(s,"popup/mod.rs",true);
+  assert.equal(ownerAudit(owner).length,0);
+  assert.ok(ownerAudit(owner.replace("let content_width=bounds.width();","let content_width=999.0;")).length>0);
+  assert.ok(ownerAudit(owner.replace("Fixed,content_width);","Fixed,divider.available_width());")).length>0);
+  assert.ok(ownerAudit(owner.replace("group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);","")).length>0);
+  assert.ok(ownerAudit(owner.replace("contents(group)","group.restrict_shared_clip(rect);contents(group)")).length>0);
 }
 
 function enforcementPolicySelfTest(){

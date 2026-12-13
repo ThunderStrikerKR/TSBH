@@ -282,6 +282,8 @@ pub fn form_field_label_sized(ui:&mut Ui,label:&str,width:f32)->Response {
         rect.top()+typography::form_label_text_y(rect.height(),galley.size().y));
     let overflow=galley.size().x>rect.width()+0.5;
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).galley(pos,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+    #[cfg(test)]
+    crate::ui_test_support::record_control_response("form label",&response,ui.clip_rect(),None);
     overflow_tooltip(response,overflow,label)
 }
 pub fn form_field_label(ui:&mut Ui,label:&str)->Response {

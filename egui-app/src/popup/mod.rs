@@ -820,18 +820,26 @@ pub(crate) fn modal_form_stack<R>(
 pub(crate) struct ModalSectionStack<'a>{
     form:ModalFormStack<'a>,
     started:bool,
+    content_width:f32,
 }
 impl ModalSectionStack<'_>{
     pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
+        let content_width=self.content_width;
+        // The first group's native minimum must not become the next group's
+        // width policy. A fresh child starts from the original form budget.
+        // Keep its actual min rect and clip observable; do not hide overflow.
         if self.started{
-            let (_strip,_rule)=crate::ui_primitives::section_divider_symmetric(
-                self.form.ui,theme::SECTION_DIVIDER_GAP);
+            let (_strip,_rule)=self.form.ui.scope(|divider|{
+                divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
+                crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)
+            }).inner;
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry(
                 "editor section boundary",_rule,self.form.ui.clip_rect(),None);
         }
         self.started=true;
         self.form.compact_group(|group|{
+            group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
             group.label(typography::section_heading(title));
             let result=contents(group);
             #[cfg(test)]
@@ -848,9 +856,9 @@ pub(crate) fn modal_section_stack<R>(
 )->R{
     ui.scope(|form|{
         modal_master_controlled_spacing(form);
-        #[cfg(test)]
         let bounds=form.available_rect_before_wrap();
-        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false});
+        let content_width=bounds.width();
+        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});
         #[cfg(test)]
         crate::ui_test_support::record_component_geometry(
             "editor section stack",Rect::from_min_max(bounds.min,egui::pos2(bounds.right(),form.min_rect().bottom())),

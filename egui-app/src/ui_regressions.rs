@@ -1454,6 +1454,14 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
+                    // Diagnose the original overflowing native control before
+                    // its geometry can cause a secondary section-rule failure.
+                    crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
+                    assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
+                    if kind==1{
+                        assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),7,
+                            "dispatch information and detail labels must use the traced common form owner");
+                    }
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
@@ -1464,6 +1472,15 @@ pub(crate) mod general_screen_geometry_tests {
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
                     if let Some(stack)=stacks.first(){
                         let near=|a:f32,b:f32|(a-b).abs()<=1.0;
+                        let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
+                        let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
+                            .min(form.inner.right()-theme::SPACE_4);
+                        assert!(near(stack.rect.left(),form.inner.left())&&near(stack.rect.right(),right),
+                            "settings form {kind}, width {width}, scale {scale}: stack {:?} disagrees with independent rail {right}",stack.rect);
+                        for group in &groups{
+                            assert!(near(group.rect.left(),stack.rect.left())&&near(group.rect.right(),stack.rect.right()),
+                                "settings form {kind}, width {width}, scale {scale}: actual group {:?} grew beyond the section budget {:?}",group.rect,stack.rect);
+                        }
                         fn collect_rules(shape:&egui::Shape,clip:Rect,stack:Rect,viewport:Rect,out:&mut Vec<(Rect,Rect)>){
                             match shape{
                                 egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)&&
@@ -1494,9 +1511,6 @@ pub(crate) mod general_screen_geometry_tests {
                             assert!(near(rule.height(),theme::SOFT_DIVIDER_WIDTH)
                                 &&near(rule.left(),stack.rect.left())&&near(rule.right(),stack.rect.right()),
                                 "settings form {kind}: section boundary width/height {rule:?} {:?}",stack.rect);
-                            let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
-                            let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
-                                .min(form.inner.right()-theme::SPACE_4);
                             assert!(near(rule.left(),form.inner.left())&&near(rule.right(),right),
                                 "settings form {kind}: boundary disagrees with independent form rail {rule:?} {right}");
                             if form.inner.expand(0.5).contains_rect(rule){
@@ -1510,7 +1524,6 @@ pub(crate) mod general_screen_geometry_tests {
                             }
                         }
                     }
-                    crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     let controls=samples.iter().filter(|s|s.form.is_some()
                         &&(matches!(s.role,"input"|"dropdown"|"button")||(kind==1&&s.role=="checkbox"))).collect::<Vec<_>>();
                     assert!(controls.iter().filter(|s|s.role=="input").count()>=min_inputs,
@@ -1533,7 +1546,6 @@ pub(crate) mod general_screen_geometry_tests {
                         }
                     }
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
-                    assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
                     // Locate the actual painted search caption, then verify the
                     // input and native button allocations rather than a width estimate.
                     if kind==1&&frame==2&&(width==420.0||width==1000.0){
