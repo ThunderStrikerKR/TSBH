@@ -217,6 +217,7 @@ mod management_search_caret_tests {
 #[cfg(test)]
 mod shared_input_rendering_tests{
     use super::*;
+    use crate::input::multiline_text_field;
     use typography::{DataValueContext,DataValueKind};
 
     #[derive(Debug)]
