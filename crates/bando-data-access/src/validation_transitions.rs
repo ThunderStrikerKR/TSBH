@@ -368,6 +368,64 @@ pub(super) fn mapping(before:&Value,next:&Value)->CheckResult{
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]
+    fn dispatch_fulfillment_capability_validation_preserves_legacy_and_rejects_invalid_transitions(){
+        use crate::{validate_dispatch_fulfillment,validate_dispatch_location_transition,validate_business_directory,DISPATCH_FULFILLMENT_METHODS};
+        let legacy=json!({"id":"STORE","name":"매장","mode":"DIRECT","active":true});
+        let factory=json!({"id":"FACTORY","name":"공장","mode":"REQUEST","active":true});
+        let state=json!({"settings":{"dispatchLocations":[legacy.clone(),factory.clone()]}});
+        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone()])).is_ok());
+        let new=json!({"id":"new","name":"신규","mode":"DIRECT","active":true});
+        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),new.clone()])).is_err());
+        for invalid in [json!(null),json!([]),json!("PARCEL"),json!([1]),json!(["INVALID"]),json!(["PARCEL","PARCEL"])]{
+            let mut row=new.clone();row["fulfillmentMethods"]=invalid;
+            assert!(validate_dispatch_fulfillment(&row,false).is_err());
+            assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),row])).is_err());
+        }
+        let mut configured=new.clone();
+        configured["fulfillmentMethods"]=json!(DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|code));
+        let next=json!([legacy.clone(),factory.clone(),configured.clone()]);
+        assert!(validate_dispatch_location_transition(&state,&next).is_ok());
+        assert!(validate_business_directory(&json!({"dispatchLocations":next.clone()})).is_ok());
+        let configured_state=json!({"settings":{"dispatchLocations":next}});
+        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy.clone(),factory.clone(),new])).is_err());
+        configured["fulfillmentMethods"]=json!(["PICKUP"]);
+        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy,factory,configured])).is_ok());
+    }
+
+    #[test]
+    fn dispatch_fulfillment_settings_patch_round_trips_and_rejects_erasure(){
+        let mut conn=rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES ('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_product_prices(product_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_recipients(id TEXT PRIMARY KEY,order_id TEXT,position INTEGER,payload TEXT);
+            CREATE TABLE core_items(id TEXT PRIMARY KEY,recipient_id TEXT,position INTEGER,payload TEXT);").unwrap();
+        let locations=json!([{"id":"STORE","name":"매장","mode":"DIRECT","active":true},
+            {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true}]);
+        let root=json!({"revision":7,"settings":{"accounts":[],"dispatchLocations":locations.clone()},
+            "aliases":[],"queue":[],"exports":[],"workflow":{"shipments":[]}});
+        conn.execute("INSERT INTO app_state VALUES (1,?1)",[root.to_string()]).unwrap();
+        let before=crate::read_v2_snapshot(&conn).unwrap();
+        let mut configured=locations.clone();
+        configured[0]["fulfillmentMethods"]=json!(["PARCEL","PICKUP"]);
+        let saved=crate::patch_settings_v2(&mut conn,false,
+            &json!({"dispatchLocations":configured.clone()}),&json!({"dispatchLocations":locations.clone()})).unwrap();
+        let reloaded=crate::read_v2_snapshot(&conn).unwrap();
+        assert_eq!(saved,reloaded);
+        assert_eq!(reloaded["settings"]["dispatchLocations"],configured);
+        assert_eq!(reloaded["revision"],8);
+        for key in ["products","orders","clients","aliases","queue","exports","workflow"]{
+            assert_eq!(before[key],reloaded[key],"capability update must preserve {key}");
+        }
+        assert!(crate::patch_settings_v2(&mut conn,false,
+            &json!({"dispatchLocations":locations}),&json!({"dispatchLocations":configured})).is_err());
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),reloaded);
+    }
     #[test] fn immutable_variant_id_cannot_hide_price_change(){
         let a=json!({"products":[{"id":"p","variants":[{"id":"v","retail":10}]}]});
         let mut b=a.clone();b["products"][0]["variants"][0]=json!({"id":"other","retail":20});

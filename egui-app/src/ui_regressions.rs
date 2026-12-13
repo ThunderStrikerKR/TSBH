@@ -1418,7 +1418,8 @@ pub(crate) mod general_screen_geometry_tests {
     fn actual_settings_scroll_forms_reserve_rail_space(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{
-            for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]{
+            for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]
+                .into_iter().chain((kind==1).then_some((420.0,550.0,1.0))){
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),1,2,false);
@@ -1511,14 +1512,25 @@ pub(crate) mod general_screen_geometry_tests {
                     }
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     let controls=samples.iter().filter(|s|s.form.is_some()
-                        &&matches!(s.role,"input"|"dropdown"|"button")).collect::<Vec<_>>();
+                        &&(matches!(s.role,"input"|"dropdown"|"button")||(kind==1&&s.role=="checkbox"))).collect::<Vec<_>>();
                     assert!(controls.iter().filter(|s|s.role=="input").count()>=min_inputs,
                         "settings form {kind} has missing native inputs");
                     assert!(controls.iter().filter(|s|s.role=="dropdown").count()>=min_dropdowns,
                         "settings form {kind} has missing native selectors");
                     if kind==1{
-                        assert_eq!(samples.iter().filter(|s|s.role=="checkbox").count(),6,
-                            "dispatch editor must reach all six shared capability checkboxes");
+                        let checks=controls.iter().filter(|s|s.role=="checkbox").collect::<Vec<_>>();
+                        assert_eq!(checks.len(),6,"all capability checkboxes must belong to the scroll form");
+                        for (i,a) in checks.iter().enumerate(){
+                            for b in &checks[i+1..]{
+                                let overlap=a.rect.intersect(b.rect);
+                                assert!(overlap.width()<=0.5||overlap.height()<=0.5,
+                                    "dispatch checkbox overlap: {:?} {:?}",a.rect,b.rect);
+                            }
+                        }
+                        if width==420.0{
+                            assert!(checks.windows(2).all(|pair|pair[0].rect.bottom()<=pair[1].rect.top()+0.5),
+                                "narrow dispatch capabilities must be a vertical list");
+                        }
                     }
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
                     assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
@@ -1551,6 +1563,60 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!(reached_rules.iter().all(|v|*v),"settings form {kind}: some section boundaries cannot be reached");
             }
         }
+    }
+
+    #[test]
+    fn actual_dispatch_fulfillment_modal_click_apply_cancel_and_legacy_restore(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
+        let ctx=test_context();
+        let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+        let mut page=crate::settings_view::SettingsView::geometry_dispatch_fulfillment_fixture(Arc::clone(&gateway),ctx.clone());
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,950.0));
+        let area=screen.shrink(12.0);
+        let draw=|page:&mut crate::settings_view::SettingsView,events:Vec<egui::Event>|{
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),
+                predicted_dt:0.05,events,..Default::default()},|ctx|{
+                begin_component_geometry();
+                egui::CentralPanel::default().show(ctx,|_|{});
+                page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+            });
+            let _=finish_component_geometry(screen);
+            output
+        };
+        let click=|page:&mut crate::settings_view::SettingsView,label:&str|{
+            let output=draw(page,vec![]);
+            let pos=painted_text_rects(&output,label).into_iter().map(|(rect,clip)|rect.intersect(clip))
+                .find(|rect|rect.is_positive()).expect(label).center();
+            let _=draw(page,vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                let _=draw(page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                    pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+        };
+        let open=|page:&mut crate::settings_view::SettingsView|{
+            page.geometry_open_scroll_form(1);
+            for _ in 0..3{let _=draw(page,vec![]);}
+        };
+        open(&mut page);
+        click(&mut page,"택배");
+        click(&mut page,"택배");
+        assert!(page.geometry_dispatch_fulfillment_state().1.unwrap().get("fulfillmentMethods").is_none());
+        click(&mut page,"적용");
+        assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
+        assert!(page.geometry_dispatch_fulfillment_state().0.get("fulfillmentMethods").is_none());
+        open(&mut page);
+        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"취소");
+        assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
+        assert!(page.geometry_dispatch_fulfillment_state().0.get("fulfillmentMethods").is_none());
+        open(&mut page);
+        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"적용");
+        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","PICKUP"]));
+        assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
+        open(&mut page);
+        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"적용");
+        assert_eq!(page.geometry_dispatch_fulfillment_state().1.unwrap()["fulfillmentMethods"],serde_json::json!([]));
+        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","PICKUP"]));
+        click(&mut page,"취소");
     }
 
     #[test]

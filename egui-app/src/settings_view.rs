@@ -1064,6 +1064,8 @@ impl SettingsView{
             }
         }
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
+        let allow_unconfigured=rows.iter().any(|row|
+            row["id"]==modal.row["id"]&&row.get("fulfillmentMethods").is_none());
         let title=if modal.transfer.is_some(){"입출고지 이전"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
         let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
         if let Some(transfer)=modal.transfer.as_mut(){
@@ -1127,8 +1129,12 @@ impl SettingsView{
                                         let mut selected=before;
                                         settings_layout::fulfillment_choices(ui,&mut selected);
                                         if selected!=before{
-                                            modal.row["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
-                                                .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
+                                            if allow_unconfigured&&!selected.iter().any(|checked|*checked){
+                                                if let Some(row)=modal.row.as_object_mut(){row.remove("fulfillmentMethods");}
+                                            }else{
+                                                modal.row["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+                                                    .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
+                                            }
                                             modal.error=None;
                                         }
                                     });
@@ -1141,7 +1147,7 @@ impl SettingsView{
                         },|right|{
                             let valid=!field(&modal.row,"name").trim().is_empty()&&matches!(modal.row["mode"].as_str(),Some("DIRECT"|"REQUEST"))&&
                                 !dispatch_duplicate(&rows,&modal.row)&&
-                                bando_data_access::validate_dispatch_fulfillment(&modal.row,field(&modal.row,"id").is_empty()).is_ok();
+                                bando_data_access::validate_dispatch_fulfillment(&modal.row,!allow_unconfigured).is_ok();
                             apply=crate::button::action(right,"적용",ButtonRole::Primary,
                                 valid&&!busy&&modal.pending.is_none()).clicked();
                         });
@@ -2510,6 +2516,18 @@ impl SettingsView {
         page.dispatch_usage=json!({"revision":1,"locations":usage("location",6),
             "businesses":usage("business",5),"channels":usage("channel",2)});
         page
+    }
+
+    pub(crate) fn geometry_dispatch_fulfillment_fixture(gateway:Arc<dyn BandoGateway>,ctx:Context)->Self{
+        let mut page=Self::geometry_fixture(gateway,ctx,7,true);
+        page.draft=json!({"dispatchLocations":canonical("dispatchLocations",None)});
+        page.source=json!({"settings":page.draft.clone(),"mode":"business","revision":1,
+            "readOnly":false,"dataAvailable":true});
+        page
+    }
+
+    pub(crate) fn geometry_dispatch_fulfillment_state(&self)->(&Value,Option<&Value>){
+        (&self.draft["dispatchLocations"][0],self.dispatch_modal.as_ref().map(|modal|&modal.row))
     }
 
     pub(crate) fn geometry_open_scroll_form(&mut self,kind:usize){

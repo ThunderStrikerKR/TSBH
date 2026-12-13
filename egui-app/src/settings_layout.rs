@@ -45,8 +45,12 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
         }
     };
     crate::popup::modal_labeled_row_with_width(ui,"상품 인도 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-        crate::popup::modal_body_pair_with_gap(line,selected,112.0,theme::SPACE_8,
-            |left,selected|draw(left,selected,0),|right,selected|draw(right,selected,1));
+        // The label row is horizontal; the choices must own a vertical
+        // child before the shared pair can fall back to a single column.
+        line.with_layout(Layout::top_down(Align::Min),|column|{
+            crate::popup::modal_body_pair_with_gap(column,selected,112.0,theme::SPACE_8,
+                |left,selected|draw(left,selected,0),|right,selected|draw(right,selected,1));
+        });
     });
 }
 

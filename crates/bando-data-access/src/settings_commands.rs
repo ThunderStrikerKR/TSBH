@@ -1206,32 +1206,3 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
 pub fn channel_dispatch_reference_count(settings:&Value,id:&str)->usize{
     dispatch_list(&settings["salesChannels"]).iter().filter(|row|dispatch_text(row,"defaultDispatchLocationId")==id).count()
 }
-
-#[cfg(test)]
-mod dispatch_fulfillment_tests{
-    use super::*;
-    use serde_json::json;
-    #[test]
-    fn dispatch_fulfillment_capability_validation_preserves_legacy_and_rejects_invalid_transitions(){
-        let legacy=json!({"id":"STORE","name":"매장","mode":"DIRECT","active":true});
-        let factory=json!({"id":"FACTORY","name":"공장","mode":"REQUEST","active":true});
-        let state=json!({"settings":{"dispatchLocations":[legacy.clone(),factory.clone()]}});
-        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone()])).is_ok());
-        let new=json!({"id":"new","name":"신규","mode":"DIRECT","active":true});
-        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),new.clone()])).is_err());
-        for invalid in [json!(null),json!([]),json!("PARCEL"),json!([1]),json!(["INVALID"]),json!(["PARCEL","PARCEL"])]{
-            let mut row=new.clone();row["fulfillmentMethods"]=invalid;
-            assert!(validate_dispatch_fulfillment(&row,false).is_err());
-            assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),row])).is_err());
-        }
-        let mut configured=new.clone();
-        configured["fulfillmentMethods"]=json!(DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|code));
-        let next=json!([legacy.clone(),factory.clone(),configured.clone()]);
-        assert!(validate_dispatch_location_transition(&state,&next).is_ok());
-        assert!(validate_business_directory(&json!({"dispatchLocations":next.clone()})).is_ok());
-        let configured_state=json!({"settings":{"dispatchLocations":next}});
-        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy.clone(),factory.clone(),new])).is_err());
-        configured["fulfillmentMethods"]=json!(["PICKUP"]);
-        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy,factory,configured])).is_ok());
-    }
-}
