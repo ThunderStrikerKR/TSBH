@@ -1095,9 +1095,7 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        workspace.fixed_form_region("dispatch-editor-body",height,|body|{
-                                body.add_enabled_ui(!busy,|form|{
-                                    crate::popup::modal_section_stack(form,|sections|{
+                        settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,&mut modal,|sections,modal|{
                                     sections.section("입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
                                         let response=crate::popup::modal_labeled_row_with_width(ui,"입출고지 명칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1118,13 +1116,9 @@ impl SettingsView{
                                         });
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
                                     });
-                                    });
-                                });
-                                let duplicate=dispatch_duplicate(&rows,&modal.row);
+                            let duplicate=dispatch_duplicate(&rows,&modal.row);
                                 let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 입출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
-                                let status_width=body.available_width();
-                                let _=crate::ui_layout::fixed_status_slot(body,status_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
-                                    theme::message_ink(theme::MessageInkRole::Danger));
+                                (status,theme::message_ink(theme::MessageInkRole::Danger))
                         });
                         workspace.footer(|left|{
                             if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -1239,9 +1233,7 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                    workspace.fixed_form_region("business-editor-body",height,|body|{
-                            body.add_enabled_ui(!busy,|form|{
-                                crate::popup::modal_section_stack(form,|sections|{
+                    settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,&mut modal,|sections,modal|{
                                 sections.section("사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
@@ -1329,8 +1321,6 @@ impl SettingsView{
                                         }
                                     }
                                 });
-                            });
-                            });
                             let mismatch=modal.classification.is_some_and(|(kind,_)|{
                                 let chosen=modal.row["businessType"].as_str().unwrap_or("");
                                 !chosen.is_empty()&&chosen!=kind
@@ -1338,9 +1328,7 @@ impl SettingsView{
                             let status=if busy{Some("처리 중…")}else if modal.job.pending(){Some("국세청 조회 중…")}
                                 else{modal.lookup_error.as_deref()
                                     .or(mismatch.then_some("번호에 따른 분류와 선택한 사업자 유형이 다릅니다."))};
-                            let width=body.available_width();
-                            let _=crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,
-                                theme::message_ink(theme::MessageInkRole::Danger));
+                            (status,theme::message_ink(theme::MessageInkRole::Danger))
                     });
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -1478,9 +1466,8 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
-                    workspace.fixed_form_region("channel-editor-body",height,|body|{
+                    settings_layout::editor_sections(workspace,"channel-editor-body",height,true,&mut modal,|sections,modal|{
                             let before=modal.row.clone();
-                            crate::popup::modal_section_stack(body,|sections|{
                             sections.section("판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
                                 let response=crate::popup::modal_labeled_row_with_width(ui,"판매 경로 명칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1529,12 +1516,10 @@ impl SettingsView{
                                 if field(&modal.row,"accountId")!=account{modal.row["accountId"]=json!(account);}
                                 directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false);
                             });
-                            });
                             if before!=modal.row{modal.error=None;}
                             let validation=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row);
                             let status=validation.or(modal.error.as_deref());
-                            let width=body.available_width();
-                            let _=crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,theme::message_ink(theme::MessageInkRole::Danger));
+                            (status,theme::message_ink(theme::MessageInkRole::Danger))
                     });
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,true).clicked(){cancel=true;}
@@ -1773,10 +1758,8 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        workspace.fixed_form_region("sender-editor-body",height,|body|{
-                                    body.add_enabled_ui(!busy,|form|{
+                        settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,&mut modal,|sections,modal|{
                                         let old=modal.row.clone();
-                                        crate::popup::modal_section_stack(form,|sections|{
                                         self.sender_fields(sections,&mut modal.row);
                                         if old!=modal.row{modal.notice.clear();}
                                         let id=field(&modal.row,"id");
@@ -1806,9 +1789,7 @@ impl SettingsView{
                                                     });
                                             });
                                         }
-                                        });
                                         let identity=sender_identity(&modal.row);
-                                        let id=field(&modal.row,"id");
                                         let duplicates:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(id.as_str())&&sender_identity(r)==identity).collect();
                                         let complete=sender_complete(&modal.row);
                                         let (status,ink)=if !complete{
@@ -1819,9 +1800,7 @@ impl SettingsView{
                                             ((!modal.notice.is_empty()).then_some(modal.notice.as_str()),theme::message_ink(theme::MessageInkRole::Success))
                                         };
                                         apply=complete&&duplicates.is_empty();
-                                        let width=form.available_width();
-                                        let _=crate::ui_layout::fixed_status_slot(form,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
-                                    });
+                                        (status,ink)
                         });
                         workspace.footer(|left|{
                             if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -2517,6 +2496,11 @@ impl SettingsView {
                 row:json!({}),notice:String::new(),location_selection:None}),
             _=>unreachable!(),
         }
+    }
+    pub(crate) fn geometry_reveal_business_optional_error(&mut self,ctx:&Context){
+        let modal=self.business_modal.as_mut().expect("business editor fixture");
+        modal.input_error_field=Some("industry");
+        modal.reveal_optional_errors(ctx);
     }
     pub(crate) fn geometry_draw_scroll_form(&mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>){
         self.show_business_modal(ctx,area);

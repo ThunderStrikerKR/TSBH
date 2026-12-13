@@ -1149,7 +1149,7 @@ const compositeContracts = {
   "table/mod.rs:export_history_action_cell":{"control_cell":1},
   "table/mod.rs:history_order_action_cell":{"control_cell":1},
   "table/mod.rs:history_shipment_action_cell":{"control_cell":1},
-  "settings_view.rs:show_sender_modal":{".fixed_form_region":1,"ui_layout::fixed_result_viewport":1,"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
+  "settings_view.rs:show_sender_modal":{"settings_layout::editor_sections":1,"ui_layout::fixed_result_viewport":1,"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
   "settings_layout.rs:sender_location_row":{"ui_layout::fixed_row":2,"checkbox::checkbox":1,"table::sender_location_owner_status":1},
   "ui_layout.rs:management_toolbar_slot":{"toolbar_slot":1},
   "ui_layout.rs:freight_assignment_toolbar_slot":{"toolbar_slot":1,"management_toolbar_trailing_rect":1,"apply_spacing_role":1},
@@ -1196,13 +1196,14 @@ const compositeContracts = {
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
-  "settings_view.rs:show_dispatch_modal":{".fixed_form_region":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
+  "settings_view.rs:show_dispatch_modal":{"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1},
   "settings_view.rs:show_page":{"ui_layout::management_save_page":1},
   "settings_view.rs:show_basic":{"ui_layout::management_save_page":1},
+  "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
-  "settings_view.rs:show_business_modal":{".fixed_form_region":1},
-  "settings_view.rs:show_channel_modal":{".fixed_form_region":1},
+  "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
+  "settings_view.rs:show_channel_modal":{"settings_layout::editor_sections":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
   "settings_layout.rs:transfer_status":{"ui_primitives::overflow_tooltip":1},
@@ -1266,7 +1267,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
   "table/mod.rs:sender_location_owner_status","table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
   "table/mod.rs:product_link_cell","table/mod.rs:export_history_action_cell",
-  "settings_view.rs:show_sender_modal","settings_layout.rs:sender_location_row",
+  "settings_view.rs:show_sender_modal","settings_layout.rs:sender_location_row","settings_layout.rs:editor_sections",
   "settings_view.rs:show_dispatch_modal","settings_view.rs:show_business_modal","settings_view.rs:show_channel_modal","settings_view.rs:show_price_tiers",
   "ui_layout.rs:management_toolbar_slot","ui_layout.rs:freight_assignment_toolbar_slot","ui_layout.rs:toolbar_slot",
   "table/mod.rs:freight_selector_cell","table/mod.rs:freight_settings_cell","freight_manager.rs:freight_history_table",
@@ -2454,15 +2455,19 @@ function globImportSelfTest(){
 // A shared divider call is insufficient: enforce the actual editor owner
 // and the ordered group composition within its callback.
 function auditSettingsSectionContracts(source,file,partial=false){
-  if(!["settings_view.rs","popup/mod.rs"].includes(file))return [];
-  const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  const reviewed=["settings_view.rs","settings_layout.rs","popup/mod.rs"];
+  if(!reviewed.includes(file)&&!source.includes("ModalSectionStack")&&!source.includes("modal_section_stack"))return [];
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=(i,rule)=>hits.push({line:tokens[i]?.line||1,rule:"settings section contract: "+rule});
+  const expect=(values,pattern,count=1)=>{if(contractCount(values,pattern)!==count)flag(0,"owner requires "+pattern);};
   if(file==="popup/mod.rs"){
-    const code=contractValues(source);
     try{
+      const fields=contractRange(code,"pub(crate) struct ModalSectionStack<'a>","impl ModalSectionStack<'_>");
+      if(fields.join(" ")!==contractValues("{form:ModalFormStack<'a>,started:bool,}").join(" "))
+        flag(0,"section stack fields must remain private");
       const body=contractRange(code,"impl ModalSectionStack<'_>","pub(crate) fn modal_section_stack");
       const entry=contractRange(code,"pub(crate) fn modal_section_stack","pub(crate) fn modal_form_row_spacing");
-      const expect=(values,pattern,count=1)=>{if(contractCount(values,pattern)!==count)flag(0,"owner requires "+pattern);};
+      expect(body,"fn section",1);expect(body,"fn",1);expect(code,"ModalSectionStack",4);
       expect(body,"if self.started{let (_strip,_rule)=crate::ui_primitives::section_divider_symmetric(self.form.ui,theme::SECTION_DIVIDER_GAP);");
       expect(body,"self.started=true;self.form.compact_group(|group|{group.label(typography::section_heading(title));");
       expect(body,"section_divider_symmetric(",1);expect(body,"section_divider(",0);
@@ -2471,51 +2476,110 @@ function auditSettingsSectionContracts(source,file,partial=false){
     }catch(error){flag(0,error.message);}
     return hits;
   }
+  if(file==="settings_layout.rs"){
+    expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
+    expect(code,"workspace.fixed_form_region(id,height,|body|{let (status,ink)=body.add_enabled_ui(enabled,|form|{crate::popup::modal_section_stack(form,|sections|draw(sections,state))}).inner;");
+    expect(code,"crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);");
+    return hits;
+  }
+  if(file!=="settings_view.rs"){
+    if(v.includes("ModalSectionStack")||v.includes("modal_section_stack"))flag(0,"unreviewed section stack consumer or extension");
+    return hits;
+  }
+  if(!partial){expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);}
+  const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs),parents=[],active=[],fnBodies=new Map(),fnTokens=new Map();
+  for(let i=0;i<v.length;i++){
+    while(active.length&&pairs.get(active.at(-1))<=i)active.pop();
+    parents[i]=active.at(-1);if(pairs.has(i))active.push(i);
+    if(v[i]==="{"&&scopes[i]&&scopes[i]!==scopes[i-1])fnBodies.set(scopes[i],i);
+    if(scopes[i]){
+      if(!fnTokens.has(scopes[i]))fnTokens.set(scopes[i],[]);
+      fnTokens.get(scopes[i]).push(i);
+    }
+  }
   const expected=new Map([
-    ["show_dispatch_modal",{stacks:1,titles:["입출고지 정보"],sender:0}],
-    ["show_business_modal",{stacks:1,titles:["사업자 정보","추가 정보","기본 업무 설정"],sender:0}],
-    ["show_channel_modal",{stacks:1,titles:["판매 경로 정보","기본 업무 설정"],sender:0}],
-    ["sender_fields",{stacks:0,titles:["기본 정보","주소 정보","연락처 정보"],sender:0}],
-    ["show_sender_modal",{stacks:2,titles:["기본 송하인으로 사용할 출고지"],sender:2}]
+    ["show_dispatch_modal",{role:"dispatch",titles:["입출고지 정보"],sender:0}],
+    ["show_business_modal",{role:"business",titles:["사업자 정보","추가 정보","기본 업무 설정"],sender:0}],
+    ["show_channel_modal",{role:"channel",titles:["판매 경로 정보","기본 업무 설정"],sender:0}],
+    ["sender_fields",{role:null,titles:["기본 정보","주소 정보","연락처 정보"],sender:0}],
+    ["show_sender_modal",{role:"sender",titles:["기본 송하인으로 사용할 출고지"],sender:2}]
   ]);
-  const seen=new Map([...expected].map(([name])=>[name,{stacks:[],titles:[],sender:0}]));
+  const seen=new Map([...expected].map(([name])=>[name,{roots:[],titles:[],sender:0,nested:0}]));
   const isCall=i=>v[i+1]==="("&&pairs.has(i+1)&&v[i-1]!=="fn";
+  const roots=[];
   for(let i=0;i<v.length;i++){
     const scope=scopes[i],record=seen.get(scope);
     if(v[i]==="card_section"&&isCall(i)&&!["card","show_sender_settings"].includes(scope))
       flag(i,"card-only helper used outside cards");
     if(["section_divider","section_divider_symmetric","section_divider_with_top_gap","soft_divider","heading"].includes(v[i])&&isCall(i)&&scope!=="card_section")
       flag(i,"direct heading/divider outside card owner");
-    if(!record)continue;
-    if(v[i]==="modal_section_stack"&&isCall(i)){
-      if(v[i-2]!=="popup"||v[i-1]!=="::")flag(i,"stack must use popup owner");
-      const open=i+1,end=pairs.get(open);
-      if(!["form","body","ui"].includes(v[i+2])||v.slice(i+3,i+7).join(" ")!==", | sections |")
-        flag(i,"stack must supply its private sections callback");
-      record.stacks.push([open,end]);
+    if(v[i]==="fixed_form_region"&&isCall(i))flag(i,"settings editor must use restricted editor_sections");
+    if(v[i]==="editor_sections"&&isCall(i)){
+      const expectedRole=expected.get(scope)?.role;
+      const open=i+1,end=pairs.get(open),root=v.indexOf("{",open);
+      if(!record||!expectedRole||v.slice(i-6,i).join(" ")!=="| workspace | { settings_layout ::"||
+          code[i+3]!==","||code[i+4]!==JSON.stringify(expectedRole+"-editor-body")||
+          v.slice(root-6,root).join(" ")!==", | sections , modal |"||pairs.get(root)>=end){
+        flag(i,"editor must enter its reviewed private section callback");continue;
+      }
+      record.roots.push(root);roots.push([root+1,pairs.get(root)]);
     }
+    if(v[i]==="modal_section_stack"&&isCall(i)){
+      const end=pairs.get(i+1);
+      const direct=contractValues("crate::popup::modal_section_stack(ui,|sections|self.sender_fields(sections,&mut modal.row))");
+      if(scope!=="show_sender_modal"||code.slice(i-4,end+1).join(" ")!==direct.join(" "))
+        flag(i,"only the reviewed sender transfer may nest a section stack");
+      else record.nested++;
+    }
+    if(!record)continue;
     if(v[i]==="section"&&isCall(i)){
       if(v[i-2]!=="sections"||v[i-1]!==".")flag(i,"section must use private stack");
       record.titles.push(tokens[i+2]?.literal??"");
-      if(scope!=="sender_fields"&&!record.stacks.some(([a,b])=>a<i&&i<b))flag(i,"section outside owning stack");
+      const root=scope==="sender_fields"?fnBodies.get(scope):record.roots[0],parent=parents[i];
+      if(scope==="show_sender_modal"){
+        const prefix=contractValues("if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){");
+        if(parents[parent]!==root||code.slice(parent-prefix.length+1,parent+1).join(" ")!==prefix.join(" "))
+          flag(i,"only the reviewed sender location condition may own an optional group");
+      }else if(parent!==root||!["{",";","}"].includes(v[i-3]))flag(i,"required section is not a direct callback statement");
     }
     if(v[i]==="sender_fields"&&isCall(i)){
       record.sender++;
+      const nested=v.slice(i-4,i).join(" ")==="sections | self .";
       if(v[i-2]!=="self"||v[i-1]!=="."||v[i+2]!=="sections"||
-         !record.stacks.some(([a,b])=>a<i&&i<b))flag(i,"nested sender form must consume owning stack");
+        (!nested&&(parents[i]!==record.roots[0]||!["{",";","}"].includes(v[i-3]))))
+        flag(i,"sender fields must directly consume the owning stack");
     }
-    if(["modal_master_body_section","modal_form_stack","compact_group","section_heading","painter","add_space","spacing_mut","set_clip_rect","restrict_shared_clip"].includes(v[i])&&isCall(i))
-      flag(i,"editor-local geometry bypass: "+v[i]);
+  }
+  // Follow local calls and local function aliases from the restricted form,
+  // not identically named variables or unrelated UI roles.
+  const forbidden=new Set(["card","card_section","section_heading","heading","section_divider","section_divider_symmetric",
+    "section_divider_with_top_gap","soft_divider","modal_master_body_section","modal_form_stack","compact_group",
+    "painter","label","add_space","spacing_mut","set_clip_rect","restrict_shared_clip","new_child","scope_builder",
+    "with_layout","allocate_ui","allocate_ui_at_rect","fixed_form_region","body_region"]);
+  const pending=[],visited=new Set();
+  const inspect=i=>{
+    const name=v[i];
+    if(forbidden.has(name)&&v[i-1]!=="fn"&&(isCall(i)||[".","::"].includes(v[i-1])))
+      flag(i,"editor-local geometry bypass: "+name);
+    if(fnTokens.has(name)&&v[i-1]!=="fn"&&v[i-1]!=="::"&&
+       (v[i-1]!=="."||["self","modal"].includes(v[i-2]))&&
+       (isCall(i)||v[i-1]==="="))pending.push(name);
+  };
+  for(const [a,b] of roots)for(let i=a;i<b;i++)inspect(i);
+  pending.push("sender_fields");
+  while(pending.length){
+    const name=pending.pop();if(visited.has(name))continue;visited.add(name);
+    for(const i of fnTokens.get(name)??[])inspect(i);
   }
   for(const [name,rule] of expected){
     if(partial&&!scopes.includes(name))continue;
     const got=seen.get(name);
-    if(got.stacks.length!==rule.stacks||got.sender!==rule.sender||
+    if(got.roots.length!==(rule.role?1:0)||got.sender!==rule.sender||got.nested!==(name==="show_sender_modal"?1:0)||
        JSON.stringify(got.titles)!==JSON.stringify(rule.titles.map(title=>JSON.stringify(title))))
       flag(0,"missing/reordered/duplicate group composition in "+name);
   }
   const business=seen.get("show_business_modal");
-  if(business.stacks.length){
+  if(business.roots.length){
     const opt=v.findIndex((x,i)=>x==="collapsing_header"&&scopes[i]==="show_business_modal");
     const additional=v.findIndex((x,i)=>x==="section"&&scopes[i]==="show_business_modal"&&tokens[i+2]?.literal==='"추가 정보"');
     if(additional<0||opt<=additional||opt>=pairs.get(additional+1))
@@ -2524,25 +2588,31 @@ function auditSettingsSectionContracts(source,file,partial=false){
   return hits;
 }
 function settingsSectionSelfTest(){
-  const valid='fn show_channel_modal(){popup::modal_section_stack(body,|sections|{sections.section("판매 경로 정보",|ui|{});sections.section("기본 업무 설정",|ui|{});});}';
+  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,&mut modal,|sections,modal|{sections.section("판매 경로 정보",|ui|{});sections.section("기본 업무 설정",|ui|{});(None,ink)});});}';
   const audit=s=>auditSettingsSectionContracts(s,"settings_view.rs",true);
   assert.equal(audit(valid).length,0);
   assert.ok(audit(valid.replace('sections.section("기본 업무 설정",|ui|{});',"")).length>0);
   assert.ok(audit(valid.replace("sections.section","section")).length>0);
   assert.ok(audit(valid.replace("sections.section","card_section")).length>0);
   assert.ok(audit(valid.replace("|ui|{}","|ui|{ui.add_space(4.0);}")).length>0);
-  assert.ok(audit(valid.replace("popup::modal_section_stack","fake::modal_section_stack")).length>0);
+  assert.ok(audit(valid.replace("settings_layout::editor_sections","fake::editor_sections")).length>0);
+  assert.ok(audit(valid.replace('sections.section("기본 업무 설정",|ui|{});','if false{sections.section("기본 업무 설정",|ui|{});}')).length>0);
+  assert.ok(audit(valid.replace("|ui|{}","|ui|{extra_gap(ui);}")+"fn extra_gap(ui:&mut Ui){ui.add_space(gap);}").length>0);
+  assert.ok(audit(valid.replace("|ui|{}","|ui|{let f=extra_title;f(ui);}")+"fn extra_title(ui:&mut Ui){ui.label(title);}").length>0);
+  assert.ok(audit(valid.replace("|ui|{}","|ui|{card(ui,title,draw);}")).length>0);
+  assert.ok(audit(valid.replace("(None,ink)","body.label(title);(None,ink)")).length>0);
   assert.ok(audit('fn unrelated(){card_section(ui,title,body);}').length>0);
   assert.ok(audit('fn show_sender_modal(){self.sender_fields(ui,row);}').length>0);
+  assert.ok(auditSettingsSectionContracts("impl Deref for ModalSectionStack<'_>{}","other.rs").length>0);
 }
 
 function enforcementPolicySelfTest(){
   const review=[];
-  const form="fn show_business_modal(){workspace.fixed_form_region(id,height,render);}";
+  const form="fn show_business_modal(){settings_layout::editor_sections(workspace,id,height,true,state,render);}";
   const formHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_modal"));
   assert.equal(formHits(form).length,0);
-  assert.ok(formHits(form.replace("fixed_form_region","scroll_region")).length>0);
-  assert.ok(formHits(form.replace("workspace.","other.")).length>0);
+  assert.ok(formHits(form.replace("editor_sections","scroll_region")).length>0);
+  assert.ok(formHits(form.replace("settings_layout::","other::")).length>0);
   assert.ok(formHits(form.replace("render);","render);ui.set_clip_rect(rect);")).length>0);
   assert.ok(formHits(form.replace("render);","render);scrollbar::scroll_area(axes);")).length>0);
   assert.ok(auditComposite("fn show_future_modal(){popup::modal_editor_workspace(ui,title,close,true,render);}",

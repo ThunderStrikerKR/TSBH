@@ -1431,6 +1431,7 @@ pub(crate) mod general_screen_geometry_tests {
                 let mut baseline:Vec<(&str,f32,f32)>=Vec::new();
                 let mut reached=Vec::new();
                 let mut footer=None;
+                let mut reached_rules=Vec::new();
                 for frame in 0..20{
                     let events=target.map_or_else(Vec::new,|pos|vec![
                         egui::Event::PointerMoved(pos),
@@ -1461,8 +1462,10 @@ pub(crate) mod general_screen_geometry_tests {
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
                     assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
                     assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
+                    if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
                     if let Some(stack)=stacks.first(){
                         for (i,rule) in rules.iter().enumerate(){
+                            let clip=rule.clip;
                             let rule=rule.rect;
                             let before=groups[i].rect;
                             let after=groups[i+1].rect;
@@ -1473,6 +1476,27 @@ pub(crate) mod general_screen_geometry_tests {
                             assert!(near(rule.height(),theme::SOFT_DIVIDER_WIDTH)
                                 &&near(rule.left(),stack.rect.left())&&near(rule.right(),stack.rect.right()),
                                 "settings form {kind}: section boundary width/height {rule:?} {:?}",stack.rect);
+                            let rail=theme::scroll_rail_geometry(theme::ScrollRailRole::Standard);
+                            let right=(form.outer.right()-rail.width-rail.inner_margin-rail.outer_margin-theme::SPACE_4)
+                                .min(form.inner.right()-theme::SPACE_4);
+                            assert!(near(rule.left(),form.inner.left())&&near(rule.right(),right),
+                                "settings form {kind}: boundary disagrees with independent form rail {rule:?} {right}");
+                            if form.inner.expand(0.5).contains_rect(rule){
+                                assert!(clip.expand(0.5).contains_rect(rule),"settings form {kind}: clipped section boundary");
+                                fn matching_rule(shape:&egui::Shape,clip:Rect,target:Rect)->usize{
+                                    match shape{
+                                        egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)&&
+                                            (r.rect.left()-target.left()).abs()<=0.5&&(r.rect.right()-target.right()).abs()<=0.5&&
+                                            (r.rect.top()-target.top()).abs()<=0.5&&(r.rect.bottom()-target.bottom()).abs()<=0.5&&
+                                            clip.expand(0.5).contains_rect(target)=>1,
+                                        egui::Shape::Vec(shapes)=>shapes.iter().map(|s|matching_rule(s,clip,target)).sum(),
+                                        _=>0,
+                                    }
+                                }
+                                let painted:usize=_output.shapes.iter().map(|s|matching_rule(&s.shape,s.clip_rect,rule)).sum();
+                                assert_eq!(painted,1,"settings form {kind}: missing or duplicate painted rule {rule:?}");
+                                reached_rules[i]=true;
+                            }
                         }
                     }
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
@@ -1503,15 +1527,61 @@ pub(crate) mod general_screen_geometry_tests {
                         .expect("fixed modal footer").rect;
                     if let Some(old)=footer{assert_rect_geometry("fixed form footer",current_footer,old,0.5);}
                     else{footer=Some(current_footer);}
-                    if reached.iter().all(|v|*v){break;}
+                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v){break;}
                     // Drive the real outer native scrollbar; keep the pointer
                     // near the top-left, away from the nested sender list.
                     target=Some(egui::pos2(form.inner.left()+4.0,form.inner.top()+10.0));
                 }
                 assert!(!reached.is_empty()&&reached.iter().all(|v|*v),
                     "settings form {kind}: some real inputs/actions cannot be reached by scrolling");
+                assert!(reached_rules.iter().all(|v|*v),"settings form {kind}: some section boundaries cannot be reached");
             }
         }
+    }
+
+    #[test]
+    fn business_optional_section_click_and_error_reveal_keep_two_boundaries(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
+        let ctx=test_context();
+        let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+        let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),1,2,false);
+        page.geometry_open_scroll_form(7);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1400.0,1200.0));
+        let area=screen.shrink(12.0);
+        let draw=|page:&mut crate::settings_view::SettingsView,events:Vec<egui::Event>|{
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),
+                predicted_dt:0.05,events,..Default::default()},|ctx|{
+                begin_component_geometry();
+                egui::CentralPanel::default().show(ctx,|_|{});
+                page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+            });
+            (output,finish_component_geometry(screen))
+        };
+        let check=|samples:&[crate::ui_test_support::ComponentGeometry],opened:bool|{
+            assert_eq!(samples.iter().filter(|s|s.role=="editor section group").count(),3);
+            assert_eq!(samples.iter().filter(|s|s.role=="editor section boundary").count(),2);
+            let inputs=samples.iter().filter(|s|s.form.is_some()&&s.role=="input").count();
+            assert_eq!(inputs,if opened{9}else{6},"optional fields must actually render only when open");
+        };
+        for _ in 0..3{let _=draw(&mut page,vec![]);}
+        let (mut output,mut samples)=draw(&mut page,vec![]);
+        check(&samples,false);
+        for opened in [true,false]{
+            let pos=painted_text_rects(&output,"선택 정보").into_iter()
+                .map(|(r,clip)|r.intersect(clip)).find(|r|r.is_positive()).expect("visible optional header").center();
+            let _=draw(&mut page,vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                let _=draw(&mut page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                    pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+            for _ in 0..8{let _=draw(&mut page,vec![]);}
+            (output,samples)=draw(&mut page,vec![]);
+            check(&samples,opened);
+        }
+        page.geometry_reveal_business_optional_error(&ctx);
+        for _ in 0..8{let _=draw(&mut page,vec![]);}
+        let (_,samples)=draw(&mut page,vec![]);
+        check(&samples,true);
     }
 
     #[test]
