@@ -2752,7 +2752,7 @@ function auditSelectedContracts(root,selection){
 // Registry input cells are fixed by their table owner, not native response
 // measurement. Require the actual call chain in production source, in
 // addition to the mandatory rendered account-screen geometry test.
-const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs","product_manager.rs","freight_manager.rs","highlight/native.rs"];
+const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs","product_manager.rs","freight_manager.rs","highlight/native.rs","highlight/mod.rs","automatic_message_manager.rs","main.rs","manual_workspace.rs","composite_reception.rs"];
 function auditRegistryInputContracts(sources){
   const failures=[];
   const check=(file,fn,patterns)=>{
@@ -2842,6 +2842,60 @@ function auditRegistryInputContracts(sources){
     ["ui.style_mut().visuals.widgets.active.expansion=0.0;",1],
     ["let result=draw(ui);ui.style_mut().visuals.widgets.active.expansion=previous;result",1]
   ]);
+  // HL-X04~07: required owner scopes, not merely file-wide presence.
+  check("automatic_message_manager.rs","message_editor_surface",[
+    ["crate::input::template_editor_surface(ui,width,",1],
+    ["highlight::paint_outline(",0],["template_editor_frame(",0]
+  ]);
+  for(const fn of ["edit_plain_message","edit_template_blocks"]){
+    check("automatic_message_manager.rs",fn,[["message_editor_surface(",1]]);
+  }
+  check("input/mod.rs","template_editor_surface",[
+    ["crate::highlight::prioritized_stroke(",1],["crate::highlight::paint_parts(",1],
+    ["Stroke::new(theme::FRAME_STROKE_WIDTH,egui::Color32::TRANSPARENT)",1],
+    ["highlight::paint_outline(",0]
+  ]);
+  check("input/mod.rs","flexible_text_field",[
+    ["flexible_text_field_with_required(ui,value,width,placeholder,false)",1]
+  ]);
+  check("input/mod.rs","flexible_text_field_with_required",[
+    ["if !required{return allocate_singleline_field(ui,size,edit,None);}",1],
+    ["allocate_singleline_field(ui,size,edit.frame(false),None)",1],
+    ["ui.painter().set(background,crate::highlight::required_input_frame(response.rect,fill))",1],
+    ["highlight::field_outline(",0]
+  ]);
+  check("highlight/mod.rs","required_input_frame",[
+    ["prioritized_stroke(Stroke::NONE,States{required:true,..Default::default()})",1],
+    ["Geometry::Control.corners()",1],["egui::StrokeKind::Inside",1]
+  ]);
+  check("input/mod.rs","fixed_hyphen_field",[
+    ['flexible_text_field_with_required(ui,value,width,"",required)',1]
+  ]);
+  check("settings_view.rs","edit_identity",[
+    ["crate::input::flexible_text_field_with_required(",1],["crate::input::fixed_hyphen_field(",1]
+  ]);
+  check("settings_view.rs","address_search_field_with_required",[
+    ["crate::input::flexible_text_field_with_required(",1]
+  ]);
+  check("input/mod.rs","reception_text_editor_at_click",[
+    ["crate::highlight_native::fixed_text_edit_geometry(&mut placed,|placed|edit.show(placed))",1],
+    ["edit.show(&mut placed)",0],["edit.show(",1]
+  ]);
+  for(const fn of ["reception_recipient_inline_cell_editor","reception_inline_cell_editor","reception_money_editor_at_rect","reception_quantity_editor"]){
+    check("input/mod.rs",fn,[["reception_text_editor_at_click(",1]]);
+  }
+  check("main.rs","details_and_freight",[
+    ["crate::input::reception_recipient_inline_cell_editor(",2],
+    ["crate::input::reception_item_numeric_editor(",2],
+    ["crate::input::reception_freight_inline_cell_editor_emphasized(",2]
+  ]);
+  check("manual_workspace.rs","selected_cell_editor_on_rect",[
+    ["crate::input::reception_recipient_inline_cell_editor(",1],
+    ["crate::input::reception_item_numeric_editor(",1],
+    ["crate::input::reception_freight_inline_cell_editor(",1],
+    ["crate::input::reception_inline_cell_editor(",1]
+  ]);
+  check("composite_reception.rs","reception_recipient_emphasis",[["edit.frame(false)",2]]);
   return failures;
 }
 function walkRustFiles(p){

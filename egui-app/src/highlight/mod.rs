@@ -62,6 +62,12 @@ pub(crate) fn field_background(ui:&Ui,rect:Rect,role:Role,opaque:bool){
 pub(crate) fn field_outline(ui:&Ui,rect:Rect,role:Role){
     paint_outline(ui.painter(),rect,field_geometry(role),role);
 }
+/// Required form inputs replace the native perimeter, not selection ink.
+pub(crate) fn required_input_frame(rect:Rect,fill:Color32)->egui::Shape{
+    let stroke=prioritized_stroke(Stroke::NONE,States{required:true,..Default::default()});
+    egui::Shape::Rect(egui::epaint::RectShape::new(
+        rect,Geometry::Control.corners(),fill,stroke,egui::StrokeKind::Inside))
+}
 pub(crate) fn prioritized_stroke(rest:Stroke,states:States)->Stroke{
     states.resolve().and_then(|role|palette(role).stroke).unwrap_or(rest)
 }

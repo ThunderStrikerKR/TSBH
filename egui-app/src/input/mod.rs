@@ -2,6 +2,7 @@
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
+use crate::ui_layout::geometry::UiWidthPolicyExt as _;
 use eframe::egui::{self,Align,Layout,Rect,Response,Stroke,Ui,Vec2};
 use crate::{theme,typography};
 use crate::button::{date_navigation_segment_button,DateNavigationSegmentGlyph};
@@ -646,18 +647,24 @@ pub(crate) fn money_field_with_unit(
 pub(crate) fn flexible_text_field(
     ui:&mut Ui, value:&mut String, width:f32, placeholder:&str
 )->Response {
-    let width=form_field_width(ui,width);
-    let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
-        typography::form_input_text_margin()).hint_text(input_placeholder(placeholder));
-    allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None)
+    flexible_text_field_with_required(ui,value,width,placeholder,false)
 }
 
-/// Same flexible input geometry, with the shared persistent validation outline.
+/// Preserve native selection ink: egui's selection.stroke also colors
+/// selected text. Required inputs replace the native frame at its original
+/// background paint position, without changing native editing or geometry.
 pub(crate) fn flexible_text_field_with_required(
     ui:&mut Ui,value:&mut String,width:f32,placeholder:&str,required:bool
 )->Response{
-    let response=flexible_text_field(ui,value,width,placeholder);
-    if required{crate::highlight::field_outline(ui,response.rect,crate::highlight::Role::RequiredInput);}
+    let width=form_field_width(ui,width);
+    let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
+        typography::form_input_text_margin()).hint_text(input_placeholder(placeholder));
+    let size=Vec2::new(width,theme::INPUT_HEIGHT);
+    if !required{return allocate_singleline_field(ui,size,edit,None);}
+    let fill=ui.visuals().text_edit_bg_color();
+    let background=ui.painter().add(egui::Shape::Noop);
+    let response=allocate_singleline_field(ui,size,edit.frame(false),None);
+    ui.painter().set(background,crate::highlight::required_input_frame(response.rect,fill));
     response
 }
 
@@ -895,9 +902,25 @@ pub(crate) fn template_text_segment(
 
 /// Shared input-role frame for an editor composed of native text segments
 /// and immutable inline controls. Read-only preview frames are not inputs.
-pub(crate) fn template_editor_frame()->egui::Frame{
-    theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)
+pub(crate) fn template_editor_surface<R>(
+    ui:&mut Ui,width:f32,render:impl FnOnce(&mut Ui)->(R,bool)
+)->egui::InnerResponse<R>{
+    // Keep the 1pt layout reserve even when the visible outline is 2pt.
+    let frame=theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)
         .inner_margin(theme::SPACE_12 as i8)
+        .stroke(Stroke::new(theme::FRAME_STROKE_WIDTH,egui::Color32::TRANSPARENT));
+    let inner_width=(width-frame.total_margin().sum().x).max(1.0);
+    let editor=frame.show(ui,|surface|{
+        surface.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,inner_width);
+        render(surface)
+    });
+    let (inner,focused)=editor.inner;
+    let stroke=crate::highlight::prioritized_stroke(
+        Stroke::new(theme::FRAME_STROKE_WIDTH,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).border),
+        crate::highlight::States{focused,..Default::default()});
+    crate::highlight::paint_parts(ui.painter(),editor.response.rect,
+        crate::highlight::Geometry::Control,None,Some(stroke));
+    egui::InnerResponse{inner,response:editor.response}
 }
 
 /// Shared exact-viewport multiline editor for content-specific text roles.
@@ -1018,7 +1041,8 @@ fn reception_text_editor_at_click(
                 egui::Direction::TopDown
             ))
     );
-    let mut output=edit.show(&mut placed);
+    let mut output=crate::highlight_native::fixed_text_edit_geometry(
+        &mut placed,|placed|edit.show(placed));
     if request_focus{
         output.response.request_focus();
         // The product/amount editor can be inset a few points from the

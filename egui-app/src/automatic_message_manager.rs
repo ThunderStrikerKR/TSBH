@@ -320,20 +320,12 @@ fn message_editor_surface(
     ui:&mut Ui,width:f32,id:impl std::hash::Hash,
     render:impl FnOnce(&mut Ui)->(bool,bool)
 )->bool{
-    let frame=crate::input::template_editor_frame();
-    let inner_width=(width-frame.total_margin().sum().x).max(1.0);
-    let editor=frame.show(ui,|surface|{
-        surface.apply_shared_width(CardWidthPolicy::Fixed,inner_width);
+    let editor=crate::input::template_editor_surface(ui,width,|surface|{
         message_content_slot(surface,MESSAGE_CONTENT_INNER_HEIGHT,id,render)
     });
-    let (changed,focused)=editor.inner;
-    if focused{
-        crate::highlight::paint_outline(ui.painter(),editor.response.rect,
-            crate::highlight::Geometry::Control,crate::highlight::Role::Focus);
-    }
     #[cfg(test)]
     crate::ui_test_support::record("message template editor",editor.response.rect);
-    changed
+    editor.inner
 }
 
 fn edit_plain_message(
@@ -1158,6 +1150,57 @@ impl AutomaticMessageManager {
             self.pending=None;
             self.after_save=Some(destination);
             self.start_save(gateway,ctx.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn verify_message_editor_perimeters(){
+    use egui::{Event,Modifiers,PointerButton,Rect};
+    use crate::ui_test_support::{test_context,TRACE,assert_single_input_perimeter,assert_rect_geometry};
+    for scale in [1.0,1.25,1.5,2.0]{
+        for protected in [false,true]{
+            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let def=*TEMPLATES.iter().find(|def|def.id=="modelMissing").expect("protected fixture");
+            let mut body=if protected{"{상품명}한글".to_owned()}else{"검증 안내문".to_owned()};
+            let original=body.clone();
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(800.0,400.0));
+            let mut draw=|events:Vec<Event>,enabled:bool|{
+                TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                let time=ctx.input(|input|input.time)+0.1;
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        if protected{edit_template_blocks(ui,def,&mut body,enabled,650.0);}
+                        else{edit_plain_message(ui,&mut body,enabled,650.0,"hl-plain",None);}
+                    });
+                });
+                let trace=TRACE.with(|trace|trace.borrow_mut().take().unwrap());
+                let outer=trace.iter().find(|(role,_)|*role=="message template editor").expect("actual message editor").1;
+                let point=if protected{trace.iter().filter(|(role,_)|*role=="message template text segment").last().expect("editable text segment").1.center()}
+                    else{outer.min+egui::vec2(24.0,24.0)};
+                (outer,point,output)
+            };
+            let _=draw(vec![],true);
+            let normal=draw(vec![],true);
+            let resting=egui::Stroke::new(1.0,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).border);
+            let focus=egui::Stroke::new(2.0,theme::border_ink(theme::BorderRole::Focus));
+            let check=|frame:&(Rect,egui::Pos2,egui::FullOutput),stroke|{
+                assert_rect_geometry("message outer footprint",frame.0,normal.0,0.5);
+                assert_eq!(assert_single_input_perimeter(&frame.2,normal.0,screen,Some(stroke)),
+                    egui::CornerRadius::same(theme::CONTROL_RADIUS));
+            };
+            check(&normal,resting);
+            let p=normal.1;
+            let press=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            let hovered=draw(vec![Event::PointerMoved(p)],true);check(&hovered,resting);
+            draw(vec![press(p,true)],true);draw(vec![press(p,false)],true);
+            let focused=draw(vec![],true);
+            assert!(ctx.wants_keyboard_input(),"message native focus not exercised");
+            check(&focused,focus);
+            ctx.memory_mut(|memory|{if let Some(id)=memory.focused(){memory.surrender_focus(id);}});
+            let blurred=draw(vec![Event::PointerGone],true);check(&blurred,resting);
+            let disabled=draw(vec![],false);check(&disabled,resting);
+            drop(draw);assert_eq!(body,original);
         }
     }
 }

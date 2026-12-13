@@ -528,6 +528,39 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect)
     }
     targets
 }
+/// Actual visible outer perimeter, including both neutral and accent strokes.
+pub(crate) fn assert_single_input_perimeter(output:&egui::FullOutput,
+    target:Rect,viewport:Rect,expected:Option<egui::Stroke>)->egui::CornerRadius{
+    fn collect(shape:&egui::Shape,clip:Rect,target:Rect,
+        out:&mut Vec<(Rect,Rect,egui::Stroke,egui::StrokeKind,egui::CornerRadius)>){
+        match shape{
+            egui::Shape::Rect(s) if s.stroke.width>0.0&&s.stroke.color.a()>0&&
+                (s.rect.left()-target.left()).abs()<=3.0&&
+                (s.rect.right()-target.right()).abs()<=3.0&&
+                (s.rect.top()-target.top()).abs()<=3.0&&
+                (s.rect.bottom()-target.bottom()).abs()<=3.0=>{
+                    out.push((s.rect,clip,s.stroke,s.stroke_kind,s.corner_radius));
+                }
+            egui::Shape::Vec(shapes)=>for shape in shapes{collect(shape,clip,target,out);},
+            _=>{}
+        }
+    }
+    let mut found=Vec::new();
+    for paint in &output.shapes{collect(&paint.shape,paint.clip_rect,target,&mut found);}
+    assert!(target.intersect(viewport).is_positive(),"perimeter fixture must be visible");
+    assert_eq!(found.len(),1,"missing or duplicate input perimeter: {target:?}");
+    let (actual,clip,stroke,kind,corners)=found[0];
+    assert_rect_geometry("input perimeter",actual,target,0.5);
+    assert_rect_geometry("input perimeter visible bounds",
+        actual.intersect(clip).intersect(viewport),target.intersect(viewport),0.5);
+    assert_eq!(kind,egui::StrokeKind::Inside);
+    if let Some(expected)=expected{
+        assert_geometry_value("input perimeter","stroke width",stroke.width,expected.width,0.01);
+        assert_eq!(stroke.color,expected.color,"input perimeter role ink");
+    }
+    corners
+}
+
 /// Inspect the final egui shape list, not a call trace or the helper's
 /// computed rectangle. Every visible active cell needs exactly one outline;
 /// an inactive/disabled cell must not acquire one.

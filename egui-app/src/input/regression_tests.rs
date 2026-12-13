@@ -357,6 +357,41 @@ mod shared_input_rendering_tests{
             check_stable(&normal,&disabled);
             assert_eq!(draft,value,"focus/permission changes must not edit data");
         }
+        // Required inputs use one visible perimeter in every state.
+        for scale in [1.0,1.25,1.5,2.0]{
+            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let mut draft="검증 상호".to_owned();
+            let mut render=|required,enabled,pointer|draw_input_at(&ctx,"검증 상호",pointer,|ui|{
+                ui.add_enabled_ui(enabled,|ui|crate::input::flexible_text_field_with_required(
+                    ui,&mut draft,240.0,"",required)).inner
+            });
+            let normal=render(false,true,None);
+            let required=render(true,true,None);
+            let expected=egui::Stroke::new(2.0,theme::required_input_palette().border);
+            let check=|frame:&InputFrame|{
+                let radius=crate::ui_test_support::assert_single_input_perimeter(
+                    &frame.3,normal.0.rect,normal.0.rect,Some(expected));
+                assert_eq!(radius,egui::CornerRadius::same(theme::CONTROL_RADIUS));
+                check_stable(&normal,frame);
+                assert_eq!(normal.0.id,frame.0.id);
+            };
+            check(&required);
+            let _=render(true,true,Some(normal.0.rect.center()));
+            let hovered=render(true,true,Some(normal.0.rect.center()));
+            assert!(hovered.0.hovered());check(&hovered);
+            ctx.memory_mut(|memory|memory.request_focus(normal.0.id));
+            let focused=render(true,true,None);
+            assert!(focused.0.has_focus());check(&focused);
+            let cleared=render(false,true,None);
+            assert!(cleared.0.has_focus());
+            check_native_perimeter(&cleared);check_stable(&normal,&cleared);
+            ctx.memory_mut(|memory|memory.surrender_focus(normal.0.id));
+            let disabled=render(true,false,None);
+            assert!(!disabled.0.enabled());
+            crate::ui_test_support::assert_single_input_perimeter(&disabled.3,normal.0.rect,normal.0.rect,None);
+            check_stable(&normal,&disabled);
+            drop(render);assert_eq!(draft,"검증 상호");
+        }
         // Framed memo and sized multiline inputs have the same native
         // expansion rule; frameless template segments own no perimeter.
         for sized in [false,true]{
@@ -444,8 +479,27 @@ mod shared_input_rendering_tests{
                 });
                 check_font(&edited.1,&expected);
                 check_stable(&normal,&edited);
+                if !active{check_native_perimeter(&edited);}
             }
             assert_eq!(draft,value);
+        }
+        for scale in [1.0,1.25,1.5,2.0]{
+            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let mut draft="010-1234-5678".to_owned();
+            let mut draw=|required,focus|draw_input(&ctx,"010-1234-5678",|ui|{
+                let (cell,_)=ui.allocate_exact_size(Vec2::new(260.0,36.0),Sense::hover());
+                reception_recipient_inline_cell_editor(ui,cell,&mut draft,focus,None,true,(false,required))
+            });
+            let initial=draw(false,true);
+            let focused=draw(false,false);
+            assert!(focused.0.has_focus());check_native_perimeter(&focused);
+            check_stable(&initial,&focused);
+            let required=draw(true,false);
+            assert!(required.0.has_focus());
+            crate::ui_test_support::assert_single_input_perimeter(&required.3,initial.0.rect,initial.0.rect,
+                Some(egui::Stroke::new(2.0,theme::required_input_palette().border)));
+            check_stable(&initial,&required);
+            drop(draw);assert_eq!(draft,"010-1234-5678");
         }
     }
     #[test]

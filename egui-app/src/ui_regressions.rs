@@ -2402,6 +2402,7 @@ pub(crate) mod general_screen_geometry_tests {
     }
     #[test]
     fn actual_automatic_message_tabs_preserve_workspace_during_reads(){
+        crate::automatic_message_manager::verify_message_editor_perimeters();
         for (screen,left) in data_geometry_dimensions(){
             let work=Rect::from_min_max(egui::pos2(left,80.0),egui::pos2(screen.x-18.0,screen.y-18.0));
             for tab in 1..3{
