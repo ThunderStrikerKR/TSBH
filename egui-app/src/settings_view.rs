@@ -199,14 +199,16 @@ impl BusinessModal{
         let required=self.needs_attention(key);
         let response=crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
             let width=width.min(line.available_width());
-            crate::input::flexible_text_field_with_required(line,&mut value,width,"",required)
+            if key=="openingDate"{
+                crate::input::fixed_hyphen_field(line,&mut value,width,crate::input::FixedHyphenPattern::CalendarDate,required)
+            }else{
+                crate::input::flexible_text_field_with_required(line,&mut value,width,"",required)
+            }
         });
-        if response.changed(){self.row[key]=json!(value);}
-        if self.row.get(key)==before.as_ref(){return;}
-        if key=="openingDate"{
-            if let Some(date)=bando_data_access::business_date(&field(&self.row,key)){self.row[key]=json!(date);}
+        if response.changed()&&before.as_ref().and_then(Value::as_str).unwrap_or("")!=value.as_str(){
+            self.row[key]=json!(value);
+            self.identity_changed(ui.ctx(),false);
         }
-        if self.row.get(key)!=before.as_ref(){self.identity_changed(ui.ctx(),false);}
     }
     fn lookup_notice(&self,ctx:&Context,tone:crate::floating_notice::Tone,message:impl Into<String>){
         crate::floating_notice::publish_from(ctx,"settings.business.lookup",tone,message,self.notice_origin.as_ref());
@@ -1247,17 +1249,12 @@ impl SettingsView{
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                                         let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
                                         line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::flexible_text_field_with_required(line,&mut number,width,"",modal.needs_attention("registrationNo")));
+                                            crate::input::fixed_hyphen_field(line,&mut number,width,crate::input::FixedHyphenPattern::BusinessNumber,modal.needs_attention("registrationNo")));
                                     });
                                     let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
                                         modal.row["registrationNo"]=json!(number);
-                                        if let Some(digits)=bando_data_access::business_lookup_number(&modal.row){
-                                            modal.row["registrationNo"]=json!(format!("{}-{}-{}",&digits[..3],&digits[3..5],&digits[5..]));
-                                        }
-                                        if field(&modal.row,"registrationNo")!=original_number{
-                                            modal.identity_changed(ctx,true);
-                                        }
+                                        modal.identity_changed(ctx,true);
                                     }
                                     let old=field(&modal.row,"businessType");let mut kind=old.clone();let mut chosen=false;
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자 유형",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{

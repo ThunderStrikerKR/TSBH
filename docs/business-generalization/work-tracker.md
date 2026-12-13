@@ -1488,3 +1488,10 @@
 - 사용자 결정 변경: 주소/업태/종목 삭제 또는 기능 비활성화 대신 기본 접힘의 선택 정보 영역으로 유지. Q1 승인, 기준 MAIN 47006fb2c5a6d3d61e0bdd23be0b8ef1e647e749. 이전 비활성화 정책안(BusinessFieldPolicy, 검증 범위 축소)은 미채택. 기존 상품 상세의 고급 정보에서 사용하는 button::collapsing_header 및 공통 chevron, modal_form_row_spacing, 입력/주소검색 컴포넌트 재사용. egui 0.33.3 native show_unindented로 폼 라벨 정렬 유지 의도. 신규 모달마다 일회성 open override false, 이후 native 접기 상태 사용, 오류 발생 시에만 true 강제 펼침. 새로운 설정/DB/지속 상태 없음(egui 자체 상태는 매 팝업 재설정).
 - 사업장 주소/업태/종목만 선택 정보 본문으로 이동, 이메일/종사업장번호는 항상 표시되는 기존 추가 정보 영역 유지(제목만 변경). 완전히 접힌 본문은 native collapse가 호출하지 않으며 기존 native 전환 애니메이션 중에는 일시 렌더 가능. 접기/펼치기 자체는 입력 변경/조회/검증 무효화 이벤트 아님. 입력 및 저장 데이터, 주소검색, 기존 진위확인 요청, 최대 6회 진단 및 hash 범위 모두 유지(접혀도 입력된 선택값은 검증). 조회 시 선택 항목 형식 오류 또는 응답 불일치, 적용 시 해당 선택 항목 형식 오류는 자동 펼침 및 기존 RequiredInput 강조. 일회성 강제 펼침 후 수동 접기 허용. 부분 진단 및 공통 저장 검증 불변.
 - O02 PATCH/STATIC: settings_view.rs 및 본 원장만 [ci defer], 기능 삭제/DB 변경/공통 컴포넌트 변경/신규 브랜치/Work/수동 CI/추가 빌드/검사 변경 없음. 주소검색 증거 보존 등 기존 별도 발견 사항은 이번 접기 작업에 포함하지 않음. 실제 Windows 화면, 전환 중 클리핑/스크롤, 포커스, 재개 기본 접힘, 자동 펼침, 컴파일 및 국세청 응답 미검증. BIZ-298-02 LIC BLOCKED, 10 OPEN.
+
+
+### BIZ-298-O03 — 사업자번호 및 개업일자 입력 중 자동 하이픈 (2026-12-13)
+
+- 사용자 Q1 승인. 기준 MAIN 73fe0eb9c3a26aaef01f8ab08e3b09939793fe1b. 기존 전화번호/계좌번호에서 사용하는 input::normalize_hyphen_edit, separator_cursor_before_edit, automatic_hyphen_delete, flexible_text_field_with_required 재사용. 공통 FixedHyphenPattern 2종 및 fixed_hyphen_field 추가, 사업자 팝업 두 입력에만 적용. 사업자번호 3-2-5(숫자 최대 10개), 개업일자 4-2-2(숫자 최대 8개), 다음 그룹 숫자 입력 시 하이픈 삽입, 선행 0 유지. 공백/하이픈 붙여넣기 정규화, 문자 또는 초과 숫자 편집은 통째 거부(잘못된 번호를 조용히 잘라 저장하지 않음); 기존 비정상 값은 자동 수정하지 않으며 삭제로 정정 가능. 기존 공유 separator 삭제/커서/선택 위치 복원 및 native history 처리 재사용, 실제 undo/redo/IME/Windows 동작 미검증.
+- 기존 완료 시점의 번호/날짜 수동 포맷 코드 제거. 날짜 달력 유효성은 입력 중 검사하지 않고 조회/적용/실제 저장에서 기존 공통 Rust 검증 적용. 번호 자동 분류/조회 결과 무효화는 실제 입력이 변경되었을 때만 기존 경로로 처리. 거부된 편집은 모달 row에 반영하지 않음. 입력 중 API, 해시, 중복 조회 없음. 사업자번호 체크섬 신규 도입 없음. 기존 전화/계좌/다른 날짜 필드 및 저장 엔진 미변경.
+- O03 PATCH/STATIC. 운영 파일 2개와 본 추적표만 [ci defer], 신규 의존성/DB/테스트/검사 변경/새 브랜치/Work/수동 CI/추가 빌드 없음. 실제 컴파일/커서/붙여넣기/undo/redo/삭제/화면 검증 미확보. 02 LIC BLOCKED, 10 OPEN.

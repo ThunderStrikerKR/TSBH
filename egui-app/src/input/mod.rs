@@ -660,6 +660,61 @@ pub(crate) fn flexible_text_field_with_required(
     response
 }
 
+/// Fixed-width digit groups, independent of business validity or lookup.
+#[derive(Clone,Copy)]
+pub(crate) enum FixedHyphenPattern{BusinessNumber,CalendarDate}
+impl FixedHyphenPattern{
+    fn format(self,raw:&str)->Option<String>{
+        let (first,second,max)=match self{Self::BusinessNumber=>(3,5,10),Self::CalendarDate=>(4,6,8)};
+        if !raw.chars().all(|c|c.is_ascii_digit()||c=='-'||c.is_whitespace()){return None;}
+        let mut formatted=String::with_capacity(max+2);
+        for (i,c) in raw.chars().filter(char::is_ascii_digit).enumerate(){
+            if i>=max{return None;}
+            if i==first||i==second{formatted.push('-');}
+            formatted.push(c);
+        }
+        Some(formatted)
+    }
+}
+
+/// Native text editing and shared caret/separator handling. Reject an
+/// oversized or unsupported edit as a whole rather than silently truncating
+/// a pasted identifier/date. Existing values are never formatted on paint.
+pub(crate) fn fixed_hyphen_field(
+    ui:&mut Ui,value:&mut String,width:f32,pattern:FixedHyphenPattern,required:bool
+)->Response{
+    let before=value.clone();
+    let before_cursor=separator_cursor_before_edit(ui);
+    let response=flexible_text_field_with_required(ui,value,width,"",required);
+    if !response.enabled()||!response.changed(){return response;}
+    if pattern.format(value).is_none(){
+        // Allow a legacy malformed value to be corrected by deletion; do
+        // not accept new malformed content or truncate a longer number.
+        let repairing=pattern.format(&before).is_none()
+            &&value.chars().count()<before.chars().count()
+            &&ui.input(|input|!input.events.iter().any(|event|
+                matches!(event,egui::Event::Text(_)|egui::Event::Paste(_)|egui::Event::Ime(_))));
+        if !repairing{
+            *value=before;
+            if let Some((id,range))=before_cursor.filter(|(id,_)|*id==response.id){
+                if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),id){
+                    state.cursor.set_char_range(Some(range));
+                    state.store(ui.ctx(),id);
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        return response;
+    }
+    normalize_hyphen_edit(ui,value,&before,before_cursor,&response,
+        |raw|pattern.format(raw),
+        |old,raw,index,backspace|{
+            if pattern.format(old).as_deref()!=Some(old){return None;}
+            automatic_hyphen_delete(old,raw,index,backspace)
+        });
+    response
+}
+
 /// Editable registry cell: the grid already supplies the resting border.
 pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
     let width=form_field_width(ui,width);
