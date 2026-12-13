@@ -1,6 +1,6 @@
 //! NTS business registry lookups. Only the explicit modal request can call this service.
 use serde_json::{json,Value};
-use std::time::Duration;
+use std::{sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 
 #[derive(Clone,PartialEq,Eq)]
 pub(crate) enum Lookup{
@@ -18,20 +18,33 @@ pub(crate) fn key_available()->bool{
     std::env::var("NTS_SERVICE_KEY").ok().is_some_and(|s|!s.trim().is_empty())
 }
 
-fn post(path:&str,body:&Value)->Result<Value,String>{
-    let key=std::env::var("NTS_SERVICE_KEY").ok().filter(|s|!s.trim().is_empty())
-        .ok_or("국세청 API 인증키가 설정되지 않았습니다.")?;
-    let client=reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(25))
-        .build().map_err(|_|"국세청 연결을 초기화하지 못했습니다.")?;
-    let url=match path{
+struct Session<'a>{
+    client:reqwest::blocking::Client,
+    key:String,
+    cancelled:&'a AtomicBool,
+    started:Instant,
+}
+impl<'a> Session<'a>{
+    fn new(cancelled:&'a AtomicBool)->Result<Self,String>{
+        let key=std::env::var("NTS_SERVICE_KEY").ok().filter(|s|!s.trim().is_empty())
+            .ok_or("국세청 API 인증키가 설정되지 않았습니다.")?;
+        let client=reqwest::blocking::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(25))
+            .build().map_err(|_|"국세청 연결을 초기화하지 못했습니다.")?;
+        Ok(Self{client,key,cancelled,started:Instant::now()})
+    }
+    fn post(&self,path:&str,body:&Value)->Result<Value,String>{
+        if self.cancelled.load(Ordering::Relaxed){return Err("조회가 취소되었습니다.".into());}
+        let remaining=Duration::from_secs(60).saturating_sub(self.started.elapsed());
+        if remaining.is_zero(){return Err("국세청 전체 조회 시간이 초과되었습니다.".into());}
+        let url=match path{
         "status"=>"https://api.odcloud.kr/api/nts-businessman/v1/status",
         "validate"=>"https://api.odcloud.kr/api/nts-businessman/v1/validate",
         _=>return Err(INVALID.into()),
     };
-    let response=client.post(url).query(&[("serviceKey",key.trim()),("returnType","JSON")])
-        .json(body).send().map_err(|e|if e.is_timeout(){"국세청 조회 시간이 초과되었습니다."}
+    let response=self.client.post(url).query(&[("serviceKey",self.key.trim()),("returnType","JSON")])
+        .timeout(remaining.min(Duration::from_secs(25))).json(body).send().map_err(|e|if e.is_timeout(){"국세청 조회 시간이 초과되었습니다."}
             else{"국세청에 연결하지 못했습니다."})?;
     let status=response.status().as_u16();
     match status{
@@ -42,7 +55,8 @@ fn post(path:&str,body:&Value)->Result<Value,String>{
         500..=599=>return Err("국세청 서비스 오류입니다.".into()),
         _=>return Err(format!("국세청 API 요청 실패 (HTTP {status})")),
     }
-    response.json().map_err(|_|INVALID.into())
+        response.json().map_err(|_|INVALID.into())
+    }
 }
 fn one_row<'a>(response:&'a Value,number:&str)->Result<&'a Value,String>{
     if response["status_code"]!="OK"||response["request_cnt"].as_u64()!=Some(1){
@@ -95,19 +109,19 @@ fn echo_matches(row:&Value,request:&Value)->bool{
     sent.iter().all(|(k,v)|echo.get(k)==Some(v))&&echo.iter().all(|(k,v)|
         sent.get(k)==Some(v)||v.as_str()==Some(""))
 }
-fn run_single(lookup:Lookup)->Result<Value,String>{
+fn run_single(session:&Session<'_>,lookup:&Lookup)->Result<Value,String>{
     let number=lookup.number();
     if number.len()!=10||!number.bytes().all(|b|b.is_ascii_digit()){return Err("사업자등록번호를 확인하세요.".into());}
-    match &lookup{
+    match lookup{
         Lookup::Status(number)=>{
-            let response=post("status",&json!({"b_no":[number]}))?;
+            let response=session.post("status",&json!({"b_no":[number]}))?;
             let row=one_row(&response,number)?;
             let checked=chrono::Utc::now().to_rfc3339();
             let status=status_row(row,number,&checked,response["match_cnt"].as_u64().ok_or(INVALID)?)?;
             Ok(json!({"registrationNo":number,"status":status}))
         }
         Lookup::Verify(request)=>{
-            let response=post("validate",&json!({"businesses":[request]}))?;
+            let response=session.post("validate",&json!({"businesses":[request]}))?;
             let row=one_row(&response,number)?;
             if !echo_matches(row,request){return Err(INVALID.into());}
             let checked=chrono::Utc::now().to_rfc3339();
@@ -128,31 +142,31 @@ fn run_single(lookup:Lookup)->Result<Value,String>{
 
 // Diagnose only values explicitly supplied by the user. The original full
 // verification remains the sole persisted result; probes cannot approve it.
-pub(crate) fn run(lookup:Lookup)->Result<Value,String>{
-    let mut info=run_single(lookup.clone())?;
+pub(crate) fn run(lookup:Lookup,cancelled:&AtomicBool)->Result<Value,String>{
+    let session=Session::new(cancelled)?;
+    let mut info=run_single(&session,&lookup)?;
     let Lookup::Verify(request)=lookup else{return Ok(info)};
     if info["verification"]["result"]!="notMatched"{return Ok(info);}
     let mut base=json!({});
     for key in ["b_no","start_dt","p_nm"]{base[key]=request[key].clone();}
-    let diagnose=||->Result<Vec<&'static str>,String>{
-        let core=run_single(Lookup::Verify(base.clone()))?;
+    let mut failures=Vec::new();
+    let mut diagnose=||->Result<(),String>{
+        let core=run_single(&session,&Lookup::Verify(base.clone()))?;
         if core["verification"]["result"]=="notMatched"{
-            return Ok(vec!["registrationNo","representative","openingDate"]);
+            failures.extend(["registrationNo","representative","openingDate"]);
+            return Ok(());
         }
-        let mut failures=Vec::new();
         for (api,field) in [("b_nm","name"),("b_adr","address"),("b_sector","industry"),("b_type","category")]{
             if let Some(value)=request.get(api){
                 let mut probe=base.clone();
                 probe[api]=value.clone();
-                let result=run_single(Lookup::Verify(probe))?;
+                let result=run_single(&session,&Lookup::Verify(probe))?;
                 if result["verification"]["result"]=="notMatched"{failures.push(field);}
             }
         }
-        Ok(failures)
+        Ok(())
     };
-    match diagnose(){
-        Ok(fields)=>info["mismatchFields"]=json!(fields),
-        Err(error)=>info["diagnosticError"]=json!(error),
-    }
+    if let Err(error)=diagnose(){info["diagnosticError"]=json!(error);}
+    info["mismatchFields"]=json!(failures);
     Ok(info)
 }

@@ -89,6 +89,9 @@ struct BusinessModal{
     lookup_error:Option<String>,key_available:bool,
     notice_origin:Option<crate::floating_notice::Anchor>,
     mismatch_fields:Vec<String>,
+    input_error_field:Option<&'static str>,
+    cancelled:Option<Arc<std::sync::atomic::AtomicBool>>,
+    verification_current:bool,
     verification_stale:bool,
     number_key:String,
     verification_request:Result<Value,&'static str>,
@@ -113,10 +116,12 @@ impl BusinessModal{
         let classification=bando_data_access::business_number_classification(&number_key);
         let verification_request=bando_data_access::business_verification_request(&row);
         let suggest_type=field(&row,"businessType").is_empty();
-        let verification_stale=had_verification&&!bando_data_access::business_verification_current(&row);
+        let verification_current=bando_data_access::business_verification_current(&row);
+        let verification_stale=had_verification&&!verification_current;
         Self{row,number_locked,error:None,job:Default::default(),lookup:None,lookup_error,
             key_available:crate::business_registration_service::key_available(),
-            notice_origin:None,mismatch_fields:Vec::new(),verification_stale,
+            notice_origin:None,mismatch_fields:Vec::new(),input_error_field:None,cancelled:None,
+            verification_current,verification_stale,
             number_key,verification_request,classification,suggest_type}
     }
     fn remove_verification(&mut self){
@@ -133,7 +138,16 @@ impl BusinessModal{
             Lookup::Verify(request)=>self.verification_request.as_ref().ok()==Some(request),
         }
     }
-    fn refresh_identity(&mut self){
+    fn stop_lookup(&mut self){
+        if let Some(cancelled)=self.cancelled.take(){cancelled.store(true,std::sync::atomic::Ordering::Relaxed);}
+        self.job.invalidate();self.lookup=None;self.notice_origin=None;
+    }
+    fn needs_attention(&self,key:&str)->bool{
+        self.input_error_field==Some(key)||self.mismatch_fields.iter().any(|field|field==key)
+    }
+    fn refresh_identity(&mut self,ctx:&Context){
+        crate::floating_notice::clear_source(ctx,"settings.business.lookup");
+        self.input_error_field=None;
         let number=bando_data_access::business_registration_key(&self.row);
         let request=bando_data_access::business_verification_request(&self.row);
         let number_changed=number!=self.number_key;
@@ -151,15 +165,18 @@ impl BusinessModal{
         self.number_key=number;
         self.verification_request=request;
         if self.lookup.as_ref().is_some_and(|lookup|!self.current_lookup(lookup)){
-            self.job.invalidate();self.lookup=None;
+            self.stop_lookup();
         }
-        if number_changed||request_changed{self.lookup_error=None;self.mismatch_fields.clear();}
+        if number_changed||request_changed{
+            self.lookup_error=None;self.mismatch_fields.clear();
+            self.verification_current=bando_data_access::business_verification_current(&self.row);
+        }
         if self.lookup.is_none(){self.notice_origin=None;}
     }
     fn edit_identity(&mut self,ui:&mut Ui,key:&str,label:&str,width:f32){
         let before=self.row.get(key).cloned();
         let mut value=field(&self.row,key);
-        let required=self.mismatch_fields.iter().any(|field|field==key);
+        let required=self.needs_attention(key);
         let response=crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
             let width=width.min(line.available_width());
             crate::input::flexible_text_field_with_required(line,&mut value,width,"",required)
@@ -171,7 +188,7 @@ impl BusinessModal{
             "openingDate"=>if let Some(date)=bando_data_access::business_date(&raw){self.row[key]=json!(date);},
             _=>{},
         }
-        self.refresh_identity();
+        self.refresh_identity(ui.ctx());
     }
     fn lookup_notice(&self,ctx:&Context,tone:crate::floating_notice::Tone,message:impl Into<String>){
         crate::floating_notice::publish_from(ctx,"settings.business.lookup",tone,message,self.notice_origin.as_ref());
@@ -183,7 +200,14 @@ impl BusinessModal{
             floating_notice::publish(ctx,"settings.business.lookup",Tone::Info,"사업자 정보를 확인 중입니다.");
             return;
         }
+        self.input_error_field=None;
+        if let Some((field,error))=bando_data_access::business_lookup_input_error(&self.row){
+            self.input_error_field=Some(field);
+            floating_notice::publish(ctx,"settings.business.lookup",Tone::Validation,error);
+            return;
+        }
         let Some(number)=bando_data_access::business_lookup_number(&self.row)else{
+            self.input_error_field=Some("registrationNo");
             floating_notice::publish(ctx,"settings.business.lookup",Tone::Validation,"사업자등록번호 10자리를 확인하세요.");
             return;
         };
@@ -202,10 +226,13 @@ impl BusinessModal{
         self.lookup_error=None;
         self.notice_origin=crate::floating_notice::capture_origin(ctx,"settings.business.lookup");
         self.lookup=Some(lookup.clone());
-        self.job.submit(ctx.clone(),move||crate::business_registration_service::run(lookup));
+        let cancelled=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.cancelled=Some(Arc::clone(&cancelled));
+        self.job.submit(ctx.clone(),move||crate::business_registration_service::run(lookup,&cancelled));
     }
     fn poll(&mut self,ctx:&Context){
         let Some(result)=self.job.poll()else{return};
+        self.cancelled=None;
         let Some(lookup)=self.lookup.take()else{return};
         if !self.current_lookup(&lookup){self.notice_origin=None;return;}
         use crate::floating_notice::Tone;
@@ -234,6 +261,7 @@ impl BusinessModal{
                     self.lookup_notice(ctx,Tone::Error,error);
                 }else{
                     self.lookup_error=None;
+                    self.verification_current=bando_data_access::business_verification_current(&self.row);
                     if let Some(result)=info["verification"]["result"].as_str(){
                         self.verification_stale=false;
                         self.mismatch_fields=info["mismatchFields"].as_array().into_iter().flatten()
@@ -241,7 +269,10 @@ impl BusinessModal{
                         if result=="matched"{
                             self.lookup_notice(ctx,Tone::Success,"사업자 등록정보 확인 완료");
                         }else if let Some(error)=info["diagnosticError"].as_str(){
-                            self.lookup_notice(ctx,Tone::Error,format!("등록정보 불일치. 항목별 확인 실패: {error}"));
+                            let message=if self.mismatch_fields.is_empty(){
+                                format!("등록정보 불일치. 항목별 확인 실패: {error}")
+                            }else{format!("불일치 항목 {}개 확인. 일부 항목 미확인: {error}",self.mismatch_fields.len())};
+                            self.lookup_notice(ctx,Tone::Error,message);
                         }else if self.mismatch_fields.iter().any(|field|field=="registrationNo"){
                             self.lookup_notice(ctx,Tone::Validation,"사업자등록번호, 대표자명, 개업일자를 함께 확인하세요.");
                         }else if !self.mismatch_fields.is_empty(){
@@ -261,6 +292,11 @@ impl BusinessModal{
         }
         self.notice_origin=None;
         ctx.request_repaint();
+    }
+}
+impl Drop for BusinessModal{
+    fn drop(&mut self){
+        if let Some(cancelled)=self.cancelled.take(){cancelled.store(true,std::sync::atomic::Ordering::Relaxed);}
     }
 }
 fn business_readonly_row(ui:&mut Ui,label:&str,value:&str){
@@ -1179,6 +1215,7 @@ impl SettingsView{
         let busy=self.address_popup.is_some();let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+        let mut validation=None;
         crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
         crate::popup::modal_window(ctx,title,"business-editor",area).fixed_size(egui::vec2(width,height+
             theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
@@ -1193,7 +1230,7 @@ impl SettingsView{
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                                         let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
                                         line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::flexible_text_field_with_required(line,&mut number,width,"",modal.mismatch_fields.iter().any(|field|field=="registrationNo")));
+                                            crate::input::flexible_text_field_with_required(line,&mut number,width,"",modal.needs_attention("registrationNo")));
                                     });
                                     let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
@@ -1201,7 +1238,7 @@ impl SettingsView{
                                         if let Some(digits)=bando_data_access::business_lookup_number(&modal.row){
                                             modal.row["registrationNo"]=json!(format!("{}-{}-{}",&digits[..3],&digits[3..5],&digits[5..]));
                                         }
-                                        modal.refresh_identity();
+                                        modal.refresh_identity(ctx);
                                     }
                                     let old=field(&modal.row,"businessType");let mut kind=old.clone();let mut chosen=false;
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자 유형",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1245,9 +1282,9 @@ impl SettingsView{
                                 });
                                 section(form,"주소 및 연락처",|ui|{
                                     let before=modal.row.get("address").cloned();
-                                    let required=modal.mismatch_fields.iter().any(|field|field=="address");
+                                    let required=modal.needs_attention("address");
                                     let open=ui.add_enabled_ui(!modal.job.pending(),|ui|address_search_field_with_required(ui,&mut modal.row,"사업장 주소",required)).inner;
-                                    if modal.row.get("address")!=before.as_ref(){modal.refresh_identity();}
+                                    if modal.row.get("address")!=before.as_ref(){modal.refresh_identity(ctx);}
                                     if open{
                                         self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                     }
@@ -1257,7 +1294,7 @@ impl SettingsView{
                                 });
                                 section(form,"국세청 등록정보",|ui|{
                                     let evidence=&modal.row["officialBusiness"]["verification"];
-                                    let current=bando_data_access::business_verification_current(&modal.row);
+                                    let current=modal.verification_current;
                                     let status=if modal.job.pending(){"확인 중"}else{
                                         match (evidence["result"].as_str(),current){
                                             (Some("matched"),true)=>"확인 완료",
@@ -1298,7 +1335,7 @@ impl SettingsView{
                                     }
                                 });
                             });
-                            let validation=bando_data_access::business_registration_error(&rows,&modal.row)
+                            validation=bando_data_access::business_registration_error(&rows,&modal.row)
                                 .or_else(||bando_data_access::business_identity_format_error(&modal.row,prior));
                             let mismatch=modal.classification.is_some_and(|(kind,_)|{
                                 let chosen=modal.row["businessType"].as_str().unwrap_or("");
@@ -1314,8 +1351,7 @@ impl SettingsView{
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
                     },|right|{
-                        let valid=!field(&modal.row,"name").trim().is_empty()&&bando_data_access::business_registration_error(&rows,&modal.row).is_none()
-                            &&bando_data_access::business_identity_format_error(&modal.row,prior).is_none();
+                        let valid=!field(&modal.row,"name").trim().is_empty()&&validation.is_none();
                         apply=crate::button::action(right,"적용",ButtonRole::Primary,valid&&!busy&&!modal.job.pending()).clicked();
                     });
                 });
@@ -1323,11 +1359,11 @@ impl SettingsView{
             });
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){
-                apply_combined_selection(&mut modal.row,&result);modal.refresh_identity();modal.error=None;
+                apply_combined_selection(&mut modal.row,&result);modal.refresh_identity(ctx);modal.error=None;
             }
             self.business_modal=Some(modal);return;
         }
-        if cancel&&!busy{modal.job.invalidate();return;}
+        if cancel&&!busy{modal.stop_lookup();crate::floating_notice::clear_source(ctx,"settings.business.lookup");return;}
         modal.poll(ctx);
         if apply&&!busy{
             if let Some(error)=bando_data_access::business_official_error(&modal.row){
@@ -1341,7 +1377,7 @@ impl SettingsView{
             if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
             let mut draft=self.draft.clone();draft["businessProfiles"]=json!(next);
             match bando_data_access::validate_business_directory(&draft){
-                Ok(())=>{self.draft=draft;self.error=None;return;}
+                Ok(())=>{self.draft=draft;self.error=None;crate::floating_notice::clear_source(ctx,"settings.business.lookup");return;}
                 Err(error)=>modal.error=Some(error),
             }
         }

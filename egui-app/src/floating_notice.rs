@@ -228,6 +228,14 @@ fn fallback(ctx: &Context) -> Pos2 {
     Pos2::new((bounds.right() - 180.0).max(bounds.left() + 16.0), bounds.top() + 100.0)
 }
 
+/// Clear only this action's transient feedback, not unrelated notices.
+pub(crate) fn clear_source(ctx:&Context,source:&'static str){
+    with_state(ctx,|state|{
+        if state.active.as_ref().is_some_and(|notice|notice.source==source){state.active=None;}
+        state.anchors.remove(source);
+    });
+}
+
 pub fn publish(ctx: &Context, source: &'static str, tone: Tone, message: impl Into<String>) {
     publish_from(ctx,source,tone,message,None);
 }

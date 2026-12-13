@@ -620,7 +620,7 @@ pub use settings_commands::{dispatch_location_usage,validate_dispatch_location_t
 
 pub use settings_commands::{business_registration_key,business_registration_error,business_profile_usage,validate_business_profile_transition,
     business_profile_usage_with_working_refs,validate_business_profile_transition_with_working_refs,
-    business_lookup_number,business_number_classification,business_date,business_corporation_number,
+    business_lookup_number,business_lookup_input_error,business_number_classification,business_date,business_corporation_number,
     business_verification_request,business_verification_binding,business_identity_format_error,
     business_status_valid,business_verification_valid,business_verification_current,business_official_error};
 

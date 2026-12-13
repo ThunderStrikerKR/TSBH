@@ -718,7 +718,31 @@ pub fn business_corporation_number(raw:&str)->Option<String>{
     (digits.len()==13&&digits.bytes().all(|b|b.is_ascii_digit())).then_some(digits)
 }
 
+/// Distinguish malformed supplied values from missing required inputs.
+pub fn business_lookup_input_error(row:&Value)->Option<(&'static str,&'static str)>{
+    for (key,error) in [
+        ("registrationNo","사업자등록번호 10자리를 확인하세요."),
+        ("name","상호명 입력 형식을 확인하세요."),
+        ("representative","대표자명 입력 형식을 확인하세요."),
+        ("openingDate","개업일자를 확인하세요."),
+        ("address","사업장 주소 입력 형식을 확인하세요."),
+        ("industry","업태 입력 형식을 확인하세요."),
+        ("category","종목 입력 형식을 확인하세요.")
+    ]{
+        let Some(value)=row.get(key)else{continue};
+        if value.is_null()&&key!="registrationNo"{continue;}
+        let Some(raw)=value.as_str()else{return Some((key,error));};
+        if raw.trim().is_empty(){continue;}
+        if (key=="registrationNo"&&business_lookup_number(row).is_none())||
+            (key=="openingDate"&&business_date(raw).is_none()){
+            return Some((key,error));
+        }
+    }
+    None
+}
+
 pub fn business_verification_request(row:&Value)->Result<Value,&'static str>{
+    if let Some((_,error))=business_lookup_input_error(row){return Err(error);}
     business_verification_request_inner(row,false)
 }
 
@@ -736,9 +760,6 @@ fn business_verification_request_inner(row:&Value,legacy:bool)->Result<Value,&'s
     }
     for (key,api) in [("name","b_nm"),("corporationNo","corp_no"),("industry","b_sector"),("category","b_type"),("address","b_adr")]{
         if !legacy&&key=="corporationNo"{continue;}
-        if !legacy&&row.get(key).is_some_and(|value|!value.is_null()&&!value.is_string()){
-            return Err("사업자 등록정보의 입력 형식을 확인하세요.");
-        }
         let raw=row[key].as_str().unwrap_or("").trim();
         if raw.is_empty(){continue;}
         request[api]=if key=="corporationNo"{
@@ -823,7 +844,8 @@ fn business_verification_matches(row:&Value,verification:&Value,legacy:bool)->bo
     let Some(fields)=verification.as_object()else{return false};
     if fields.len()!=4||!business_checked_at(&verification["checkedAt"])||
         !matches!(verification["result"].as_str(),Some("matched"|"notMatched")){return false;}
-    let Ok(request)=business_verification_request_inner(row,legacy)else{return false};
+    let request=if legacy{business_verification_request_inner(row,true)}else{business_verification_request(row)};
+    let Ok(request)=request else{return false};
     let (names,digest)=business_verification_binding(&request);
     verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
 }
@@ -859,7 +881,12 @@ pub fn business_official_error(row:&Value)->Option<&'static str>{
 pub fn business_registration_error(rows:&[Value],row:&Value)->Option<&'static str>{
     let id=dispatch_text(row,"id");
     let number=business_registration_key(row);
-    if rows.iter().any(|r|dispatch_text(r,"id")==id&&!id.is_empty()&&business_registration_key(r)==number){return None;}
+    let prior=rows.iter().find(|r|!id.is_empty()&&dispatch_text(r,"id")==id);
+    if row.get("registrationNo").is_some_and(|value|!value.is_string())&&
+        !prior.is_some_and(|old|old.get("registrationNo")==row.get("registrationNo")){
+        return Some("사업자등록번호는 문자열로 입력하세요.");
+    }
+    if prior.is_some_and(|r|business_registration_key(r)==number){return None;}
     if number.is_empty(){return None;}
     if number.len()!=10||!number.bytes().all(|b|b.is_ascii_digit()){return Some("사업자등록번호 10자리를 확인하세요.");}
     if rows.iter().any(|r|dispatch_text(r,"id")!=id&&business_registration_key(r)==number){
