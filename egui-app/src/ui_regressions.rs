@@ -421,15 +421,15 @@ mod management_async_behavior_regression_tests {
             .split("fn show_basic(").next().unwrap();
         let basic=settings.split("fn show_basic(").nth(1).unwrap()
             .split("fn show_basic_body(").next().unwrap();
-        assert!(page.contains("settings_layout::page(ui,(\"settings-view\",self.tab.label()),"));
+        assert!(page.contains("crate::ui_layout::management_scroll_page(ui,(\"settings-view\",self.tab.label()),"));
         assert!(page.contains("SettingsTab::System=>{self.show_system(scroll);false}"));
-        assert!(basic.contains("settings_layout::page(ui,\"settings-basic-body\","));
+        assert!(basic.contains("crate::ui_layout::management_scroll_page(ui,\"settings-basic-body\","));
         assert!(settings.contains("fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"));
         for body in [page,basic]{
             assert!(body.contains("if clicked{self.save(gateway,ui.ctx().clone());}"));
         }
         let layout=include_str!("settings_layout.rs");
-        assert!(layout.contains(".max_height(height).auto_shrink([false,false]).show(ui,body).inner"));
+        assert!(include_str!("ui_layout.rs").contains(".max_height(height).auto_shrink([false,false]).show(ui,body).inner"));
         assert!(layout.contains("Layout::right_to_left(Align::Center),|actions|"));
         assert!(layout.contains("crate::button::action(actions,\"설정 저장\",theme::ButtonRole::Primary,enabled)"));
         assert!(!include_str!("ui_layout.rs").contains("fn management_save_page("));

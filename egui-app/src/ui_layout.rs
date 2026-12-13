@@ -243,6 +243,14 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
     trailing(&mut result,state);
 }
 
+/// Shared management page viewport; no reserved footer or detached actions.
+pub(crate) fn management_scroll_page<R>(ui:&mut Ui,id:impl std::hash::Hash,body:impl FnOnce(&mut Ui)->R)->R{
+    let height=ui.available_height().max(1.0);
+    crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
+    scroll_area(ScrollAxes::Vertical).id_salt(id)
+        .max_height(height).auto_shrink([false,false]).show(ui,body).inner
+}
+
 /// One-line status slot for state-dependent text. It always reserves the
 /// same width and height; long messages are clipped visually and remain
 /// available in the hover tooltip. Use a fixed-height row for action controls.

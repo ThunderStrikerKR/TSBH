@@ -1198,8 +1198,8 @@ const compositeContracts = {
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_dispatch_modal":{"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
-  "settings_view.rs:show_page":{"settings_layout::page":1},
-  "settings_view.rs:show_basic":{"settings_layout::page":1},
+  "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1},
+  "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
@@ -1208,7 +1208,7 @@ const compositeContracts = {
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
   "settings_layout.rs:transfer_status":{"ui_primitives::overflow_tooltip":1},
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
-  "settings_layout.rs:page":{"scrollbar::scroll_area":1},
+  "ui_layout.rs:management_scroll_page":{"scroll_area":1},
   "settings_layout.rs:card_save_footer":{"ui_layout::fixed_row":1,"button::action":1},
   "settings_view.rs:show_dispatch_locations":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
   "settings_view.rs:show_business_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".edit":1},
@@ -1281,7 +1281,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
-    ["ui_layout.rs:fixed_row_with_deferred_trailing"].includes(scope))]);
+    ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
 const registryActionRoles={
   "settings_view.rs:show_dispatch_locations":"Dispatch",
   "settings_view.rs:show_business_registry":"Business",
@@ -2708,7 +2708,7 @@ function contractRange(values,start,end){
 }
 const migratedContractFiles=Object.freeze({
   B:["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs"],
-  C:["freight_manager.rs","product_manager.rs","settings_view.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs"],
+  C:["freight_manager.rs","product_manager.rs","settings_view.rs","settings_layout.rs","settings_registry.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs"],
   D:["manual_workspace.rs","main.rs","composite_reception.rs"]
 });
 const contractScopes=new Map([
@@ -2775,19 +2775,19 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     required(source("product_manager.rs"),["crate::status_notice::management_body_state_overlay(",'self.start_write("set_price"','self.start_write("upsert_brand"','self.start_write("save_alias"',"crate::card::management_pending_primary_card(ui);"]);
     const settings=source("settings_view.rs");
     const page=contractRange(settings,"pub fn show_page(","fn save_enabled("),basic=contractRange(settings,"fn show_basic(","fn show_basic_body(");
-    required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}",'settings_layout::page(ui,("settings-view",self.tab.label()),',"SettingsTab::System=>{self.show_system(scroll);false}"]);
-    required(basic,['settings_layout::page(ui,"settings-basic-body",']);
+    required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}",'crate::ui_layout::management_scroll_page(ui,("settings-view",self.tab.label()),',"SettingsTab::System=>{self.show_system(scroll);false}"]);
+    required(basic,['crate::ui_layout::management_scroll_page(ui,"settings-basic-body",']);
     required(settings,["fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"]);
     for(const body of [page,basic]){
-      expect(body,"settings_layout::page(",1);
+      expect(body,"crate::ui_layout::management_scroll_page(",1);
       required(body,["if clicked{self.save(gateway,ui.ctx().clone());}"]);
       forbidden(body,["self.save_bar(","management_save_page("]);
     }
     const layout=source("settings_layout.rs");
-    const viewport=contractRange(layout,"fn page(","fn card_save_footer(");
+    const viewport=contractRange(source("ui_layout.rs"),"fn management_scroll_page<","fn fixed_status_slot(");
     required(viewport,["let height=ui.available_height().max(1.0);",".max_height(height).auto_shrink([false,false]).show(ui,body).inner"]);
     const footer=contractRange(layout,"fn card_save_footer(","fn card_add_header(");
-    required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"theme::ACTION_PRIMARY_HEIGHT"]);
+    required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
     required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);

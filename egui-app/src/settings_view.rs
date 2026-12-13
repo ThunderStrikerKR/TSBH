@@ -869,7 +869,7 @@ impl SettingsView{
         if self.tab==SettingsTab::Basic{
             self.show_basic(ui,editable,Arc::clone(&gateway));
         }else{
-            let clicked=settings_layout::page(ui,("settings-view",self.tab.label()),|scroll|{
+            let clicked=crate::ui_layout::management_scroll_page(ui,("settings-view",self.tab.label()),|scroll|{
                     match self.tab{
                         SettingsTab::Business=>self.show_business_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
@@ -892,7 +892,7 @@ impl SettingsView{
     fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}
     /// The last card owns the save action; the page scrolls normally.
     fn show_basic(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
-        let clicked=settings_layout::page(ui,"settings-basic-body",|body|{
+        let clicked=crate::ui_layout::management_scroll_page(ui,"settings-basic-body",|body|{
             self.show_basic_body(body,editable,Arc::clone(&gateway))
         });
         if clicked{self.save(gateway,ui.ctx().clone());}
@@ -1159,10 +1159,10 @@ impl SettingsView{
     fn show_business_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         let revision=self.ensure_directory_usage(ui,gateway);
         let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
-        let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["businesses"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
         settings_registry::show(ui,settings_registry::Role::Business,editable,|form,added|{
+            let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
                     open=Some(BusinessModal::from_row(json!({"active":true}),false));
                 }
@@ -1398,12 +1398,12 @@ impl SettingsView{
     fn show_channel_registry(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         let revision=self.ensure_directory_usage(ui,gateway);
         let rows=self.draft["salesChannels"].as_array().cloned().unwrap_or_default();
-        let saved=settings(&self.source)["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let locations=canonical("dispatchLocations",self.draft.get("dispatchLocations"));
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["channels"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
         settings_registry::show(ui,settings_registry::Role::Channel,editable,|form,added|{
+            let saved=settings(&self.source)["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
                     open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None});
                 }
@@ -1626,10 +1626,10 @@ impl SettingsView{
         if !self.has_legacy_sender_review(){return false;}
         let legacy=legacy_sender_row(&self.draft);
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
-        let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
         let mut choice=None;
         let mut clicked=false;
         card(ui,"기존 기본 송하인 정리",|form|{
+            let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
             form.label(typography::body("기존 기본 송하인을 등록 목록에 연결합니다. 정리 후 저장하면 이 영역은 표시되지 않습니다."));
             form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
             if exact.is_empty(){
