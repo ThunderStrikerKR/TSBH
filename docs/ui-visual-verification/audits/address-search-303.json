@@ -8,8 +8,22 @@
     "egui-app/src/automatic_message_manager.rs",
     "egui-app/src/input/regression_tests.rs"
   ],
-  "visualStatus": "NOT_VERIFIED",
-  "reason": "Address completion required-field and fixed form rail correction; shared input perimeter refactoring, test caller corrections and existing fixture expansion. Windows visual evidence and exact-checkpoint runtime results are not yet available.",
+  "visualStatus": "FAIL",
+  "reason": "2026-12-14 사용자 실행 화면에서 주소 완성 단계의 우편번호/건물명 위계 및 정렬 부족과 상세주소 입력칸/팝업 과대 폭 지적. 현재 소스에서도 분리 표시 및 두 단계 동일 wide 폭/남은 폭 전체 입력 구조 확인. 캡처의 정확한 실행 SHA 미확인, 주소 포함 원본은 공개 저장소에 저장하지 않음. 공통 조합 계약 IHC-01~08 등록, 코드 수정 및 Windows 재검증 대기.",
   "review": null,
-  "defects": []
+  "defects": [
+    {
+      "id": "ASR-IHC-01",
+      "status": "OPEN",
+      "description": "우편번호와 건물명이 기본주소와 시각적으로 분리되고 주 정보/보조 정보 그룹 위계가 부족함. 공통 primitive 사용에도 의미 조합 계약 미흡.",
+      "verification": "WINDOWS_RECHECK_REQUIRED"
+    },
+    {
+      "id": "ASR-IHC-02",
+      "status": "OPEN",
+      "description": "주소 검색과 완성 단계가 동일 wide 팝업을 사용하고 상세주소가 남은 폭 전체를 차지해 과대한 폭과 낮은 정보 밀도가 발생함.",
+      "verification": "WINDOWS_RECHECK_REQUIRED"
+    }
+  ],
+  "releaseDecision": "NOT_APPROVED"
 }
