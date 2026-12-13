@@ -2251,9 +2251,10 @@ impl FreightManager {
                     );
                     let id=&fee_ids[index];
                     let amount=editor.fees.entry(quantity).or_default();
-                    crate::table::registry_actions(row,cells[1],|input|{
+                    let row_clip=row.clip_rect();
+                    crate::table::worksheet_money_cell(row,("freight-rate-edit",id),cells[1],row_clip,enabled,|input|{
                         navigation.before(input.ctx(),id,amount);
-                        let response=crate::input::money_field(input,amount,enabled);
+                        let response=crate::input::money_field(input,amount,true);
                         navigation.record(id,response,amount);
                     });
                 }

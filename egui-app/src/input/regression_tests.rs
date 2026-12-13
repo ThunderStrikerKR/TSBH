@@ -237,12 +237,17 @@ mod shared_input_rendering_tests{
             _=>{}
         }
     }
-    fn draw_input(ctx:&egui::Context,value:&str,
-        mut draw:impl FnMut(&mut Ui)->Response)->(Response,PaintedInput,Rect){
+    type InputFrame=(Response,PaintedInput,Rect,egui::FullOutput);
+    fn draw_input(ctx:&egui::Context,value:&str,draw:impl FnMut(&mut Ui)->Response)->InputFrame{
+        draw_input_at(ctx,value,None,draw)
+    }
+    fn draw_input_at(ctx:&egui::Context,value:&str,pointer:Option<egui::Pos2>,
+        mut draw:impl FnMut(&mut Ui)->Response)->InputFrame{
         let mut response=None;
         let mut next=Rect::NOTHING;
         let output=ctx.run(egui::RawInput{
             screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,700.0))),
+            events:vec![pointer.map_or(egui::Event::PointerGone,egui::Event::PointerMoved)],
             ..Default::default()
         },|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
@@ -256,15 +261,14 @@ mod shared_input_rendering_tests{
         let response=response.expect("real input response");
         let ink=found.into_iter().find(|ink|response.rect.contains(ink.rect.center()))
             .unwrap_or_else(||panic!("missing rendered input value {value}"));
-        (response,ink,next)
+        (response,ink,next,output)
     }
     fn check_font(ink:&PaintedInput,font:&egui::FontId){
         assert!(!ink.fonts.is_empty());
         assert!(ink.fonts.iter().all(|actual|actual==font),
             "rendered font runs {:?} differ from {font:?}",ink.fonts);
     }
-    fn check_stable(before:&(Response,PaintedInput,Rect),
-        after:&(Response,PaintedInput,Rect)){
+    fn check_stable(before:&InputFrame,after:&InputFrame){
         assert_layout_rects_invariant(
             &[("input",before.0.rect),("following row",before.2)],
             &[("input",after.0.rect),("following row",after.2)]
@@ -275,6 +279,32 @@ mod shared_input_rendering_tests{
             "input text moved: {:?} -> {:?}",before.1.rect,after.1.rect);
         assert!((before.1.rect.max-after.1.rect.max).length()<=1.0,
             "input text metrics changed across focus/permission state");
+    }
+    // Native frames include their fill and stroke in one shape. Detect
+    // both neutral and accent perimeters, not just the intended color.
+    fn check_native_perimeter(frame:&InputFrame){
+        fn collect(shape:&egui::Shape,clip:Rect,target:Rect,
+            out:&mut Vec<(Rect,Rect,egui::StrokeKind)>){
+            match shape{
+                egui::Shape::Rect(s) if s.stroke.width>0.0&&
+                    (s.rect.left()-target.left()).abs()<=3.0&&
+                    (s.rect.right()-target.right()).abs()<=3.0&&
+                    (s.rect.top()-target.top()).abs()<=3.0&&
+                    (s.rect.bottom()-target.bottom()).abs()<=3.0=>{
+                        out.push((s.rect,clip,s.stroke_kind));
+                    }
+                egui::Shape::Vec(shapes)=>for shape in shapes{collect(shape,clip,target,out);},
+                _=>{}
+            }
+        }
+        let mut found=Vec::new();
+        let target=frame.0.rect;
+        for paint in &frame.3.shapes{collect(&paint.shape,paint.clip_rect,target,&mut found);}
+        assert_eq!(found.len(),1,"missing or duplicate native input perimeter: {target:?}");
+        let (actual,clip,kind)=found[0];
+        crate::ui_test_support::assert_rect_geometry("native input perimeter",actual,target,0.5);
+        crate::ui_test_support::assert_rect_inside("native input perimeter clip",actual,clip,0.5);
+        assert_eq!(kind,egui::StrokeKind::Inside);
     }
     #[test]
     fn shared_form_fields_keep_rendered_font_alignment_and_geometry_across_focus(){
@@ -287,8 +317,14 @@ mod shared_input_rendering_tests{
         ]{
             let ctx=test_context();
             let mut draft=value.to_owned();
-            let mut render=|enabled|draw_input(&ctx,value,|ui|field(ui,&mut draft,kind,enabled));
-            let normal=render(true);
+            let mut render=|enabled,pointer|draw_input_at(&ctx,value,pointer,|ui|field(ui,&mut draft,kind,enabled));
+            let normal=render(true,None);
+            check_native_perimeter(&normal);
+            let _=render(true,Some(normal.0.rect.center()));
+            let hovered=render(true,Some(normal.0.rect.center()));
+            assert!(hovered.0.hovered(),"native form hover not exercised");
+            check_native_perimeter(&hovered);
+            check_stable(&normal,&hovered);
             let expected=role.map_or(egui::FontId::proportional(14.0),
                 |role|typography::data_value_font(role,DataValueContext::Form));
             assert_eq!(expected.size,14.0);
@@ -305,19 +341,81 @@ mod shared_input_rendering_tests{
             assert!((normal.1.rect.center().y-expected_y).abs()<=1.0,
                 "{kind:?} baseline does not honor shared vertical margin");
             ctx.memory_mut(|memory|memory.request_focus(normal.0.id));
-            let focused=render(true);
+            let focused=render(true,None);
             assert!(focused.0.has_focus());
+            check_native_perimeter(&focused);
             check_font(&focused.1,&expected);
             check_stable(&normal,&focused);
             ctx.memory_mut(|memory|memory.surrender_focus(focused.0.id));
-            let blurred=render(true);
+            let blurred=render(true,None);
             assert!(!blurred.0.has_focus());
             check_stable(&normal,&blurred);
-            let disabled=render(false);
+            let disabled=render(false,None);
             assert!(!disabled.0.enabled());
             check_font(&disabled.1,&expected);
             check_stable(&normal,&disabled);
             assert_eq!(draft,value,"focus/permission changes must not edit data");
+        }
+        // Framed memo and sized multiline inputs have the same native
+        // expansion rule; frameless template segments own no perimeter.
+        for sized in [false,true]{
+            let ctx=test_context();
+            let mut draft="관리 메모".to_owned();
+            let mut render=|pointer|draw_input_at(&ctx,"관리 메모",pointer,|ui|{
+                if sized{multiline_text_field_sized(ui,&mut draft,true,Vec2::new(240.0,100.0),
+                    typography::body_font(),true,typography::form_input_text_margin(),3)}
+                else{multiline_text_field(ui,&mut draft,true,240.0,3,None)}
+            });
+            let normal=render(None);
+            check_native_perimeter(&normal);
+            let _=render(Some(normal.0.rect.center()));
+            let hovered=render(Some(normal.0.rect.center()));
+            assert!(hovered.0.hovered());
+            check_native_perimeter(&hovered);
+            check_stable(&normal,&hovered);
+            ctx.memory_mut(|memory|memory.request_focus(normal.0.id));
+            let focused=render(None);
+            assert!(focused.0.has_focus());
+            check_native_perimeter(&focused);
+            check_stable(&normal,&focused);
+        }
+        // The actual shared price and freight renderers, not a duplicate
+        // geometry function. Keep the approved 112pt money width and 36pt
+        // height independent of the owning column width and DPI.
+        for scale in [1.0,1.25,1.5,2.0]{
+            for (width,with_unit) in [(116.0,true),(140.0,false)]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let mut draft="12,345".to_owned();
+                let cell=std::cell::Cell::new(Rect::NOTHING);
+                let mut render=|enabled,pointer|draw_input_at(&ctx,"12,345",pointer,|ui|{
+                    let rect=Rect::from_min_size(ui.cursor().min,Vec2::new(width,42.0));
+                    cell.set(rect);
+                    let clip=ui.clip_rect();
+                    crate::table::worksheet_money_cell(ui,"geometry-money-cell",rect,clip,enabled,|input|{
+                        if with_unit{crate::table::worksheet_money_field(input,&mut draft)}
+                        else{crate::input::money_field(input,&mut draft,true)}
+                    })
+                });
+                let _=render(true,None);
+                let normal=render(true,None);
+                let expected=Rect::from_center_size(cell.get().center(),Vec2::new(112.0,36.0));
+                crate::ui_test_support::assert_rect_geometry("money cell",normal.0.rect,expected,0.5);
+                check_native_perimeter(&normal);
+                let _=render(true,Some(expected.center()));
+                let hovered=render(true,Some(expected.center()));
+                assert!(hovered.0.hovered(),"money cell hover not exercised");
+                check_native_perimeter(&hovered);
+                check_stable(&normal,&hovered);
+                ctx.memory_mut(|memory|memory.request_focus(normal.0.id));
+                let focused=render(true,None);
+                assert!(focused.0.has_focus(),"money cell focus not exercised");
+                check_native_perimeter(&focused);
+                check_stable(&normal,&focused);
+                ctx.memory_mut(|memory|memory.surrender_focus(focused.0.id));
+                let disabled=render(false,None);
+                assert!(!disabled.0.enabled());
+                check_stable(&normal,&disabled);
+            }
         }
     }
     #[test]

@@ -67,7 +67,8 @@ pub(crate) fn allocate_singleline_field(
     // content-fitted window sizing passes. Reserve the requested height in
     // the TextEdit itself, including its margins, without changing width policy.
     let edit=edit.min_size(Vec2::new(0.0,size.y));
-    let place=|slot:&mut Ui|slot.shared_add_sized(size,edit);
+    let place=|slot:&mut Ui|crate::highlight_native::fixed_text_edit_geometry(
+        slot,|slot|slot.shared_add_sized(size,edit));
     let response=match enabled{
         Some(enabled)=>ui.add_enabled_ui(enabled,place).inner,
         None=>place(ui),
@@ -879,7 +880,7 @@ pub(crate) fn multiline_text_field(
     if let Some(hint)=hint{
         editor=editor.hint_text(input_placeholder(hint));
     }
-    ui.add_enabled(enabled,editor)
+    crate::highlight_native::fixed_text_edit_geometry(ui,|ui|ui.add_enabled(enabled,editor))
 }
 
 /// Inline free-text portion of a protected template. Only ordinary text
@@ -920,7 +921,9 @@ pub(crate) fn multiline_text_field_sized_with_hint(
         .margin(margin)
         .desired_rows(desired_rows);
     if let Some(hint)=hint{editor=editor.hint_text(input_placeholder(hint));}
-    let response=ui.shared_add_sized(size,editor);
+    let response=if frame{
+        crate::highlight_native::fixed_text_edit_geometry(ui,|ui|ui.shared_add_sized(size,editor))
+    }else{ui.shared_add_sized(size,editor)};
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("multiline input",response.rect,ui.clip_rect());
     #[cfg(test)]

@@ -90,7 +90,7 @@ const tableContracts = {
   "product_manager.rs:show_detail":{management_readonly_table:1},
   "product_excel_ui.rs:show_review":{management_readonly_table:1},
   "freight_manager.rs:group_rate_dialog":{registry_table_min_rows:1,registry_cell:1},
-  "freight_manager.rs:rate_dialog":{registry_table_min_rows:1,registry_cell:1,registry_actions:1},
+  "freight_manager.rs:rate_worksheet":{registry_table_min_rows:1,registry_cell:1},
 };
 // Verify the shared renderer itself, not just the calls in screens.
 // Removing a required delegation fails even if the public API is unchanged.
@@ -2667,7 +2667,7 @@ function auditSelectedContracts(root,selection){
 // Registry input cells are fixed by their table owner, not native response
 // measurement. Require the actual call chain in production source, in
 // addition to the mandatory rendered account-screen geometry test.
-const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs"];
+const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs","product_manager.rs","freight_manager.rs","highlight/native.rs"];
 function auditRegistryInputContracts(sources){
   const failures=[];
   const check=(file,fn,patterns)=>{
@@ -2719,6 +2719,43 @@ function auditRegistryInputContracts(sources){
     ["if response.enabled(){",1],
     ["focused:response.has_focus(),hovered:response.hovered()",1],
     ["crate::highlight::field_outline(ui,slot,role);",1],["highlight::field_outline(ui,response.rect,",0]
+  ]);
+  // Same money-cell owner in both actual screens; preserve the approved
+  // product suffix anchor and the native input's own focus/navigation.
+  check("product_manager.rs","show_catalog_surface",[
+    ['crate::table::worksheet_money_cell(row,("product-price-edit",key.as_str()),cells[offset+2],row_clip,',1],
+    ["crate::table::worksheet_money_field(inputs,&mut entry.input)",1]
+  ]);
+  check("freight_manager.rs","rate_worksheet",[
+    ['let row_clip=row.clip_rect();crate::table::worksheet_money_cell(row,("freight-rate-edit",id),cells[1],row_clip,enabled,|input|{',1],
+    ["crate::table::registry_actions(",0],
+    ["navigation.before(input.ctx(),id,amount);let response=crate::input::money_field(input,amount,true);navigation.record(id,response,amount);",1]
+  ]);
+  check("table/mod.rs","worksheet_money_cell",[
+    ["let (rect,clip)=money_editor_rects(cell,row_clip);",1],
+    ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,draw)",1]
+  ]);
+  check("table/mod.rs","money_editor_rects",[
+    ["let width=(cell.width()-2.0*WORKSHEET_MONEY_EDITOR_INSET).min(crate::input::FieldKind::Money.preferred_width()).max(1.0);",1],
+    ["let rect=crate::ui_layout::geometry::aligned_rect(Rect::from_center_size(cell.center(),Vec2::new(width,theme::INPUT_HEIGHT)));",1],
+    ["(rect,cell.intersect(scroll_clip))",1]
+  ]);
+  check("table/mod.rs","worksheet_money_field",[
+    ['crate::input::money_field_with_unit(ui,value,true,"원",WORKSHEET_MONEY_TRAILING_INSET-WORKSHEET_MONEY_EDITOR_INSET)',1]
+  ]);
+  check("input/mod.rs","allocate_singleline_field",[
+    ["let place=|slot:&mut Ui|crate::highlight_native::fixed_text_edit_geometry(slot,|slot|slot.shared_add_sized(size,edit));",1]
+  ]);
+  check("input/mod.rs","multiline_text_field",[
+    ["crate::highlight_native::fixed_text_edit_geometry(ui,|ui|ui.add_enabled(enabled,editor))",1]
+  ]);
+  check("input/mod.rs","multiline_text_field_sized_with_hint",[
+    ["let response=if frame{crate::highlight_native::fixed_text_edit_geometry(ui,|ui|ui.shared_add_sized(size,editor))}else{ui.shared_add_sized(size,editor)};",1]
+  ]);
+  check("highlight/native.rs","fixed_text_edit_geometry",[
+    ["let previous=ui.style().visuals.widgets.active.expansion;",1],
+    ["ui.style_mut().visuals.widgets.active.expansion=0.0;",1],
+    ["let result=draw(ui);ui.style_mut().visuals.widgets.active.expansion=previous;result",1]
   ]);
   return failures;
 }

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "management-money-input-highlight-299",
+  "screen": "상품관리 가격 편집, 운임관리 수량별 운임 편집 및 공통 native 입력",
+  "files": [
+    "egui-app/src/table/mod.rs",
+    "egui-app/src/freight_manager.rs",
+    "egui-app/src/input/mod.rs",
+    "egui-app/src/highlight/native.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "소스의 공통 112×36pt 입력셀 geometry 및 native focus expansion 수정. 기존 실제 egui 렌더링 검사 확장. 신규 CI/컴파일/실제 Windows 100/125/150/200% 및 좁은 화면의 focus/hover/편집/키보드 이동/스크롤/저장 화면 증거 미확보. 다른 custom highlight 역할 미검증.",
+  "releaseDecision": "NOT_APPROVED"
+}

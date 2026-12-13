@@ -1849,7 +1849,7 @@ pub(crate) fn product_variant_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Re
 pub(crate) fn worksheet_money_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
     enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{
     let (rect,clip)=money_editor_rects(cell,row_clip);
-    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,false,draw)
+    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,draw)
 }
 /// Product reference link is centered in its action column.
 pub(crate) fn product_link_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
@@ -1926,11 +1926,16 @@ pub(crate) fn worksheet_money_field(ui:&mut Ui,value:&mut String)->egui::Respons
     crate::input::money_field_with_unit(ui,value,true,"원",
         WORKSHEET_MONEY_TRAILING_INSET-WORKSHEET_MONEY_EDITOR_INSET)
 }
-/// Reserve the 112pt money field in its 116pt column while keeping the full
-/// column clip, so the focused editor outline retains both outer strokes.
+/// Both money worksheets own one centered 112×36pt field, independent of
+/// the table column width and native text measurement. Retain the approved
+/// product price column and trailing guide; wider freight columns add equal
+/// free space on both sides. The viewport may clip only the visible cell.
 pub(crate) fn money_editor_rects(cell:Rect,scroll_clip:Rect)->(Rect,Rect){
-    let inset=WORKSHEET_MONEY_EDITOR_INSET;
-    (cell.shrink2(Vec2::new(inset,0.0)),cell.intersect(scroll_clip))
+    let width=(cell.width()-2.0*WORKSHEET_MONEY_EDITOR_INSET)
+        .min(crate::input::FieldKind::Money.preferred_width()).max(1.0);
+    let rect=crate::ui_layout::geometry::aligned_rect(Rect::from_center_size(
+        cell.center(),Vec2::new(width,theme::INPUT_HEIGHT)));
+    (rect,cell.intersect(scroll_clip))
 }
 
 #[cfg(test)]

@@ -3827,8 +3827,11 @@ mod tests {
         assert_eq!(editor.width(),crate::input::FieldKind::Money.preferred_width());
         assert_eq!(editor.left()-cell.left(),2.0);
         assert_eq!(cell.right()-editor.right(),2.0);
-        // Even a 1pt anti-aliased focused border outside the widget's
-        // response Rect must remain inside the COLUMN clip on both sides.
+        assert_eq!(editor.height(),36.0);
+        assert_eq!(editor.top()-cell.top(),3.0);
+        assert_eq!(cell.bottom()-editor.bottom(),3.0);
+        // The complete native input perimeter must remain inside the
+        // column clip, including rounding at both horizontal edges.
         assert!(clip.left()<=editor.left()-1.0);
         assert!(clip.right()>=editor.right()+1.0);
         assert_eq!(clip,cell);

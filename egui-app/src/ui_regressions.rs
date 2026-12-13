@@ -2995,8 +2995,16 @@ mod shared_composite_layout_contract_tests{
                 let cell=Rect::from_min_size(egui::pos2(20.0,100.0),Vec2::new(116.0,42.0));
                 let (editor,clip)=crate::table::money_editor_rects(cell,ui.clip_rect());
                 assert_eq!(editor.width(),112.0);
-                assert_eq!(editor.center().y,cell.center().y);
+                assert_eq!(editor.height(),36.0);
+                assert_eq!(editor.center(),cell.center());
                 assert_eq!(clip,cell.intersect(ui.clip_rect()));
+                let freight=Rect::from_min_size(cell.min,Vec2::new(140.0,42.0));
+                let (fee,fee_clip)=crate::table::money_editor_rects(freight,ui.clip_rect());
+                assert_eq!(fee.size(),editor.size());
+                assert_eq!(fee.center(),freight.center());
+                assert_eq!(fee.left()-freight.left(),14.0);
+                assert_eq!(freight.right()-fee.right(),14.0);
+                assert_eq!(fee_clip,freight.intersect(ui.clip_rect()));
             });
         });
     }
