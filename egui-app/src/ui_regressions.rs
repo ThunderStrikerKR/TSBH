@@ -1464,12 +1464,31 @@ pub(crate) mod general_screen_geometry_tests {
                     assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
                     if let Some(stack)=stacks.first(){
+                        let near=|a:f32,b:f32|(a-b).abs()<=1.0;
+                        fn collect_rules(shape:&egui::Shape,clip:Rect,stack:Rect,viewport:Rect,out:&mut Vec<(Rect,Rect)>){
+                            match shape{
+                                egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)&&
+                                    (r.rect.height()-theme::SOFT_DIVIDER_WIDTH).abs()<=0.5&&
+                                    (r.rect.left()-stack.left()).abs()<=0.5&&(r.rect.right()-stack.right()).abs()<=0.5&&
+                                    stack.expand(0.5).contains_rect(r.rect)&&
+                                    r.rect.intersect(clip).intersect(viewport).is_positive()=>out.push((r.rect,clip)),
+                                egui::Shape::Vec(shapes)=>for shape in shapes{collect_rules(shape,clip,stack,viewport,out);},
+                                _=>{},
+                            }
+                        }
+                        let mut painted_rules=Vec::new();
+                        for shape in &_output.shapes{
+                            collect_rules(&shape.shape,shape.clip_rect,stack.rect,form.inner,&mut painted_rules);
+                        }
+                        for (painted,_) in &painted_rules{
+                            assert!(rules.iter().any(|rule|near(painted.top(),rule.rect.top())&&near(painted.bottom(),rule.rect.bottom())),
+                                "settings form {kind}: unexpected full-width section rule {painted:?}");
+                        }
                         for (i,rule) in rules.iter().enumerate(){
                             let clip=rule.clip;
                             let rule=rule.rect;
                             let before=groups[i].rect;
                             let after=groups[i+1].rect;
-                            let near=|a:f32,b:f32|(a-b).abs()<=1.0;
                             assert!(near(rule.top()-before.bottom(),theme::SECTION_DIVIDER_GAP)
                                 &&near(after.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP),
                                 "settings form {kind}: section clearance {before:?} {rule:?} {after:?}");
@@ -1483,17 +1502,10 @@ pub(crate) mod general_screen_geometry_tests {
                                 "settings form {kind}: boundary disagrees with independent form rail {rule:?} {right}");
                             if form.inner.expand(0.5).contains_rect(rule){
                                 assert!(clip.expand(0.5).contains_rect(rule),"settings form {kind}: clipped section boundary");
-                                fn matching_rule(shape:&egui::Shape,clip:Rect,target:Rect)->usize{
-                                    match shape{
-                                        egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)&&
-                                            (r.rect.left()-target.left()).abs()<=0.5&&(r.rect.right()-target.right()).abs()<=0.5&&
-                                            (r.rect.top()-target.top()).abs()<=0.5&&(r.rect.bottom()-target.bottom()).abs()<=0.5&&
-                                            clip.expand(0.5).contains_rect(target)=>1,
-                                        egui::Shape::Vec(shapes)=>shapes.iter().map(|s|matching_rule(s,clip,target)).sum(),
-                                        _=>0,
-                                    }
-                                }
-                                let painted:usize=_output.shapes.iter().map(|s|matching_rule(&s.shape,s.clip_rect,rule)).sum();
+                                let painted=painted_rules.iter().filter(|(rect,clip)|
+                                    (rect.top()-rule.top()).abs()<=0.5&&(rect.bottom()-rule.bottom()).abs()<=0.5&&
+                                    (rect.left()-rule.left()).abs()<=0.5&&(rect.right()-rule.right()).abs()<=0.5&&
+                                    clip.expand(0.5).contains_rect(rule)).count();
                                 assert_eq!(painted,1,"settings form {kind}: missing or duplicate painted rule {rule:?}");
                                 reached_rules[i]=true;
                             }
@@ -2993,10 +3005,11 @@ mod inline_labeled_form_contract_tests{
             assert!(!production.contains(".label(typography::field_label("));
         }
         let settings=include_str!("settings_view.rs");
-        for (start,end) in [("fn edit_input_width(","fn section("),
+        for (start,end) in [("fn edit_input_width(","fn card_section("),
             ("fn directory_picker(","fn settings_title_row("),
             ("fn scale_selector(","fn show_accounts(")]{
-            let section=settings.split(start).nth(1).unwrap().split(end).next().unwrap();
+            let section=settings.split_once(start).expect("settings form contract start").1
+                .split_once(end).expect("settings form contract end").0;
             assert!(section.contains("modal_labeled_row"));
             assert!(!section.contains(".label(typography::field_label("));
         }

@@ -22,7 +22,7 @@ pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:boo
 /// returns borrowed status data, not another raw layout callback.
 pub(super) fn editor_sections<'a,S>(
     workspace:&mut crate::popup::ModalEditorWorkspace<'_>,id:&str,height:f32,
-    enabled:bool,state:&'a mut S,
+    enabled:bool,status_enabled:bool,state:&'a mut S,
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>,&'a mut S)->(Option<&'a str>,egui::Color32),
 ){
     workspace.fixed_form_region(id,height,|body|{
@@ -33,7 +33,7 @@ pub(super) fn editor_sections<'a,S>(
             let width=slot.available_width();
             let _=crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
         };
-        if !enabled&&id=="sender-editor-body"{body.add_enabled_ui(false,paint_status);}
+        if !status_enabled{body.add_enabled_ui(false,paint_status);}
         else{paint_status(body);}
     });
 }

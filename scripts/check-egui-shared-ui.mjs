@@ -2478,8 +2478,27 @@ function auditSettingsSectionContracts(source,file,partial=false){
   }
   if(file==="settings_layout.rs"){
     expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
-    expect(code,"workspace.fixed_form_region(id,height,|body|{let (status,ink)=body.add_enabled_ui(enabled,|form|{crate::popup::modal_section_stack(form,|sections|draw(sections,state))}).inner;");
-    expect(code,"crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);");
+    // This small adapter alone owns the raw form Ui. Require its whole
+    // composition, not just the presence of the approved calls.
+    try{
+      const adapter=contractRange(code,"pub(super) fn editor_sections","pub(super) enum TransferRole");
+      const start=adapter.indexOf("{"),end=delimiterPairs(adapter).get(start);
+      expect(adapter,"enabled:bool,status_enabled:bool,state:&'a mut S,");
+      if(start<0||end===undefined||adapter.slice(start,end+1).join(" ")!==contractValues(`{
+    workspace.fixed_form_region(id,height,|body|{
+        let (status,ink)=body.add_enabled_ui(enabled,|form|{
+            crate::popup::modal_section_stack(form,|sections|draw(sections,state))
+        }).inner;
+        let paint_status=|slot:&mut Ui|{
+            let width=slot.available_width();
+            let _=crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+        };
+        if !status_enabled{body.add_enabled_ui(false,paint_status);}
+        else{paint_status(body);}
+    });
+}`).join(" "))
+        flag(0,"editor adapter must contain only the approved section and status composition");
+    }catch(error){flag(0,error.message);}
     return hits;
   }
   if(file!=="settings_view.rs"){
@@ -2506,7 +2525,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   ]);
   const seen=new Map([...expected].map(([name])=>[name,{roots:[],titles:[],sender:0,nested:0}]));
   const isCall=i=>v[i+1]==="("&&pairs.has(i+1)&&v[i-1]!=="fn";
-  const roots=[];
+  const roots=[],sectionBodies=[];
   for(let i=0;i<v.length;i++){
     const scope=scopes[i],record=seen.get(scope);
     if(v[i]==="card_section"&&isCall(i)&&!["card","show_sender_settings"].includes(scope))
@@ -2518,8 +2537,11 @@ function auditSettingsSectionContracts(source,file,partial=false){
       const expectedRole=expected.get(scope)?.role;
       const open=i+1,end=pairs.get(open),root=v.indexOf("{",open);
       if(!record||!expectedRole||v.slice(i-6,i).join(" ")!=="| workspace | { settings_layout ::"||
-          code[i+3]!==","||code[i+4]!==JSON.stringify(expectedRole+"-editor-body")||
-          v.slice(root-6,root).join(" ")!==", | sections , modal |"||pairs.get(root)>=end){
+          code.slice(i+2,root).join(" ")!==contractValues(
+            'workspace,"'+expectedRole+'-editor-body",height,'+
+            (expectedRole==="channel"?"true":"!busy")+","+
+            (expectedRole==="sender"?"!busy":"true")+",&mut modal,|sections,modal|").join(" ")||
+          pairs.get(root)>=end){
         flag(i,"editor must enter its reviewed private section callback");continue;
       }
       record.roots.push(root);roots.push([root+1,pairs.get(root)]);
@@ -2535,6 +2557,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     if(v[i]==="section"&&isCall(i)){
       if(v[i-2]!=="sections"||v[i-1]!==".")flag(i,"section must use private stack");
       record.titles.push(tokens[i+2]?.literal??"");
+      sectionBodies.push([i+1,pairs.get(i+1)]);
       const root=scope==="sender_fields"?fnBodies.get(scope):record.roots[0],parent=parents[i];
       if(scope==="show_sender_modal"){
         const prefix=contractValues("if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){");
@@ -2561,11 +2584,23 @@ function auditSettingsSectionContracts(source,file,partial=false){
     const name=v[i];
     if(forbidden.has(name)&&v[i-1]!=="fn"&&(isCall(i)||[".","::"].includes(v[i-1])))
       flag(i,"editor-local geometry bypass: "+name);
-    if(fnTokens.has(name)&&v[i-1]!=="fn"&&v[i-1]!=="::"&&
+    if(name==="Label"&&v[i+1]==="::"&&v[i+2]==="new")
+      flag(i,"editor-local raw label constructor");
+    if(fnTokens.has(name)&&v[i-1]!=="fn"&&
+       (v[i-1]!=="::"||["self","Self"].includes(v[i-2]))&&
        (v[i-1]!=="."||["self","modal"].includes(v[i-2]))&&
-       (isCall(i)||v[i-1]==="="))pending.push(name);
+       (isCall(i)||v[i-1]==="="||(v[i-1]==="("&&v[i+1]===")")))pending.push(name);
   };
-  for(const [a,b] of roots)for(let i=a;i<b;i++)inspect(i);
+  // The section body may return from its own closure, but the outer
+  // composition must not return before the required groups are rendered.
+  const inspectComposition=i=>{
+    inspect(i);
+    if(v[i]==="return"&&!sectionBodies.some(([a,b])=>a<i&&i<b))
+      flag(i,"early return outside section body");
+  };
+  for(const [a,b] of roots)for(let i=a;i<b;i++)inspectComposition(i);
+  for(const i of fnTokens.get("sender_fields")??[])if(v[i]==="return"&&!sectionBodies.some(([a,b])=>a<i&&i<b))
+    flag(i,"early return outside sender section body");
   pending.push("sender_fields");
   while(pending.length){
     const name=pending.pop();if(visited.has(name))continue;visited.add(name);
@@ -2588,7 +2623,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   return hits;
 }
 function settingsSectionSelfTest(){
-  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,&mut modal,|sections,modal|{sections.section("판매 경로 정보",|ui|{});sections.section("기본 업무 설정",|ui|{});(None,ink)});});}';
+  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{sections.section("판매 경로 정보",|ui|{});sections.section("기본 업무 설정",|ui|{});(None,ink)});});}';
   const audit=s=>auditSettingsSectionContracts(s,"settings_view.rs",true);
   assert.equal(audit(valid).length,0);
   assert.ok(audit(valid.replace('sections.section("기본 업무 설정",|ui|{});',"")).length>0);
@@ -2604,11 +2639,18 @@ function settingsSectionSelfTest(){
   assert.ok(audit('fn unrelated(){card_section(ui,title,body);}').length>0);
   assert.ok(audit('fn show_sender_modal(){self.sender_fields(ui,row);}').length>0);
   assert.ok(auditSettingsSectionContracts("impl Deref for ModalSectionStack<'_>{}","other.rs").length>0);
+  for(const call of ["self::extra_gap(ui);","(extra_gap)(ui);"]){
+    assert.ok(audit(valid.replace("|ui|{}","|ui|{"+call+"}")+
+      "fn extra_gap(ui:&mut Ui){ui.add_space(gap);}").length>0);
+  }
+  assert.ok(audit(valid.replace("|ui|{}","|ui|{ui.add(egui::Label::new(title));}")).length>0);
+  assert.ok(audit(valid.replace('sections.section("기본 업무 설정"','if busy{return (None,ink);}sections.section("기본 업무 설정"')).length>0);
+  assert.ok(audit(valid.replace("height,true,true","height,true,false")).length>0);
 }
 
 function enforcementPolicySelfTest(){
   const review=[];
-  const form="fn show_business_modal(){settings_layout::editor_sections(workspace,id,height,true,state,render);}";
+  const form="fn show_business_modal(){settings_layout::editor_sections(workspace,id,height,true,true,state,render);}";
   const formHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_modal"));
   assert.equal(formHits(form).length,0);
   assert.ok(formHits(form.replace("editor_sections","scroll_region")).length>0);

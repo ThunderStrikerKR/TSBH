@@ -1095,7 +1095,7 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,&mut modal,|sections,modal|{
+                        settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                     sections.section("입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
                                         let response=crate::popup::modal_labeled_row_with_width(ui,"입출고지 명칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1233,7 +1233,7 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                    settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,&mut modal,|sections,modal|{
+                    settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                 sections.section("사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
@@ -1466,7 +1466,7 @@ impl SettingsView{
             .show(ctx,|ui|{
                 ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                 let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
-                    settings_layout::editor_sections(workspace,"channel-editor-body",height,true,&mut modal,|sections,modal|{
+                    settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{
                             let before=modal.row.clone();
                             sections.section("판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
@@ -1758,7 +1758,7 @@ impl SettingsView{
                 .show(ctx,|ui|{
                     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
                     let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
-                        settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,&mut modal,|sections,modal|{
+                        settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
                                         let old=modal.row.clone();
                                         self.sender_fields(sections,&mut modal.row);
                                         if old!=modal.row{modal.notice.clear();}

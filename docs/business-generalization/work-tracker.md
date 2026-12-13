@@ -1557,3 +1557,10 @@
 - G03(유지보수): settings_layout.rs:36의 id=="sender-editor-body" 상태 dim 분기는 기존 동작 보존 목적이지만 표시 ID와 상태 정책이 결합되어 이름 변경에 취약. 새 enum/역할 계층을 만들기보다는 필요하면 기존 adapter의 명시적 상태 활성 인자로 표현. 판매 경로에 enabled=true scope 추가, 송하인 busy 상태의 별도 disabled scope는 egui ID/간격/포커스에 영향을 줄 가능성(실측 전 회귀 단정 금지). 이전 소스 계약 ui_regressions.rs:2996의 end marker "fn section("은 card_section 개명 이후 존재하지 않으며 split(...).next()가 EOF까지 묵시 확대; 기존 검사 경계만 정확히 정리할 후보.
 - 신규 실제 제품 결함 확정 0건, 기존 변경을 되돌리거나 일반화할 근거 없음. 잔여 사각지대를 모든 Rust 문법에 대해 계속 보완하는 과잉 설계 지양. 우선 기존 자동 CI의 실제 compile/geometry/click/error 결과를 확인한 뒤 구체적 실패 또는 최소 소유권 계약 보강만 수행 권고. 신규 기능/다른 화면/전역 Rust 파서/별도 CI 금지.
 - CI 49082613463 layout 150980811643 로그에서 selftest 통과, 120 files/1 failure/4 advisories, 유일 hard failure 기존 ASR address_search_popup.rs:390. navigation, terminology, Windows/Ubuntu unused, native projection success 조회. compile job 150980812202 pending, 신규 geometry 미회수. 이전 97b17bc 실제 설정 geometry PASS는 새 커밋의 증거가 아님. S05 OPEN 유지, G01~03 STATIC FINDINGS, 수정 미승인. 이번 원장만 [skip ci], Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### BIZ-300-S08 — G01~03 최소 개선 (2026-12-13)
+
+- 사용자 Q1 승인. 기준 MAIN 849a738a80c6299af59980c63be65be04262aa3e. 기존 설정 adapter의 상태 활성 여부를 명시적 bool로 전달, 기존 busy 정책(송하인만 dim) 및 viewport/ID/업무 흐름 유지. 새로운 UI 구조/추상화/캐시 없음. 기존 inline form source 검사 종료 marker를 card_section으로 갱신하고 양쪽 marker 누락 시 실패하도록 수정.
+- G01: 기존 scoped 검사에서 self/Self qualified local reference 및 단순 괄호 호출, raw Label::new, 섹션 body 외부 조기 return 검출. 작은 raw-Ui editor_sections adapter의 전체 승인 body를 기존 토큰 계약으로 확인, 허용된 상태 정책 인자도 검사. 변경 source 격리 baseline 3파일 위반 0, 이전 미검출 실제 source 변형 6건 검출, 기존 section/enforcement selftests 통과. 전체 Node/CI 및 Rust 실행은 미검증. 임의 외부/간접 Rust 코드나 검사 자체 변경의 완전 방어 아님.
+- G02: 기존 실제 화면 geometry 검사에서 visible full-width divider 색상/두께 Rect shape를 stack 안에서 한 번 수집, 기대 좌표 이외 추가 선을 검출하고 기존 expected paint count에 재사용. 다른 폭/색/형태의 임의 선, 모든 임의 제목/여백/occlusion을 일반적으로 검출하지 않음. 기존 selector/scroll/clip/transition 검사 유지. 새 테스트 job/범용 분석기/운영 계측 없음.
+- G01~03 PATCH/STATIC, S05 OPEN. 이전 a013ab5 CI 49082613463의 Windows compile step PASS 확인, 신규 geometry 단계 미회수. 기존 ASR/CT 타 차수 결함 수정 없음. 기존 자동 CI checkpoint 1개, Work/새 브랜치/수동 CI/추가 빌드 없음.
