@@ -1602,3 +1602,8 @@
 - P03 echo 조건의 실측 증거 미확보. validate의 valid_cnt 누락 가능성은 명세 required 부재만으로 확정 불가, 상태조회 match_cnt 관측을 그대로 일반화하지 않음. P01~02 유지, P04 수정 미승인, P03 OPEN, LIC BLOCKED.
 - 기존 자동 CI 49086750291 (13cbf15) job 150993842860 실제 로그 회수: Windows compile SUCCESS, Mandatory business transition validators 12개 실행 성공, actual_settings_scroll_forms_reserve_rail_space 및 business_optional_section_click_and_error_reveal_keep_two_boundaries 실제 ok. shared design gate 실패는 구조 divider 및 recipient input perimeter(타 업무), SQLite 실패는 copied_payment_notice_tests::renotice_approval_keeps_formal_notice_and_copy_history_separate. 신규 NTS 직접 테스트/국세청 호출/SQLite 해당 사업자 저장 직접 검증 아님. 전체 PASS 금지. S05 신규 geometry 증거 확보, Windows 실제 화면 및 BIZ-298-10 OPEN 유지.
 - 감사 원장만 [skip ci]. 신규 운영 소스/테스트/CI 변경, 추가 빌드, 수동 CI, 인증키 사용, Work, 신규 브랜치 없음.
+
+### 300차 / NTS-P04 미등록 응답 호환성 최소 수정 (2026-12-13)
+
+- 사용자 Q1 승인. 기준 MAIN 341b10b71bd7475fe6b73c08f679e9df00237578, S07/P01~02 이후 재감사의 공개 과거 응답 사례 및 승인된 P04 설계만 적용. business_registration_service.rs 단일 운영 파일 변경: status_row의 match_count를 Option<u64>로 전달, 상태조회 응답 get("match_cnt")에서 누락만 None으로 분리하고 명시적 null/문자/음수/비정수는 기존 형식 오류 유지. 미등록 공식 문구 정확히 원문 또는 끝 마침표 1개인 경우만 인정. match_cnt 누락 또는 정수 0 및 기존 부가 상태 필드 공란 조건을 함께 충족한 경우에만 notFound. found는 정수 1 및 기존 P01~02 검증 요구 유지. 진위확인 성공 경로 Some(1) 전달로 기존 계약 유지, echo/valid_cnt/diagnostic 처리 불변. HTTP/OK/request_cnt=1/1행/요청 번호 일치 및 UI 기존 verification 제거 정책 불변. DB/저장 검증/배포 인증/화면 변경 없음.
+- 변경 전후 소스 대조로 one_row/optional_text/optional_date, 미등록 공란 검사, found 의미검증, echo_matches, 항목별 진단 본문 불변 확인. Rust 실행이나 실제 응답 재현은 수행하지 않음. P04 PATCH/STATIC, P03 실응답 OPEN, BIZ-298-02 LIC BLOCKED, BIZ-298-10 OPEN. 기존 자동 CI checkpoint 1개, 신규 테스트/워크플로/추가 빌드/수동 CI/Work/새 브랜치 없음.

@@ -81,15 +81,19 @@ fn optional_date(row:&Value,key:&str)->Result<Value,String>{
     if raw.len()!=8||!raw.bytes().all(|b|b.is_ascii_digit()){return Err(INVALID.into());}
     Ok(json!(bando_data_access::business_date(raw).ok_or(INVALID)?))
 }
-fn status_row(row:&Value,number:&str,checked_at:&str,match_count:u64)->Result<Value,String>{
+fn status_row(row:&Value,number:&str,checked_at:&str,match_count:Option<u64>)->Result<Value,String>{
     if row["b_no"].as_str()!=Some(number){return Err(INVALID.into());}
-    if match_count==0&&row["tax_type"]=="국세청에 등록되지 않은 사업자등록번호입니다"{
+    let not_found=matches!(row["tax_type"].as_str(),
+        Some("국세청에 등록되지 않은 사업자등록번호입니다"|"국세청에 등록되지 않은 사업자등록번호입니다."));
+    // Historical NTS responses omit match_cnt for a zero-match lookup.
+    // Accept absence only with the exact not-found message and empty status.
+    if matches!(match_count,None|Some(0))&&not_found{
         for key in ["b_stt","b_stt_cd","tax_type_cd","end_dt","utcc_yn","tax_type_change_dt","invoice_apply_dt","rbf_tax_type","rbf_tax_type_cd"]{
             if !optional_text(row,key)?.is_null(){return Err(INVALID.into());}
         }
         return Ok(json!({"result":"notFound","checkedAt":checked_at}));
     }
-    if match_count!=1||row["tax_type"]=="국세청에 등록되지 않은 사업자등록번호입니다"{return Err(INVALID.into());}
+    if match_count!=Some(1)||not_found{return Err(INVALID.into());}
     let flag=optional_text(row,"utcc_yn")?;
     let closure=match flag.as_str(){
         Some("Y")=>json!(true),
@@ -122,7 +126,11 @@ fn run_single(session:&Session<'_>,lookup:&Lookup)->Result<Value,String>{
             let response=session.post("status",&json!({"b_no":[number]}))?;
             let row=one_row(&response,number)?;
             let checked=chrono::Utc::now().to_rfc3339();
-            let status=status_row(row,number,&checked,response["match_cnt"].as_u64().ok_or(INVALID)?)?;
+            let match_count=match response.get("match_cnt"){
+                None=>None,
+                Some(value)=>Some(value.as_u64().ok_or(INVALID)?),
+            };
+            let status=status_row(row,number,&checked,match_count)?;
             Ok(json!({"registrationNo":number,"status":status}))
         }
         Lookup::Verify(request)=>{
@@ -138,7 +146,7 @@ fn run_single(session:&Session<'_>,lookup:&Lookup)->Result<Value,String>{
             };
             let verification=json!({"result":result,"checkedAt":checked,"fields":fields,"requestDigest":digest});
             let mut info=json!({"registrationNo":number,"verification":verification});
-            if result=="matched"{info["status"]=status_row(&row["status"],number,&checked,1)?;}
+            if result=="matched"{info["status"]=status_row(&row["status"],number,&checked,Some(1))?;}
             Ok(info)
         }
     }
