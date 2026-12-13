@@ -33,6 +33,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: output_checkout
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -48,6 +49,7 @@ jobs:
       # Preserve compiled Rust dependencies in the actual shared Cargo target.
       # The previous registry-only cache still recompiled dependencies each run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: output_cache
         with:
           shared-key: bando-rust-core-parity
           workspaces: |
@@ -62,6 +64,7 @@ jobs:
         run: |
           cargo test --manifest-path tests/rust-migration/output/Cargo.toml --lib -- --skip output:: --skip rules:: --skip recognition::
       - name: Execute actual three-domain Rust dispatcher tests
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && steps.rust_toolchain.outcome == 'success' && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --manifest-path tests/rust-migration/integration/Cargo.toml --lib -- --nocapture
       - name: Verify supplied Hongcheon school order through native recognition
         if: steps.precision.outputs.recognition_owner != 'true'
@@ -91,6 +94,7 @@ jobs:
         if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml regressions::institution_ -- --nocapture
       - name: Verify independent native price, freight, VAT and workflow contracts
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && steps.rust_toolchain.outcome == 'success' && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: 'cargo test --manifest-path tests/rust-migration/rules/Cargo.toml --lib regression:: -- --nocapture'
       # Pricing (9), shipping (10), factory reply (20) and history (7)
       # are already in the full integrated library suite. The independent

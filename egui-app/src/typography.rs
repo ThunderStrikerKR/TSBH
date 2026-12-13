@@ -1145,7 +1145,15 @@ mod management_table_type_roles_tests {
         // settlement row. Both are repeated data, not a standalone KPI.
         let history=include_str!("order_history_manager.rs");
         let settlement=include_str!("daily_settlement_manager.rs");
-        assert_eq!(history.matches("ManagementTableCellRole::RowTotal").count(),2);
+        let table=include_str!("table/mod.rs");
+        let owner=table.split("fn history_amount_cell(").nth(1).unwrap()
+            .split("fn history_detail_product_text(").next().unwrap();
+        assert_eq!(history.matches("crate::table::history_amount_cell(").count(),1);
+        assert!(history.contains("crate::table::history_amount_cell(ui,columns[4],area,&total,"));
+        assert_eq!(owner.matches("ManagementTableCellRole::RowTotal").count(),1);
+        assert!(owner.contains("let role=typography::ManagementTableCellRole::RowTotal;"));
+        assert!(owner.contains("history_data_text_with_state(ui,cell,total,role,true,state);"));
+        assert!(owner.contains("history_data_text_with_state(ui,upper,total,role,true,state);"));
         assert_eq!(settlement.matches("ManagementTableCellRole::RowTotal").count(),1);
         assert!(!ManagementTableCellRole::RowTotal.emphasized());
     }

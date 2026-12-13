@@ -353,6 +353,8 @@ jobs:
     runs-on: windows-latest
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+      CI_MANUAL_EGUI_READY: 'false'
+      CI_MANUAL_DA_READY: 'false'
       # Optimize test execution, not the production release profile. Keep
       # the existing debug-only paths and overflow/contract assertions.
       CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
@@ -360,6 +362,7 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        id: manual_checkout
         with:
           persist-credentials: false
           fetch-depth: 2
@@ -371,6 +374,7 @@ jobs:
           CI_MAIN_CHECKPOINT: 'true'
         run: bash scripts/ci-precision-scope.sh learning "$BASE_SHA"
       - name: Select existing Windows test profile
+        id: manual_profile
         shell: bash
         env:
           LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' || steps.learning_precision.outputs.boundary_full != 'false' }}
@@ -407,7 +411,9 @@ jobs:
           echo "TEST_DEBUG_CACHE_SUFFIX=$debug_cache_suffix" >> "$GITHUB_ENV"
           echo "DA_TEST_PROFILE_ARGS=$da_test_profile_args" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        id: manual_toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        id: manual_cache
         with:
           key: test-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-single-root-v2${{ env.TEST_DEBUG_CACHE_SUFFIX }}
           # egui already includes bando-data-access as a path dependency.
@@ -418,14 +424,52 @@ jobs:
         shell: pwsh
         run: |
           $name = 'order_history_manager::tests::order_row_and_detail_button_route_to_distinct_actions'
-          $listed = cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --list
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $raw = @(cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name --message-format=json -- --exact --list)
+          $code = $LASTEXITCODE
+          $listed = @()
+          $targetError = $false
+          $targetArtifact = $false
+          $buildFinished = $false
+          $buildSucceeded = $false
+          $manifest = (Resolve-Path 'egui-app/Cargo.toml').Path
+          foreach ($line in $raw) {
+            if (-not $line.StartsWith('{')) { $listed += $line; continue }
+            try { $record = ConvertFrom-Json -InputObject $line -ErrorAction Stop }
+            catch { $listed += $line; continue }
+            $sameTarget = $record.manifest_path -and
+              ($record.manifest_path.Replace('/','\') -ieq $manifest.Replace('/','\')) -and
+              $record.target.name -ceq 'bando-hub-egui' -and $record.target.kind -contains 'bin'
+            if ($record.reason -eq 'compiler-message') {
+              if ($record.message.rendered) { Write-Host $record.message.rendered }
+              if ($sameTarget -and $record.message.level -eq 'error' -and
+                  $record.message.code.code -match '^E[0-9]{4}$') { $targetError = $true }
+            } elseif ($record.reason -eq 'compiler-artifact') {
+              if ($sameTarget -and $record.profile.test -eq $true -and $record.executable) { $targetArtifact = $true }
+            } elseif ($record.reason -eq 'build-finished') {
+              $buildFinished = $true
+              $buildSucceeded = ($record.success -eq $true)
+            } elseif (-not $record.reason) { $listed += $line }
+          }
+          $evidence = $code -eq 0 -and @($listed | Where-Object { $_ -match ': test$' }).Count -gt 0
+          if ($targetArtifact -and $buildFinished -and $buildSucceeded -and $evidence) {
+            'CI_MANUAL_EGUI_READY=true' >> $env:GITHUB_ENV
+            Write-Host 'Manual egui target READY: existing discovery confirmed.'
+          } else {
+            if ($code -ne 0 -and $targetError -and $buildFinished -and -not $buildSucceeded) {
+              Write-Host 'Manual egui target BLOCKED: exact test target compile error.'
+            } else { Write-Host 'Manual egui target BLOCKED: target preparation unconfirmed.' }
+            if ($code -eq 0 -and $env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+              throw 'Manual egui target readiness not established.'
+            }
+          }
+          if ($code -ne 0) { exit $code }
           if (-not ($listed | Where-Object { $_ -eq "${name}: test" })) { throw "Missing regression $name" }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $name -- --exact --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui approval_time_preserves_legacy_date_and_orders_same_day_confirmations -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify quick dispatch phone and freight SQLite persistence
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $names = @(
@@ -441,24 +485,34 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Verify protected automatic message variables and native editing
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui message_template_block_tests -- --nocapture
       - name: Verify operating DB launch safeguards
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui production_launch_defaults_tests -- --nocapture
       - name: Verify reception storage root
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui preview_data_root_tests -- --nocapture
       - name: Verify inline editing persists order-scoped recognition IDs and assignment links
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui inline_recognition_identity_tests -- --nocapture
       - name: Verify order confirmation commits the active cell before resuming
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_workflow_admission_integration_tests -- --nocapture
       - name: Verify source autosave deletion acknowledgement and stale snapshot protection
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui source_delta_tests -- --nocapture
       - name: Verify durable recognition correction evidence and legacy audit migration
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_edit_audit_tests -- --nocapture
       - name: Verify folder image identity, decode and native change notification
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui folder_image_inbox_tests -- --nocapture
       - name: Verify source-grounded correction candidate extraction
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui recognition::corrections::tests -- --nocapture
       - name: Verify pattern-isolated learning ledger and lifecycle
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         env:
           LEARNING_FULL: ${{ github.event_name != 'push' || steps.learning_precision.outputs.full != 'false' }}
@@ -476,8 +530,10 @@ jobs:
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify content-fitted manual popup and Reception source-pane geometry
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_workspace_layout_tests -- --nocapture
       - name: Verify document source review and manual ownership
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui document_review::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -487,8 +543,52 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify authoritative replay of document review decisions
-        run: cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals -- --nocapture
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.manual_checkout.outcome == 'success' && steps.learning_precision.outcome == 'success' && steps.manual_profile.outcome == 'success' && steps.manual_toolchain.outcome == 'success' && steps.manual_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        shell: pwsh
+        run: |
+          $raw = @(cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals --message-format=json -- --nocapture)
+          $code = $LASTEXITCODE
+          $listed = @()
+          $targetError = $false
+          $targetArtifact = $false
+          $buildFinished = $false
+          $buildSucceeded = $false
+          $manifest = (Resolve-Path 'crates/bando-data-access/Cargo.toml').Path
+          foreach ($line in $raw) {
+            if (-not $line.StartsWith('{')) { $listed += $line; continue }
+            try { $record = ConvertFrom-Json -InputObject $line -ErrorAction Stop }
+            catch { $listed += $line; continue }
+            $sameTarget = $record.manifest_path -and
+              ($record.manifest_path.Replace('/','\') -ieq $manifest.Replace('/','\')) -and
+              $record.target.name -ceq 'bando_data_access' -and $record.target.kind -contains 'lib'
+            if ($record.reason -eq 'compiler-message') {
+              if ($record.message.rendered) { Write-Host $record.message.rendered }
+              if ($sameTarget -and $record.message.level -eq 'error' -and
+                  $record.message.code.code -match '^E[0-9]{4}$') { $targetError = $true }
+            } elseif ($record.reason -eq 'compiler-artifact') {
+              if ($sameTarget -and $record.profile.test -eq $true -and $record.executable) { $targetArtifact = $true }
+            } elseif ($record.reason -eq 'build-finished') {
+              $buildFinished = $true
+              $buildSucceeded = ($record.success -eq $true)
+            } elseif (-not $record.reason) { $listed += $line }
+          }
+          $listed | Write-Output
+          $evidence = @($listed | Where-Object { $_ -match '^running [1-9][0-9]* tests?$' }).Count -gt 0 -and
+            @($listed | Where-Object { $_ -match '^test result: (ok|FAILED)\.' }).Count -gt 0
+          if ($targetArtifact -and $buildFinished -and $buildSucceeded -and $evidence) {
+            'CI_MANUAL_DA_READY=true' >> $env:GITHUB_ENV
+            Write-Host 'Manual DA target READY: existing test execution confirmed.'
+          } else {
+            if ($code -ne 0 -and $targetError -and $buildFinished -and -not $buildSucceeded) {
+              Write-Host 'Manual DA target BLOCKED: exact test target compile error.'
+            } else { Write-Host 'Manual DA target BLOCKED: target preparation unconfirmed.' }
+            if ($code -eq 0 -and $env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+              throw 'Manual DA target readiness not established.'
+            }
+          }
+          if ($code -ne 0) { exit $code }
       - name: Verify H05 historical order display, editing and SQLite backup restoration
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true' && env.CI_MANUAL_DA_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui order_history_detail::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -501,16 +601,22 @@ jobs:
           cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml operational_backup_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify the unified date-selector count control geometry and single-recipient 1/1 header
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui date_navigation_segmented_control_tests -- --nocapture
       - name: Verify recipient arrows alone disable while the 1/N label remains visible
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_recipient_navigation_state_tests -- --nocapture
       - name: Verify manual shipment count uses one segmented control and preserves resize flow
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shipment_count_is_one_date_selector_segmented_control -- --nocapture
       - name: Verify direct input shares the manual worksheet without source evidence
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui direct_input_workspace_tests -- --nocapture
       - name: Verify intake and manual share the current editable worksheet master
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_cards_reuse_the_real_reception_renderers -- --nocapture
       - name: Verify shared telephone paste and native editing
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $filter = "input::phone_format_tests::"
@@ -520,58 +626,79 @@ jobs:
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify live money cell and quantity stepper contracts
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui money_live_format_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_quantity_step_keeps_unit_out_of_native_draft_and_respects_bounds -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify nested modal input routing
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui modal_input_routing_tests -- --nocapture
       - name: Reproduce modal pointer clicks and shared linked-cell blue emphasis
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_nested_prompt_regression_tests -- --nocapture
       - name: Verify manual modal routing and Escape behavior
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_workspace_modal_routing_tests -- --nocapture --skip manual_workspace::manual_workspace_modal_routing_tests::shipment_count_is_one_date_selector_segmented_control --skip manual_workspace::manual_workspace_modal_routing_tests::manual_cards_reuse_the_real_reception_renderers
       - name: Verify React-equivalent pending quantity guards
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_pending_interaction_tests -- --nocapture
       - name: Verify manual source ownership and Unicode hit testing
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_span_projection_tests -- --nocapture
       - name: Verify both click orders and drag share native assignment validation
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_assignment_gesture_tests -- --nocapture
       - name: Verify shared product click routing and manual draft detail policy
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui item_editor::tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_item_editor_integration_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify freight inquiry visibility preserves checkbox geometry
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui reception_cod_selector_tests -- --nocapture
       - name: Verify shared button blue hover and keyboard focus palette
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui shared_action_style_tests -- --nocapture
       - name: Verify one-touch message typography, hover geometry and shared palette
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui one_touch::tests -- --nocapture
       - name: Verify manual arrow navigation follows visible worksheet rows
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui arrows_move_to_visible_adjacent_cells_not_text_caret_positions -- --nocapture
       - name: Verify arrow interception happens before TextEdit and preserves Korean IME
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui arrow_navigation_is_captured_before_text_edit_and_ime_is_respected -- --nocapture
       - name: Verify manual quantity, address and quote behavior
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui manual_remote_row_tests -- --nocapture
       - name: Verify client preferred-account options and stored selection semantics
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui client_account_picker_tests -- --nocapture
       - name: Verify search-tag add, duplicate prevention and individual removal
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui client_search_tags::tests -- --nocapture
       - name: Verify the same header and row column-divider positions
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui management_client_column_divider_tests -- --nocapture
       - name: Category navigation and common breadcrumb geometry
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui category_dropdown::tests -- --nocapture
       - name: Category management layout and navigation
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui category_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Model group registry and editor
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui model_group_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify product archival and model group membership transaction
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_DA_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $filter = 'archive_product_detaches_model_group'
@@ -582,6 +709,7 @@ jobs:
           cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify archived product reference rules
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_DA_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $listed = cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib -- --list
@@ -592,12 +720,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Brand modal lifecycle
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui brand_manager::modal_lifecycle_tests -- --nocapture
       - name: Alias registry, picker and editor
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui alias_manager:: -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify registered product identity and archive-aware management totals
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $names = @(
@@ -627,8 +758,10 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Shared table renderer geometry
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui table::regression_tests -- --nocapture
       - name: Verify sender ownership and native Excel export isolation
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $manifest = "egui-app/Cargo.toml"
@@ -660,6 +793,7 @@ jobs:
             }
           }
       - name: Compile egui and verify admission and scope contracts
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true' && env.CI_MANUAL_DA_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui compact_virtualization_tests -- --nocapture

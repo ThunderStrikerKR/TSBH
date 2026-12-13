@@ -4023,7 +4023,7 @@ mod manual_workspace_modal_routing_tests {
             assert!(compact.contains(&call),"missing shared reception section: {title}");
         }
         for common in [
-            "reception_recipient_fields(",
+            "crate::composite_reception::reception_recipient_fields_with_search(",
             "crate::table::inline(",
             "reception_item_row(",
             "reception_item_header_action(",
@@ -4036,6 +4036,11 @@ mod manual_workspace_modal_routing_tests {
         // Compare the CURRENT intake master, not merely the presence of a
         // legacy helper that happens to share a lower-level painter.
         let intake=include_str!("main.rs");
+        let shared_recipient=include_str!("composite_reception.rs");
+        assert!(shared_recipient.contains("reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0"));
+        assert!(shared_recipient.contains(")->([Response;5],bool){"));
+        assert!(render.contains("let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search("));
+        assert!(intake.contains("let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search("));
         for shared in ["crate::table::inline(","reception_item_row(",
             "reception_item_numeric_editor(","reception_freight_row_controls(",
             "show_selection_modal("]{

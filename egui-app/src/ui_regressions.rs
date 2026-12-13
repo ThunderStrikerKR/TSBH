@@ -417,7 +417,24 @@ mod management_async_behavior_regression_tests {
         let settings=include_str!("settings_view.rs");
         assert!(settings.contains("if !self.loaded || self.source.is_null(){"));
         assert!(settings.contains("crate::card::management_pending_primary_card(ui);"));
-        assert!(settings.contains("self.save_bar(ui,gateway);"));
+        let page=settings.split("pub fn show_page(").nth(1).unwrap()
+            .split("fn show_basic(").next().unwrap();
+        let basic=settings.split("fn show_basic(").nth(1).unwrap()
+            .split("fn show_basic_body(").next().unwrap();
+        assert!(page.contains("let has_save=self.tab!=SettingsTab::System;"));
+        assert!(page.contains("crate::ui_layout::management_save_page(ui,(\"settings-view\",self.tab.label()),has_save,"));
+        assert!(basic.contains("crate::ui_layout::management_save_page(ui,\"settings-basic-body\",true,"));
+        for body in [page,basic]{
+            assert!(body.contains("!self.read_only()&&!self.busy()&&self.dirty()"));
+            assert!(body.contains("if clicked{self.save(gateway,ui.ctx().clone());}"));
+        }
+        let layout=include_str!("ui_layout.rs");
+        let owner=layout.split("fn management_save_page(").nth(1).unwrap()
+            .split("fn fixed_status_slot(").next().unwrap();
+        assert!(owner.contains("if has_save{management_save_reserve()}else{0.0}"));
+        assert!(owner.contains(".max_height(body_height).auto_shrink([false,false]).show(ui,body).inner"));
+        assert!(owner.contains("if !has_save{return false;}"));
+        assert!(owner.contains("crate::button::action(actions,\"설정 저장\",theme::ButtonRole::Primary,enabled).clicked()"));
 
         let messages=include_str!("automatic_message_manager.rs");
         assert!(messages.contains("if !self.loaded{"));

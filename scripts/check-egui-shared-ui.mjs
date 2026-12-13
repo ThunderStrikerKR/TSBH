@@ -10,11 +10,7 @@ import { tokenizeRust } from "./check-egui-state-layout.mjs";
 // A new use needs an explicit review; removing a use does not require approval.
 const compact = new Map(Object.entries({
   "main.rs:show_workflow_dialog:list":1,
-  "settings_view.rs:show_account_rows:ui":1,
-
-  "automatic_message_manager.rs:show:body":1,
   "order_history_detail.rs:payment_panel:ui":1,
-  "popup/mod.rs:detail_divider:self":1,
   "category_dropdown.rs:menu_body:menu":1,
   "category_dropdown.rs:explorer_body:menu":1, // existing picker divider moved into shared body
   "navigation.rs:date_calendar:calendar":1
@@ -431,7 +427,7 @@ function productionTokens(source){
         }
       }
     }
-    out.push({...tokens[i],v:v[i]});
+    out.push({...tokens[i],literal:tokens[i].kind==="literal"?tokens[i].v:undefined,v:v[i]});
   }
   return out;
 }
@@ -845,9 +841,23 @@ export function audit(source,file,checkTableContracts=false,review=null){
     }
     return v.length-1;
   };
+  const dividerPairs=v.includes("soft_divider")?delimiterPairs(v):null;
+  const dividerScopes=dividerPairs?functionScopes(v,dividerPairs):null;
   let fn="";
   for(let i=0;i<v.length;i++){
     if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
+    // Compact dividers must use the exact reviewed direct owner call, even
+    // when the caller requests advisory output for unrelated legacy rules.
+    if(v[i]==="soft_divider" && !(file==="ui_primitives.rs"&&v[i-1]==="fn")){
+      if(v[i-2]==="ui_primitives"&&v[i-1]==="::"&&v[i+1]==="("&&dividerPairs.has(i+1)){
+        const args=callPrefix(v,dividerPairs,i+1,2).args;
+        const key=file+":"+dividerScopes[i]+":"+args[0];
+        const count=(used.get(key)||0)+1;used.set(key,count);
+        if(args.length!==1||count>(compact.get(key)||0))flag(i,"unreviewed compact divider: "+key);
+      }else flag(i,"compact divider requires direct ui_primitives::soft_divider call");
+    }
+    if(file==="components.rs")for(const pattern of ["theme :: soft_rule (","theme :: divider (",". separator ("])
+      if(is(i,pattern))flag(i,"raw divider bypass: "+pattern);
     for(const pattern of retired)if(is(i,pattern))flag(i,"retired UI entry: "+pattern);
     if(v[i+1]==="::"&&retiredControlAliases[v[i]]?.includes(v[i+2]))
       flag(i,"retired component alias: "+v[i]+"::"+v[i+2]);
@@ -992,14 +1002,6 @@ export function audit(source,file,checkTableContracts=false,review=null){
           ((fn==="soft_divider"&&pattern==="theme :: soft_rule (")||
            (fn==="overflow_tooltip"&&pattern===". on_hover_text ("))))
           flag(i,"raw divider/tooltip: "+pattern);
-      if(is(i,"ui_primitives :: soft_divider (")){
-        const key=file+":"+fn+":"+v[i+4];
-        const count=(used.get(key)||0)+1;used.set(key,count);
-        if(count>(compact.get(key)||0)){
-          if(review!==null)review.push({line:tokens[i].line,rule:"review compact divider: "+key});
-          else flag(i,"unreviewed compact divider: "+key);
-        }
-      }
       if(headerScreens.has(file)&&is(i,"theme :: TABLE_HEADER_OUTLINE"))
         flag(i,"local managed header outline");
     }
@@ -1483,8 +1485,8 @@ function selfTest(){
     ["components.rs","fn nested(){modal_window(ctx,title,id,area).order(egui::Order::Foreground);}",1],
     ["new_screen.rs","fn render(){ui_primitives::section_divider(ui);}",0],
     ["new_screen.rs","fn render(){ui_primitives::soft_divider(ui);}",1],
-    ["settings_view.rs","fn show_account_rows(){ui_primitives::soft_divider(ui);}",0],
-    ["settings_view.rs","fn show_account_rows(){ui_primitives::soft_divider(ui);ui_primitives::soft_divider(ui);}",1],
+    ["order_history_detail.rs","fn payment_panel(){ui_primitives::soft_divider(ui);}",0],
+    ["order_history_detail.rs","fn payment_panel(){ui_primitives::soft_divider(ui);ui_primitives::soft_divider(ui);}",1],
     ["settings_view.rs","fn other(){ui_primitives::soft_divider(ui);}",1],
     ["components.rs","fn wrong(){egui::TextEdit::singleline(value);}",1],
     ["components.rs","fn singleline_editor(){egui::TextEdit::singleline(value);}",1],
@@ -1524,7 +1526,15 @@ function selfTest(){
     ["model_group_manager.rs","fn show_page(){table::registry_table();painter.rect_filled(separator,0.0,theme::BORDER);painter.rect_filled(row_rect,0.0,theme::BORDER);}",2],
     ["product_manager.rs","#[cfg(test)] fn t(){painter.rect_filled(r,0.0,c);} fn render(){crate::table::management_table_cells(p,w,h,g);}",0],
   ];
-  for(const [file,source,count] of cases)assert.equal(audit(source,file).length,count,source);
+  for(const [file,source,count] of cases){
+    // Existing compact fixtures must also exercise the production advisory
+    // argument: those violations are not advisory.
+    if(source.includes("soft_divider(")){
+      const review=[];
+      assert.equal(audit(source,file,false,review).length,count,source);
+      assert.equal(review.filter(hit=>hit.rule.includes("compact divider")).length,0,source);
+    }else assert.equal(audit(source,file).length,count,source);
+  }
   // This synthetic file omits both the list and the detail renderer.
   const registry="fn show_editor(){table::registry_table();table::registry_cell();table::registry_actions();}";
   assert.equal(audit(registry,"model_group_manager.rs",true).filter(hit=>hit.rule.includes("show_editor requires")).length,0);
@@ -2370,6 +2380,112 @@ function enforcementPolicySelfTest(){
   assert.equal(auditHighlight("fn show(){painter.rect_filled(r,0.0,theme::selected_palette().fill);}","screen.rs",false).length,1);
   assert.equal(visibilityContractViolations("","checkbox/mod.rs").length,0);
 }
+
+// CT-04: lexical production contracts formerly checked only after Rust
+// compilation. Keep literal values separate from the general UI heuristics.
+function contractValues(source){
+  return productionTokens(source).map(t=>t.literal??t.v);
+}
+function contractCount(values,pattern){
+  const want=contractValues(pattern);
+  if(!want.length)throw Error("Empty UI contract");
+  let count=0;
+  for(let i=0;i+want.length<=values.length;i++)
+    if(want.every((token,j)=>values[i+j]===token))count++;
+  return count;
+}
+function contractRange(values,start,end){
+  const a=contractValues(start),b=contractValues(end);
+  const at=(p,from)=>values.findIndex((_,i)=>i>=from&&p.every((token,j)=>values[i+j]===token));
+  const first=at(a,0);
+  if(first<0||at(a,first+1)>=0)throw Error("Missing/ambiguous contract start: "+start);
+  const last=at(b,first+a.length);
+  if(last<0)throw Error("Missing contract end: "+end);
+  return values.slice(first+a.length,last);
+}
+function auditMigratedSourceContracts(sources){
+  const failures=[];
+  const source=file=>{
+    if(!sources.has(file))throw Error("Missing contract source: "+file);
+    return contractValues(sources.get(file));
+  };
+  const check=(label,fn)=>{
+    try{fn();}catch(error){failures.push(label+": "+error.message);}
+  };
+  const expect=(values,pattern,count)=>{
+    const found=contractCount(values,pattern);
+    if(count===undefined?found===0:found!==count)
+      throw Error("required "+pattern+" (found "+found+", expected "+(count??"at least 1")+")");
+  };
+  const required=(v,patterns)=>patterns.forEach(p=>expect(v,p));
+  const forbidden=(v,patterns)=>patterns.forEach(p=>expect(v,p,0));
+  check("CT-04-B billing roles",()=>{
+    const history=source("order_history_manager.rs"),table=source("table/mod.rs"),settlement=source("daily_settlement_manager.rs");
+    expect(history,"crate::table::history_amount_cell(",1);
+    expect(history,'crate::table::history_amount_cell(ui,columns[4],area,&total,theme::TextState::value(row["total"].as_i64().is_some()),&warning,ui.make_persistent_id(("history-billing-caution",id)))',1);
+    const amount=contractRange(table,"fn history_amount_cell(","fn history_detail_product_text(");
+    expect(amount,"ManagementTableCellRole::RowTotal",1);
+    required(amount,["let role=typography::ManagementTableCellRole::RowTotal;","if warning.is_empty(){history_data_text_with_state(ui,cell,total,role,true,state);","history_data_text_with_state(ui,upper,total,role,true,state);"]);
+    expect(amount,"history_data_text_with_state(",2);
+    const painter=contractRange(table,"fn history_data_text_with_state(","fn history_center_text(");
+    required(painter,["typography::management_table_cell_color_with_state(role,state)","typography::management_table_cell_galley_with_state(ui,value,role,state)","paint_table_galley(ui,rect,x,galley,color)"]);
+    expect(settlement,"ManagementTableCellRole::RowTotal",1);
+    required(settlement,['report_table(section,"settlement-orders",','typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::RowTotal,typography::ManagementTableCellRole::Money,typography::ManagementTableCellRole::Money]','won(&order["subtotal"]),won(&order["shippingCharge"]),won(&order["vat"]),won(&order["total"]),won(&order["paidAllocated"]),won(&order["outstanding"])']);
+  });
+  check("CT-04-C pending state ownership",()=>{
+    required(source("freight_manager.rs"),["crate::card::management_pending_primary_card(ui);","floating_notice::sync(","gateway.mutate_shipping("]);
+    required(source("product_manager.rs"),["crate::status_notice::management_body_state_overlay(",'self.start_write("set_price"','self.start_write("upsert_brand"','self.start_write("save_alias"',"crate::card::management_pending_primary_card(ui);"]);
+    const settings=source("settings_view.rs");
+    const page=contractRange(settings,"pub fn show_page(","fn show_basic("),basic=contractRange(settings,"fn show_basic(","fn show_basic_body(");
+    required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}","let has_save=self.tab!=SettingsTab::System;",'crate::ui_layout::management_save_page(ui,("settings-view",self.tab.label()),has_save,']);
+    required(basic,['crate::ui_layout::management_save_page(ui,"settings-basic-body",true,']);
+    for(const body of [page,basic]){
+      expect(body,"crate::ui_layout::management_save_page(",1);
+      required(body,["!self.read_only()&&!self.busy()&&self.dirty()","if clicked{self.save(gateway,ui.ctx().clone());}"]);
+      forbidden(body,["self.save_bar("]);
+    }
+    const layout=contractRange(source("ui_layout.rs"),"fn management_save_page(","fn fixed_status_slot(");
+    required(layout,["if has_save{management_save_reserve()}else{0.0}",".max_height(body_height).auto_shrink([false,false]).show(ui,body).inner","if !has_save{return false;}","bar.with_layout(Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled).clicked()']);
+    const messages=source("automatic_message_manager.rs");
+    required(messages,["if !self.loaded{","crate::card::measured_management_section_card(ui,|card|{","crate::button::management_subtabs(body,","self.start_save(","pub fn show_confirmation("]);
+    forbidden(messages,["align_management_primary_card("]);
+    const menu=contractRange(source("product_excel_ui.rs"),"pub fn show_menu(","pub fn show_review(");
+    required(menu,["let enabled=!self.busy()&&allowed;","menu.workbook_action(","self.start(ctx,move||export_file(native.as_ref(),client));","self.start(ctx,move||preview_file(native.as_ref(),client));"]);
+    expect(menu,"let client=self.client;",2);
+  });
+  check("CT-04-D manual reception ownership",()=>{
+    const manual=source("manual_workspace.rs"),intake=source("main.rs"),owner=source("composite_reception.rs");
+    const render=contractRange(manual,"pub fn show(","fn manual_hover_target(");
+    const activeIntake=contractRange(intake,"fn details_and_freight(","fn request_draft_confirmation(");
+    expect(render,"reception_section_with_header(",3);
+    for(const [ui,title] of [["source_ui","발주 원문"],["sheet","수취인별 주문 정보"],["sheet","품목 및 운임"]])
+      expect(render,"crate::card::reception_section_with_header("+ui+","+JSON.stringify(title)+",");
+    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_origin_and_quick(","reception_recipient_navigator_with_feedback("]);
+    for(const shared of ["crate::table::inline(","reception_item_row(","reception_item_numeric_editor(","reception_freight_row_controls(","show_selection_modal("]){
+      expect(intake,shared);expect(manual,shared);
+    }
+    for(const v of [render,activeIntake]){
+      expect(v,"let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(fields,&mut name,&mut address,&mut mobile,&mut phone,&mut note,",1);
+      required(v,['"name","address","mobile","phone","note"',"if search_clicked{address_search_target=Some(("]);
+    }
+    for(const v of [render,intake])
+      required(v,["quote.item(item_id)","item_editor::product_click_intent("]);
+    required(owner,["reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0",")->([Response;5],bool){","[name_response,address_response,mobile_response,phone_response,note_response,]","(responses,search_clicked)"]);
+    required(render,["map(crate::indexed_quote)","crate::indexed_billable_freight(",'field!="product" && self.cell_editor_open()',"self.focus_editor=!blur_commit","reception_item_delete_confirmation(","selected_cell_editor_on_rect("]);
+    required(intake,["map(indexed_quote)","indexed_billable_freight("]);
+    required(manual,["ItemEditor::new(","crate::input::reception_numeric_edit_finished(","add_selected_manual_product(service.as_ref()","ReadOperation::CalculateReceptionQuote"]);
+    forbidden(render,["reception_items_header_with_amount_label(","reception_item_row_editable(",'"step_manual_quantity"',"interaction.double_clicked()","manual_linked_table_cell(","manual_table_heading(",'egui::Grid::new(("manual-products"']);
+    forbidden(manual,["ProductSearch::new("]);
+    const navigator=contractRange(render,"let mut next_recipient=None;","},|fields|{");
+    const setup=contractRange(navigator.concat(contractValues("END")),"let navigation_feedback=","|header|{");
+    required(setup,["(!self.direct_input).then_some(shipment_navigation_highlight);"]);
+    const header=contractRange(navigator.concat(contractValues("END")),"|header|{","END");
+    required(header,["reception_recipient_navigator_with_feedback(","navigation_feedback","rows.len(),can_switch"]);
+    forbidden(header,["self.direct_input"]);forbidden(navigator,["add_enabled_ui("]);
+  });
+  return failures;
+}
+
 function main(){
   enforcementPolicySelfTest();
   globImportSelfTest();
@@ -2393,11 +2509,14 @@ function main(){
   const files=walk(resolve(root,"egui-app/src"));
   let failures=0,advisories=0;
   const graph=new Map();
+  const contractSources=new Map();
+  const contractFiles=new Set(["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs","freight_manager.rs","product_manager.rs","settings_view.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs","manual_workspace.rs","main.rs","composite_reception.rs"]);
   const advise=(file,rule)=>{advisories++;console.warn("ADVISORY: "+file+" "+rule);};
   for(const path of files){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
     const source=readFileSync(path,"utf8");
     if(source.startsWith("#![cfg(test)]"))continue;
+    if(contractFiles.has(file))contractSources.set(file,source);
     const owner=dependencyOwner(file);
     // Merge all production submodules instead of overwriting their root.
     // Explicit regression-test files are not production dependencies.
@@ -2421,6 +2540,7 @@ function main(){
     }
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
   }
+  for(const rule of auditMigratedSourceContracts(contractSources)){failures++;console.error(rule);}
   for(const cycle of dependencyCycles(graph)){
     failures++;console.error("shared UI dependency cycle: "+cycle.join(" -> "));
   }
