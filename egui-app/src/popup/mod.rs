@@ -815,6 +815,50 @@ pub(crate) fn modal_form_stack<R>(
     }).inner
 }
 
+/// Continuous editor groups reuse the compact form owner. Their rule
+/// belongs between actual groups, not below every heading.
+pub(crate) struct ModalSectionStack<'a>{
+    form:ModalFormStack<'a>,
+    started:bool,
+}
+impl ModalSectionStack<'_>{
+    pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
+        if self.started{
+            let (_strip,_rule)=crate::ui_primitives::section_divider_symmetric(
+                self.form.ui,theme::SECTION_DIVIDER_GAP);
+            #[cfg(test)]
+            crate::ui_test_support::record_component_geometry(
+                "editor section boundary",_rule,self.form.ui.clip_rect(),None);
+        }
+        self.started=true;
+        self.form.compact_group(|group|{
+            group.label(typography::section_heading(title));
+            let result=contents(group);
+            #[cfg(test)]
+            crate::ui_test_support::record_component_geometry(
+                "editor section group",group.min_rect(),group.clip_rect(),None);
+            result
+        })
+    }
+}
+
+/// The caller supplies sections, never the underlying parent Ui.
+pub(crate) fn modal_section_stack<R>(
+    ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
+)->R{
+    ui.scope(|form|{
+        modal_master_controlled_spacing(form);
+        #[cfg(test)]
+        let bounds=form.available_rect_before_wrap();
+        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false});
+        #[cfg(test)]
+        crate::ui_test_support::record_component_geometry(
+            "editor section stack",Rect::from_min_max(bounds.min,egui::pos2(bounds.right(),form.min_rect().bottom())),
+            form.clip_rect(),None);
+        result
+    }).inner
+}
+
 /// Common compact form row rhythm; no screen-supplied numeric gap.
 pub(crate) fn modal_form_row_spacing(ui:&mut Ui){
     ui.spacing_mut().item_spacing.y=theme::SPACING;

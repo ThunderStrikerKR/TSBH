@@ -1419,7 +1419,7 @@ pub(crate) mod general_screen_geometry_tests {
     #[test]
     fn actual_settings_scroll_forms_reserve_rail_space(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
-        for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0)]{
+        for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{
             for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]{
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -1454,6 +1454,27 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
+                    let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
+                    let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
+                    let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
+                    let expected:usize=match kind{0|7|6=>3,1=>1,2=>4,3=>2,_=>0};
+                    assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
+                    assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
+                    assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
+                    if let Some(stack)=stacks.first(){
+                        for (i,rule) in rules.iter().enumerate(){
+                            let rule=rule.rect;
+                            let before=groups[i].rect;
+                            let after=groups[i+1].rect;
+                            let near=|a:f32,b:f32|(a-b).abs()<=1.0;
+                            assert!(near(rule.top()-before.bottom(),theme::SECTION_DIVIDER_GAP)
+                                &&near(after.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP),
+                                "settings form {kind}: section clearance {before:?} {rule:?} {after:?}");
+                            assert!(near(rule.height(),theme::SOFT_DIVIDER_WIDTH)
+                                &&near(rule.left(),stack.rect.left())&&near(rule.right(),stack.rect.right()),
+                                "settings form {kind}: section boundary width/height {rule:?} {:?}",stack.rect);
+                        }
+                    }
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     let controls=samples.iter().filter(|s|s.form.is_some()
                         &&matches!(s.role,"input"|"dropdown"|"button")).collect::<Vec<_>>();
