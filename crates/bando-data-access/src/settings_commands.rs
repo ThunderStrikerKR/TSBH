@@ -99,6 +99,32 @@ pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Res
     Ok(())
 }
 
+/// Location capabilities only. The existing DIRECT/REQUEST and quickDelivery
+/// execution contracts are deliberately independent of these choices.
+pub const DISPATCH_FULFILLMENT_METHODS:[(&str,&str);6]=[
+    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
+    ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
+];
+
+/// Missing is valid only for an existing unconfigured location. An explicit
+/// empty list, null, non-string, unknown code or duplicate is never valid.
+pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String>{
+    let Some(value)=row.get("fulfillmentMethods") else{
+        return if required{Err("상품 인도 방식을 하나 이상 선택하세요.".into())}else{Ok(())};
+    };
+    let methods=value.as_array().ok_or("상품 인도 방식 목록 형식 오류")?;
+    if methods.is_empty(){return Err("상품 인도 방식을 하나 이상 선택하세요.".into());}
+    let mut seen=[false;DISPATCH_FULFILLMENT_METHODS.len()];
+    for method in methods{
+        let code=method.as_str().ok_or("상품 인도 방식 코드 형식 오류")?;
+        let index=DISPATCH_FULFILLMENT_METHODS.iter().position(|(known,_)|*known==code)
+            .ok_or("등록되지 않은 상품 인도 방식입니다.")?;
+        if seen[index]{return Err("상품 인도 방식이 중복되었습니다.".into());}
+        seen[index]=true;
+    }
+    Ok(())
+}
+
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
@@ -156,6 +182,7 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             if !matches!(row["mode"].as_str(),Some("DIRECT"|"REQUEST")){
                 return Err("출고 방식을 선택하세요.".into());
             }
+            validate_dispatch_fulfillment(row,false)?;
             check(row,"senderId","senderProfiles","출고지 송하인")?;
         }
     }
@@ -541,6 +568,9 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
         let id=dispatch_text(row,"id");
         let name=dispatch_name(row);
         let previous=old.iter().find(|r|dispatch_text(r,"id")==id);
+        // New locations must declare capabilities; existing unconfigured
+        // locations may remain missing, but configured ones cannot erase them.
+        validate_dispatch_fulfillment(row,previous.is_none_or(|r|r.get("fulfillmentMethods").is_some()))?;
         if previous.is_none_or(|r|dispatch_name(r)!=name)&&
             next.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==name){
             return Err("동일한 입출고지 명칭이 등록되어 있습니다.".into());
@@ -1175,4 +1205,33 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
 }
 pub fn channel_dispatch_reference_count(settings:&Value,id:&str)->usize{
     dispatch_list(&settings["salesChannels"]).iter().filter(|row|dispatch_text(row,"defaultDispatchLocationId")==id).count()
+}
+
+#[cfg(test)]
+mod dispatch_fulfillment_tests{
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn dispatch_fulfillment_capability_validation_preserves_legacy_and_rejects_invalid_transitions(){
+        let legacy=json!({"id":"STORE","name":"매장","mode":"DIRECT","active":true});
+        let factory=json!({"id":"FACTORY","name":"공장","mode":"REQUEST","active":true});
+        let state=json!({"settings":{"dispatchLocations":[legacy.clone(),factory.clone()]}});
+        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone()])).is_ok());
+        let new=json!({"id":"new","name":"신규","mode":"DIRECT","active":true});
+        assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),new.clone()])).is_err());
+        for invalid in [json!(null),json!([]),json!("PARCEL"),json!([1]),json!(["INVALID"]),json!(["PARCEL","PARCEL"])]{
+            let mut row=new.clone();row["fulfillmentMethods"]=invalid;
+            assert!(validate_dispatch_fulfillment(&row,false).is_err());
+            assert!(validate_dispatch_location_transition(&state,&json!([legacy.clone(),factory.clone(),row])).is_err());
+        }
+        let mut configured=new.clone();
+        configured["fulfillmentMethods"]=json!(DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|code));
+        let next=json!([legacy.clone(),factory.clone(),configured.clone()]);
+        assert!(validate_dispatch_location_transition(&state,&next).is_ok());
+        assert!(validate_business_directory(&json!({"dispatchLocations":next.clone()})).is_ok());
+        let configured_state=json!({"settings":{"dispatchLocations":next}});
+        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy.clone(),factory.clone(),new])).is_err());
+        configured["fulfillmentMethods"]=json!(["PICKUP"]);
+        assert!(validate_dispatch_location_transition(&configured_state,&json!([legacy,factory,configured])).is_ok());
+    }
 }

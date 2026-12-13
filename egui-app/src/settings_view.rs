@@ -340,6 +340,17 @@ fn dispatch_duplicate(rows:&[Value],row:&Value)->bool{
 fn dispatch_mode_label(row:&Value)->&'static str{
     if row["mode"]=="REQUEST"{"출고 요청"}else{"직접 출고"}
 }
+fn dispatch_fulfillment_selection(row:&Value)->[bool;6]{
+    bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|
+        row["fulfillmentMethods"].as_array().is_some_and(|methods|
+            methods.iter().any(|method|method.as_str()==Some(code))))
+}
+fn dispatch_fulfillment_label(row:&Value)->String{
+    if row.get("fulfillmentMethods").is_none(){return "미설정".into();}
+    let selected=dispatch_fulfillment_selection(row);
+    bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter().zip(selected)
+        .filter_map(|((_,label),checked)|checked.then_some(*label)).collect::<Vec<_>>().join(", ")
+}
 pub struct SettingsView{
     tab:SettingsTab,
     tab_snapshots:crate::view_state::NavigationSnapshots<8>,
@@ -967,8 +978,8 @@ impl SettingsView{
                     if added{
                         open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
                     }
-            settings_registry::rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 방식",""],
-                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,3).left_text_headings(),
+            settings_registry::rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식",""],
+                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,4).left_text_headings(),
                 rows.len(),None,|row,cells,i,_,action_row|{
                     let location=&rows[i];let id=field(location,"id");let legacy=matches!(id.as_str(),"STORE"|"FACTORY");
                     let persisted=saved.as_array().is_some_and(|r|r.iter().any(|r|r["id"].as_str()==Some(id.as_str())));
@@ -987,7 +998,7 @@ impl SettingsView{
                     }else{"입출고지 연결 정보 확인 중 또는 조회 실패".into()};
                     let active=location["active"]!=false;
                     let name=if active{field(location,"name")}else{format!("{} (사용 중지)",field(location,"name"))};
-                    let values=[name,field(location,"address"),dispatch_mode_label(location).into()];
+                    let values=[name,field(location,"address"),dispatch_mode_label(location).into(),dispatch_fulfillment_label(location)];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
@@ -1104,7 +1115,7 @@ impl SettingsView{
                                             self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                         }
                                         let mut mode=field(&modal.row,"mode");
-                                        crate::popup::modal_labeled_row_with_width(ui,"출고 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        crate::popup::modal_labeled_row_with_width(ui,"출고 처리 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                                             let width=line.available_width().min(theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH);
                                             crate::dropdown::management_dropdown(line,dispatch_mode_label(&modal.row),width,!modal.mode_locked,|choices|{
                                                 crate::dropdown::management_dropdown_option(choices,&mut mode,"DIRECT".into(),"직접 출고");
@@ -1112,6 +1123,14 @@ impl SettingsView{
                                             });
                                         });
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
+                                        let before=dispatch_fulfillment_selection(&modal.row);
+                                        let mut selected=before;
+                                        settings_layout::fulfillment_choices(ui,&mut selected);
+                                        if selected!=before{
+                                            modal.row["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+                                                .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
+                                            modal.error=None;
+                                        }
                                     });
                             let duplicate=dispatch_duplicate(&rows,&modal.row);
                                 let status=if busy{Some("처리 중…")}else if duplicate{Some("동일한 입출고지 명칭이 등록되어 있습니다.")}else{modal.error.as_deref()};
@@ -1121,7 +1140,8 @@ impl SettingsView{
                             if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
                         },|right|{
                             let valid=!field(&modal.row,"name").trim().is_empty()&&matches!(modal.row["mode"].as_str(),Some("DIRECT"|"REQUEST"))&&
-                                !dispatch_duplicate(&rows,&modal.row);
+                                !dispatch_duplicate(&rows,&modal.row)&&
+                                bando_data_access::validate_dispatch_fulfillment(&modal.row,field(&modal.row,"id").is_empty()).is_ok();
                             apply=crate::button::action(right,"적용",ButtonRole::Primary,
                                 valid&&!busy&&modal.pending.is_none()).clicked();
                         });

@@ -1516,6 +1516,10 @@ pub(crate) mod general_screen_geometry_tests {
                         "settings form {kind} has missing native inputs");
                     assert!(controls.iter().filter(|s|s.role=="dropdown").count()>=min_dropdowns,
                         "settings form {kind} has missing native selectors");
+                    if kind==1{
+                        assert_eq!(samples.iter().filter(|s|s.role=="checkbox").count(),6,
+                            "dispatch editor must reach all six shared capability checkboxes");
+                    }
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
                     assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
                     if baseline.is_empty(){

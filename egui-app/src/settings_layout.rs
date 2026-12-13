@@ -35,6 +35,21 @@ pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:boo
     added
 }
 
+/// Capability choices share the existing modal label, responsive pair and
+/// checkbox owners. A narrow viewport falls back to one column.
+pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
+    let draw=|pane:&mut Ui,selected:&mut [bool;6],start:usize|{
+        for index in (start..selected.len()).step_by(2){
+            let (_,label)=bando_data_access::DISPATCH_FULFILLMENT_METHODS[index];
+            crate::checkbox::checkbox(pane,&mut selected[index],label,true);
+        }
+    };
+    crate::popup::modal_labeled_row_with_width(ui,"상품 인도 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+        crate::popup::modal_body_pair_with_gap(line,selected,112.0,theme::SPACE_8,
+            |left,selected|draw(left,selected,0),|right,selected|draw(right,selected,1));
+    });
+}
+
 /// Only the section stack is available to the editor callback. Validation
 /// returns borrowed status data, not another raw layout callback.
 pub(super) fn editor_sections<'a,S>(
