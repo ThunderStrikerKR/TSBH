@@ -1580,13 +1580,26 @@ pub(crate) mod general_screen_geometry_tests {
                 egui::CentralPanel::default().show(ctx,|_|{});
                 page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
             });
-            let _=finish_component_geometry(screen);
-            output
+            (output,finish_component_geometry(screen))
         };
         let click=|page:&mut crate::settings_view::SettingsView,label:&str|{
-            let output=draw(page,vec![]);
-            let pos=painted_text_rects(&output,label).into_iter().map(|(rect,clip)|rect.intersect(clip))
-                .find(|rect|rect.is_positive()).expect(label).center();
+            let (mut output,mut samples)=draw(page,vec![]);
+            let locate=|output:&egui::FullOutput|painted_text_rects(output,label).into_iter()
+                .find(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect))
+                .map(|(rect,_)|rect.center());
+            let mut pos=locate(&output);
+            for direction in [-1.0,1.0]{
+                for _ in 0..6{
+                    if pos.is_some(){break;}
+                    let form=samples.iter().find(|s|s.role=="stable form viewport").expect("native scroll form");
+                    let pointer=egui::pos2(form.rect.left()+4.0,form.rect.top()+10.0);
+                    (output,samples)=draw(page,vec![egui::Event::PointerMoved(pointer),
+                        egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
+                            delta:egui::vec2(0.0,120.0*direction),modifiers:egui::Modifiers::NONE}]);
+                    pos=locate(&output);
+                }
+            }
+            let pos=pos.unwrap_or_else(||panic!("unreachable native control: {label}"));
             let _=draw(page,vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true,false]{
                 let _=draw(page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
@@ -1617,6 +1630,54 @@ pub(crate) mod general_screen_geometry_tests {
         assert_eq!(page.geometry_dispatch_fulfillment_state().1.unwrap()["fulfillmentMethods"],serde_json::json!([]));
         assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","PICKUP"]));
         click(&mut page,"취소");
+
+        // Exercise the moved management commands through native painted buttons,
+        // not by invoking a synthetic state transition or the storage engine.
+        let mut page=crate::settings_view::SettingsView::geometry_dispatch_detail_fixture(Arc::clone(&gateway),ctx.clone());
+        let open_detail=|page:&mut crate::settings_view::SettingsView,index|{
+            page.geometry_open_dispatch_detail(index);
+            for _ in 0..3{let _=draw(page,vec![]);}
+        };
+        let original=page.geometry_dispatch_detail_state().0.clone();
+        open_detail(&mut page,0); // referenced location
+        click(&mut page,"일시 중지");click(&mut page,"삭제");
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        assert!(!page.geometry_dispatch_detail_state().2);
+        click(&mut page,"연결 정보 이전");
+        assert!(page.geometry_dispatch_detail_state().2,"transfer must enter its existing editor");
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        click(&mut page,"취소");
+        assert!(!page.has_dispatch_modal());
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        open_detail(&mut page,3); // protected STORE
+        click(&mut page,"일시 중지");click(&mut page,"삭제");
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        click(&mut page,"취소");
+        open_detail(&mut page,2); // unused active location
+        click(&mut page,"택배"); // un-applied edit
+        click(&mut page,"일시 중지");click(&mut page,"삭제");click(&mut page,"연결 정보 이전");
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        assert!(page.geometry_dispatch_detail_state().1.is_some());
+        assert!(!page.geometry_dispatch_detail_state().2);
+        click(&mut page,"취소");
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        open_detail(&mut page,2);
+        click(&mut page,"일시 중지");
+        assert!(!page.has_dispatch_modal());
+        let mut expected=original.clone();expected[2]["active"]=serde_json::json!(false);
+        assert_eq!(page.geometry_dispatch_detail_state().0,&expected);
+        // A different staged change must prevent a database-side transfer.
+        open_detail(&mut page,0);click(&mut page,"연결 정보 이전");
+        assert!(!page.geometry_dispatch_detail_state().2);
+        assert_eq!(page.geometry_dispatch_detail_state().0,&expected);
+        click(&mut page,"취소");
+        open_detail(&mut page,2);click(&mut page,"사용 재개");
+        assert!(!page.has_dispatch_modal());
+        assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        open_detail(&mut page,2);click(&mut page,"삭제");
+        assert!(!page.has_dispatch_modal());
+        expected=original.clone();expected.as_array_mut().unwrap().remove(2);
+        assert_eq!(page.geometry_dispatch_detail_state().0,&expected,"only the chosen location may be removed from draft");
     }
 
     #[test]
@@ -1669,8 +1730,11 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
         for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,0)]{
-            for (width,count,scale,read_only) in [(1400.0,2,1.0,false),
-                (1400.0,2,1.5,true),(720.0,2,1.25,false),(1400.0,11,2.0,false),(1400.0,0,1.0,false)]{
+            let cases=[(1400.0,2,1.0,false,0),(1400.0,2,1.5,true,2),
+                (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,5)];
+            let extra=(tab==7).then_some([(1400.0,2,1.0,false,1),(1400.0,2,1.0,false,2),
+                (1400.0,2,1.0,false,3),(1400.0,2,1.0,false,4),(1400.0,2,1.0,false,5)]);
+            for (width,count,scale,read_only,column) in cases.into_iter().chain(extra.into_iter().flatten()){
                 let ctx=test_context();ctx.set_pixels_per_point(scale);
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
@@ -1719,16 +1783,32 @@ pub(crate) mod general_screen_geometry_tests {
                         let grid=samples.iter().filter(|s|s.role=="registry grid row").collect::<Vec<_>>();
                         let detail=samples.iter().filter(|s|s.role=="registry row").collect::<Vec<_>>();
                         assert_eq!(detail.len(),grid.len(),"one actual row target per rendered row");
-                        if count==0{assert!(detail.is_empty());continue;}
+                        if count==0{assert!(detail.is_empty());}
                         if count==2{assert_eq!(detail.len(),2);}
                         for (hit,row) in detail.iter().zip(&grid){
                             crate::ui_test_support::assert_rect_geometry("whole registry row",hit.rect,row.rect,0.5);
                         }
                         complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();
-                        if frame==13{target=detail.iter().find_map(|hit|{
-                            let rect=hit.rect.intersect(hit.clip);rect.is_positive().then(||rect.center())
-                        });assert!(target.is_some(),"detail row must be reachable");}
-                        if frame==15{assert_eq!(page.has_dispatch_modal(),!read_only,"native row click respects edit permission");}
+                        let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
+                        assert_eq!(cells.len(),detail.len()*5,"each native row must own all five column regions");
+                        if frame==12{
+                            target=if column==5{
+                                Some(grid.last().map_or(card.rect.center(),|row|
+                                    egui::pos2(row.rect.center().x,row.rect.bottom()+theme::SPACE_12)))
+                            }else{
+                                cells.get(column).and_then(|cell|{
+                                    let visible=cell.rect.intersect(cell.clip);
+                                    visible.is_positive().then(||visible.center())
+                                })
+                            };
+                            assert!(target.is_some(),"target column {column} must be reachable");
+                            if column==5{assert!(detail.iter().all(|hit|!hit.rect.contains(target.unwrap())),
+                                "blank-space case must not intersect a registered row");}
+                        }
+                        if frame==15{
+                            assert_eq!(page.has_dispatch_modal(),!read_only&&column!=5&&count>0,
+                                "native row click at column {column} must respect actual row bounds and edit permission");
+                        }
                         continue;
                     }
                     if count==0{assert!(registry.is_empty(),"empty registry rendered actions");continue;}

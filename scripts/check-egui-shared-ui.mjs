@@ -1283,6 +1283,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
+  "table/mod.rs:registry_detail_row",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
@@ -1299,6 +1300,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::heading","table::registry_table",
   "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
+  "table::registry_detail_row","table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form",
   ".with_registry_action_minimum","button::registry_action_width",".restrict_shared_clip",".set_clip_rect",".with_shared_clip",".set_width",".set_min_width",".set_max_width"];
@@ -1398,6 +1400,10 @@ export function auditComposite(source,file,requireCalls=false,review=null){
         &&callPrefix(v,pairs,open,1).args[0]!=="ui")
         flag(i,"sender nested list cannot replace the outer fixed form: "+scope);
     }
+    if(match(i,"table::registry_detail_row")&&scope!=="settings_registry.rs:detail_rows")
+      flag(i,"detail row must be owned by the reviewed registry composition");
+    if(match(i,"settings_layout::detail_actions")&&scope!=="settings_view.rs:show_dispatch_modal")
+      flag(i,"detail actions must be owned by the reviewed editor composition");
     const registryRole=registryActionRoles[scope];
     if(registryRole&&v[i]==="settings_registry"&&v[i+1]==="::"&&open>=0){
       const call=v[i+2];
@@ -2485,6 +2491,29 @@ function auditSettingsSectionContracts(source,file,partial=false){
   }
   if(file==="settings_layout.rs"){
     expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
+    // The closed command owner alone chooses labels, order and semantic roles.
+    try{
+      const owner=contractRange(code,"pub(super) fn detail_actions","pub(super) fn editor_sections");
+      const start=owner.indexOf("{"),end=delimiterPairs(owner).get(start);
+      const expected=contractValues(`{
+        let mut selected=None;
+        for (action,label,caption,role,reason) in [
+          (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason),
+          (DetailAction::Toggle,"운영 관리",if active{"일시 중지"}else{"사용 재개"},theme::ButtonRole::Standard,toggle_reason),
+          (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
+        ]{
+          let response=crate::popup::modal_labeled_row(ui,label,|line|{
+            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
+            crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
+          });
+          if response.clicked(){selected=Some(action);}
+          else if let Some(reason)=reason{let _=response.on_disabled_hover_text(reason);}
+        }
+        selected
+      }`);
+      if(start<0||end===undefined||owner.slice(start,end+1).join(" ")!==expected.join(" "))
+        flag(0,"detail command owner must retain the approved three native buttons, order, roles and disabled reasons");
+    }catch(error){flag(0,error.message);}
     // This small adapter alone owns the raw form Ui. Require its whole
     // composition, not just the presence of the approved calls.
     try{
@@ -2574,6 +2603,10 @@ function auditSettingsSectionContracts(source,file,partial=false){
         const prefix=contractValues("if let Some(original)=original{");
         if(parents[parent]!==root||code.slice(parent-prefix.length+1,parent+1).join(" ")!==prefix.join(" "))
           flag(i,"dispatch detail group is allowed only for an existing record");
+        const group=code.slice(i+2,pairs.get(i+1));
+        if(contractCount(group,"settings_layout::detail_actions(ui,active,transfer_reason,toggle_reason,delete_reason)")!==1||
+           group.filter(token=>token==="ui").length!==2)
+          flag(i,"detail group must give its Ui only to the closed native command owner");
       }else if(parent!==root||!["{",";","}"].includes(v[i-3]))flag(i,"required section is not a direct callback statement");
     }
     if(v[i]==="sender_fields"&&isCall(i)){
@@ -2657,6 +2690,11 @@ function settingsSectionSelfTest(){
   assert.ok(audit(valid.replace("|ui|{}","|ui|{ui.add(egui::Label::new(title));}")).length>0);
   assert.ok(audit(valid.replace('sections.section("기본 업무 설정"','if busy{return (None,ink);}sections.section("기본 업무 설정"')).length>0);
   assert.ok(audit(valid.replace("height,true,true","height,true,false")).length>0);
+  const dispatch='fn show_dispatch_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{sections.section("입출고지 정보",|ui|{});if let Some(original)=original{sections.section("상세 관리",|ui|{detail_action=settings_layout::detail_actions(ui,active,transfer_reason,toggle_reason,delete_reason);});}(None,ink)});});}';
+  assert.equal(audit(dispatch).length,0);
+  assert.ok(audit(dispatch.replace("detail_action=settings_layout","button::action(ui,caption,role,true);detail_action=settings_layout")).length>0);
+  assert.ok(audit(dispatch.replace("detail_action=settings_layout","let alias=ui;extra(alias);detail_action=settings_layout")).length>0);
+  assert.ok(audit(dispatch.replace("detail_actions(ui,active","detail_actions(other,active")).length>0);
 }
 
 function enforcementPolicySelfTest(){

@@ -2527,7 +2527,8 @@ impl SettingsView {
             "registrationNo":format!("123-45-{i:05}"),"representative":"합성 대표","active":i%2==0,
             "accountId":format!("account-{i}")})).collect::<Vec<_>>();
         let locations=(0..count).map(|i|json!({"id":format!("location-{i}"),"name":format!("합성 입출고지 {i}"),
-            "address":"서울 합성로 1","mode":"DIRECT","active":i%2==0})).collect::<Vec<_>>();
+            "address":if tab==7&&i==0{"서울 합성로 1 ".repeat(32)}else{"서울 합성로 1".into()},
+            "mode":"DIRECT","active":i%2==0})).collect::<Vec<_>>();
         let senders=(0..count).map(|i|json!({"id":format!("sender-{i}"),"name":format!("합성 송하인 {i}"),
             "address":"서울 합성로 1","phone":"02-0000-0000","active":i%2==0})).collect::<Vec<_>>();
         let channels=(0..count).map(|i|json!({"id":format!("channel-{i}"),"name":format!("합성 판매 경로 {i}"),
@@ -2555,6 +2556,25 @@ impl SettingsView {
 
     pub(crate) fn geometry_dispatch_fulfillment_state(&self)->(&Value,Option<&Value>){
         (&self.draft["dispatchLocations"][0],self.dispatch_modal.as_ref().map(|modal|&modal.row))
+    }
+
+    pub(crate) fn geometry_dispatch_detail_fixture(gateway:Arc<dyn BandoGateway>,ctx:Context)->Self{
+        let mut page=Self::geometry_registry_fixture(gateway,ctx,7,4,false);
+        page.draft["dispatchLocations"][3]=canonical("dispatchLocations",None)[0].clone();
+        page.source["settings"]=page.draft.clone();
+        page.dispatch_usage["locations"]["location-0"]=json!([1,0,0,0,4,0]);
+        page.dispatch_usage["locations"]["STORE"]=json!([0,0,0,0,0,0]);
+        page
+    }
+
+    pub(crate) fn geometry_open_dispatch_detail(&mut self,index:usize){
+        let row=self.draft["dispatchLocations"][index].clone();
+        self.dispatch_modal=Some(DispatchModal{row,mode_locked:false,transfer:None,pending:None,error:None});
+    }
+
+    pub(crate) fn geometry_dispatch_detail_state(&self)->(&Value,Option<&Value>,bool){
+        (&self.draft["dispatchLocations"],self.dispatch_modal.as_ref().map(|modal|&modal.row),
+            self.dispatch_modal.as_ref().is_some_and(|modal|modal.transfer.is_some()))
     }
 
     pub(crate) fn geometry_open_scroll_form(&mut self,kind:usize){
