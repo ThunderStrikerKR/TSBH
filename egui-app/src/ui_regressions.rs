@@ -1431,6 +1431,8 @@ pub(crate) mod general_screen_geometry_tests {
                 let mut reached=Vec::new();
                 let mut footer=None;
                 let mut reached_rules=Vec::new();
+                let needs_status=matches!(kind,0|1|2|3|7);
+                let mut reached_status=!needs_status;
                 for frame in 0..20{
                     let events=target.map_or_else(Vec::new,|pos|vec![
                         egui::Event::PointerMoved(pos),
@@ -1466,6 +1468,8 @@ pub(crate) mod general_screen_geometry_tests {
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
                     let expected:usize=match kind{0|7|6=>3,1|3=>2,2=>4,_=>0};
+                    let statuses=samples.iter().filter(|s|s.role=="settings editor status").collect::<Vec<_>>();
+                    assert_eq!(statuses.len(),if needs_status{1}else{0},"settings form {kind}: status owner");
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
                     assert_eq!(rules.len(),expected.saturating_sub(1),"settings form {kind}: section boundaries");
                     assert_eq!(stacks.len(),if expected>0{1}else{0},"settings form {kind}: section owner");
@@ -1477,6 +1481,14 @@ pub(crate) mod general_screen_geometry_tests {
                             .min(form.inner.right()-theme::SPACE_4);
                         assert!(near(stack.rect.left(),form.inner.left())&&near(stack.rect.right(),right),
                             "settings form {kind}, width {width}, scale {scale}: stack {:?} disagrees with independent rail {right}",stack.rect);
+                        if let Some(status)=statuses.first(){
+                            assert!(near(status.rect.left(),form.inner.left())&&near(status.rect.right(),right)
+                                &&near(status.rect.height(),theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
+                                "settings form {kind}: actual status {:?} disagrees with independent form bounds {right}",status.rect);
+                            if form.inner.expand(0.5).contains_rect(status.rect)&&status.clip.expand(0.5).contains_rect(status.rect){
+                                reached_status=true;
+                            }
+                        }
                         for group in &groups{
                             assert!(near(group.rect.left(),stack.rect.left())&&near(group.rect.right(),stack.rect.right()),
                                 "settings form {kind}, width {width}, scale {scale}: actual group {:?} grew beyond the section budget {:?}",group.rect,stack.rect);
@@ -1544,6 +1556,25 @@ pub(crate) mod general_screen_geometry_tests {
                             assert!(checks.windows(2).all(|pair|pair[0].rect.bottom()<=pair[1].rect.top()+0.5),
                                 "narrow dispatch capabilities must be a vertical list");
                         }
+                        let buttons=controls.iter().filter(|s|s.role=="button").collect::<Vec<_>>();
+                        assert_eq!(buttons.len(),4,"one search and three detail commands");
+                        let detail=&buttons[1..];
+                        for command in detail{
+                            assert!((command.rect.left()-detail[0].rect.left()).abs()<=0.5
+                                &&(command.rect.width()-detail[0].rect.width()).abs()<=0.5,
+                                "native detail commands must share the same width and label column");
+                        }
+                        for pair in detail.windows(2){
+                            assert!(pair[0].rect.bottom()<=pair[1].rect.top()+0.5,"detail command rows overlap");
+                        }
+                        for (command,caption) in detail.iter().zip(["연결 정보 이전","일시 중지","삭제"]){
+                            if form.inner.expand(0.5).contains_rect(command.rect)&&command.clip.expand(0.5).contains_rect(command.rect){
+                                assert!(crate::ui_test_support::painted_text_rects(&_output,caption).iter()
+                                    .any(|(rect,clip)|rect.is_positive()&&command.rect.expand(0.5).contains_rect(*rect)
+                                        &&clip.expand(0.5).contains_rect(*rect)),
+                                    "detail command must render its full caption inside the native bounds: {caption}");
+                            }
+                        }
                     }
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
                     // Locate the actual painted search caption, then verify the
@@ -1587,7 +1618,7 @@ pub(crate) mod general_screen_geometry_tests {
                         .expect("fixed modal footer").rect;
                     if let Some(old)=footer{assert_rect_geometry("fixed form footer",current_footer,old,0.5);}
                     else{footer=Some(current_footer);}
-                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v){break;}
+                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v)&&reached_status{break;}
                     // Drive the real outer native scrollbar; keep the pointer
                     // near the top-left, away from the nested sender list.
                     target=Some(egui::pos2(form.inner.left()+4.0,form.inner.top()+10.0));
@@ -1595,6 +1626,7 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!(!reached.is_empty()&&reached.iter().all(|v|*v),
                     "settings form {kind}: some real inputs/actions cannot be reached by scrolling");
                 assert!(reached_rules.iter().all(|v|*v),"settings form {kind}: some section boundaries cannot be reached");
+                assert!(reached_status,"settings form {kind}: reserved validation status cannot be reached");
             }
         }
     }
@@ -1695,7 +1727,14 @@ pub(crate) mod general_screen_geometry_tests {
         assert!(!page.geometry_dispatch_detail_state().2);
         click(&mut page,"취소");
         assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        let detail_widths=|page:&mut crate::settings_view::SettingsView|{
+            let (_,samples)=draw(page,vec![]);
+            let buttons=samples.iter().filter(|s|s.form.is_some()&&s.role=="button").collect::<Vec<_>>();
+            assert_eq!(buttons.len(),4);
+            buttons[1..].iter().map(|button|(button.rect.left(),button.rect.width())).collect::<Vec<_>>()
+        };
         open_detail(&mut page,2);
+        let active_widths=detail_widths(&mut page);
         click(&mut page,"일시 중지");
         assert!(!page.has_dispatch_modal());
         let mut expected=original.clone();expected[2]["active"]=serde_json::json!(false);
@@ -1705,7 +1744,13 @@ pub(crate) mod general_screen_geometry_tests {
         assert!(!page.geometry_dispatch_detail_state().2);
         assert_eq!(page.geometry_dispatch_detail_state().0,&expected);
         click(&mut page,"취소");
-        open_detail(&mut page,2);click(&mut page,"사용 재개");
+        open_detail(&mut page,2);
+        let paused_widths=detail_widths(&mut page);
+        for ((active_left,active_width),(paused_left,paused_width)) in active_widths.iter().zip(paused_widths.iter()){
+            assert!((active_left-paused_left).abs()<=0.5&&(active_width-paused_width).abs()<=0.5,
+                "toggle caption or enabled state changed native detail width");
+        }
+        click(&mut page,"사용 재개");
         assert!(!page.has_dispatch_modal());
         assert_eq!(page.geometry_dispatch_detail_state().0,&original);
         open_detail(&mut page,2);click(&mut page,"삭제");

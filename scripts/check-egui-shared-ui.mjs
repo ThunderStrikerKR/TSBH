@@ -1204,7 +1204,7 @@ const compositeContracts = {
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
   "settings_view.rs:show_channel_modal":{"settings_layout::editor_sections":1},
-  "settings_layout.rs:address_search_controls":{"button::registry_action_width":1,"popup::modal_labeled_row_with_width":1,".with_layout":1,"button::action_with_min_width":1},
+  "settings_layout.rs:address_search_controls":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:fulfillment_choices":{"popup::modal_labeled_row_with_width":1,".with_layout":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
@@ -1223,7 +1223,7 @@ const compositeContracts = {
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
   "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
-  "settings_layout.rs:detail_actions":{"popup::modal_labeled_row":1,"button::action_with_min_width":1},
+  "settings_layout.rs:detail_actions":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
   "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
   "settings_registry.rs:action":{"button::action_with_min_width":1},
@@ -2496,19 +2496,29 @@ function auditSettingsSectionContracts(source,file,partial=false){
   }
   if(file==="settings_layout.rs"){
     expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
+    expect(code,"fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{preferred.min((ui.available_width()-theme::SPACE_8-action_min).max(1.0))}");
+    expect(code,"let label_width=action_label_width(ui,label_width,button_width);");
     // The closed command owner alone chooses labels, order and semantic roles.
     try{
       const owner=contractRange(code,"pub(super) fn detail_actions","pub(super) fn editor_sections");
       const start=owner.indexOf("{"),end=delimiterPairs(owner).get(start);
       const expected=contractValues(`{
+        let action_min=[
+          ("연결 정보 이전",theme::ButtonRole::Standard),
+          ("일시 중지",theme::ButtonRole::Standard),
+          ("사용 재개",theme::ButtonRole::Standard),
+          ("삭제",theme::ButtonRole::Danger),
+        ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
+          .fold(0.0,f32::max);
+        let label_width=action_label_width(ui,theme::MODAL_FORM_LABEL_WIDTH,action_min);
         let mut selected=None;
         for (action,label,caption,role,reason) in [
           (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason),
           (DetailAction::Toggle,"운영 관리",if active{"일시 중지"}else{"사용 재개"},theme::ButtonRole::Standard,toggle_reason),
           (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
         ]{
-          let response=crate::popup::modal_labeled_row(ui,label,|line|{
-            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
+          let response=crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH).max(action_min);
             crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
           });
           if response.clicked(){selected=Some(action);}
@@ -2527,12 +2537,12 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(adapter,"enabled:bool,status_enabled:bool,state:&'a mut S,");
       if(start<0||end===undefined||adapter.slice(start,end+1).join(" ")!==contractValues(`{
     workspace.fixed_form_region(id,height,|body|{
+        let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
             crate::popup::modal_section_stack(form,|sections|draw(sections,state))
         }).inner;
         let paint_status=|slot:&mut Ui|{
-            let width=slot.available_width();
-            let _=crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+            let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
         };
         if !status_enabled{body.add_enabled_ui(false,paint_status);}
         else{paint_status(body);}

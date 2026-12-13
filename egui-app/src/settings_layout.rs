@@ -35,6 +35,12 @@ pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:boo
     added
 }
 
+/// Keep the usual label width whenever possible, but reserve the measured
+/// native action minimum before any control in the row is allocated.
+fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{
+    preferred.min((ui.available_width()-theme::SPACE_8-action_min).max(1.0))
+}
+
 /// Measure the native action before allocating the input. The action width is
 /// a minimum, not a cap; a narrow control column must stack rather than grow
 /// the enclosing scroll form. Both address and postcode fields use this owner.
@@ -46,7 +52,7 @@ pub(super) fn address_search_controls(
         theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH);
     // Preserve the normal label column; reserve the measured action even
     // when the common label row would otherwise leave only 60pt.
-    let label_width=label_width.min((ui.available_width()-theme::SPACE_8-button_width).max(1.0));
+    let label_width=action_label_width(ui,label_width,button_width);
     crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
         let stacked=line.available_width()<60.0+theme::SPACE_8+button_width;
         let draw=|slot:&mut Ui,stacked:bool|{
@@ -87,14 +93,24 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 pub(super) enum DetailAction{Transfer,Toggle,Delete}
 pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<&str>,
     toggle_reason:Option<&str>,delete_reason:Option<&str>)->Option<DetailAction>{
+    // Measure both state captions so pausing or resuming cannot shift any
+    // label or button. All commands share the same preferred width and floor.
+    let action_min=[
+        ("연결 정보 이전",theme::ButtonRole::Standard),
+        ("일시 중지",theme::ButtonRole::Standard),
+        ("사용 재개",theme::ButtonRole::Standard),
+        ("삭제",theme::ButtonRole::Danger),
+    ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
+        .fold(0.0,f32::max);
+    let label_width=action_label_width(ui,theme::MODAL_FORM_LABEL_WIDTH,action_min);
     let mut selected=None;
     for (action,label,caption,role,reason) in [
         (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason),
         (DetailAction::Toggle,"운영 관리",if active{"일시 중지"}else{"사용 재개"},theme::ButtonRole::Standard,toggle_reason),
         (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
     ]{
-        let response=crate::popup::modal_labeled_row(ui,label,|line|{
-            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
+        let response=crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+            let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH).max(action_min);
             crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
         });
         if response.clicked(){selected=Some(action);}
@@ -111,12 +127,14 @@ pub(super) fn editor_sections<'a,S>(
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>,&'a mut S)->(Option<&'a str>,egui::Color32),
 ){
     workspace.fixed_form_region(id,height,|body|{
+        let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
             crate::popup::modal_section_stack(form,|sections|draw(sections,state))
         }).inner;
         let paint_status=|slot:&mut Ui|{
-            let width=slot.available_width();
-            let _=crate::ui_layout::fixed_status_slot(slot,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+            let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+            #[cfg(test)]
+            crate::ui_test_support::record_component_geometry("settings editor status",_rect,slot.clip_rect(),None);
         };
         if !status_enabled{body.add_enabled_ui(false,paint_status);}
         else{paint_status(body);}
