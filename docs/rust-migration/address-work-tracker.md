@@ -1106,3 +1106,8 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 - ASR-IHC-02 (OPEN, 역할별 폭/밀도 미흡): show :342~355의 양 단계 modal_wide_content_width(max 880pt), detail_controls :289/:301의 남은 폭 전체 사용. 검색/완성 역할 구분 부족. 개선 후보 880×620 검색 유지 / 600×240 완성 / 상세 입력 선호 260pt 및 기존 36pt 높이, 최소폭 220pt 후보와 실제 rail/inset/button/native label 예산 대조. 주/보조 간격 4pt, 보조 그룹 간격 16pt 후보. 숫자는 최종 승인/실측 전 설계 후보이며 전체 팝업 토큰 변경 금지. 긴 기본주소/건물명은 접근 가능한 줄바꿈, 좁은 환경에서 안전한 세로 배치, 타이핑/hover/focus/검증 상태로 외곽 변동 금지. 단계 전환 시 크기 변경만 허용. 주소 엔진/DB/검증/저장/호출부/선택 복원 정책 불변.
 - 공통 정책 IHC-01~08을 기존 egui 디자인 계약 및 AGENTS에 등록. P1 기존 조합/검사 감사, P2 최소 공통 소유권 구현, P3 기존 static/state-layout/render/action 검사의 실제 위계·기하 및 우회 대조, P4 Windows 실화면 검증 순서. 문서 등록만 완료, P1~P4 실행 PENDING. 기존 shared UI PASS가 의미 위계까지 검증한 것으로 취급하지 않음. 의도적인 우회 여부는 입증되지 않음.
 - visual audit address-search-303.json의 visualStatus FAIL, 두 결함 OPEN, releaseDecision NOT_APPROVED. ASR 전체 PARTIAL/BLOCKED 유지. 이번에는 운영 코드/검사기/CI 설정/신규 테스트/빌드/수동 CI/Work/새 브랜치 변경 없음. 순수 문서 및 결함 등록 [skip ci].
+
+### ASR-IHC / IHC-P1 정적 감사 회수 (2026-12-14 KST)
+
+- 기준 MAIN 99c3d592d29433ee1b59784a73c271e8988376d8. 비절단 tree의 egui-app/src Rust 120개 전 파일 관련 호출 패턴 및 핵심 owner/대표 소비자/검사 경로 대조. 상세 공통 감사와 IHC-G01~07은 기존 docs/egui-ui-design-contract.md의 IHC-P1 섹션에 단일 기록. ASR-IHC-01/02는 G01/G02에 연결, 동일 address detail_controls와 show 경로 확인. 설정 주소 검색 행과 거래처 주소 검색 행의 width reservation 분리(G03)는 별도 정적 위험 후보이며 거래처 화면 실패로 단정하지 않음. 기존 compact checkbox(G04) 재사용, 새 구현 중복 금지.
+- P1 SCOPED STATIC AUDIT COMPLETE. P2 우선 주소 완성 의미 그룹/단계별 compact 폭과 실제 입력 폭, 기존 상태 슬롯/required/IME/스크롤/선택 검증/저장 계약 보존. P3 기존 scope/ownership, state-layout 및 실제 렌더/action 검사의 보강 범위 확정 필요. P4 실화면 미검증. ASR-IHC-01/02 FAIL/OPEN, ASR PARTIAL/BLOCKED 유지. 사용자 승인 전 운영/검사 변경 없음. 문서만 [skip ci]; Work/새 브랜치/수동 CI/추가 빌드 없음.

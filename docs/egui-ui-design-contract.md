@@ -56,6 +56,38 @@
 
 주소 완성 팝업의 사용자 캡처에서 우편번호/건물명이 주소와 분리되어 위계/전달력이 부족하고 상세주소 입력이 과도하게 길게 표시됨. 원인과 운영 후보는 [주소 업무추적표](rust-migration/address-work-tracker.md)의 해당 ID에 단일 관리. 기존 primitive 재사용에도 조합 수준의 역할/밀도 검증이 미흡했다. 의도적 검사 우회가 입증된 것은 아니며 재발 방지 설계 대상으로 분류한다. 기존 ASR 검색/검증/저장/IME/스크롤/필수 입력 보호는 유지한다.
 
+
+#### IHC-P1 현행 소스/검사 범위 감사 (2026-12-14 KST)
+
+기준 MAIN 99c3d592d29433ee1b59784a73c271e8988376d8. 재귀 Git tree 비절단, egui-app/src의 Rust 120개 파일 전체를 읽어 조합/폼/폭/간격/상태 슬롯 관련 호출 패턴을 대조하고, 공통 소유자 15개 파일의 공개 역할 목록 및 핵심 구현, 대표 운영 소비자, 기존 검사기와 CI 선택 경로를 집중 검토했다. 전 파일의 모든 사용자 상태를 실행하거나 모든 디자인 결함을 재현한 것은 아니다. 아래 판정은 해당 소스 범위의 정적 감사이며 스크린샷 품질/컴파일/CI 통과 판정과 분리한다.
+
+| 기존 역할 | 확인한 소유자 및 소비 경로 | 판정 |
+|---|---|---|
+| 외곽/단계별 작업공간 | popup/mod.rs:134~155,237~407; modal_wide_content_width, modal_bounded_content_width, ModalEditorWorkspace, fixed_form_region, footer. 주소 검색/완성, 주문 내역 편집, 설정 편집 | 공통 경계/푸터/스크롤 재사용. preferred 폭/높이 선택은 호출자 책임이므로 목적별 크기 자동 강제는 없음. |
+| 폼/섹션 | popup/mod.rs:789~872,1370~1420; ModalFormStack, ModalSectionStack, modal_labeled_row_with_width, modal_body_pair_with_gap. settings_layout::editor_sections, fulfillment_choices 등 | 제목, 구분선, 최초 content_width, 반응형 열 및 36pt 행 재사용. label row/child Ui에는 조합 내부 역할 구분이 필요. 기존 섹션을 재작성하지 않음. |
+| 크기/여백 | ui_layout/geometry.rs:108~164 CardWidthPolicy, fixed_detached_row; ui_layout.rs:170~198 SpacingRole, fixed_row, fixed_row_with_deferred_trailing | 명시적 기하 및 상태 불변 지원. 화면 목적/입력 의미를 추론하지는 않음. |
+| 입력 | input/mod.rs:22~43,647~685,765~785; FieldKind, 공통 native/required/IME 경로 | 높이/서체/상태 소유권 유지. FieldKind의 Text/Telephone/Quantity/Address가 cfg(test), Money만 이 enum의 운영 variant. 다른 전화/수량 전용 함수 존재하므로 전역 미지원으로 오인 금지. flexible/suggestion은 caller width를 받음. |
+| 선택 그룹 | checkbox/mod.rs:79~98 compact_group, checkbox_list_row; settings_layout.rs:74~89 | 24pt/4pt compact_group이 이미 생성되어 상품 인도 방식이 소비. 일반/표 체크박스와 구분. raw Ui callback으로 모든 사용자의 의미/정렬 자동 보장은 아님. 새로운 그룹을 복제하지 않음. |
+| 정보/상태 | theme.rs:44~106 TextRole/TextState, typography.rs:97~129 inline_body_values/inline_metadata_values, :433~477 body/caption/field_label, ui_layout.rs:257~287 fixed_status_slot | 색/글꼴/상태/고정 슬롯은 있음. inline_metadata_values는 동일 role 기반 숫자 유형별 글꼴 조합이지 레이블/값의 독립 의미 그룹 아님. fixed_status_slot은 상태 전용 elision/tooltip. 보조 정보 일반값에 무조건 대체 사용하지 않음. |
+| 버튼/측정 | button/mod.rs:78~154 action/action_with_min_width/registry_action_width, :734 paired_actions; settings_layout.rs:36~117 measured native budget | 이미 승인된 너비 측정/버튼 역할 재사용. 설정의 입력+주소 검색 버튼 측정 및 narrow stacking이 좋은 후보이나 다른 화면에 자동 전파되지는 않음. |
+| 목록/카드/업무 전용 | card/mod.rs 관리 summary/section/workflow, table/mod.rs registry_detail_row/sticky headers/row rules, composite_reception/client/workflow, settings_registry, scrollbar | 데이터 표현/클릭/표 geometry/업무 전용 조합을 유지. 주소 후보 목록과 일반 관리 표/수취인 워크시트를 일괄 통합하지 않음. |
+
+**미흡 사항 및 위험 후보 (공통 정책 단일 추적, 실제 UI FAIL은 ASR-IHC 원장):**
+
+| ID | 근거 / 미흡 사항 | 상태 및 처리 |
+|---|---|---|
+| IHC-G01 | 주소 detail_controls:254~315는 기본주소, 단독 우편번호 status slot, 건물명 별도 행. 의미 그룹 및 보조 레이블/값을 묶는 주소 완성 조합이 없어 기존 primitive 사용만으로 전달력 FAIL을 놓침. | CONFIRMED / ASR-IHC-01 연결. P2에서 기존 typography/layout 역할의 최소 조합 우선. |
+| IHC-G02 | 주소 show:342 및 detail_controls:289/301에서 동일 wide 팝업과 available_width 전체를 소비. popup bounded helper는 상한만 제공하고 업무 역할을 선택하지 않음. FieldKind의 Address 등 cfg(test) 상태도 확인. | CONFIRMED / ASR-IHC-02 연결. 단계별 제한 폭과 입력 역할을 기존 owner에서 최소 제공. 기존 입력 enum을 일괄 활성화하거나 모든 필드를 좁히지 않음. |
+| IHC-G03 | settings_layout:36~69 주소/우편번호 검색 행은 실제 버튼 최소폭 선측정과 stacking. client_manager:641~647 주소 검색 행은 available_width/3으로 버튼 폭 예약 후 native action 호출. 동일 역할의 폭 예산이 분리됨. | STATIC DUPLICATION/RISK. 거래처에서 실제 overflow/품질 실패가 확인된 것은 아님. P2 공통화 후보, 승인 전 다른 화면 수정 금지. |
+| IHC-G04 | modal_labeled_row_with_width가 interact_size.y=INPUT_HEIGHT(36pt)를 자식에게 전달. 상품 인도 방식은 compact_group으로 이미 보정; modal_body_pair_with_gap은 호출자가 최소폭/간격을 공급. compact_group의 소유권은 새로 정립됐지만 다른 multi-choice 사용 경로에 자동 적용되지 않음. | PRIOR DEFECT/PATCHED, Windows 미검증. 다른 선택 그룹의 실제 역할/기하 재현 전 일괄 변경 금지. |
+| IHC-G05 | check-egui-shared-ui.mjs의 scoped compositeContracts, compositeRawBans, auditManagedLayout(1873~), spacingOwners(1934~)는 특정 조합/관리 화면을 강제하지만 address_search_popup.rs의 detail_controls 및 show에는 IHC 전용 composition/width/spacing 계약이 없음. API inventory/visibility/constant ownership은 선언과 사용 경계를 검사하나 화면 정보 관계는 판단하지 않음. | CONFIRMED COVERAGE GAP. 의도적 우회 입증 없음. P3 최소 exact scoped contract 및 정상/변형 대조. 단순 호출 횟수로 합격시키지 않음. |
+| IHC-G06 | 기존 rendered tests(geometry, native hit, labels, clips, state invariance)는 풍부하지만 ui_regressions.rs/popup/regression_tests.rs 및 mandatory compile selection에서 실제 AddressSearchPopup 단계/주-보조 정보/폭 계약을 확인하는 직접 경로를 발견하지 못함. visual checker는 기존 7개 항목/증거/소스 일치와 OPEN 결함을 검사하며 의미 전달력을 자동 판단하지 않음. | CONFIRMED AUDIT GAP. P3 기존 fixture 내 실제 주소 UI를 합성 데이터로 검증할 수 있는지 조사; 별도 test 필요성은 승인 단계. P4 사용자 캡처와 같은 실제 화면 검수. |
+| IHC-G07 | AGENTS/IHC 정책은 신규 화면 역할 매핑을 요구하나 기존 검사에 기능별 최초 화면 설계 매핑의 완결성/실제 사용을 보장하는 장치는 아직 없음. | POLICY REGISTERED / ENFORCEMENT PENDING. 기존 공통 API 및 업무추적표에 역할 선택을 결합하는 최소 방식 설계. 새 범용 DSL/형식적 체크리스트 추가 금지. |
+
+**기존 gate 재사용 원칙:** scripts/check-egui-shared-ui.mjs는 production token 기반 소유권/정적 호출/원시 렌더링 금지 및 self-test; scripts/check-egui-layout-placement.py의 공개 API inventory/constant access, scripts/audit-egui-design-api.py의 경계 조사; scripts/check-egui-state-layout.mjs:155~199,425는 상태/새 content-sizing differential gate(절대적 정보 밀도나 의미 위계 합격과 다름); ui_test_support.rs:66,85,162,419,459~801은 독립 기하·실제 캡션·hit/clip trace, ui_regressions::general_screen_geometry_tests, popup 및 input 기존 렌더 fixture는 재사용 후보. visual verifier의 REQUIRED_CHECKS 7개 및 OPEN/FAIL 정책 유지. 별도 새 전역 검사/CI job보다 실제 운영 조합에 대한 최소 계약을 선택. 기존 테스트의 합격 수치 변경, 이름만 맞춘 wrapper, 단순 호출만 남기는 대조, 숨겨진 text/hit 및 클리핑으로 통과시키는 변형을 P3에서 거부하도록 설계. 모든 기존 우회를 막았다는 판정 금지.
+
+**P1 판정: SCOPED STATIC AUDIT COMPLETE.** P2/P3/P4 PENDING. 이번 작업은 감사와 우선순위 확정만 수행했다. ASR-IHC-01/02 visual FAIL/OPEN 유지. 운영 소스/검사/Workflow 변경, 신규 빌드, 수동 CI, Work, 새 브랜치 없음.
+
 ## 2. 공통 토큰: 기존 React 기준의 최초 이식값 (이력)
 
 **아래 수치는 최초 egui 이식 단계의 기록이다. 관리 화면에서 충돌하면 [2026-11-20 확정 규격](egui-management-ui-reference.md)을 우선한다.** React/CSS의 기존 디자인 시스템을 이 문서 변경만으로 일괄 수정하지 않는다.
