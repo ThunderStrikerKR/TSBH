@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "address-search-303",
+  "screen": "주소 검색 및 상세주소 완성",
+  "files": [
+    "egui-app/src/address_search_popup.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Two-stage address selection and compact inline detail editor implemented; actual Windows screenshots, focus, wrapping, scroll restoration and DPI verification are not yet available.",
+  "review": null,
+  "defects": []
+}
