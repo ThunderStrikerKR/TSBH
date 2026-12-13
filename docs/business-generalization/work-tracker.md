@@ -1586,3 +1586,9 @@
 - NTS-P02 확정 정적 검증 결함: business_registration_service.rs:94 utcc_yn의 비어있지 않은 미정의 값(합성 X)을 null로 변환하여 정상 응답의 정보 부재와 구분하지 않음. 명세 Y/N, 기존 선택 필드 누락/빈값/null 호환은 유지하고 명시적 잘못된 값만 형식 오류로 처리할 후보.
 - NTS-P03 응답 호환성 미확정: echo_matches:106~111는 request_param 객체와 보낸 값 정확 일치 필수, 미전송 추가값 empty string만 허용. 공식 BusinessValidation.response required 선언 부재 및 상호/업태/주소 검색 정규화 규칙은 echo 변형/누락의 실측 증거가 아님. 정상 status 4개 핵심 문자열 요구, notFound의 다른 필드 공란 요구 역시 원문 예제만으로 실제 오거부 확정 불가. 특히 found 직전과세 99 정상 허용과 notFound에 99 포함 여부를 구분. 검증을 추정으로 완화하지 않음.
 - P01/P02 STATIC FINDINGS, P03 OPEN/COMPATIBILITY, BIZ-298-02 LIC BLOCKED 및 BIZ-298-10 실호출 OPEN 유지. 수정 승인 전 운영/검사 소스/CI 변경 없음. 신규 테스트/수동 CI/추가 빌드/Work/새 브랜치 없음. 원장만 [skip ci].
+
+### 300차 / NTS-P01~02 최소 수정 (2026-12-13)
+
+- 사용자 Q1 승인. 기준 MAIN ea8cb9df894093515638b93f19ac3ed15f4760f1, 공식 ODCloud Swagger 1.1.0 원문 2026-12-13 재조회. 기존 data-access settings_commands.rs의 business_status_valid(구조 및 저장값 읽기 호환) 불변, 신규 business_status_response_valid에서 기존 검사 재사용 후 명세상 상태 01/02/03, 현 과세 01~07, 직전과세 01/02/07/99 코드 및 명칭 대응 검사. 명칭 공백 차이만 허용하며 원본 저장 문자열은 변경하지 않음. 직전과세 선택 필드는 독립 누락/공란 호환 유지, 코드가 제공될 경우 범위와 함께 제공된 명칭만 검사. 미정의 신규 코드는 자동 승인하지 않음.
+- 기존 수신 status_row가 신규 검증을 호출, 신규/변경 officialBusiness.status 저장 전이에도 같은 함수 적용. 기존 status와 정확히 동일한 저장 증거는 재해석하지 않으며 과거 데이터 읽기/편집/삭제 정책 불변. 실제 이전 status가 의미상 모순인 경우 자동 보정/삭제하지 않음. 향후 발급 적격성 판정은 별도 업무. 새 스키마, 저장 마이그레이션, UI/업무 등록 정책, 테스트/CI 설정 변경 없음.
+- P02: utcc_yn Y/N 변환 및 누락/null/공란 호환 유지, 다른 비공란 문자열은 기존 INVALID 오류. P03 request_param/응답 호환성 로직 그대로 보류. 정상/위반 코드 경로 및 저장 호환의 정적 소스 대조만 수행, 실제 Rust 실행/국세청 실호출/SQLite 미검증. P01~02 PATCH/STATIC, P03 OPEN, BIZ-298-02 LIC BLOCKED, BIZ-298-10 OPEN. 기존 자동 CI checkpoint 1개, 추가 빌드/수동 CI/Work/새 브랜치 없음.

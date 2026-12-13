@@ -91,7 +91,12 @@ fn status_row(row:&Value,number:&str,checked_at:&str,match_count:u64)->Result<Va
     }
     if match_count!=1||row["tax_type"]=="국세청에 등록되지 않은 사업자등록번호입니다"{return Err(INVALID.into());}
     let flag=optional_text(row,"utcc_yn")?;
-    let closure=match flag.as_str(){Some("Y")=>json!(true),Some("N")=>json!(false),_=>Value::Null};
+    let closure=match flag.as_str(){
+        Some("Y")=>json!(true),
+        Some("N")=>json!(false),
+        None=>Value::Null,
+        Some(_)=>return Err(INVALID.into()),
+    };
     let result=json!({"result":"found","checkedAt":checked_at,
         "statusCode":optional_text(row,"b_stt_cd")?,"statusName":optional_text(row,"b_stt")?,
         "taxTypeCode":optional_text(row,"tax_type_cd")?,"taxTypeName":optional_text(row,"tax_type")?,
@@ -100,7 +105,7 @@ fn status_row(row:&Value,number:&str,checked_at:&str,match_count:u64)->Result<Va
         "invoiceApplyDate":optional_date(row,"invoice_apply_dt")?,
         "previousTaxTypeCode":optional_text(row,"rbf_tax_type_cd")?,
         "previousTaxTypeName":optional_text(row,"rbf_tax_type")?});
-    if !bando_data_access::business_status_valid(&result){return Err(INVALID.into());}
+    if !bando_data_access::business_status_response_valid(&result){return Err(INVALID.into());}
     Ok(result)
 }
 fn echo_matches(row:&Value,request:&Value)->bool{

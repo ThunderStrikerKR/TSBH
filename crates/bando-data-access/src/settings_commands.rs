@@ -840,6 +840,44 @@ pub fn business_status_valid(status:&Value)->bool{
     }
 }
 
+/// Validate newly acquired NTS status against the documented code/name pairs.
+/// Historical status uses business_status_valid for read compatibility.
+pub fn business_status_response_valid(status:&Value)->bool{
+    if !business_status_valid(status){return false;}
+    if status["result"]=="notFound"{return true;}
+    let same_name=|value:&Value,expected:&str|value.as_str().is_some_and(|name|
+        name.chars().filter(|c|!c.is_whitespace()).eq(expected.chars().filter(|c|!c.is_whitespace())));
+    let expected_state=match status["statusCode"].as_str(){
+        Some("01")=>"계속사업자",
+        Some("02")=>"휴업자",
+        Some("03")=>"폐업자",
+        _=>return false,
+    };
+    if !same_name(&status["statusName"],expected_state){return false;}
+    let tax_name=|code:&str|match code{
+        "01"=>Some("부가가치세 일반과세자"),
+        "02"=>Some("부가가치세 간이과세자"),
+        "03"=>Some("부가가치세 과세특례자"),
+        "04"=>Some("부가가치세 면세사업자"),
+        "05"=>Some("수익사업을 영위하지 않는 비영리법인이거나 고유번호가 부여된 단체,국가기관 등"),
+        "06"=>Some("고유번호가 부여된 단체"),
+        "07"=>Some("부가가치세 간이과세자(세금계산서 발급사업자)"),
+        _=>None,
+    };
+    let Some(expected_tax)=status["taxTypeCode"].as_str().and_then(tax_name)else{return false;};
+    if !same_name(&status["taxTypeName"],expected_tax){return false;}
+    let previous_name=&status["previousTaxTypeName"];
+    match status["previousTaxTypeCode"].as_str(){
+        // Optional properties may be absent independently in the API.
+        None=>true,
+        Some(code @ ("01"|"02"|"07"|"99"))=>{
+            let expected=if code=="99"{"해당없음"}else{tax_name(code).expect("known previous tax code")};
+            previous_name.is_null()||same_name(previous_name,expected)
+        }
+        _=>false,
+    }
+}
+
 fn business_verification_matches(row:&Value,verification:&Value,legacy:bool)->bool{
     let Some(fields)=verification.as_object()else{return false};
     if fields.len()!=4||!business_checked_at(&verification["checkedAt"])||
@@ -962,6 +1000,14 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
             ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address","officialBusiness"]
                 .iter().any(|key|previous.get(*key)!=row.get(*key))){
             if let Some(error)=business_official_error(row){return Err(error.into());}
+            // Do not reinterpret an unchanged historical status on ordinary
+            // profile edits. Validate new or replaced status before saving.
+            if let Some(status)=row["officialBusiness"].get("status"){
+                if prior.is_none_or(|previous|previous["officialBusiness"].get("status")!=Some(status))&&
+                    !business_status_response_valid(status){
+                    return Err("국세청 사업자 상태 또는 과세유형 응답이 올바르지 않습니다. 다시 조회하세요.".into());
+                }
+            }
             if let Some(verification)=row["officialBusiness"].get("verification"){
                 let unchanged=prior.is_some_and(|previous|
                     previous["officialBusiness"].get("verification")==Some(verification)&&
