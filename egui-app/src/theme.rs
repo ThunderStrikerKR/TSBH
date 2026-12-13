@@ -957,10 +957,10 @@ pub(crate) fn button_visual(
         #[cfg(test)]
         ButtonRole::Ghost => (ACTION_PRIMARY_HEIGHT, Color32::TRANSPARENT, if enabled {SECONDARY} else {DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::Danger => (ACTION_STANDARD_HEIGHT, DANGER_ACTION_BG, ERROR_TEXT, Stroke::new(FRAME_STROKE_WIDTH,DANGER_ACTION_BORDER)),
-        ButtonRole::Navigation => (NAV_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
-        ButtonRole::ActiveNavigation => (NAV_HEIGHT, ACTIVE_NAVIGATION_BG, TEXT, Stroke::NONE),
-        ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
-        ButtonRole::ActiveManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, TEXT, Stroke::new(FRAME_STROKE_WIDTH,BORDER)),
+        ButtonRole::Navigation => (NAV_HEIGHT, RAISED, if enabled{SECONDARY}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ActiveNavigation => (NAV_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, if enabled{SECONDARY}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ActiveManagementTab => (MANAGEMENT_TAB_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::KakaoControl => (KAKAO_CONTROL_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
         ButtonRole::ActiveKakaoControl => (KAKAO_CONTROL_HEIGHT, RAISED, TEXT, Stroke::new(FRAME_STROKE_WIDTH,BORDER)),
     };
@@ -1102,6 +1102,11 @@ pub fn install(ctx: &egui::Context) {
 pub fn navigation_header_frame()->Frame{
     Frame::new().fill(surface_palette(SurfaceRole::Header,VisualState::Normal).fill)
         .inner_margin(egui::Margin::symmetric(HEADER_PADDING_X,0))
+}
+/// One quiet surface for the entire navigation group.
+pub(crate) fn navigation_strip_frame()->Frame{
+    Frame::new().fill(RAISED).corner_radius(4)
+        .inner_margin(egui::Margin::symmetric(3,0))
 }
 pub fn management_page_host_frame()->Frame{
     Frame::new().inner_margin(0)

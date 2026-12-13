@@ -62,17 +62,24 @@ pub(crate) fn disclosure_at(
 
 const NAVIGATION_PADDING_X: f32 = 12.0;
 
-/// Intrinsic width of the same three-atom navigation button, without wrapping
-/// its label or allocating a second interactive widget.
-pub(crate) fn navigation_intrinsic_width(ui: &Ui, label: &str, active: bool) -> f32 {
-    let text = egui::WidgetText::from(typography::action_label(
-        label, typography::FONT_MAIN_NAV, active,
-        theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
-    ));
-    let galley = text.into_galley(ui, Some(egui::TextWrapMode::Extend),
-        f32::INFINITY, egui::TextStyle::Button);
-    let padding = if ui.visuals().button_frame { 2.0 * NAVIGATION_PADDING_X } else { 0.0 };
-    galley.size().x + padding + 2.0 * ui.spacing().icon_spacing
+/// Reserve the larger native caption width for both selection states.
+fn navigation_intrinsic_width(ui:&Ui,label:&str,role:ButtonRole)->f32{
+    [false,true].into_iter().map(|active|{
+        let text=egui::WidgetText::from(typography::action_label(
+            label,action_font_size(role),active,
+            theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
+        ));
+        let galley=text.into_galley(ui,Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,egui::TextStyle::Button);
+        let padding=if ui.visuals().button_frame{2.0*action_padding_x(role)}else{0.0};
+        (galley.size().x+padding+2.0*ui.spacing().icon_spacing).ceil()
+    }).fold(0.0,f32::max)
+}
+
+pub(crate) fn main_navigation_strip_width(ui:&Ui,labels:&[&str])->f32{
+    let margin=theme::navigation_strip_frame().inner_margin;
+    labels.iter().map(|label|navigation_intrinsic_width(ui,label,ButtonRole::Navigation)).sum::<f32>()
+        +f32::from(margin.left)+f32::from(margin.right)
 }
 
 pub(crate) fn action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) -> Response {
@@ -753,42 +760,40 @@ pub(crate) fn three_standard_actions_fit(ui:&Ui,width:f32)->bool{
     width>=minimum
 }
 
-/// Shared management tab roles (content width, no full-page stretching).
-pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
+/// F: a single resting strip with native individual tab hit targets.
+fn navigation_strip(ui:&mut Ui,labels:&[(&str,bool,bool)],main:bool,wrap:bool)->Option<usize>{
     let mut pressed=None;
-    ui.horizontal(|bar|{
-        bar.spacing_mut().item_spacing.x=theme::SPACE_4;
-        for (index,(title,active,enabled)) in labels.iter().enumerate() {
-            let role=if *active {theme::ButtonRole::ActiveManagementTab}
-                else {theme::ButtonRole::ManagementTab};
-            if action(bar,title,role,*enabled).clicked() {
-                pressed=Some(index);
+    theme::navigation_strip_frame().show(ui,|content|{
+        let draw=|bar:&mut Ui|{
+            bar.spacing_mut().item_spacing.x=0.0;
+            for (index,(title,active,enabled)) in labels.iter().enumerate(){
+                let role=match (main,*active){
+                    (true,false)=>ButtonRole::Navigation,
+                    (true,true)=>ButtonRole::ActiveNavigation,
+                    (false,false)=>ButtonRole::ManagementTab,
+                    (false,true)=>ButtonRole::ActiveManagementTab,
+                };
+                let width=navigation_intrinsic_width(bar,title,role);
+                if action_with_min_width(bar,title,role,*enabled,width).clicked(){
+                    pressed=Some(index);
+                }
             }
-        }
+        };
+        if wrap{content.horizontal_wrapped(draw);}else{content.horizontal(draw);}
     });
     pressed
 }
 
-/// Secondary navigation inside an editor card: reuse the management tab
-/// action and indicate the current mode with the shared blue underline.
+pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
+    navigation_strip(ui,labels,true,false)
+}
+
+pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
+    navigation_strip(ui,labels,false,false)
+}
+
 pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
-    let mut pressed=None;
-    ui.horizontal_wrapped(|bar|{
-        bar.spacing_mut().item_spacing.x=theme::SPACE_4;
-        for (index,(title,active,enabled)) in labels.iter().enumerate(){
-            let response=action_with_palette(bar,title,ButtonRole::ManagementTab,*enabled,
-                0.0,false,None,None,*active);
-            if *active{
-                let rect=Rect::from_min_max(
-                    egui::pos2(response.rect.left(),response.rect.bottom()-theme::SPACE_2),
-                    response.rect.right_bottom()
-                );
-                crate::highlight::paint_stripe(bar.painter(),rect,crate::highlight::Role::LinkedPreview);
-            }
-            if response.clicked(){pressed=Some(index);}
-        }
-    });
-    pressed
+    navigation_strip(ui,labels,false,true)
 }
 
 /// The add/rollback modes occupy exactly the same header action slot.

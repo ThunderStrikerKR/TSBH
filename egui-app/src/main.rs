@@ -6362,22 +6362,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // changes. Measure the current logical header only
                         // when that owner needs to refresh the constraint.
                         self.window_state.update_minimum_size(ctx,||{
-                            let mut menu_width=0.0_f32;
-                            let mut active_extra=0.0_f32;
-                            for page in Page::ALL {
-                                let normal=crate::button::navigation_intrinsic_width(bar,page.label(),false);
-                                let active=crate::button::navigation_intrinsic_width(bar,page.label(),true);
-                                menu_width+=normal;
-                                active_extra=active_extra.max(active-normal);
-                            }
-                            // Exactly one tab is active. Include the widest
-                            // active-state increment so changing tabs never
-                            // changes the minimum window size.
+                            let menu_width=crate::button::main_navigation_strip_width(
+                                bar,&Page::ALL.map(|page|page.label()));
+                            // Shared strip width reserves both caption weights.
                             let margin=theme::navigation_header_frame().inner_margin;
                             let header_width=f32::from(margin.left)+f32::from(margin.right)
                                 +icon_and_gap+wordmark.size().x+theme::SPACE_12
-                                +menu_width+active_extra
-                                +bar.spacing().item_spacing.x*(Page::ALL.len()+1) as f32
+                                +menu_width
+                                +bar.spacing().item_spacing.x*3.0
                                 +crate::button::header_actions_min_width(bar);
                             let minimum=minimum_workspace_window_width().max(header_width.ceil());
                             Vec2::new(minimum,MIN_WINDOW_HEIGHT)
@@ -6421,18 +6413,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         crate::ui_test_support::record_control_response("brand drag",&brand_drag,bar.clip_rect(),None);
                         Self::handle_header_drag(ctx,&brand_drag,maximized);
                         bar.add_space(theme::SPACE_12);
-                        for page in Page::ALL {
-                            let role = if self.page == page {
-                                ButtonRole::ActiveNavigation
-                            } else {
-                                ButtonRole::Navigation
-                            };
-                            if crate::button::action(bar, page.label(), role,
-                                page==self.page || (self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none()
-                                    &&self.reception_address_popup.is_none()
-                                    &&!self.manual_workspace.as_ref().is_some_and(|w|w.address_search_open())
-                                    &&!self.settings_view.as_ref().is_some_and(|v|v.has_address_popup()))
-                            ).clicked() {
+                        let navigation_enabled=self.confirmed_cell.is_none() && self.confirmed_modal_target.is_none() && self.reception_rate_editor.is_none()
+                            &&self.reception_address_popup.is_none()
+                            &&!self.manual_workspace.as_ref().is_some_and(|w|w.address_search_open())
+                            &&!self.settings_view.as_ref().is_some_and(|v|v.has_address_popup());
+                        let tabs=Page::ALL.map(|page|(page.label(),self.page==page,page==self.page||navigation_enabled));
+                        if let Some(index)=crate::button::main_navigation_tabs(bar,&tabs){
+                            let page=Page::ALL[index];
                                 // Price cells must commit/cancel before leaving,
                                 // and a product modal must not be discarded by nav.
                                 let product_can_leave=
@@ -6501,7 +6488,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         self.page=page;
                                     }
                                 }
-                            }
                         }
                         bar.with_layout(Layout::right_to_left(Align::Center), |actions| {
                             crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::CompactActions);

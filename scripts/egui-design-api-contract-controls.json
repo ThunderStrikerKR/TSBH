@@ -62,6 +62,8 @@
     "module | pub ( crate ) fn field_action_palette ( enabled : bool , enabled_ink : Color32 ) -> ( Color32 , Color32 , Stroke ) {",
     "module | pub ( crate ) fn icon_action_button ( ui : & mut Ui , label : & str , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn kakao_menu_icon ( ui : & mut Ui ) -> Response {",
+    "module | pub ( crate ) fn main_navigation_strip_width ( ui : & Ui , labels : & [ & str ] ) -> f32 {",
+    "module | pub ( crate ) fn main_navigation_tabs ( ui : & mut Ui , labels : & [ ( & str , bool , bool ) ] ) -> Option < usize > {",
     "module | pub ( crate ) fn management_date_segment ( ui : & mut Ui , label : & str , width : f32 , edge : ManagementDateSegmentEdge ) -> Response {",
     "module | pub ( crate ) fn management_subtabs ( ui : & mut Ui , labels : & [ ( & str , bool , bool ) ] ) -> Option < usize > {",
     "module | pub ( crate ) fn management_tabs ( ui : & mut Ui , labels : & [ ( & str , bool , bool ) ] ) -> Option < usize > {",

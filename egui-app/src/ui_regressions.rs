@@ -879,6 +879,53 @@ mod shared_selection_interaction_tests {
                 }
             }
         }
+        assert_native_navigation_strip();
+    }
+
+    // Actual idle paint, not merely a palette assertion.
+    fn assert_native_navigation_strip(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
+        let renderers:[fn(&mut egui::Ui,&[(&str,bool,bool)])->Option<usize>;3]=[
+            crate::button::main_navigation_tabs,crate::button::management_tabs,crate::button::management_subtabs];
+        for render in renderers{
+            let ctx=test_context();
+            let mut previous:Vec<Rect>=Vec::new();
+            for selected in [0,1]{
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,400.0));
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        assert_eq!(render(ui,&[("등록된 계좌 선택",selected==0,true),("신규 계좌 등록",selected==1,true),("사용 불가",false,false)]),None);
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                let buttons=samples.iter().filter(|s|s.role=="button").map(|s|s.rect).collect::<Vec<_>>();
+                assert_eq!(buttons.len(),3);
+                assert!(buttons.windows(2).all(|pair|(pair[0].right()-pair[1].left()).abs()<=0.5));
+                for (a,b) in previous.iter().zip(&buttons){
+                    crate::ui_test_support::assert_rect_geometry("selection invariant native tab",*a,*b,0.5);
+                }
+                previous=buttons.clone();
+                let union=buttons.iter().copied().reduce(|a,b|a.union(b)).unwrap();
+                fn collect(shape:&egui::Shape,clip:Rect,union:Rect,selected:Rect,strip:&mut usize,active:&mut usize){
+                    match shape{
+                        egui::Shape::Rect(r)=>{
+                            if r.fill==egui::Color32::from_rgb(41,41,41)&&r.stroke.width==0.0
+                                &&r.rect.expand(0.5).contains_rect(union)&&clip.expand(0.5).contains_rect(union){*strip+=1;}
+                            if r.fill==egui::Color32::from_rgb(41,72,92)&&r.stroke.width==0.0
+                                &&(r.rect.left()-selected.left()).abs()<=0.5
+                                &&(r.rect.right()-selected.right()).abs()<=0.5{*active+=1;}
+                        }
+                        egui::Shape::Vec(shapes)=>for s in shapes{collect(s,clip,union,selected,strip,active);},
+                        _=>{},
+                    }
+                }
+                let (mut strips,mut active)=(0,0);
+                for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,union,buttons[selected],&mut strips,&mut active);}
+                assert_eq!(strips,1,"one resting shared navigation strip");
+                assert_eq!(active,1,"selected tab must paint without a resting border");
+            }
+        }
     }
 
     #[test]

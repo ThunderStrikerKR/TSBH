@@ -753,3 +753,9 @@
 - SHD 자동 CI 49175591088 layout job 151276250049: shared UI files=120/failures=0/advisories=4인데 transfer stage 누락 미검출. state-layout의 main.rs show_edit_history 기존 scroll_region 본문 fingerprint 변경으로 FAIL, 기존 고정 form viewport로 전환(동일 높이 상한을 고정 viewport 높이로 사용). Windows unused 151276250325, navigation 151276250349 및 compile 151276250276의 egui test target E0061: collect_modal_paint 4번째 인수 누락 1곳 수정. 기존 raw clip/출력 등 타 업무 실패는 변경하지 않음.
 - 기존 checker에 transfer stack 직접 연결, 중복 stage 및 retired heading 금지, card_heading 허용 함수 경계, 세 section 호출 및 직접 divider/heading 금지, 기존 static contract 정합화 추가. 실제 기존 settings scroll fixture는 이전 3종 및 신규 송하인 nested stack 포함 제목/accent 및 경계 개수/좌표 검증으로 확장, 기존 control/rail/DPI/스크롤 계약 보존. 다른 레이아웃 책임까지 단일 모놀리식 컴포넌트로 합치지 않음. 정적 검사만으로 모든 의미 위계나 임의 우회를 완전히 증명하지 않음.
 - SHD-F01~06 PATCHED / NOT_VERIFIED, F07 기존 자동 CI 및 실제 제품 화면 검수 미확보. Work/새 브랜치/수동 CI/추가 빌드 없음. 기존 305차 scrollbar 변경 보존.
+
+### 306차 후속 NAV-F — 공통 배경 스트립 (2026-12-14 KST, 사용자 1 승인)
+
+- 기준 MAIN 0cdd211914fa65edf9dc4983c6466b00cfe6b6e3. 승인 HTML F안: 전체 group #292929, selected #29485C, inactive #B9B9B9, active #EDEDED, 개별 기본 테두리 없음, 기존 hover/focus owner 재사용. 일반 버튼/Kakao/날짜 navigation 불변. Native 기존 44/38pt hit height와 관리 master Y 정렬을 유지하기 위해 시안의 상하 3pt padding 생략, 좌우 3pt만 적용. 외곽 4pt/내부 2pt, 가로 gap 0. 두 caption weight 중 큰 값 선측정, main minimum width도 동일 owner 산식.
+- button::navigation_strip 단일 renderer. main_navigation_tabs, management_tabs, management_subtabs는 main font/height 및 wrapping 차이만 전달. 별도 subtab underline 제거(F 선택 배경으로 통합). main Page::ALL, leave guards, disabled state, 업무 기능 보존. 기존 static ownership 및 API inventory 갱신, 기존 mandatory native button regression에 idle strip/selection paint 및 geometry invariance 보강. 신규 Workflow/Job/파일/브랜치 없음. Work/수동 CI/추가 빌드 없음.
+- NAV-F PATCHED / NOT_VERIFIED. Native compile 및 actual paint/hit/기하/실제 화면 검수 전 종결 금지. SHD 이전 검증 책임 유지.

@@ -1992,7 +1992,6 @@ const highlightContracts = {
   "floating_notice.rs":{"show":{"highlight :: action_hover (":1}},
   "button/mod.rs":{
     "paint_button_hover":{"highlight :: action_hover (":1},
-    "management_subtabs":{"highlight :: paint_stripe (":1},
     "action_with_palette":{"highlight :: action_widget (":1,"highlight :: button_geometry (":1},
     "workflow_fixed_action":{"highlight :: fixed_action_surface (":1},
     "dispatch_origin":{"highlight :: action_widget (":1},
@@ -2787,6 +2786,29 @@ function auditSectionTitle(source,file){
   }
   return hits;
 }
+// NAV-F: one resting group and one owner of tab roles.
+function auditNavigationStrip(source,file){
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
+  const hits=[],flag=rule=>hits.push({line:1,rule:"navigation strip ownership: "+rule});
+  if(file==="button/mod.rs"){
+    for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(ui,labels,true,false)","navigation_strip(ui,labels,false,false)","navigation_strip(ui,labels,false,true)"])
+      if(contractCount(code,pattern)!==1)flag("shared renderer requires "+pattern);
+  }else if(file==="theme.rs"){
+    if(contractCount(code,"Frame::new().fill(RAISED).corner_radius(4).inner_margin(egui::Margin::symmetric(3,0))")!==1)flag("missing common resting strip");
+  }else if(file!=="highlight/mod.rs"){
+    const roles=new Set(["Navigation","ActiveNavigation","ManagementTab","ActiveManagementTab"]);
+    for(let i=0;i<v.length;i++)if(roles.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ButtonRole")flag("direct tab role outside shared button owner");
+    if(v.includes("navigation_strip_frame"))flag("strip frame cannot be recreated by consumer");
+  }
+  if(file==="main.rs"&&contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
+  return hits;
+}
+function navigationStripSelfTest(){
+  assert.equal(auditNavigationStrip("fn render(){button::management_tabs(ui,labels);}","new_screen.rs").length,0);
+  assert.ok(auditNavigationStrip("fn render(){button::action(ui,title,ButtonRole::Navigation,true);}","new_screen.rs").length>0);
+  assert.ok(auditNavigationStrip("fn render(){theme::navigation_strip_frame();}","new_screen.rs").length>0);
+  assert.ok(auditNavigationStrip("fn main_navigation_tabs(){}","button/mod.rs").length>0);
+}
 function sectionTitleSelfTest(){
   assert.equal(auditSectionTitle("fn render(){crate::ui_primitives::section_title(ui,title);}","new_screen.rs").length,0);
   assert.ok(auditSectionTitle("fn render(){ui.label(typography::section_heading(title));}","new_screen.rs").length>0);
@@ -3323,6 +3345,7 @@ function main(){
   dependencyBoundarySelfTest();
   selfTest();
   sectionTitleSelfTest();
+  navigationStripSelfTest();
   designTokenSelfTest();
   compositeSelfTest();
   contextLockSelfTest();
@@ -3361,7 +3384,7 @@ function main(){
       else{failures++;console.error(file+": "+rule);}
     }
     const review=[];
-    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditSectionTitle(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}
