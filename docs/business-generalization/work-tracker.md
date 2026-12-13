@@ -1495,3 +1495,10 @@
 - 사용자 Q1 승인. 기준 MAIN 73fe0eb9c3a26aaef01f8ab08e3b09939793fe1b. 기존 전화번호/계좌번호에서 사용하는 input::normalize_hyphen_edit, separator_cursor_before_edit, automatic_hyphen_delete, flexible_text_field_with_required 재사용. 공통 FixedHyphenPattern 2종 및 fixed_hyphen_field 추가, 사업자 팝업 두 입력에만 적용. 사업자번호 3-2-5(숫자 최대 10개), 개업일자 4-2-2(숫자 최대 8개), 다음 그룹 숫자 입력 시 하이픈 삽입, 선행 0 유지. 공백/하이픈 붙여넣기 정규화, 문자 또는 초과 숫자 편집은 통째 거부(잘못된 번호를 조용히 잘라 저장하지 않음); 기존 비정상 값은 자동 수정하지 않으며 삭제로 정정 가능. 기존 공유 separator 삭제/커서/선택 위치 복원 및 native history 처리 재사용, 실제 undo/redo/IME/Windows 동작 미검증.
 - 기존 완료 시점의 번호/날짜 수동 포맷 코드 제거. 날짜 달력 유효성은 입력 중 검사하지 않고 조회/적용/실제 저장에서 기존 공통 Rust 검증 적용. 번호 자동 분류/조회 결과 무효화는 실제 입력이 변경되었을 때만 기존 경로로 처리. 거부된 편집은 모달 row에 반영하지 않음. 입력 중 API, 해시, 중복 조회 없음. 사업자번호 체크섬 신규 도입 없음. 기존 전화/계좌/다른 날짜 필드 및 저장 엔진 미변경.
 - O03 PATCH/STATIC. 운영 파일 2개와 본 추적표만 [ci defer], 신규 의존성/DB/테스트/검사 변경/새 브랜치/Work/수동 CI/추가 빌드 없음. 실제 컴파일/커서/붙여넣기/undo/redo/삭제/화면 검증 미확보. 02 LIC BLOCKED, 10 OPEN.
+
+
+### BIZ-298-O04 / UI 안내문 승인 경계 — 사용자 캡처 시정 (2026-12-13)
+
+- 사용자 Q1/Q2 및 수정 시작 승인, 기준 MAIN 03473e1a3f8274968b7fd6db0728374991aea323. 캡처에서 관리용 별칭, 조회 버튼 하단 배치, 종사업장번호 및 조회 사용법 상시 문구 부적합 확인. business modal의 alias 편집 UI/별도 국세청 섹션/조회 일시 표시 및 전용 표시 함수 제거. 기존 alias/checkedAt 저장값은 보존, 송하인 별칭 무변경. 사업자번호 행 공통 Standard 조회 버튼 배치, 번호 잠금과 조회 허용 분리, core 입력 먼저/분류 및 조회 결과 뒤, 기존 조회/적용 토스트·검증·접기·주소검색·계좌/상품군 유지. 종사업장번호 공통 입력 placeholder "해당 시 입력"(값이 공란일 때만). 조회·적용 업무 엔진/SQLite 무변경.
+- 기존 check-egui-shared-ui.mjs 전수 경로에 직접 UI 설명문 검사 추가, 03473e1 고정 비교 기준의 파일/함수/호출 역할/정확한 문자열/횟수 대조 및 신규 승인 항목 1개, 사용자 거부 두 상시 문구는 기존 기준에서도 실패. Git 기존 full checkout 이용, 변경/신규 소스만 이전 문구 비교에 필요한 git 조회, 기준 누락 fail-closed. 기존 텍스트가 모두 승인되었다는 의미 아님. 직접 리터럴의 설명형 패턴 검사이며 동적/간접 전달, 모든 문구의 의미 또는 고의적인 검사 코드 수정까지 방지하는 완전 차단은 아님. 기존 selfTest에 양/음성 사례 추가, 별도 검사 프로그램/Job/워크플로/앱 의존성/추가 빌드 없음. 기존 CT-04 선택 scope 변경 없이 전체 layout gate에서 실행. 기존 승인 없는 설명 추가 금지 계약 강화, business-management-276 시각 원장 NOT_VERIFIED 갱신.
+- O04 PATCH/STATIC, 검사 계약 변경이므로 실제 단일 MAIN [ci checkpoint] (281차 규율). 이전 O01~O03 포함 최신 통합 실행 증거 미확보; 실제 gate selfTest/전체 검사, Rust compile, Windows/입력/국세청/SQLite 미검증. 02 LIC BLOCKED, 10 OPEN. 신규 브랜치/Work/수동 CI/추가 빌드 금지.

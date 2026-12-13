@@ -326,10 +326,6 @@ fn business_readonly_row(ui:&mut Ui,label:&str,value:&str){
         line.add(crate::ui_primitives::truncated_label(text));
     });
 }
-fn business_checked_caption(value:&Value)->String{
-    value.as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt|dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
-}
 struct DispatchModal{
     row:Value,mode_locked:bool,transfer:Option<DispatchTransfer>,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
 }
@@ -1246,15 +1242,21 @@ impl SettingsView{
                                 section(form,"사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
-                                    crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                        let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
+                                    let lookup_action=crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
+                                        let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min((line.available_width()-button_width-theme::SPACE_8).max(1.0));
                                         line.add_enabled_ui(!modal.number_locked,|line|
                                             crate::input::fixed_hyphen_field(line,&mut number,width,crate::input::FixedHyphenPattern::BusinessNumber,modal.needs_attention("registrationNo")));
+                                        crate::button::action_with_min_width(line,"조회",ButtonRole::Standard,true,button_width)
                                     });
                                     let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
                                         modal.row["registrationNo"]=json!(number);
                                         modal.identity_changed(ctx,true);
+                                    }
+                                    modal.edit_identity(ui,"name","상호명",f32::INFINITY);
+                                    for (key,label) in [("representative","대표자"),("openingDate","개업일자")]{
+                                        modal.edit_identity(ui,key,label,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH);
                                     }
                                     let old=field(&modal.row,"businessType");let mut kind=old.clone();let mut chosen=false;
                                     crate::popup::modal_labeled_row_with_width(ui,"사업자 유형",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
@@ -1282,21 +1284,19 @@ impl SettingsView{
                                     business_readonly_row(ui,"사업자 상태",&state);
                                     let tax=field(status,"taxTypeName");
                                     business_readonly_row(ui,"과세 유형",if tax.is_empty(){"미조회"}else{tax.as_str()});
-                                    modal.edit_identity(ui,"name","상호명",f32::INFINITY);
-                                    let mut alias=field(&modal.row,"alias");
-                                    let response=crate::popup::modal_labeled_row_with_width(ui,"관리용 별칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                        let width=line.available_width();
-                                        crate::input::flexible_text_field(line,&mut alias,width,"내부 사용자의 업무용 식별 명칭")
-                                    });
-                                    if response.changed(){modal.row["alias"]=json!(alias);}
-                                    for (key,label) in [("representative","대표자"),("openingDate","개업일자")]{
-                                        modal.edit_identity(ui,key,label,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH);
-                                    }
+                                    crate::floating_notice::clicked(ctx,"settings.business.lookup",&lookup_action);
+                                    if lookup_action.clicked(){modal.request_lookup(ctx);}
+                                    let confirmation=if modal.job.pending(){"확인 중"}else{modal.confirmation.caption()};
+                                    business_readonly_row(ui,"등록정보 확인",confirmation);
                                 });
                                 section(form,"추가 정보",|ui|{
                                     edit_input_width(ui,&mut modal.row,"email","이메일",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
-                                    edit_input_width(ui,&mut modal.row,"subBusinessNo","종사업장번호",theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
-                                    ui.label(typography::caption("종사업장번호는 해당하는 경우에만 입력하세요."));
+                                    let mut sub_number=field(&modal.row,"subBusinessNo");
+                                    let response=crate::popup::modal_labeled_row_with_width(ui,"종사업장번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
+                                        crate::input::flexible_text_field(line,&mut sub_number,width,"해당 시 입력")
+                                    });
+                                    if response.changed(){modal.row["subBusinessNo"]=json!(sub_number);}
                                 });
                                 crate::button::collapsing_header("선택 정보")
                                     .id_salt("business-editor-optional")
@@ -1315,24 +1315,6 @@ impl SettingsView{
                                             modal.edit_identity(ui,key,label,f32::INFINITY);
                                         }
                                     });
-                                section(form,"국세청 등록정보",|ui|{
-                                    let status=if modal.job.pending(){"확인 중"}else{modal.confirmation.caption()};
-                                    let clicked=crate::popup::modal_labeled_row_with_width(ui,"등록정보 확인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-                                        let label_width=(line.available_width()-width-theme::SPACE_8).max(1.0);
-                                        crate::ui_layout::fixed_status_slot(line,label_width,theme::INPUT_HEIGHT,Some(status),Some(status),
-                                            theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-                                        let action=crate::button::action_with_min_width(line,"조회",ButtonRole::Standard,true,width);
-                                        crate::floating_notice::clicked(ctx,"settings.business.lookup",&action);
-                                        action.clicked()
-                                    });
-                                    ui.label(typography::caption("사업자번호만 입력하면 상태를 조회합니다. 상호명, 대표자, 개업일자까지 입력하면 등록정보를 확인합니다."));
-                                    if clicked{modal.request_lookup(ctx);}
-                                    let status_time=business_checked_caption(&modal.row["officialBusiness"]["status"]["checkedAt"]);
-                                    let verify_time=business_checked_caption(&modal.row["officialBusiness"]["verification"]["checkedAt"]);
-                                    if !status_time.is_empty(){business_readonly_row(ui,"상태 조회 일시",&status_time);}
-                                    if !verify_time.is_empty(){business_readonly_row(ui,"진위확인 일시",&verify_time);}
-                                });
                                 section(form,"기본 업무 설정",|ui|{
                                     directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true);
                                     if !legacy_catalogs.is_empty(){

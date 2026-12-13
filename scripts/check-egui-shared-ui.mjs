@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
@@ -854,6 +855,78 @@ function auditDividerContracts(tokens,file){
   return hits;
 }
 
+// Direct authored UI prose requires explicit approval. Existing text is a
+// grandfathered comparison baseline, not a claim of user approval.
+// Pin the last pre-policy source; never slide the baseline to HEAD/HEAD^.
+const uiCopyBaseline="03473e1a3f8274968b7fd6db0728374991aea323";
+const rejectedUiCopy=[
+  "종사업장번호는 해당하는 경우에만 입력하세요.",
+  "사업자번호만 입력하면 상태를 조회합니다. 상호명, 대표자, 개업일자까지 입력하면 등록정보를 확인합니다."
+];
+const approvedUiCopy=new Map([
+  // 298차 사용자 요청: only this empty input's hint, not a permanent label.
+  ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1]
+]);
+function directUiCopy(source,file){
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v);
+  const hits=[];let fn="";
+  const textSinks=new Set(["label","colored_label","small","weak","caption","caption_with_state",
+    "body","body_with_state","hint_text","flexible_text_field","flexible_text_field_with_required"]);
+  // This intentionally targets directly authored sentences, not arbitrary
+  // business values, labels, headings, or dynamic status expressions.
+  const prose=raw=>/[가-힣]/.test(raw)&&(
+    /(?:하세요|하십시오|합니다|됩니다|입니다|있습니다|없습니다|주세요|수 있다|해야 한다|해야 합니다|하는 경우|할 경우|하면|해 주세요|하시기 바랍니다|해당 시 입력)/.test(raw)
+    || /[.!?。！？](?:"|#|\\n|$)/.test(raw)
+    || (raw.match(/[가-힣]+/g)||[]).length>=6
+  ) || /[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){5,}[.!?]/.test(raw);
+  for(let i=0;i<v.length;i++){
+    if(v[i]==="fn"&&/^[A-Za-z_]\w*$/.test(v[i+1]??""))fn=v[i+1];
+    if(!textSinks.has(v[i])||v[i+1]!=="("||!pairs.has(i+1)||![".","::"].includes(v[i-1]))continue;
+    const end=pairs.get(i+1);
+    for(let k=i+2;k<end;k++){
+      // Skip nested calls here; they have their own sink detection. Keep
+      // direct literal branches and format!/concat! arguments visible.
+      if(v[k]==="("&&pairs.has(k)&&v[k-1]!=="!"){
+        k=pairs.get(k);continue;
+      }
+      const raw=tokens[k].literal;
+      if(!raw||! /^(?:r#*|b)?" /.test(raw.replace(/^(r#*|b)?"/,"if(!raw||!/^(?:r#*|b)?"/.test(raw))continue; ")))continue;
+      if(!prose(raw)&&!rejectedUiCopy.some(copy=>raw.includes(copy)))continue;
+      hits.push({line:tokens[k].line,key:file+":"+fn+":"+v[i]+":"+raw,raw});
+    }
+  }
+  return hits;
+}
+function auditUiCopy(source,file,previous=""){
+  const allowed=new Map(approvedUiCopy);
+  for(const hit of directUiCopy(previous,file))allowed.set(hit.key,(allowed.get(hit.key)||0)+1);
+  const violations=[];
+  for(const hit of directUiCopy(source,file)){
+    if(rejectedUiCopy.some(copy=>hit.raw.includes(copy))){
+      violations.push({line:hit.line,rule:"rejected permanent UI guidance: "+hit.raw});continue;
+    }
+    const count=allowed.get(hit.key)||0;
+    if(count)allowed.set(hit.key,count-1);
+    else violations.push({line:hit.line,rule:"unapproved direct UI prose (review exact role/call/text): "+hit.key});
+  }
+  return violations;
+}
+function uiCopyBaselineReader(root){
+  const git=(args)=>execFileSync("git",["-C",root,...args],{encoding:"utf8",maxBuffer:16*1024*1024});
+  // The existing full layout workflow checks out complete history. A missing
+  // baseline is a verification blocker, never a silently skipped success.
+  const prefix="egui-app/src/";
+  const known=new Set(git(["ls-tree","-r","--name-only","-z",uiCopyBaseline,"--",prefix]).split("\0").filter(Boolean));
+  if(!known.size)throw Error("Missing UI copy approval baseline");
+  const changed=new Set(git(["diff","--name-only","--no-renames","-z",uiCopyBaseline,"--",prefix]).split("\0").filter(Boolean));
+  return (file,source)=>{
+    const path=prefix+file;
+    if(!known.has(path))return "";
+    if(!changed.has(path))return source;
+    return git(["show",uiCopyBaseline+":"+path]);
+  };
+}
+
 export function audit(source,file,checkTableContracts=false,review=null){
   const tokens=productionTokens(source);
   const v=tokens.map(t=>t.v);
@@ -1422,6 +1495,15 @@ function compositeSelfTest(){
 }
 
 function selfTest(){
+  const file="settings_view.rs";
+  const old='fn show_business_modal(){ui.label(typography::caption("필요한 정보를 입력하세요."));}';
+  assert.equal(auditUiCopy(old,file,old).length,0);
+  assert.equal(auditUiCopy(old,file).length,1);
+  assert.equal(auditUiCopy(old.replace("caption","body"),file,old).length,1);
+  assert.equal(auditUiCopy('fn show_business_modal(){ui.label("종사업장번호는 해당하는 경우에만 입력하세요.");}',file).length,1);
+  assert.equal(auditUiCopy('fn show_business_modal(){crate::input::flexible_text_field(ui,&mut v,w,"해당 시 입력");}',file).length,0);
+  assert.equal(auditUiCopy('fn other(){crate::input::flexible_text_field(ui,&mut v,w,"해당 시 입력");}',file).length,1);
+  assert.equal(auditUiCopy('fn other(){ui.label(typography::field_label("상호명"));ui.label(value);}',file).length,0);
   const cases=[
     ["composite_workflow.rs","fn workflow_auxiliary_at(){crate::button::workflow_fixed_action(ui,id,rect,action,enabled);}",0],
     ["workflow_board_ui.rs","fn workflow_auxiliary_at(){crate::button::workflow_fixed_action(ui,id,rect,action,enabled);}",1],
@@ -2604,6 +2686,7 @@ function main(){
   cardWidthSelfTest();
   if(process.argv.includes("--self-test"))return;
   const files=walkRustFiles(resolve(root,"egui-app/src"));
+  const baselineCopy=uiCopyBaselineReader(root);
   let failures=0,advisories=0;
   const graph=new Map();
   const contractSources=new Map();
@@ -2613,6 +2696,9 @@ function main(){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
     const source=readFileSync(path,"utf8");
     if(source.startsWith("#![cfg(test)]"))continue;
+    for(const hit of auditUiCopy(source,file,baselineCopy(file,source))){
+      failures++;console.error(file+":"+hit.line+" "+hit.rule);
+    }
     if(contractFiles.has(file))contractSources.set(file,source);
     const owner=dependencyOwner(file);
     // Merge all production submodules instead of overwriting their root.
