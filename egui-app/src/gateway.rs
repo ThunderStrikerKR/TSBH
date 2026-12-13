@@ -196,10 +196,10 @@ pub trait BandoGateway: Send + Sync {
     fn patch_settings(&self,_changes:Value,_expected:Value)->Result<Value,String>{
         Err("이 연결은 설정 저장을 지원하지 않습니다.".into())
     }
-    fn preview_account_transfer(&self,_revision:u64,_source:&str)->Result<Value,String>{Err("계좌 이관 미지원 연결".into())}
-    fn transfer_account(&self,_request:Value)->Result<Value,String>{Err("계좌 이관 미지원 연결".into())}
+    fn preview_account_transfer(&self,_revision:u64,_source:&str)->Result<Value,String>{Err("계좌 이전 미지원 연결".into())}
+    fn transfer_account(&self,_request:Value)->Result<Value,String>{Err("계좌 이전 미지원 연결".into())}
     fn dispatch_location_usage(&self,_revision:u64)->Result<Value,String>{Err("출고지 조회 미지원 연결".into())}
-    fn transfer_dispatch(&self,_request:Value)->Result<Value,String>{Err("출고지 이관 미지원 연결".into())}
+    fn transfer_dispatch(&self,_request:Value)->Result<Value,String>{Err("출고지 이전 미지원 연결".into())}
     fn model_group_write_enabled(&self)->bool {false}
     fn patch_model_groups(&self,_groups:Value,_expected:Value)->Result<Value,String>{
         Err("이 연결에서는 모델군 저장을 지원하지 않습니다.".into())

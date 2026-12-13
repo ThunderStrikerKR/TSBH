@@ -998,18 +998,18 @@ impl SettingsView{
                         let response=actions.toggle(active,editable&&!legacy&&(!active||!used));
                         if response.clicked(){toggle=Some(i);}else if legacy||used{let _=response.on_disabled_hover_text(&reason);}
                         let transfer_reason=if self.source["mode"]!="business"{
-                            Some("업무 DB에서만 입출고지를 이관할 수 있습니다.")
+                            Some("업무 DB에서만 입출고지를 이전할 수 있습니다.")
                         }else if dirty{
-                            Some("설정을 저장한 후 이관하세요.")
+                            Some("설정을 저장한 후 이전하세요.")
                         }else if !editable{
                             Some("현재 설정을 변경할 수 없습니다.")
                         }else if counts.is_none()||revision.is_none(){
                             Some(if self.dispatch_usage_job.pending(){"연결 정보를 확인하고 있습니다."}
                                 else{"연결 정보를 확인하지 못했습니다. 설정을 다시 불러오세요."})
                         }else if !counts.is_some_and(|c|c[..5].iter().any(|n|*n>0)){
-                            Some("이관할 연결 정보가 없습니다.")
+                            Some("이전할 연결 정보가 없습니다.")
                         }else if !rows.iter().any(|r|r["id"]!=location["id"]&&r["active"]!=false){
-                            Some("이관할 다른 활성 입출고지가 없습니다.")
+                            Some("이전할 다른 활성 입출고지가 없습니다.")
                         }else{None};
                         let response=actions.transfer(transfer_reason.is_none());
                         if response.clicked(){
@@ -1044,16 +1044,16 @@ impl SettingsView{
                 match result{
                     Ok(state) if modal.transfer.is_some()=>{
                         self.source=state;self.draft=settings(&self.source).clone();
-                        self.dispatch_usage_revision=None;self.error=None;self.notice=Some("입출고지 이관이 완료되었습니다.".into());
+                        self.dispatch_usage_revision=None;self.error=None;self.notice=Some("입출고지 이전이 완료되었습니다.".into());
                         crate::display_format::publish_dispatch_labels(ctx,settings(&self.source));return;
                     }
-                    Ok(_)=>modal.error=Some("입출고지 이관 결과를 확인하지 못했습니다.".into()),
+                    Ok(_)=>modal.error=Some("입출고지 이전 결과를 확인하지 못했습니다.".into()),
                     Err(error)=>modal.error=Some(error),
                 }
             }
         }
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
-        let title=if modal.transfer.is_some(){"입출고지 이관"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
+        let title=if modal.transfer.is_some(){"입출고지 이전"}else if field(&modal.row,"id").is_empty(){"입출고지 추가"}else{"입출고지 수정"};
         let busy=modal.pending.is_some()||self.address_popup.is_some();let mut cancel=false;let mut apply=false;let mut request=None;
         if let Some(transfer)=modal.transfer.as_mut(){
             let role=settings_layout::TransferRole::Dispatch;
@@ -1600,7 +1600,7 @@ impl SettingsView{
                         else if active&&used{let _=response.on_disabled_hover_text(&reason);}
                         let response=actions.transfer(editable&&counts.iter().any(|n|*n>0));
                         if response.clicked(){open=Some(SenderModal::transfer(id.clone(),counts));}
-                        else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이관할 사업자, 판매 경로 및 출고지 연결이 없습니다.");}
+                        else if counts.iter().all(|n|*n==0){let _=response.on_disabled_hover_text("이전할 사업자, 판매 경로 및 출고지 연결이 없습니다.");}
                         if actions.edit(editable).clicked(){
                             open=Some(SenderModal::edit(sender.clone()));
                         }
@@ -1690,7 +1690,7 @@ impl SettingsView{
         let busy=self.address_popup.is_some();
         let title=match &modal.kind{
             SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
-            SenderModalKind::Transfer{..}=>"송하인 이관",
+            SenderModalKind::Transfer{..}=>"송하인 이전",
         };
         let locations=matches!(&modal.kind,SenderModalKind::Edit).then(||
             canonical("dispatchLocations",self.draft.get("dispatchLocations")));
@@ -1729,7 +1729,7 @@ impl SettingsView{
                             let existing=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str())).map(|r|(**r).clone());
                             modal.row=existing.clone().unwrap_or_else(||json!({}));
                             if options.is_empty(){
-                                settings_layout::transfer_status(ui,"이관 가능한 등록 송하인이 없습니다.",theme::TextState::Normal);
+                                settings_layout::transfer_status(ui,"이전 가능한 등록 송하인이 없습니다.",theme::TextState::Normal);
                             }
                             return existing;
                         }
@@ -1843,7 +1843,7 @@ impl SettingsView{
                             if location["active"]==false||row["active"]==false{continue;}
                             if selected.contains(&location_id){
                                 if !owner.is_empty()&&owner!=id{
-                                    self.error=Some("다른 송하인이 연결된 출고지는 이관 기능을 사용하세요.".into());
+                                    self.error=Some("다른 송하인이 연결된 출고지는 이전 기능을 사용하세요.".into());
                                     return;
                                 }
                                 if owner.is_empty(){location["senderId"]=json!(id.clone());}

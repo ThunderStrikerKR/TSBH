@@ -1652,7 +1652,7 @@ pub(crate) mod general_screen_geometry_tests {
                         let toggle=if row%2==0{"중지"}else{"재개"};
                         let expected:Vec<&str>=match tab{
                             2=>vec!["삭제","이전"],1|4=>vec!["삭제",toggle,"수정"],
-                            3|7=>vec!["삭제",toggle,"이관","수정"],_=>unreachable!(),
+                            3|7=>vec!["삭제",toggle,"이전","수정"],_=>unreachable!(),
                         };
                         assert_eq!(group.iter().map(|s|s.registry.unwrap().label).collect::<Vec<_>>(),expected);
                         assert!(group.iter().all(|s|s.registry.unwrap().row==row));

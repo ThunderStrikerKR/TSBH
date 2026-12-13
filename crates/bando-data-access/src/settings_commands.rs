@@ -564,18 +564,18 @@ pub fn validate_dispatch_location_transition(state:&Value,updated:&Value)->Resul
 // Only current catalog, tariff, sender and sales-channel assignments may be transferred. Existing
 // orders, queues, exports, combinations, archived products and rate history stay intact.
 pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String>{
-    let revision=request["revision"].as_u64().ok_or("이관 기준 revision 누락")?;
+    let revision=request["revision"].as_u64().ok_or("이전 기준 revision 누락")?;
     let source=request["sourceId"].as_str().ok_or("선택한 출고지 누락")?;
-    let target=request["targetId"].as_str().ok_or("이관 대상 출고지 누락")?;
+    let target=request["targetId"].as_str().ok_or("이전 대상 출고지 누락")?;
     let usage=dispatch_location_usage(state,revision)?;
     let counts: [usize;6]=serde_json::from_value(usage["locations"][source].clone()).map_err(|_|"선택한 출고지 확인 오류")?;
-    if usage["locations"][source]!=request["counts"]{return Err("이관 대상이 변경되었습니다. 다시 확인하세요.".into());}
-    let selected:[bool;5]=serde_json::from_value(request["selected"].clone()).map_err(|_|"이관 대상 선택 오류")?;
-    if !selected.iter().any(|v|*v)||selected.iter().zip(counts).any(|(s,n)|*s&&n==0){return Err("이관할 대상을 선택하세요.".into());}
+    if usage["locations"][source]!=request["counts"]{return Err("이전 대상이 변경되었습니다. 다시 확인하세요.".into());}
+    let selected:[bool;5]=serde_json::from_value(request["selected"].clone()).map_err(|_|"이전 대상 선택 오류")?;
+    if !selected.iter().any(|v|*v)||selected.iter().zip(counts).any(|(s,n)|*s&&n==0){return Err("이전할 대상을 선택하세요.".into());}
     let mut locations=dispatch_rows(&state["settings"]);
     let source_index=locations.iter().position(|r|dispatch_text(r,"id")==source).ok_or("선택한 출고지 누락")?;
-    let target_index=locations.iter().position(|r|dispatch_text(r,"id")==target&&r["active"]!=false).ok_or("사용 중인 이관 대상 입출고지를 선택하세요.")?;
-    if source_index==target_index{return Err("동일한 출고지로 이관할 수 없습니다.".into());}
+    let target_index=locations.iter().position(|r|dispatch_text(r,"id")==target&&r["active"]!=false).ok_or("사용 중인 이전 대상 입출고지를 선택하세요.")?;
+    if source_index==target_index{return Err("동일한 출고지로 이전할 수 없습니다.".into());}
     let mut next=state.clone();
     if selected[0]{
         for p in next["products"].as_array_mut().ok_or("상품 목록 오류")?{
@@ -638,19 +638,19 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         let valid_before=rb.is_object()&&crate::dispatch_tariff_matches(rb,before_origin);
         let valid_after=ra.is_object()&&crate::dispatch_tariff_matches(ra,after_origin);
         if (gb&&!ga)||(valid_before&&!valid_after)||(before_origin==after_origin&&(gb!=ga||valid_before!=valid_after)){
-            return Err(format!("{} 상품과 운임·배송 그룹의 출고지가 일치하도록 이관 대상을 선택하세요.",dispatch_text(old,"name")));
+            return Err(format!("{} 상품과 운임·배송 그룹의 출고지가 일치하도록 이전 대상을 선택하세요.",dispatch_text(old,"name")));
         }
         if rb!=ra&&!valid_after{
-            return Err("개별 운임의 상품과 이관 대상 출고지가 일치하지 않습니다.".into());
+            return Err("개별 운임의 상품과 이전 대상 출고지가 일치하지 않습니다.".into());
         }
         if before_origin!=after_origin&&!matches!(after_origin,"STORE"|"FACTORY")&&!ga&&!valid_after{
-            return Err("이관 대상 출고지에서 사용할 운임 기준이 없는 상품이 있습니다.".into());
+            return Err("이전 대상 출고지에서 사용할 운임 기준이 없는 상품이 있습니다.".into());
         }
     }
     if selected[3]{
         let sender=dispatch_text(&locations[source_index],"senderId").to_owned();
         let owner=dispatch_text(&locations[target_index],"senderId");
-        if !owner.is_empty()&&owner!=sender{return Err("이관 대상 입출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
+        if !owner.is_empty()&&owner!=sender{return Err("이전 대상 입출고지에 다른 기본 송하인이 연결되어 있습니다.".into());}
         locations[target_index]["senderId"]=serde_json::json!(sender);
         locations[source_index]["senderId"]=serde_json::json!("");
     }

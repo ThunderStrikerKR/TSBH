@@ -41,11 +41,11 @@ impl Role{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum ActionKind{Delete,Toggle,Transfer,Edit}
 impl ActionKind{
-    fn caption(self,role:Role,active:bool)->&'static str{
+    fn caption(self,active:bool)->&'static str{
         match self{
             Self::Delete=>"삭제",Self::Edit=>"수정",
             Self::Toggle=>if active{"중지"}else{"재개"},
-            Self::Transfer=>if role==Role::Account{"이전"}else{"이관"},
+            Self::Transfer=>"이전",
         }
     }
     fn button_role(self)->theme::ButtonRole{
@@ -57,7 +57,7 @@ fn measured_action_width(ui:&Ui,role:Role)->f32{
     let minimum=role.action_width();
     role.action_order().iter().copied().fold(minimum,|width,kind|{
         let measure=|active|crate::button::registry_action_width(ui,
-            kind.caption(role,active),kind.button_role(),minimum);
+            kind.caption(active),kind.button_role(),minimum);
         let width=width.max(measure(true));
         if kind==ActionKind::Toggle{width.max(measure(false))}else{width}
     })
@@ -127,7 +127,7 @@ impl Actions<'_>{
         assert_eq!(self.row.role.action_order().get(self.next),Some(&kind),
             "registry action must match the reserved role and order");
         self.next+=1;
-        let label=kind.caption(self.row.role,active);
+        let label=kind.caption(active);
         let response=crate::button::action_with_min_width(self.ui,label,kind.button_role(),enabled,self.row.width);
         #[cfg(test)]
         crate::ui_test_support::record_registry_action(label,&response,self.row.cell,self.row.viewport,self.row.index);

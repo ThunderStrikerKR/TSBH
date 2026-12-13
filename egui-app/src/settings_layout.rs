@@ -61,15 +61,15 @@ impl TransferRole{
     fn dialog(self)->(&'static str,&'static str,&'static str,&'static str,&'static str){
         match self{
             Self::Account=>("계좌 이전","account-transfer-backdrop","account-transfer","account-transfer-body","이전 적용"),
-            Self::Dispatch=>("입출고지 이관","dispatch-editor-backdrop","dispatch-editor","dispatch-editor-body","이관 적용"),
-            Self::Sender=>("송하인 이관","sender-editor-backdrop","sender-editor","sender-editor-body","이관 적용"),
+            Self::Dispatch=>("입출고지 이전","dispatch-editor-backdrop","dispatch-editor","dispatch-editor-body","이전 적용"),
+            Self::Sender=>("송하인 이전","sender-editor-backdrop","sender-editor","sender-editor-body","이전 적용"),
         }
     }
     fn sections(self)->(&'static str,&'static str,&'static str,&'static str,&'static str){
         match self{
             Self::Account=>("선택한 기존 계좌","다음 연결 정보를 이전합니다.","account-transfer-selection-total","기존 입금 안내 및 과거 거래 기록은 변경되지 않습니다.","변경할 계좌"),
-            Self::Dispatch=>("선택한 기존 입출고지","다음 연결 정보를 이관합니다.","dispatch-transfer-selection-total","기존 주문, 출력 및 과거 업무 기록은 유지됩니다.","변경할 입출고지"),
-            Self::Sender=>("선택한 기존 송하인","다음 연결 정보를 이관합니다.","sender-transfer-selection-total","변경 내용을 확인한 후 설정을 저장하세요.","변경할 송하인"),
+            Self::Dispatch=>("선택한 기존 입출고지","다음 연결 정보를 이전합니다.","dispatch-transfer-selection-total","기존 주문, 출력 및 과거 업무 기록은 유지됩니다.","변경할 입출고지"),
+            Self::Sender=>("선택한 기존 송하인","다음 연결 정보를 이전합니다.","sender-transfer-selection-total","변경 내용을 확인한 후 설정을 저장하세요.","변경할 송하인"),
         }
     }
 }

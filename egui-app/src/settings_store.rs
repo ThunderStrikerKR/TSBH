@@ -171,7 +171,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     let tx=conn.transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
     let (revision,mut settings)=read_local(&tx)?;
-    if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이관하세요.".into());}
+    if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이전하세요.".into());}
     let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
     let working_refs=if changes.contains_key("salesChannels")||changes.contains_key("businessProfiles"){
         working_directory_refs(PreviewStore::read_source(&tx)?)
@@ -445,7 +445,7 @@ pub fn transfer_account(request:Value)->Result<Value,String>{
         }
         patch_local(Value::Object(changes),Value::Object(expected),request["revision"].as_u64())?
     };
-    result["saveNotice"]=json!("계좌 이관이 완료되었습니다.");
+    result["saveNotice"]=json!("계좌 이전이 완료되었습니다.");
     Ok(result)
 }
 
@@ -468,7 +468,7 @@ pub fn dispatch_location_usage(revision:u64)->Result<Value,String>{
     Ok(usage)
 }
 pub fn transfer_dispatch(request:Value)->Result<Value,String>{
-    if !using_business()||!writable_business(){return Err("업무 DB에서만 출고지를 이관할 수 있습니다.".into());}
+    if !using_business()||!writable_business(){return Err("업무 DB에서만 출고지를 이전할 수 있습니다.".into());}
     let mut conn=business_state::open_bound_business_connection(rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;").map_err(|e|e.to_string())?;
     let committed=bando_data_access::transfer_dispatch_v2(&mut conn,&request)?;
