@@ -100,6 +100,54 @@ function scan(source) {
   return hits;
 }
 
+// Retain the complete layout fingerprint. Only exact reviewed state-only
+// migrations are equivalent; arbitrary callback changes remain detectable.
+// The shared-UI gate independently enforces the new production state owners.
+const recipientStateEquivalences=[
+  ...[2,3].map(index=>[
+    "composite_reception.rs","reception_recipient_fields_with_search",
+    `let role=active.role(${index},crate::one_touch::recipient(line,${index})); let edit=reception_recipient_emphasis(line,${index===2?"mobile,mobile_width":"phone,phone_width"},true,role,active.editor_owns(${index}));`,
+    `let role=active.recipient_read_role(${index},crate::one_touch::recipient(line,${index})); let edit=reception_recipient_emphasis(line,${index===2?"mobile,mobile_width":"phone,phone_width"},true,role,active.recipient_editor_owns(${index}));`
+  ]),
+  ["manual_workspace.rs","show",
+    `let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
+      fields,&mut name,&mut address,&mut mobile,&mut phone,&mut note,
+      active_fields,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
+        &&self.edit_text==self.current_value()&&!self.cell_editor_open()));`,
+    `let recipient_highlights=crate::highlight::FieldHighlights::new(
+      active_fields,[false;5],recipient_keys.map(|field|
+        index==self.selected_recipient && self.selected_item.is_none()
+        &&self.selected_field==field&&self.cell_editor_open()));
+      let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
+        fields,&mut name,&mut address,&mut mobile,&mut phone,&mut note,
+        recipient_highlights,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
+        &&self.edit_text==self.current_value()&&!self.cell_editor_open()));`],
+  ["manual_workspace.rs","show",
+    "for (field,response) in recipient_keys.into_iter().zip(responses.into_iter()){",
+    "for (field_index,(field,response)) in recipient_keys.into_iter().zip(responses.into_iter()).enumerate(){"],
+  ["manual_workspace.rs","show",
+    `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
+      fields,response.rect,source_highlight::is_active(active_link.as_ref(),&key),busy);`,
+    `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
+      fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`]
+].map(([file,owner,before,after])=>({
+  file,owner,before:tokenizeRust(before).map(t=>t.v),after:tokenizeRust(after).map(t=>t.v)
+}));
+function contentSizingFingerprint(tokens,file,owner){
+  let out=tokens;
+  for(const rule of recipientStateEquivalences){
+    if(rule.file!==file||rule.owner!==owner)continue;
+    const next=[];
+    for(let i=0;i<out.length;){
+      if(out[i]===rule.before[0]&&rule.before.every((token,j)=>out[i+j]===token)){
+        next.push(...rule.after);i+=rule.before.length;
+      }else next.push(out[i++]);
+    }
+    out=next;
+  }
+  return out.join(" ");
+}
+
 // New content-driven scroll regions must reserve their parent footprint
 // through the common layout owner. This is a hard differential gate, not
 // an advisory from the older conditional allocation heuristic.
@@ -166,7 +214,10 @@ export function scanContentSizing(source,file){
   const hits=[];
   const report=(i,end,rule)=>{
     const fn=functions.filter(f=>f.start<i&&i<f.end).at(-1)?.name??"<module>";
-    hits.push({line:tokens[i].line,kind:"content-sizing",signature:fn+" | "+rule+" | "+norm(Math.max(0,i-2),end+1)});
+    const body=v.slice(Math.max(0,i-2),end+1);
+    hits.push({line:tokens[i].line,kind:"content-sizing",
+      signature:fn+" | "+rule+" | "+contentSizingFingerprint(body,file,fn),
+      originalSignature:fn+" | "+rule+" | "+body.join(" ")});
   };
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal"||inside(tests,i)||v[i+1]!=="("||!pairs.has(i+1))continue;
@@ -288,6 +339,37 @@ function selfTest(){
   const sizingHit=scanContentSizing(contentCases[0][0],"new_screen.rs");
   assert.equal(additions(sizingHit,sizingHit).length,0);
   assert.equal(additions([],sizingHit).length,1);
+  // A complete old/new semantic migration may compare equal, but its
+  // legacy viewport still counts as a violation without a baseline.
+  let equivalenceCases=0;
+  for(const rule of recipientStateEquivalences){
+    const complete=fragment=>fragment.join(" ")+(fragment.at(-1)==="{"?" }":"");
+    const wrap=body=>`fn ${rule.owner}(){scroll_area(axes).id_salt("legacy").max_height(h).show(ui,|fields|{${body}});}`;
+    const before=wrap(complete(rule.before)),after=wrap(complete(rule.after));
+    const old=scanContentSizing(before,rule.file),current=scanContentSizing(after,rule.file);
+    assert.equal(old.length,1);assert.equal(current.length,1);
+    assert.equal(additions(old,current).length,0,rule.owner+" state equivalence");
+    assert.notEqual(old[0].originalSignature,current[0].originalSignature,rule.owner+" original body");
+    for(const mutation of [
+      after.replace("max_height(h)","max_height(rows.len() as f32)"),
+      after.replace('id_salt("legacy")','id_salt("other")'),
+      after.replace(".show(ui,", ".auto_shrink([true,true]).show(ui,"),
+      wrap(complete(rule.after)+" fields.add_space(8.0);"),
+      wrap("if busy {"+complete(rule.after)+"}"),
+      wrap(complete(rule.after)+" scroll_area(axes).show(fields,|ui|{});"),
+      after.replace("scroll_area(axes)","scroll_area(other_axes)"),
+      after.replace(".show(ui,", ".show(other_ui,"),
+    ]){
+      assert.notEqual(mutation,after,"mutation must modify source");
+      assert.ok(additions(old,scanContentSizing(mutation,rule.file)).length>0,mutation);
+      equivalenceCases++;
+    }
+    assert.equal(additions(old,[...current,...current]).length,1);
+    assert.equal(additions([],current).length,1);
+    assert.equal(additions(scanContentSizing(before,"unrelated.rs"),scanContentSizing(after,"unrelated.rs")).length,1);
+    equivalenceCases+=7;
+  }
+  console.log("EGUI_CONTENT_SIZING_EQUIVALENCE_SELFTEST_PASS",equivalenceCases);
   console.log("EGUI_STATE_LAYOUT_SELFTEST_PASS",cases.length+15+contentCases.length+2);
 }
 
