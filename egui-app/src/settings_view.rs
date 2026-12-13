@@ -1997,6 +1997,7 @@ impl SettingsView{
         let clean=!self.dirty();
         let count=accounts.len();
         let reveal=added_account.and_then(|id|accounts.iter().position(|account|account["id"].as_str()==Some(id)));
+        let mut highlights=crate::table::RegistryInputHighlights::default();
         let _account_viewport=settings_registry::rows(
             ui,settings_registry::Role::Account,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
             crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
@@ -2009,7 +2010,7 @@ impl SettingsView{
                     let stored_number=settings(&self.source)["accounts"].as_array().into_iter().flatten()
                         .find(|stored|stored["id"].as_str()==Some(id.as_str()))
                         .and_then(|stored|stored["number"].as_str());
-                    let response=account_fields::edit_registry_cell(row,&cells,column,(&id,key),key,&bank,&mut current,stored_number);
+                    let response=account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number);
                     if key=="bank"&&added_account==Some(id.as_str())&&response.enabled(){
                         response.request_focus();
                         response.scroll_to_me(None);
@@ -2030,6 +2031,7 @@ impl SettingsView{
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이전하세요."}else{"이전할 계좌 연결이 없습니다."});}
                 });
             });
+        highlights.paint_registry_inputs();
         #[cfg(test)]
         crate::ui_test_support::record("account viewport",_account_viewport);
         if let Some(index)=delete{

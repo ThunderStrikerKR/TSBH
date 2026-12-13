@@ -1728,18 +1728,22 @@ pub(crate) mod general_screen_geometry_tests {
                 }
             };
             let complete=baseline.iter().copied().filter(|(cell,clip,_,_)|
-                clip.expand(0.5).contains_rect(cell.shrink(3.0))).collect::<Vec<_>>();
+                clip.expand(0.5).contains_rect(*cell)).collect::<Vec<_>>();
             if width>=1400.0{assert_eq!(complete.len(),6,"all six account cells must be reachable");}
             else{assert!(!complete.is_empty(),"narrow registry must expose actual input cells");}
             for (cell,_,id,enabled) in complete{
                 assert_eq!(enabled,!read_only,"unexpected account edit permission");
-                let point=cell.center();
+                // The former 3pt inset must no longer be a dead hit zone.
+                let point=egui::pos2(cell.left()+1.5,cell.center().y);
                 let _=draw(vec![egui::Event::PointerMoved(point)]);
                 let (hover,targets)=draw(vec![egui::Event::PointerMoved(point)]);
                 stable(&targets);
                 assert_registry_input_highlights(&hover,&targets,if enabled{std::slice::from_ref(&id)}else{&[]});
                 if enabled{
-                    ctx.memory_mut(|memory|memory.request_focus(id));
+                    let _=draw(vec![egui::Event::PointerMoved(point),egui::Event::PointerButton{
+                        pos:point,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
+                    let _=draw(vec![egui::Event::PointerButton{
+                        pos:point,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
                     let (focus,targets)=draw(vec![egui::Event::PointerGone]);
                     assert!(ctx.memory(|memory|memory.has_focus(id)),"native account editor focus not exercised");
                     stable(&targets);

@@ -514,7 +514,9 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
     // Measure against the independent table row and column-rule painter.
     fn painted_rule(shape:&egui::Shape,clip:Rect,rule:Rect,visible:Rect)->usize{
         match shape{
-            egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)
+            // The independent grid reference is geometric. Disabled painters
+            // may tint a solid rule; do not mistake its ink for absent geometry.
+            egui::Shape::Rect(r) if r.fill.a()>0&&r.stroke.width==0.0
                 &&edges_near(r.rect,rule)&&clip.expand(0.5).contains_rect(visible)=>1,
             egui::Shape::Vec(shapes)=>shapes.iter().map(|s|painted_rule(s,clip,rule,visible)).sum(),
             _=>0,
@@ -541,11 +543,12 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
             let visible=rule.rect.intersect(viewport);
             if visible.is_positive()&&x>viewport.left()&&x<viewport.right(){
                 let count:usize=output.shapes.iter().map(|s|painted_rule(&s.shape,s.clip_rect,rule.rect,visible)).sum();
-                assert_eq!(count,1,"missing or duplicate actual account column rule");
+                assert_eq!(count,1,"missing or duplicate actual account column rule: {:?}, visible={:?}, viewport={:?}, enabled={:?}",rule.rect,visible,viewport,
+                    samples.iter().filter(|s|s.role=="input"&&s.hit.is_some()&&cell.rect.contains(s.rect.center())).map(|s|s.hit.unwrap().enabled).collect::<Vec<_>>());
             }
         }
         let grid=Rect::from_min_max(egui::pos2(left,row.rect.top()),egui::pos2(right,row.rect.bottom()));
-        let expected=grid.shrink(3.0);
+        let expected=grid;
         assert_geometry_value("registry grid","height",row.rect.height(),42.0,0.5);
         let visible=expected.intersect(viewport);
         if !visible.is_positive(){continue;}
@@ -614,7 +617,7 @@ pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
     let mut outlines=Vec::new();
     for paint in &output.shapes{collect(&paint.shape,paint.clip_rect,&mut outlines);}
     for &(cell,clip,id,enabled) in targets{
-        let expected=cell.shrink(3.0);
+        let expected=cell;
         let visible=expected.intersect(clip);
         if !visible.is_positive(){continue;}
         let found=outlines.iter().filter(|(rect,paint_clip,_,_,_,_)|
@@ -632,7 +635,7 @@ pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
             assert_geometry_value("registry highlight","inside stroke width",stroke.width,2.0,0.01);
             assert_eq!(stroke.color,theme::border_ink(theme::BorderRole::Focus));
             assert_eq!(fill,egui::Color32::TRANSPARENT);
-            assert_eq!(corners,egui::CornerRadius::same(6));
+            assert_eq!(corners,egui::CornerRadius::same(0));
             assert_eq!(kind,egui::StrokeKind::Inside);
             // The viewport may cut a partially visible row, but the painter
             // must never clip more than that independent cell/viewport.

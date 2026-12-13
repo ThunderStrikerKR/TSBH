@@ -725,21 +725,10 @@ pub(crate) fn fixed_hyphen_field(
 
 /// Editable registry cell: the grid already supplies the resting border.
 pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32,margin:egui::Margin)->Response{
-    let slot=ui.max_rect();
-    let width=form_field_width(ui,width);
+    let height=ui.max_rect().height();
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         margin).frame(false);
-    let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
-    registry_field_outline(ui,&response,slot);
-    response
-}
-
-fn registry_field_outline(ui:&Ui,response:&Response,slot:Rect){
-    if response.enabled(){
-        if let Some(role)=(crate::highlight::States{focused:response.has_focus(),hovered:response.hovered(),..Default::default()}).resolve(){
-            crate::highlight::field_outline(ui,slot,role);
-        }
-    }
+    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)
 }
 
 /// Shared native IME guard: composition and commit passes retain their keys.
@@ -776,18 +765,15 @@ pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width
 }
 fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     id:egui::Id,ime_guard:bool,hint:&str)->Response{
-    // The table allocated this slot before native text measurement.
-    let slot=ui.max_rect();
-    let width=form_field_width(ui,width);
     let inline=registry_margin.is_some();
+    let height=if inline{ui.max_rect().height()}else{theme::INPUT_HEIGHT};
+    let width=if inline{width}else{form_field_width(ui,width)};
     let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);
     let mut edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         margin).frame(!inline).id(id);
     if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}
     if ime_guard{edit=edit.return_key(None::<egui::KeyboardShortcut>);}
-    let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
-    if inline{registry_field_outline(ui,&response,slot);}
-    response
+    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)
 }
 
 /// Shared date text field used inside the management date-group master.

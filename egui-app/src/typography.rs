@@ -241,7 +241,7 @@ pub fn form_input_text_margin()->egui::Margin{
 }
 /// Keep the existing content-column text anchor after including half-gaps.
 pub(crate) fn registry_input_text_margin(leading:i8,trailing:i8)->egui::Margin{
-    let mut margin=input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET) as i8,FORM_INPUT_OPTICAL_SHIFT_Y);
+    let mut margin=input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y);
     margin.left+=leading;
     margin.right+=trailing;
     margin

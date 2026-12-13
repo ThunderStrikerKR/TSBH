@@ -149,8 +149,8 @@ struct NumberEdit{
     pending:bool,
 }
 
-pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
-    crate::table::registry_edit_cell(ui,cells,column,id,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))
+pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,highlights:&mut crate::table::RegistryInputHighlights,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
+    crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))
 }
 pub(super) fn edit_form(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32)->Response{
     edit(ui,key,bank,current,width,None,None)

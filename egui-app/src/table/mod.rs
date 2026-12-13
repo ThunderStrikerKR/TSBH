@@ -1914,19 +1914,43 @@ fn registry_grid_column(cells:&[Rect],index:usize)->Rect{
     let right=if index+1==cells.len(){cell.right()}else{(cell.right()+cells[index+1].left())*0.5};
     Rect::from_min_max(egui::pos2(left,cell.top()),egui::pos2(right,cell.bottom()))
 }
-/// Clip and inset against the grid, not the gap-excluding content rectangle.
-pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cells:&[Rect],index:usize,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32,egui::Margin)->R)->R{
+/// Frame-local table highlights are painted after the structural grid and
+/// perimeter, on the original clipped layer (not a foreground overlay).
+#[derive(Default)]
+pub(crate) struct RegistryInputHighlights{
+    cells:Vec<(egui::Painter,Rect,egui::Response)>,
+}
+impl RegistryInputHighlights{
+    pub(crate) fn paint_registry_inputs(self){
+        for (painter,rect,response) in self.cells{
+            if !response.enabled(){continue;}
+            if let Some(role)=(crate::highlight::States{
+                focused:response.has_focus(),hovered:response.hovered(),..Default::default()
+            }).resolve(){
+                crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);
+            }
+        }
+    }
+}
+/// The direct editor, hit target and square highlight occupy the full visible
+/// grid column. Text padding remains independent of the cell perimeter.
+pub(crate) fn registry_edit_cell(ui:&mut Ui,cells:&[Rect],index:usize,id:impl std::hash::Hash,
+    highlights:&mut RegistryInputHighlights,draw:impl FnOnce(&mut Ui,f32,egui::Margin)->egui::Response)->egui::Response{
     let cell=cells[index];
     let column=registry_grid_column(cells,index);
-    let rect=crate::ui_layout::geometry::aligned_rect(column.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));
+    let rect=crate::ui_layout::geometry::aligned_rect(column);
     let clip=ui.clip_rect().intersect(column);
     let margin=typography::registry_input_text_margin(
         (cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8);
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("registry input cell",cell,ui.clip_rect(),None);
     let enabled=ui.is_enabled();
-    control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
-        |editor|draw(editor,rect.width(),margin))
+    let response=control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
+        |editor|draw(editor,rect.width(),margin));
+    if response.enabled()&&rect.intersects(clip){
+        highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.clone()));
+    }
+    response
 }
 // The worksheet's browse and edit modes use one trailing guide.
 // Retain the full-column paint clip (including the focused editor border).
