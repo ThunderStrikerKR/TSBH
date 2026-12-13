@@ -717,18 +717,19 @@ pub(crate) fn fixed_hyphen_field(
 
 /// Editable registry cell: the grid already supplies the resting border.
 pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
+    let slot=ui.max_rect();
     let width=form_field_width(ui,width);
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         typography::registry_input_text_margin()).frame(false);
     let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
-    registry_field_outline(ui,&response);
+    registry_field_outline(ui,&response,slot);
     response
 }
 
-fn registry_field_outline(ui:&Ui,response:&Response){
+fn registry_field_outline(ui:&Ui,response:&Response,slot:Rect){
     if response.enabled(){
         if let Some(role)=(crate::highlight::States{focused:response.has_focus(),hovered:response.hovered(),..Default::default()}).resolve(){
-            crate::highlight::field_outline(ui,response.rect,role);
+            crate::highlight::field_outline(ui,slot,role);
         }
     }
 }
@@ -763,6 +764,8 @@ pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,inlin
 }
 pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
     id:egui::Id,ime_guard:bool,hint:&str)->Response{
+    // The table allocated this slot before native text measurement.
+    let slot=ui.max_rect();
     let width=form_field_width(ui,width);
     let margin=if inline{typography::registry_input_text_margin()}else{typography::form_input_text_margin()};
     let mut edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
@@ -770,7 +773,7 @@ pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width
     if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}
     if ime_guard{edit=edit.return_key(None::<egui::KeyboardShortcut>);}
     let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
-    if inline{registry_field_outline(ui,&response);}
+    if inline{registry_field_outline(ui,&response,slot);}
     response
 }
 

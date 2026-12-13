@@ -2664,6 +2664,64 @@ function auditSelectedContracts(root,selection){
   console.log("EGUI_SOURCE_CONTRACT_AUDIT",JSON.stringify({scope,selected:ids,executed,files:productionCount,failures:failures.length}));
   if(failures.length)process.exitCode=1;
 }
+// Registry input cells are fixed by their table owner, not native response
+// measurement. Require the actual call chain in production source, in
+// addition to the mandatory rendered account-screen geometry test.
+const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs"];
+function auditRegistryInputContracts(sources){
+  const failures=[];
+  const check=(file,fn,patterns)=>{
+    try{
+      if(!sources.has(file))throw Error("missing production source");
+      const v=contractValues(sources.get(file));
+      const scopes=functionScopes(v,delimiterPairs(v));
+      const body=fn===null?v:v.filter((_,i)=>scopes[i]===fn);
+      if(!body.length)throw Error("missing production owner "+fn);
+      for(const [pattern,count] of patterns){
+        const actual=contractCount(body,pattern);
+        if(actual!==count)throw Error("expected "+count+" of "+pattern+", found "+actual);
+      }
+    }catch(error){failures.push("registry input contract "+file+":"+(fn??"root")+": "+error.message);}
+  };
+  check("settings_view.rs","show_account_rows",[
+    ['for (column,key) in ["bank","number","holder"].into_iter().enumerate()',1],
+    ["account_fields::edit_registry_cell(row,cell,(&id,key),key,&bank,&mut current,stored_number)",1],
+    ["highlight::field_outline(",0]
+  ]);
+  check("account_fields.rs","edit_registry_cell",[
+    ["crate::table::registry_edit_cell(ui,cell,id,|editor,width|edit(editor,key,bank,current,width,true,stored_number))",1]
+  ]);
+  check("account_fields.rs","edit",[
+    ["crate::dropdown::management_input_suggestions(ui,current,width,inline,suggestions)",1],
+    ["crate::input::registry_text_field(ui,current,width)",1],["highlight::field_outline(",0]
+  ]);
+  check("table/mod.rs","registry_edit_cell",[
+    ["let rect=crate::ui_layout::geometry::aligned_rect(cell.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));",1],
+    ["let clip=ui.clip_rect().intersect(cell);",1],
+    ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,|editor|draw(editor,rect.width()))",1]
+  ]);
+  check("ui_tokens.rs",null,[["const REGISTRY_EDITOR_FOCUS_INSET:f32=3.0;",1]]);
+  check("typography.rs","registry_input_text_margin",[
+    ["input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET) as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1]
+  ]);
+  check("dropdown/mod.rs","management_input_suggestions",[
+    ["crate::input::suggestion_text_field(ui,current,width,inline,editor_id,ime_guard)",1]
+  ]);
+  check("input/mod.rs","registry_text_field",[
+    ["let slot=ui.max_rect();let width=form_field_width(ui,width);",1],
+    ["registry_field_outline(ui,&response,slot);",1],["highlight::field_outline(",0]
+  ]);
+  check("input/mod.rs","suggestion_text_field_with_hint",[
+    ["let slot=ui.max_rect();let width=form_field_width(ui,width);",1],
+    ["if inline{registry_field_outline(ui,&response,slot);}",1],["highlight::field_outline(",0]
+  ]);
+  check("input/mod.rs","registry_field_outline",[
+    ["if response.enabled(){",1],
+    ["focused:response.has_focus(),hovered:response.hovered()",1],
+    ["crate::highlight::field_outline(ui,slot,role);",1],["highlight::field_outline(ui,response.rect,",0]
+  ]);
+  return failures;
+}
 function walkRustFiles(p){
   return readdirSync(p,{withFileTypes:true}).flatMap(e=>
     e.isDirectory()?walkRustFiles(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
@@ -2693,7 +2751,7 @@ function main(){
   let failures=0,advisories=0;
   const graph=new Map();
   const contractSources=new Map();
-  const contractFiles=requiredContractFiles(["B","C","D"]);
+  const contractFiles=new Set([...requiredContractFiles(["B","C","D"]),...registryInputContractFiles]);
   const advise=(file,rule)=>{advisories++;console.warn("ADVISORY: "+file+" "+rule);};
   for(const path of files){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
@@ -2727,6 +2785,7 @@ function main(){
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
   }
   for(const rule of auditMigratedSourceContracts(contractSources).failures){failures++;console.error(rule);}
+  for(const rule of auditRegistryInputContracts(contractSources)){failures++;console.error(rule);}
   for(const cycle of dependencyCycles(graph)){
     failures++;console.error("shared UI dependency cycle: "+cycle.join(" -> "));
   }

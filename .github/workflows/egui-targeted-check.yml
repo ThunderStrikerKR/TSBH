@@ -31,6 +31,8 @@ jobs:
           $tests | Write-Output
           $count = @($tests | Where-Object { $_ -match 'general_screen_geometry_tests::.*: test$' }).Count
           if ($count -lt 16) { throw "Expected at least 16 general-screen geometry tests; found $count" }
+          $required = 'ui_regressions::general_screen_geometry_tests::actual_account_registry_input_highlights_match_cells: test'
+          if ($tests -notcontains $required) { throw "Missing mandatory account input highlight regression: $required" }
           cargo test --locked --manifest-path egui-app/Cargo.toml general_screen_geometry_tests -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify window placement persistence and workspace split geometry

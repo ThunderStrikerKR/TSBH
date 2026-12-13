@@ -42,3 +42,11 @@
 311ab2db: 정적 CI 및 Rust 성능 통과, Windows cargo check 성공. 실제 brand 팝업 입력 23pt(최소 36pt) 실패 및 manual workspace 이전 여백 검증 실패 확인. 공통 TextEdit min_size 높이 보장, 현행 shared spacing 계약 검증, 팝업/디자인 CI fail-fast 제거(누락/실패는 최종 실패 유지) 적용. 수정 후 실제 테스트 미확인.
 
 150차 CI 4affbb67 완료 결과: 7 실패 (모델군 팝업 이동, 플로팅 알림 색상, 구분선 계약, 태그 계약, 툴팁 실측, 버튼 중심, 수동분류 수량 테두리 계약). b9db5cc8 기준 수정: 선택 모델군 고정 body footprint, native symmetric grow atoms, 알림/툴팁 실시간 egui 입력 프레임 검증, 실제 소유 모듈/공통 테두리 계약 갱신. 새 CI 및 실화면 미검증.
+
+
+## 299차 HL-01~08 — 계좌 관리 입력셀 하이라이트 계약 (2026-12-13)
+
+- 사용자 문제 제기 및 Q1 승인. 기준 03473e1a3f8274968b7fd6db0728374991aea323, 최신 부모 46fd6cc8d3340a5fe38ae9259a9acd39b77fb721. 별도 차수 settings 및 static checker의 89줄 추가 보존. 기존 table registry_edit_cell의 42pt 행/36pt 입력, 좌우 2pt/상하 3pt 불균형과 native response.rect에 따라 paint 영역이 다시 결정되던 구조 수정.
+- 공통 table에서 3pt 대칭 inset(36pt 높이), 정렬된 rect와 full-cell clip, 공통 input에서 native allocation 이전 max_rect를 고정 capture하여 두 경로 registry_text_field/suggestion_text_field_with_hint에 동일 registry_field_outline 적용. hover/focus는 Response 상태만 사용하고 paint geometry를 Response로 재계산하지 않음. 기존 2pt Inside stroke/색/모서리/비활성 규칙 유지, typography의 8pt column text anchor 보존(내부 6→5pt). 계좌 업무/자동완성/하이픈/저장/10행 예약 높이 변경 없음.
+- HL-01~08: 기존 shared UI checker에 실제 settings→account_fields→table/input/dropdown→공통 highlight의 고정 scope 호출 계약(7 production files)과 공통 토큰/텍스트 inset 계약 강제, 실제 렌더링의 독립 검증을 병행. 새 Node job/스크립트 없음. 실제 settings fixture 2계좌 6개 입력셀, 100/125/150/200% 및 좁은 화면/읽기 전용 조건, pointer hover / native focus / holder 장문 편집 / focus 해제, 실제 FullOutput Shape::Rect의 독립 셀 기준 3pt inset, 2pt inside stroke, 누락/이중/비활성/추가 clipping, 상태 간 셀/clip/ID 불변 검사. 공통 테이블 trace와 native response trace가 모두 있어야 하며 화면 fixture의 6개 셀 검출을 강제. 좁은 화면에서는 적어도 한 실제 노출 셀을 검사하며 모든 숨은 셀의 수평 스크롤 접근성은 기존 별도 검사 범위. 장문 편집은 예금주 실제 native edit의 paint 확인. GPU 픽셀/Windows EXE 증거와 완전한 모든 alias/macro 우회 증명은 아님.
+- 필수 test exact name ui_regressions::general_screen_geometry_tests::actual_account_registry_input_highlights_match_cells. 기존 compile 필수 이름 목록과 targeted 기존 --list 단계에 등록; 기존 group 실행에 포함, 누락 시 FAIL. 추가 cargo 명령/runner/job 없음. 기존 CT-04 이관 상태/다른 업무 결함 수정 없음. Node 신규 scope source 대조 7파일 위반 0(이전 기준 및 최신 settings 연결 유지 확인); 실제 전체 Node 실행, Rust 컴파일/실행, CI/Windows 실화면은 아직 미확보. PATCH/STATIC 부분 완료, ACTION/CI/visual NOT_VERIFIED. 검사 변경의 단일 [ci checkpoint]; 수동 CI/재실행/추가 빌드/브랜치/Work 없음.

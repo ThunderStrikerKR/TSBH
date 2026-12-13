@@ -1902,9 +1902,10 @@ pub(crate) fn freight_settings_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::H
 
 /// Registry text editors share the full cell's clip and symmetric focus inset.
 pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32)->R)->R{
-    let rect=cell.shrink2(Vec2::new(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET,
-        (cell.height()-theme::INPUT_HEIGHT).max(0.0)/2.0));
+    let rect=crate::ui_layout::geometry::aligned_rect(cell.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));
     let clip=ui.clip_rect().intersect(cell);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("registry input cell",cell,clip,None);
     let enabled=ui.is_enabled();
     control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
         |editor|draw(editor,rect.width()))

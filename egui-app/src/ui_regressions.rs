@@ -1575,6 +1575,92 @@ pub(crate) mod general_screen_geometry_tests {
             }
         }
     }
+    #[test]
+    fn actual_account_registry_input_highlights_match_cells(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,
+            registry_input_targets,assert_registry_input_highlights};
+        // Exercise the real settings entry point with all three fields,
+        // including the bank autocomplete path, at four native scales.
+        for (width,scale,read_only) in [(1400.0,1.0,false),(1400.0,1.25,false),
+            (1400.0,1.5,false),(1400.0,2.0,false),(720.0,1.25,false),(1400.0,1.0,true)]{
+            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+            let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
+                Arc::clone(&gateway),ctx.clone(),2,2,read_only);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,1000.0));
+            let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
+            let mut draw=|events:Vec<egui::Event>|{
+                let time=ctx.input(|i|i.time)+0.1;
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),
+                    predicted_dt:0.1,events,..Default::default()},|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|root|{
+                        let mut host=root.new_child(egui::UiBuilder::new()
+                            .id_salt("account-highlight-page").max_rect(work).layout(Layout::top_down(Align::Min)));
+                        host.set_clip_rect(work);host.set_width(work.width());
+                        page.show_page(&mut host,Arc::clone(&gateway));
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                assert_eq!(samples.iter().filter(|s|s.role=="registry input cell").count(),6,
+                    "two accounts must render all six editor slots");
+                let targets=registry_input_targets(&samples,screen);
+                (output,targets)
+            };
+            for _ in 0..3{let _=draw(vec![egui::Event::PointerGone]);}
+            let (output,baseline)=draw(vec![egui::Event::PointerGone]);
+            assert_registry_input_highlights(&output,&baseline,None);
+            let stable=|now:&[(Rect,Rect,egui::Id,bool)]|{
+                assert_eq!(now.len(),baseline.len(),"registry editor count changed with state");
+                for &(cell,clip,id,enabled) in &baseline{
+                    let &(next,next_clip,_,next_enabled)=now.iter().find(|entry|entry.2==id)
+                        .expect("registry editor disappeared or changed native identity");
+                    assert_eq!(enabled,next_enabled);
+                    crate::ui_test_support::assert_rect_geometry("registry state cell",next,cell,0.5);
+                    crate::ui_test_support::assert_rect_geometry("registry state clip",next_clip,clip,0.5);
+                }
+            };
+            let complete=baseline.iter().copied().filter(|(cell,clip,_,_)|
+                clip.expand(0.5).contains_rect(cell.shrink(3.0))).collect::<Vec<_>>();
+            if width>=1400.0{assert_eq!(complete.len(),6,"all six account cells must be reachable");}
+            else{assert!(!complete.is_empty(),"narrow registry must expose actual input cells");}
+            for (cell,_,id,enabled) in complete{
+                assert_eq!(enabled,!read_only,"unexpected account edit permission");
+                let point=cell.center();
+                let _=draw(vec![egui::Event::PointerMoved(point)]);
+                let (hover,targets)=draw(vec![egui::Event::PointerMoved(point)]);
+                stable(&targets);
+                assert_registry_input_highlights(&hover,&targets,enabled.then_some(id));
+                if enabled{
+                    ctx.memory_mut(|memory|memory.request_focus(id));
+                    let (focus,targets)=draw(vec![egui::Event::PointerGone]);
+                    assert!(ctx.memory(|memory|memory.has_focus(id)),"native account editor focus not exercised");
+                    stable(&targets);
+                    assert_registry_input_highlights(&focus,&targets,Some(id));
+                    // Use a real edit event on the holder field (rightmost
+                    // data cell), not a separate synthetic paint helper.
+                    let holder=baseline.iter().filter(|(r,_,_,_)|(r.center().y-cell.center().y).abs()<0.5)
+                        .all(|(r,_,_,_)|r.right()<=cell.right()+0.5);
+                    if width>=1400.0&&holder{
+                        let text="LongAccountHolder012345678901234567890123456789".to_owned();
+                        let (edited,targets)=draw(vec![egui::Event::Key{
+                            key:egui::Key::A,physical_key:None,pressed:true,repeat:false,
+                            modifiers:egui::Modifiers{ctrl:true,command:true,..Default::default()},
+                        },egui::Event::Text(text.clone())]);
+                        assert!(!crate::ui_test_support::painted_text_rects(&edited,&text).is_empty(),
+                            "long holder value was not rendered by native edit");
+                        stable(&targets);
+                        assert_registry_input_highlights(&edited,&targets,Some(id));
+                    }
+                    ctx.memory_mut(|memory|memory.surrender_focus(id));
+                }
+                let _=draw(vec![egui::Event::PointerGone]);
+                let (idle,targets)=draw(vec![egui::Event::PointerGone]);
+                stable(&targets);
+                assert_registry_input_highlights(&idle,&targets,None);
+            }
+        }
+    }
     fn screen_trace(name:&str,tab:usize,loaded:bool,screen:Vec2,work:Rect)->Vec<Sample>{
         screen_trace_at_scale(name,tab,loaded,screen,work,1.0)
     }

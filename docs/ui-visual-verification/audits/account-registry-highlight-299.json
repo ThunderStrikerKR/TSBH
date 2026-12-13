@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "account-registry-highlight-299",
+  "screen": "설정 계좌 관리 입력셀 호버 및 포커스 하이라이트",
+  "files": [
+    "egui-app/src/table/mod.rs",
+    "egui-app/src/input/mod.rs",
+    "egui-app/src/ui_tokens.rs",
+    "egui-app/src/typography.rs",
+    "egui-app/src/ui_test_support.rs",
+    "egui-app/src/ui_regressions.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "사용자 하이라이트 크기 이상 지적. 42pt 행의 3pt 대칭 inset, 고정 슬롯 기준 실제 egui shape 검증 및 필수 CI 실행 계약을 추가했으나 신규 checkpoint와 Windows 1920×1080/1500px 이하 및 배율별 실제 화면, 은행 추천 팝업 및 긴 입력 상태의 실화면 검수는 미확보. 실제 증거 없이 PASS 금지.",
+  "releaseDecision": "NOT_APPROVED"
+}

@@ -239,7 +239,7 @@ pub fn reception_cell_text_margin()->egui::Margin{
 pub fn form_input_text_margin()->egui::Margin{
     input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y)
 }
-/// A registry editor has a 2pt outer focus-outline inset. Its inner margin
+/// A registry editor has a symmetric 3pt outer focus-outline inset. Its inner margin
 /// owns only the remainder of the shared 8pt column text inset.
 pub(crate) fn registry_input_text_margin()->egui::Margin{
     input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET) as i8,FORM_INPUT_OPTICAL_SHIFT_Y)
