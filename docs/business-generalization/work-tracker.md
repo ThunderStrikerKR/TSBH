@@ -1690,3 +1690,7 @@
 
 ### 304차 LUI-F01 — 상태 좌표 trace 계약 정합화 (2026-12-14 KST)
 - Q1 승인, 기준 MAIN aa4eac8625a7d6535dba6739bb98d0d121c3c35e. CI 49165493314/job 151243928597 및 후속 49166079295/job 151245816886의 실제 실패는 editor_sections의 승인된 #[cfg(test)] 상태 좌표 수집 구문과 정적 전체 adapter 계약 불일치. 기존 productionTokens가 인라인 test probe를 보존하므로 정확한 trace 문장만 기존 계약에 포함. 생산 Rust/기존 테스트/검사기 tokenizer/허용오차/CI workflow 변경 없음. 동시 반영된 303차 checkbox E0282 수정 aa4eac86 보존. PATCHED / NOT_VERIFIED, 실제 자동 정적 검사와 최신 Windows 기하 검증 증거 회수 필요. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 305차 FUL-A05-R01~04 — 목록 hover/가림 검증 정밀화 (2026-12-14 KST)
+- Q1 승인. 기준 MAIN 8d167d3a2532a3aa086f71428f05f5f231d53a30. 기존 mandatory registry helper만 정정: 실제 셀 paint의 rect/clip을 호버 전 기준으로 저장, 동일 paint와 hover 이후 별도 paint 분리. 매 hover frame(0~16) original 1개 및 추가 caption 최대 1개(정상 표시 0개), settled frame에서 실제 초과 시 전체 문자열 단일 표시 및 독립 clip/화면 내부 확인. 기존 assert_caption_visibility로 초기 셀/최종 fitting 또는 hover caption의 수직 clipping/불투명 가림/겹침 검증. hover case별 PointerGone 및 native 시간 경과, 마지막 overflow 대상 실제 클릭/원본 불변 유지.
+- 전체 6개 문자열의 실제 표시 rect와 content clip으로 초과 판정, 최소 한 실제 overflow 사례 필수(검증 대상 소멸 금지), 단일 택배/미설정 fitting 강제. 기존 1400/720pt 및 100/125%/가로 스크롤/색상/정렬/행 클릭 유지. tooltip layer ID 직접 검사 아님: 실제 paint 원본/추가 영역과 hover 인과관계로 판정. F03 기존 CI 49164345705 job 151240281136 actual_settings_scroll_forms_reserve_rail_space/fulfillment click/validator roundtrip PASS; F09/F10 후속 49167036614 unused Windows/Ubuntu/navigation/layout PASS. 최신 runtime 및 A05 미회수. PATCHED / NOT_VERIFIED. 생산 코드/공통 검사기/CI workflow 변경 없음. Work/새 브랜치/수동 CI/추가 빌드 없음.

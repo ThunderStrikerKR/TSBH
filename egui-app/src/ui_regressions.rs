@@ -1938,7 +1938,8 @@ pub(crate) mod general_screen_geometry_tests {
 
     // Part of the existing mandatory native registry regression.
     fn assert_dispatch_fulfillment_registry_content(){
-        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,ComponentGeometry};
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,
+            assert_caption_visibility,assert_rect_geometry,ComponentGeometry};
         const FULL:&str="택배, 화물, 직접 배송, 퀵 배송, 방문 수령, 기타";
         fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
             let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
@@ -1958,6 +1959,11 @@ pub(crate) mod general_screen_geometry_tests {
                 _=>{}
             }
         }
+        fn same_rect(a:Rect,b:Rect)->bool{
+            (a.left()-b.left()).abs()<=0.5&&(a.top()-b.top()).abs()<=0.5
+                &&(a.right()-b.right()).abs()<=0.5&&(a.bottom()-b.bottom()).abs()<=0.5
+        }
+        let mut exercised_overflow=false;
         for (width,scale) in [(1400.0,1.0),(720.0,1.25)]{
             let ctx=test_context();
             let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -1995,36 +2001,69 @@ pub(crate) mod general_screen_geometry_tests {
                 }
                 assert!(cells(&samples)[3].rect.left()<before-0.5,"native horizontal scrolling must expose fulfillment");
             }
-            let (output,samples)=draw(vec![egui::Event::PointerGone]);
+            let _=draw(vec![egui::Event::PointerGone]);
+            for _ in 0..6{let _=draw(vec![]);}
+            let (output,samples)=draw(vec![]);
             let data=cells(&samples);
-            for (index,label,overflow) in [(3,FULL,true),(8,"택배",false),(13,"미설정",false)]{
+            let mut captions=Vec::new();
+            for (index,label) in [(3,FULL),(8,"택배"),(13,"미설정")]{
                 let cell=data[index];
                 assert!(cell.clip.expand(0.5).contains_rect(cell.rect),"fulfillment column must be reachable: {width}");
-                let (rect,clip)=painted_text_rects(&output,label).into_iter()
-                    .find(|(rect,clip)|cell.rect.expand(0.5).contains_rect(*clip)
-                        &&rect.intersect(*clip).is_positive())
-                    .unwrap_or_else(||panic!("missing actual fulfillment caption {label}"));
-                assert_eq!(!clip.expand(0.5).contains_rect(rect),overflow,"caption clipping {label}");
+                // The common registry cell reserves an 8pt inset on both
+                // sides. Identify the original paint by its effective clip,
+                // not merely by a matching string anywhere on the screen.
+                let content=cell.rect.shrink2(egui::vec2(theme::SPACE_8,0.0)).intersect(cell.clip);
+                let paints=painted_text_rects(&output,label);
+                assert_eq!(paints.len(),1,"only the original cell may paint {label} before hover");
+                let (rect,clip)=paints[0];
+                assert_rect_geometry("fulfillment caption clip",clip,content,0.5);
+                assert!(rect.intersect(clip).is_positive(),"missing visible caption {label}");
+                let overflow=rect.left()<content.left()-0.5||rect.right()>content.right()+0.5;
+                if index!=3{assert!(!overflow,"short fulfillment caption must fit: {label}");}
+                else{exercised_overflow|=overflow;}
+                let visible=assert_caption_visibility(&output,label,content,overflow);
+                assert_rect_geometry("original fulfillment caption",visible,rect,0.5);
+                captions.push((index,label,rect,clip,overflow));
             }
             let mut colors=Vec::new();
             for shape in &output.shapes{inks(&shape.shape,FULL,&mut colors);}
             let muted=typography::management_table_cell_color_with_state(
                 typography::ManagementTableCellRole::Muted,theme::TextState::Normal);
             assert!(!colors.is_empty()&&colors.iter().all(|ink|*ink==muted),"inactive fulfillment ink");
-            // Hover fitting cells first, then the overflowing one. Advance
-            // native time without repeating movement and resetting hover delay.
-            for (index,label) in [(8,"택배"),(13,"미설정"),(3,FULL)]{
+            // Hover fitting cells first, then the six-method row. Clear
+            // hover between cases; no repeated motion may reset native timing.
+            for &(index,label,cell_rect,cell_clip,overflow) in captions.iter().skip(1).chain(captions.iter().take(1)){
+                let _=draw(vec![egui::Event::PointerGone]);
+                for _ in 0..6{let _=draw(vec![]);}
                 let pointer=data[index].rect.center();
-                let _=draw(vec![egui::Event::PointerMoved(pointer)]);
-                let mut fully_visible=0;
-                for _ in 0..16{
-                    let (output,_)=draw(vec![]);
-                    fully_visible=painted_text_rects(&output,label).iter()
-                        .filter(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect)).count();
+                for frame in 0..=16{
+                    let events=if frame==0{vec![egui::Event::PointerMoved(pointer)]}else{vec![]};
+                    let (output,_)=draw(events);
+                    let paints=painted_text_rects(&output,label);
+                    let (original,additional):(Vec<_>,Vec<_>)=paints.into_iter().partition(|(rect,clip)|
+                        same_rect(*rect,cell_rect)&&same_rect(*clip,cell_clip));
+                    assert_eq!(original.len(),1,"missing or duplicate original cell caption {label}, frame={frame}");
+                    assert!(additional.len()<=usize::from(overflow),
+                        "unexpected or duplicate hover caption {label}, frame={frame}, width={width}");
+                    if frame==16{
+                        assert_eq!(additional.len(),usize::from(overflow),
+                            "missing settled hover caption {label}, width={width}");
+                        if let Some(&(rect,clip))=additional.first(){
+                            assert!(rect.is_positive()&&screen.expand(0.5).contains_rect(rect)
+                                &&clip.expand(0.5).contains_rect(rect),
+                                "tooltip must render the full caption {label}");
+                            // A second paint outside the original cell's
+                            // content clip is attributable to this hover.
+                            assert!(!same_rect(clip,cell_clip),"tooltip cannot reuse the clipped cell");
+                            let visible=assert_caption_visibility(&output,label,rect,false);
+                            assert_rect_geometry("visible fulfillment tooltip",visible,rect,0.5);
+                        }else{
+                            let visible=assert_caption_visibility(&output,label,cell_clip,false);
+                            assert_rect_geometry("visible fitting fulfillment",visible,cell_rect,0.5);
+                        }
+                    }
                 }
-                // Fitting: exactly one cell caption; overflowing: exactly
-                // one fully visible original caption supplied by the tooltip.
-                assert_eq!(fully_visible,1,"missing or duplicate full caption {label}, width={width}");
+                // Keep the final hover active for the native click below.
             }
             let pointer=data[3].rect.center();
             for pressed in [true,false]{
@@ -2036,6 +2075,7 @@ pub(crate) mod general_screen_geometry_tests {
                 "click on overflowing fulfillment cell must open the correct original row");
             assert_eq!(page.geometry_dispatch_detail_state().0,&original,"hover/click must not change settings");
         }
+        assert!(exercised_overflow,"at least one real six-method cell must exercise the overflow tooltip");
     }
 
     #[test]
