@@ -1080,27 +1080,33 @@ fn reception_text_editor_at_click(
 /// Ui::place never advances the parent layout cursor (Ui::put does).
 /// The readonly control and focused control share the same builder, so the text
 /// baseline, inset and phone font do not change when focus is acquired.
-pub(crate) struct RecipientEditorState{linked:bool,required:bool}
+pub(crate) struct RecipientEditorState(crate::highlight::States);
 impl From<bool> for RecipientEditorState{
-    fn from(linked:bool)->Self{Self{linked,required:false}}
+    fn from(linked:bool)->Self{Self(crate::highlight::States{linked,..Default::default()})}
 }
 impl From<(bool,bool)> for RecipientEditorState{
-    fn from((linked,required):(bool,bool))->Self{Self{linked,required}}
+    fn from((linked,required):(bool,bool))->Self{Self(crate::highlight::States{linked,required,..Default::default()})}
+}
+impl From<crate::highlight::States> for RecipientEditorState{
+    fn from(states:crate::highlight::States)->Self{Self(states)}
 }
 pub(crate) fn reception_recipient_inline_cell_editor(
     ui:&mut Ui,cell:Rect,value:&mut String,request_focus:bool,
     click_at:Option<egui::Pos2>,phone_number:bool,active:impl Into<RecipientEditorState>
 )->Response{
-    let RecipientEditorState{linked,required}=active.into();
-    let role=crate::highlight::Role::RequiredInput;
-    if required{crate::highlight::field_background(ui,cell,role,true);}
+    let RecipientEditorState(states)=active.into();
+    let role=states.resolve();
+    if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}
     let before=phone_number.then(||value.clone());
     let before_cursor=if phone_number{separator_cursor_before_edit(ui)}else{None};
-    let edit=reception_recipient_text_edit(value,cell.width(),linked&&!required,phone_number);
-    let edit=if required{edit.frame(false)}else{edit};
+    let edit=reception_recipient_text_edit(value,cell.width(),false,phone_number);
+    let edit=if let Some(role)=role{
+        let ink=crate::highlight::palette(role).ink.unwrap_or(theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+        edit.frame(false).text_color(ink)
+    }else{edit};
     let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
     if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
-    if required{crate::highlight::field_outline(ui,cell,role);}
+    if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}
     response
 }
 

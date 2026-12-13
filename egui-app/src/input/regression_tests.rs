@@ -503,6 +503,57 @@ mod shared_input_rendering_tests{
         }
     }
     #[test]
+    fn recipient_read_edit_handoff_has_one_visible_perimeter(){
+        use crate::highlight::{FieldHighlights,Role};
+        for scale in [1.0,1.25,1.5,2.0]{
+            for index in [0usize,2]{
+                for (linked,required,review,expected) in [
+                    (false,false,false,None),
+                    (true,false,false,Some(Role::LinkedPreview)),
+                    (false,false,true,Some(Role::RequiredReview)),
+                    (false,true,false,Some(Role::RequiredInput)),
+                    (true,true,true,Some(Role::RequiredInput)),
+                    (true,false,true,Some(Role::LinkedPreview)),
+                ]{
+                    let ctx=test_context();ctx.set_pixels_per_point(scale);
+                    let value=if index==2{"010-1234-5678"}else{"검증 수취인"};
+                    let mut draft=value.to_owned();
+                    crate::one_touch::set(&ctx,if review{crate::one_touch::Stage::Review}else{crate::one_touch::Stage::None},false);
+                    let mut draw=|editing,focus|draw_input(&ctx,value,|ui|{
+                        let (mut name,mut address,mut mobile,mut phone,mut note)=(
+                            "검증 수취인".to_owned(),"검증 주소".to_owned(),"010-1234-5678".to_owned(),String::new(),String::new());
+                        let highlights=FieldHighlights::new(
+                            std::array::from_fn(|i|i==index&&linked),
+                            std::array::from_fn(|i|i==index&&required),
+                            std::array::from_fn(|i|i==index&&editing));
+                        let responses=crate::composite_reception::reception_recipient_fields(
+                            ui,&mut name,&mut address,&mut mobile,&mut phone,&mut note,highlights);
+                        if editing{
+                            reception_recipient_inline_cell_editor(ui,responses[index].rect,&mut draft,focus,None,index==2,
+                                highlights.states(index,crate::one_touch::recipient(ui,index)))
+                        }else{responses[index].clone()}
+                    });
+                    let read=draw(false,false);
+                    let target=read.0.rect;
+                    assert!((target.height()-36.0).abs()<=0.5);
+                    let expected_stroke=expected.and_then(|role|crate::highlight::palette(role).stroke);
+                    crate::ui_test_support::assert_single_input_perimeter(&read.3,target,target,expected_stroke);
+                    let _=draw(true,true);
+                    let focused=draw(true,false);
+                    assert!(focused.0.has_focus(),"real overlay focus missing");
+                    crate::ui_test_support::assert_rect_geometry("recipient same rect handoff",focused.0.rect,target,0.5);
+                    crate::ui_test_support::assert_single_input_perimeter(&focused.3,target,target,
+                        expected_stroke.or(Some(ctx.style().visuals.selection.stroke)));
+                    ctx.memory_mut(|memory|memory.surrender_focus(focused.0.id));
+                    let returned=draw(false,false);
+                    crate::ui_test_support::assert_single_input_perimeter(&returned.3,target,target,expected_stroke);
+                    crate::ui_test_support::assert_rect_geometry("recipient return",returned.0.rect,target,0.5);
+                    drop(draw);assert_eq!(draft,value);
+                }
+            }
+        }
+    }
+    #[test]
     fn shared_date_editor_renders_proportional_font_and_centered_value(){
         let ctx=test_context();
         let mut date="2026-11-25".to_owned();

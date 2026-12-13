@@ -8486,16 +8486,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 let id=ship.recipient_id.as_str();
                                 let fields=["name","address","mobile","phone","note"];
                                 let highlighted=fields.map(|field|source_highlight::is_active_field(linked_active.as_ref(),id,id,field));
+                                let recipient_highlights=crate::highlight::FieldHighlights::new(
+                                    highlighted,fields.map(|field|required.contains(id,field)),
+                                    fields.map(|field|self.confirmed_cell.as_ref().is_some_and(|e|
+                                        e.target.selection.shipment_id==ship.id && e.cell.target.recipient_id==id &&
+                                        e.cell.target.item_id.is_none() && e.cell.target.field==field)));
                                 let responses=crate::composite_reception::reception_recipient_fields(
                                     contents,&mut name,&mut address,&mut mobile,
-                                    &mut phone,&mut note,crate::highlight::FieldHighlights::new(
-                                        highlighted,fields.map(|field|required.contains(id,field)),
-                                        fields.map(|field|self.confirmed_cell.as_ref().is_some_and(|e|
-                                            e.target.selection.shipment_id==ship.id && e.cell.target.recipient_id==id &&
-                                            e.cell.target.item_id.is_none() && e.cell.target.field==field)))
+                                    &mut phone,&mut note,recipient_highlights
                                 );
                                 let values=[name,address,mobile,phone,note];
-                                for ((response,field),initial) in responses.iter().zip(fields).zip(values){
+                                for (field_index,((response,field),initial)) in responses.iter().zip(fields).zip(values).enumerate(){
                                     let key=source_highlight::key(id,id,field);
                                     if response.hovered(){hovered_detail=Some(key.clone());}
                                     let target=InlineTarget{recipient_id:id.into(),item_id:None,field};
@@ -8508,7 +8509,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         let result=crate::input::reception_recipient_inline_cell_editor(
                                             contents,response.rect,&mut editor.cell.text,editor.cell.focus_next,
                                             editor.cell.click_at.take(),matches!(field,"mobile"|"phone"),
-                                            (source_highlight::is_active(linked_active.as_ref(),&key),required.contains(id,field)));
+                                            recipient_highlights.states(field_index,crate::one_touch::recipient(contents,field_index)));
                                         cell_navigation::remember_worksheet_editor(contents.ctx(),
                                             confirmed_editor_slot(&ship.id,&target),result.id);
                                         editor.cell.focus_next=false;
@@ -9344,12 +9345,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     let active_fields=[
                                         "name","address","mobile","phone","note"
                                     ].map(|field|source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field));
+                                    let recipient_highlights=crate::highlight::FieldHighlights::new(
+                                        active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
+                                        ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
+                                            e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field)));
                                     let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search(
                                         fields, &mut name, &mut address, &mut mobile,
-                                        &mut phone, &mut note, crate::highlight::FieldHighlights::new(
-                                            active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
-                                            ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
-                                                e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field))),
+                                        &mut phone, &mut note, recipient_highlights,
                                         Some(address_search_enabled),
                                     );
                                     if search_clicked{
@@ -9359,10 +9361,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         name.as_str(),address.as_str(),mobile.as_str(),
                                         phone.as_str(),note.as_str()
                                     ];
-                                    for ((response,field),initial) in
+                                    for (field_index,((response,field),initial)) in
                                         responses.into_iter().zip([
                                             "name","address","mobile","phone","note"
-                                         ]).zip(values) {
+                                         ]).zip(values).enumerate() {
                                         let target=InlineTarget{
                                             recipient_id:recipient_id.to_owned(),
                                             item_id:None,field
@@ -9391,9 +9393,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 editor.focus_next,
                                                 editor.click_at.take(),
                                                 matches!(field,"mobile"|"phone"),
-                                                (source_highlight::is_active(
-                                                    linked_active.as_ref(),&key
-                                                ),required.contains(recipient_id,field))
+                                                recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))
                                             );
                                             cell_navigation::remember_worksheet_editor(
                                                 fields.ctx(),inline_editor_slot(&target),

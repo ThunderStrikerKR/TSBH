@@ -2865,13 +2865,17 @@ function auditSelectedContracts(root,selection){
 // measurement. Require the actual call chain in production source, in
 // addition to the mandatory rendered account-screen geometry test.
 const registryInputContractFiles=["settings_view.rs","account_fields.rs","table/mod.rs","input/mod.rs","dropdown/mod.rs","ui_tokens.rs","typography.rs","product_manager.rs","freight_manager.rs","highlight/native.rs","highlight/mod.rs","automatic_message_manager.rs","main.rs","manual_workspace.rs","composite_reception.rs"];
-function auditRegistryInputContracts(sources){
-  const failures=[];
+function auditRegistryInputContracts(sources,onlyFile=null){
+  const failures=[],parsed=new Map();
   const check=(file,fn,patterns)=>{
+    if(onlyFile!==null&&file!==onlyFile)return;
     try{
       if(!sources.has(file))throw Error("missing production source");
-      const v=contractValues(sources.get(file));
-      const scopes=functionScopes(v,delimiterPairs(v));
+      if(!parsed.has(file)){
+        const v=contractValues(sources.get(file));
+        parsed.set(file,{v,scopes:functionScopes(v,delimiterPairs(v))});
+      }
+      const {v,scopes}=parsed.get(file);
       const body=fn===null?v:v.filter((_,i)=>scopes[i]===fn);
       if(!body.length)throw Error("missing production owner "+fn);
       for(const [pattern,count] of patterns){
@@ -2996,10 +3000,37 @@ function auditRegistryInputContracts(sources){
   for(const fn of ["reception_recipient_inline_cell_editor","reception_inline_cell_editor","reception_money_editor_at_rect","reception_quantity_editor"]){
     check("input/mod.rs",fn,[["reception_text_editor_at_click(",1]]);
   }
+  check("highlight/mod.rs","recipient_editor_owns",[
+    ["self.editing[index]",1],["self.required[index]",0]
+  ]);
+  check("highlight/mod.rs","recipient_read_role",[
+    ["if self.recipient_editor_owns(index){return None;}",1],
+    ["self.states(index,review).resolve()",1]
+  ]);
+  check("input/mod.rs","reception_recipient_inline_cell_editor",[
+    ["let role=states.resolve();",1],
+    ["if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}",1],
+    ["edit.frame(false).text_color(ink)",1],
+    ["if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}",1]
+  ]);
+  check("composite_reception.rs","row",[
+    ["active.recipient_read_role(index,crate::one_touch::recipient(line,index))",1],
+    ["active.recipient_editor_owns(index)",1]
+  ]);
+  check("composite_reception.rs","reception_recipient_fields_with_search",[
+    ["active.recipient_read_role(",2],["active.recipient_editor_owns(",2],
+    ["active.role(",0],["active.editor_owns(",0]
+  ]);
   check("main.rs","details_and_freight",[
+    ["recipient_highlights.states(field_index,crate::one_touch::recipient(contents,field_index))",1],
+    ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
     ["crate::input::reception_recipient_inline_cell_editor(",2],
     ["crate::input::reception_item_numeric_editor(",2],
     ["crate::input::reception_freight_inline_cell_editor_emphasized(",2]
+  ]);
+  check("manual_workspace.rs","show",[
+    ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
+    ["recipient_highlights,Some(cfg!(windows)",1]
   ]);
   check("manual_workspace.rs","selected_cell_editor_on_rect",[
     ["crate::input::reception_recipient_inline_cell_editor(",1],
@@ -3009,6 +3040,44 @@ function auditRegistryInputContracts(sources){
   ]);
   check("composite_reception.rs","reception_recipient_emphasis",[["edit.frame(false)",2]]);
   return failures;
+}
+// Negative controls use actual production text and reanalyze only the mutated file.
+function registryInputMutationSelfTest(sources){
+  const adapter="crate::highlight_native::fixed_text_edit_geometry(\n        &mut placed,|placed|edit.show(placed))";
+  const mutations=[
+    ["message double outline","automatic_message_manager.rs","message_editor_surface",
+      "let editor=crate::input::template_editor_surface(ui,width,|surface|{",
+      "let editor=crate::input::template_editor_surface(ui,width,|surface|{crate::highlight::paint_outline(ui.painter(),rect,geometry,role);"],
+    ["required native frame","input/mod.rs","flexible_text_field_with_required",
+      "allocate_singleline_field(ui,size,edit.frame(false),None)","allocate_singleline_field(ui,size,edit,None)"],
+    ["direct adapter bypass","input/mod.rs","reception_text_editor_at_click",adapter,"edit.show(&mut placed)"],
+    ["required role dropped","highlight/mod.rs","required_input_frame",
+      "States{required:true,..Default::default()}","States{required:false,..Default::default()}"],
+    ["missing source","automatic_message_manager.rs","message_editor_surface",null,null],
+    ["comment substitute","input/mod.rs","reception_text_editor_at_click",adapter,"/*"+adapter+"*/edit.show(&mut placed)"],
+    ["test substitute","input/mod.rs","reception_text_editor_at_click",adapter,"edit.show(&mut placed)"],
+    ["wrong owner substitute","input/mod.rs","reception_text_editor_at_click",adapter,"edit.show(&mut placed)"],
+    ["read owner retained","highlight/mod.rs","recipient_editor_owns",
+      "fn recipient_editor_owns(self,index:usize)->bool{self.editing[index]}",
+      "fn recipient_editor_owns(self,index:usize)->bool{self.required[index]&&self.editing[index]}"],
+  ];
+  for(const [label,file,owner,before,after] of mutations){
+    const copy=new Map(sources);
+    const original=copy.get(file);
+    assert.equal(typeof original,"string","missing self-test baseline "+file);
+    if(before===null){copy.delete(file);}
+    else{
+      const normalized=original.replace(/\r\n/g,"\n");
+      assert.equal(normalized.split(before).length,2,"ambiguous self-test anchor "+label);
+      let changed=normalized.replace(before,after);
+      if(label==="test substitute")changed+="\n#[cfg(test)] mod hl_false_owner { fn reception_text_editor_at_click(){"+adapter+";} }";
+      if(label==="wrong owner substitute")changed+="\nfn hl_wrong_owner(){"+adapter+";}";
+      copy.set(file,changed);
+    }
+    const hits=auditRegistryInputContracts(copy,file);
+    assert.ok(hits.some(hit=>hit.startsWith("registry input contract "+file+":"+owner+":")),"mutation escaped its owner: "+label);
+  }
+  console.log("HL_REGISTRY_MUTATION_SELFTEST",JSON.stringify({rejected:mutations.length}));
 }
 function walkRustFiles(p){
   return readdirSync(p,{withFileTypes:true}).flatMap(e=>
@@ -3074,7 +3143,12 @@ function main(){
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
   }
   for(const rule of auditMigratedSourceContracts(contractSources).failures){failures++;console.error(rule);}
-  for(const rule of auditRegistryInputContracts(contractSources)){failures++;console.error(rule);}
+  const registryFailures=auditRegistryInputContracts(contractSources);
+  for(const rule of registryFailures){failures++;console.error(rule);}
+  if(registryFailures.length===0){
+    try{registryInputMutationSelfTest(contractSources);}
+    catch(error){failures++;console.error("HL registry mutation self-test: "+error.message);}
+  }
   for(const cycle of dependencyCycles(graph)){
     failures++;console.error("shared UI dependency cycle: "+cycle.join(" -> "));
   }

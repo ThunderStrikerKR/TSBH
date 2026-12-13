@@ -423,6 +423,8 @@ jobs:
             'ui_regressions::general_screen_geometry_tests::actual_account_registry_input_highlights_match_cells',
             'input::regression_tests::shared_input_rendering_tests::shared_form_fields_keep_rendered_font_alignment_and_geometry_across_focus',
             'input::regression_tests::shared_input_rendering_tests::shared_recipient_editor_preserves_actual_text_when_linked_or_focused',
+            'input::regression_tests::shared_input_rendering_tests::recipient_read_edit_handoff_has_one_visible_perimeter',
+            'ui_test_support::highlight_invariance_detector_tests::perimeter_detector_rejects_missing_duplicate_wrong_geometry_role_and_clip',
             'ui_regressions::general_screen_geometry_tests::actual_automatic_message_tabs_preserve_workspace_during_reads',
             'ui_regressions::shared_composite_layout_contract_tests::compact_date_rows_and_price_cells_keep_approved_geometry',
             'scrollbar::regression_tests::shared_scrollbar_rendered_geometry_tests::stable_form_rail_preserves_native_width_during_transitions',

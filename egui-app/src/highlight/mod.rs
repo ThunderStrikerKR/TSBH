@@ -40,10 +40,20 @@ impl<const N:usize> FieldHighlights<N>{
     pub(crate) fn new(linked:[bool;N],required:[bool;N],editing:[bool;N])->Self{
         Self{linked,required,editing}
     }
+    // Item cells can retain an outer semantic cell and an inset editor.
+    // Recipient editors occupy the same rectangle as the read-only field.
     pub(crate) fn editor_owns(self,index:usize)->bool{self.required[index]&&self.editing[index]}
+    pub(crate) fn states(self,index:usize,review:bool)->States{
+        States{required:self.required[index],linked:self.linked[index],review,..Default::default()}
+    }
     pub(crate) fn role(self,index:usize,review:bool)->Option<Role>{
         if self.editor_owns(index){return None;}
-        States{required:self.required[index],linked:self.linked[index],review,..Default::default()}.resolve()
+        self.states(index,review).resolve()
+    }
+    pub(crate) fn recipient_editor_owns(self,index:usize)->bool{self.editing[index]}
+    pub(crate) fn recipient_read_role(self,index:usize,review:bool)->Option<Role>{
+        if self.recipient_editor_owns(index){return None;}
+        self.states(index,review).resolve()
     }
 }
 fn field_geometry(role:Role)->Geometry{

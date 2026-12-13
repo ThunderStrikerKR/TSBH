@@ -1789,7 +1789,7 @@ impl ManualWorkspace {
     /// Overlay the approved Reception TextEdit on the already allocated
     /// recipient/item/freight cell. Editing never changes row geometry.
     fn selected_cell_editor_on_rect(
-        &mut self,ui:&mut egui::Ui,rect:egui::Rect,linked:bool,busy:bool
+        &mut self,ui:&mut egui::Ui,rect:egui::Rect,active:impl Into<crate::input::RecipientEditorState>,busy:bool
     )->(egui::Response,Option<CellNavigationKey>,bool){
         let slot=egui::Id::new(("manual-worksheet-editor",self.selected_recipient,
             self.selected_item.as_deref(),self.selected_field.as_str()));
@@ -1814,7 +1814,7 @@ impl ManualWorkspace {
                 crate::input::reception_recipient_inline_cell_editor(
                     ui,rect,&mut self.edit_text,focus,click_at,
                     matches!(self.selected_field.as_str(),"mobile"|"phone"),
-                    linked
+                    active
                 )
             }
         }else if matches!(self.selected_field.as_str(),"quantity"|"unitPrice"){
@@ -2527,15 +2527,19 @@ impl ManualWorkspace {
                                                                     &source_highlight::key(rid,rid,field)
                                                                 )
                                                             );
+                                                            let recipient_highlights=crate::highlight::FieldHighlights::new(
+                                                                active_fields,[false;5],recipient_keys.map(|field|
+                                                                    index==self.selected_recipient && self.selected_item.is_none()
+                                                                    &&self.selected_field==field&&self.cell_editor_open()));
                                                             let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
                                                                 fields,&mut name,&mut address,
                                                                 &mut mobile,&mut phone,&mut note,
-                                                                active_fields,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
+                                                                recipient_highlights,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
                                                                     &&self.edit_text==self.current_value()&&!self.cell_editor_open())
                                                             );
                                                             if search_clicked{address_search_target=Some((rid.to_owned(),address.clone(),row["officialAddress"].clone()));}
-                                                            for (field,response) in recipient_keys
-                                                                .into_iter().zip(responses.into_iter()){
+                                                            for (field_index,(field,response)) in recipient_keys
+                                                                .into_iter().zip(responses.into_iter()).enumerate(){
                                                                 let target=ManualCellTarget{row:index,item:None,field:field.to_owned()};
                                                                 let recommended=drag_recommendations.contains(&target);
                                                                 let hovered=self.assignment_gesture.dragging.is_some()
@@ -2552,9 +2556,7 @@ impl ManualWorkspace {
                                                                     let (editing,navigation,finished)=
                                                                         self.selected_cell_editor_on_rect(
                                                                             fields,response.rect,
-                                                                            source_highlight::is_active(
-                                                                                active_link.as_ref(),&key
-                                                                            ),busy
+                                                                            recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy
                                                                         );
                                                                     if let Some(navigation)=navigation{
                                                                         self.queue_cell_navigation(

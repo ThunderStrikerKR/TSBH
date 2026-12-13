@@ -202,8 +202,8 @@ pub(crate) fn reception_recipient_fields_with_search(
             let budget=line.available_width();
             let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
             let width=if search.is_some(){(budget-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0)}else{budget.max(1.0)};
-            let role=active.role(index,crate::one_touch::recipient(line,index));
-            let edit=reception_recipient_emphasis(line,value,width,false,role,active.editor_owns(index));
+            let role=active.recipient_read_role(index,crate::one_touch::recipient(line,index));
+            let edit=reception_recipient_emphasis(line,value,width,false,role,active.recipient_editor_owns(index));
             let display=allocate_singleline_field(
                 line,Vec2::new(width, theme::INPUT_HEIGHT),edit.interactive(false),None,
             );
@@ -247,8 +247,8 @@ pub(crate) fn reception_recipient_fields_with_search(
                     line.spacing_mut().item_spacing.x =
                         theme::RECIPIENT_LABEL_GAP;
                     label_cell(line, "휴대폰", theme::RECIPIENT_LABEL_WIDTH);
-                    let role=active.role(2,crate::one_touch::recipient(line,2));
-                    let edit=reception_recipient_emphasis(line,mobile,mobile_width,true,role,active.editor_owns(2));
+                    let role=active.recipient_read_role(2,crate::one_touch::recipient(line,2));
+                    let edit=reception_recipient_emphasis(line,mobile,mobile_width,true,role,active.recipient_editor_owns(2));
                     let mobile_display=allocate_singleline_field(
                         line,Vec2::new(mobile_width,theme::INPUT_HEIGHT),edit.interactive(false),None,
                     );
@@ -260,8 +260,8 @@ pub(crate) fn reception_recipient_fields_with_search(
                     label_cell(line, "전화", theme::RECIPIENT_PHONE_LABEL_WIDTH);
                     line.spacing_mut().item_spacing.x =
                         theme::RECIPIENT_LABEL_GAP;
-                    let role=active.role(3,crate::one_touch::recipient(line,3));
-                    let edit=reception_recipient_emphasis(line,phone,phone_width,true,role,active.editor_owns(3));
+                    let role=active.recipient_read_role(3,crate::one_touch::recipient(line,3));
+                    let edit=reception_recipient_emphasis(line,phone,phone_width,true,role,active.recipient_editor_owns(3));
                     let phone_display=allocate_singleline_field(
                         line,Vec2::new(phone_width,theme::INPUT_HEIGHT),edit.interactive(false),None,
                     );

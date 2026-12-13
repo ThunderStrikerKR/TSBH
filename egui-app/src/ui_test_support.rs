@@ -1242,6 +1242,33 @@ pub(crate) fn sweep_highlight_geometry(ctx:&egui::Context,screen:Rect,case:&str,
 mod highlight_invariance_detector_tests{
     use super::*;
     #[test]
+    fn perimeter_detector_rejects_missing_duplicate_wrong_geometry_role_and_clip(){
+        let target=Rect::from_min_size(egui::pos2(50.0,50.0),egui::vec2(160.0,36.0));
+        let viewport=target.intersect(Rect::from_min_max(target.min,egui::pos2(target.right(),target.bottom()-8.0)));
+        let stroke=egui::Stroke::new(2.0,theme::border_ink(theme::BorderRole::Focus));
+        let radius=egui::CornerRadius::same(theme::CONTROL_RADIUS);
+        let shape=|rect,ink,kind|egui::Shape::rect_stroke(rect,radius,ink,kind);
+        let correct=shape(target,stroke,egui::StrokeKind::Inside);
+        let mut baseline=egui::FullOutput::default();
+        baseline.shapes.push(egui::epaint::ClippedShape{clip_rect:viewport,shape:correct.clone()});
+        assert_eq!(assert_single_input_perimeter(&baseline,target,viewport,Some(stroke)),radius);
+        for (label,shapes,clip) in [
+            ("missing",vec![],viewport),
+            ("duplicate",vec![correct.clone(),correct.clone()],viewport),
+            ("expanded",vec![shape(target.expand(1.0),stroke,egui::StrokeKind::Inside)],viewport),
+            ("wrong ink",vec![shape(target,egui::Stroke::new(2.0,egui::Color32::WHITE),egui::StrokeKind::Inside)],viewport),
+            ("wrong width",vec![shape(target,egui::Stroke::new(1.0,stroke.color),egui::StrokeKind::Inside)],viewport),
+            ("outside",vec![shape(target,stroke,egui::StrokeKind::Outside)],viewport),
+            ("clipped",vec![correct.clone()],viewport.shrink(2.0)),
+        ]{
+            let mut out=egui::FullOutput::default();
+            out.shapes=shapes.into_iter().map(|shape|egui::epaint::ClippedShape{clip_rect:clip,shape}).collect();
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+                assert_single_input_perimeter(&out,target,viewport,Some(stroke)))).is_err(),
+                "perimeter detector accepted {label}");
+        }
+    }
+    #[test]
     #[should_panic(expected="painted label moved")]
     fn detector_rejects_single_frame_text_movement(){
         let ctx=test_context();
