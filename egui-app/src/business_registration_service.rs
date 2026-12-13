@@ -139,9 +139,13 @@ fn run_single(session:&Session<'_>,lookup:&Lookup)->Result<Value,String>{
             if !echo_matches(row,request){return Err(INVALID.into());}
             let checked=chrono::Utc::now().to_rfc3339();
             let (fields,digest)=bando_data_access::business_verification_binding(request);
-            let result=match (row["valid"].as_str(),response["valid_cnt"].as_u64()){
+            let valid_count=match response.get("valid_cnt"){
+                None=>None,
+                Some(value)=>Some(value.as_u64().ok_or(INVALID)?),
+            };
+            let result=match (row["valid"].as_str(),valid_count){
                 (Some("01"),Some(1))=>"matched",
-                (Some("02"),Some(0))=>"notMatched",
+                (Some("02"),None|Some(0))=>"notMatched",
                 _=>return Err(INVALID.into()),
             };
             let verification=json!({"result":result,"checkedAt":checked,"fields":fields,"requestDigest":digest});
