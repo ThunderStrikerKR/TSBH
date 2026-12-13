@@ -55,7 +55,8 @@ impl<'a> Session<'a>{
         500..=599=>return Err("국세청 서비스 오류입니다.".into()),
         _=>return Err(format!("국세청 API 요청 실패 (HTTP {status})")),
     }
-        response.json().map_err(|_|INVALID.into())
+        response.json().map_err(|e|if e.is_timeout(){"국세청 조회 시간이 초과되었습니다."}
+            else{INVALID}.into())
     }
 }
 fn one_row<'a>(response:&'a Value,number:&str)->Result<&'a Value,String>{
@@ -177,6 +178,11 @@ pub(crate) fn run(lookup:Lookup,cancelled:&AtomicBool)->Result<Value,String>{
             if let Some(value)=request.get(api){
                 let mut probe=base.clone();
                 probe[api]=value.clone();
+                // The original full request already failed; do not repeat it.
+                if probe==request{
+                    failures.push(field);
+                    continue;
+                }
                 let result=run_single(&session,&Lookup::Verify(probe))?;
                 if result["verification"]["result"]=="notMatched"{failures.push(field);}
             }

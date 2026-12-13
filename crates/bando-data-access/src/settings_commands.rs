@@ -1000,22 +1000,25 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
             ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address","officialBusiness"]
                 .iter().any(|key|previous.get(*key)!=row.get(*key))){
             if let Some(error)=business_official_error(row){return Err(error.into());}
-            // Do not reinterpret an unchanged historical status on ordinary
-            // profile edits. Validate new or replaced status before saving.
-            if let Some(status)=row["officialBusiness"].get("status"){
-                if prior.is_none_or(|previous|previous["officialBusiness"].get("status")!=Some(status))&&
-                    !business_status_response_valid(status){
-                    return Err("국세청 사업자 상태 또는 과세유형 응답이 올바르지 않습니다. 다시 조회하세요.".into());
-                }
-            }
+            let status=row["officialBusiness"].get("status");
+            // Preserve unchanged historical evidence, but do not promote
+            // historical status through a new matched verification.
+            let mut validate_status=prior.is_none_or(|previous|
+                previous["officialBusiness"].get("status")!=status);
             if let Some(verification)=row["officialBusiness"].get("verification"){
                 let unchanged=prior.is_some_and(|previous|
                     previous["officialBusiness"].get("verification")==Some(verification)&&
                     ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address"]
                         .iter().all(|key|previous.get(*key)==row.get(*key)));
-                if !unchanged&&!business_verification_current(row){
-                    return Err("현재 등록정보의 검증 범위가 아닙니다. 다시 조회하세요.".into());
+                if !unchanged{
+                    if !business_verification_current(row){
+                        return Err("현재 등록정보의 검증 범위가 아닙니다. 다시 조회하세요.".into());
+                    }
+                    validate_status|=verification["result"]=="matched";
                 }
+            }
+            if validate_status&&status.is_some_and(|status|!business_status_response_valid(status)){
+                return Err("국세청 사업자 상태 또는 과세유형 응답이 올바르지 않습니다. 다시 조회하세요.".into());
             }
         }
         if let Some(previous)=prior{
