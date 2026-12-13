@@ -3038,6 +3038,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["self.states(index,review).resolve()",1]
   ]);
   check("input/mod.rs","reception_recipient_inline_cell_editor",[
+    ["let parent_clip=ui.clip_rect();",1],
+    ["ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));",1],
+    ["ui.set_clip_rect(parent_clip);",1],
     ["let role=states.resolve();",1],
     ["if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}",1],
     ["edit.frame(false).text_color(ink)",1],
@@ -3055,15 +3058,22 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["recipient_highlights.states(field_index,crate::one_touch::recipient(contents,field_index))",1],
     ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
     ["crate::input::reception_recipient_inline_cell_editor(",2],
+    ["reception_recipient_inline_cell_editor(contents,response.rect,response.interact_rect,",1],
+    ["reception_recipient_inline_cell_editor(fields,response.rect,response.interact_rect,",1],
     ["crate::input::reception_item_numeric_editor(",2],
     ["crate::input::reception_freight_inline_cell_editor_emphasized(",2]
   ]);
   check("manual_workspace.rs","show",[
     ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
-    ["recipient_highlights,Some(cfg!(windows)",1]
+    ["recipient_highlights,Some(cfg!(windows)",1],
+    ["selected_cell_editor_on_rect(fields,response.rect,response.interact_rect,",1],
+    ["manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer)",1],
+    ["paint_manual_assignment_recommendation(fields,response.interact_rect,hovered)",1]
   ]);
   check("manual_workspace.rs","selected_cell_editor_on_rect",[
     ["crate::input::reception_recipient_inline_cell_editor(",1],
+    ["reception_recipient_inline_cell_editor(ui,rect,visible,",1],
+    ["!visible.contains(pos)",1],
     ["crate::input::reception_item_numeric_editor(",1],
     ["crate::input::reception_freight_inline_cell_editor(",1],
     ["crate::input::reception_inline_cell_editor(",1]
@@ -3075,6 +3085,14 @@ function auditRegistryInputContracts(sources,onlyFile=null){
 function registryInputMutationSelfTest(sources){
   const adapter="crate::highlight_native::fixed_text_edit_geometry(\n        &mut placed,|placed|edit.show(placed))";
   const mutations=[
+    ["recipient parent clip bypass","input/mod.rs","reception_recipient_inline_cell_editor",
+      "ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));","ui.set_clip_rect(parent_clip);"],
+    ["recipient read clip dropped","main.rs","details_and_freight",
+      "contents,response.rect,response.interact_rect,&mut editor.cell.text","contents,response.rect,response.rect,&mut editor.cell.text"],
+    ["hidden recipient drop","manual_workspace.rs","show",
+      "manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer)","manual_assignment_drop_hit(fields,response.rect,drag_pointer)"],
+    ["hidden recipient drop paint","manual_workspace.rs","show",
+      "paint_manual_assignment_recommendation(fields,response.interact_rect,hovered)","paint_manual_assignment_recommendation(fields,response.rect,hovered)"],
     ["registry inset restored","table/mod.rs","registry_edit_cell",
       "let rect=crate::ui_layout::geometry::aligned_rect(column);","let rect=crate::ui_layout::geometry::aligned_rect(column.shrink(3.0));"],
     ["registry rounded outline","table/mod.rs","paint_registry_inputs",

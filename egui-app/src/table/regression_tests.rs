@@ -324,7 +324,7 @@ mod management_toolbar_geometry_tests {
                     let before=ui.available_rect_before_wrap().min;
                     let mut editing=value.to_owned();
                     let active=reception_recipient_inline_cell_editor(
-                        ui,original.rect,&mut editing,false,None,phone,false
+                        ui,original.rect,original.interact_rect,&mut editing,false,None,phone,false
                     );
                     measured.push((original.rect,active.rect,before,
                         ui.available_rect_before_wrap().min));

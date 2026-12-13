@@ -383,7 +383,7 @@ mod shared_input_rendering_tests{
             let expected=egui::Stroke::new(2.0,theme::required_input_palette().border);
             let check=|frame:&InputFrame|{
                 let radius=crate::ui_test_support::assert_single_input_perimeter(
-                    &frame.3,normal.0.rect,normal.0.rect,Some(expected));
+                    &frame.3,normal.0.rect,normal.0.rect,Rect::EVERYTHING,Some(expected));
                 assert_eq!(radius,egui::CornerRadius::same(theme::CONTROL_RADIUS));
                 check_stable(&normal,frame);
                 assert_eq!(normal.0.id,frame.0.id);
@@ -401,7 +401,7 @@ mod shared_input_rendering_tests{
             ctx.memory_mut(|memory|memory.surrender_focus(normal.0.id));
             let disabled=render(true,false,None);
             assert!(!disabled.0.enabled());
-            crate::ui_test_support::assert_single_input_perimeter(&disabled.3,normal.0.rect,normal.0.rect,None);
+            crate::ui_test_support::assert_single_input_perimeter(&disabled.3,normal.0.rect,normal.0.rect,Rect::EVERYTHING,None);
             check_stable(&normal,&disabled);
             drop(render);assert_eq!(draft,"검증 상호");
         }
@@ -487,7 +487,7 @@ mod shared_input_rendering_tests{
                         Vec2::new(260.0,theme::INPUT_HEIGHT),Sense::hover()
                     );
                     reception_recipient_inline_cell_editor(
-                        ui,cell,&mut draft,true,Some(cell.center()),phone,active
+                        ui,cell,cell,&mut draft,true,Some(cell.center()),phone,active
                     )
                 });
                 check_font(&edited.1,&expected);
@@ -501,7 +501,7 @@ mod shared_input_rendering_tests{
             let mut draft="010-1234-5678".to_owned();
             let mut draw=|required,focus|draw_input_at_dpi(&ctx,"010-1234-5678",None,scale,|ui|{
                 let (cell,_)=ui.allocate_exact_size(Vec2::new(260.0,36.0),Sense::hover());
-                reception_recipient_inline_cell_editor(ui,cell,&mut draft,focus,None,true,(false,required))
+                reception_recipient_inline_cell_editor(ui,cell,cell,&mut draft,focus,None,true,(false,required))
             });
             let initial=draw(false,true);
             let focused=draw(false,false);
@@ -509,7 +509,7 @@ mod shared_input_rendering_tests{
             check_stable(&initial,&focused);
             let required=draw(true,false);
             assert!(required.0.has_focus());
-            crate::ui_test_support::assert_single_input_perimeter(&required.3,initial.0.rect,initial.0.rect,
+            crate::ui_test_support::assert_single_input_perimeter(&required.3,initial.0.rect,initial.0.rect,Rect::EVERYTHING,
                 Some(egui::Stroke::new(2.0,theme::required_input_palette().border)));
             check_stable(&initial,&required);
             drop(draw);assert_eq!(draft,"010-1234-5678");
@@ -542,7 +542,7 @@ mod shared_input_rendering_tests{
                         let responses=crate::composite_reception::reception_recipient_fields(
                             ui,&mut name,&mut address,&mut mobile,&mut phone,&mut note,highlights);
                         if editing{
-                            reception_recipient_inline_cell_editor(ui,responses[index].rect,&mut draft,focus,None,index==2,
+                            reception_recipient_inline_cell_editor(ui,responses[index].rect,responses[index].interact_rect,&mut draft,focus,None,index==2,
                                 highlights.states(index,crate::one_touch::recipient(ui,index)))
                         }else{responses[index].clone()}
                     });
@@ -552,20 +552,135 @@ mod shared_input_rendering_tests{
                     crate::ui_test_support::assert_rect_inside("recipient read slot",target,viewport,0.5);
                     assert!((target.height()-36.0).abs()<=0.5);
                     let expected_stroke=expected.and_then(|role|crate::highlight::palette(role).stroke);
-                    crate::ui_test_support::assert_single_input_perimeter(&read.3,target,viewport,expected_stroke);
+                    crate::ui_test_support::assert_single_input_perimeter(&read.3,target,viewport,viewport,expected_stroke);
                     let _=draw(true,true);
                     let focused=draw(true,false);
                     assert!(focused.0.has_focus(),"real overlay focus missing");
                     crate::ui_test_support::assert_rect_geometry("recipient same rect handoff",focused.0.rect,target,0.5);
-                    crate::ui_test_support::assert_single_input_perimeter(&focused.3,target,viewport,
+                    crate::ui_test_support::assert_single_input_perimeter(&focused.3,target,viewport,viewport,
                         expected_stroke.or(Some(ctx.style().visuals.selection.stroke)));
                     ctx.memory_mut(|memory|memory.surrender_focus(focused.0.id));
                     let returned=draw(false,false);
-                    crate::ui_test_support::assert_single_input_perimeter(&returned.3,target,viewport,expected_stroke);
+                    crate::ui_test_support::assert_single_input_perimeter(&returned.3,target,viewport,viewport,expected_stroke);
                     crate::ui_test_support::assert_rect_geometry("recipient return",returned.0.rect,target,0.5);
                     drop(draw);assert_eq!(draft,value);
                 }
             }
+        }
+
+        // Exercise the actual narrow horizontal contact-row scroll area.
+        // The clip of the read child is captured independently of the editor.
+        for (width,scale,role) in [(300.0,1.0,Role::LinkedPreview),(200.0,1.5,Role::RequiredInput)]{
+            use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_rect_geometry,assert_single_input_perimeter};
+            let ctx=test_context();
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,700.0));
+            let value="02-1234-5678";
+            let mut draft=value.to_owned();
+            let mut frame=|editing:bool,focus:bool,events:Vec<egui::Event>|{
+                let mut raw=egui::RawInput{screen_rect:Some(screen),events,..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).expect("recipient scroll viewport").native_pixels_per_point=Some(scale);
+                let mut read=None;
+                let mut edit=None;
+                begin_component_geometry();
+                let output=ctx.run(raw,|ctx|{
+                    assert_eq!(ctx.pixels_per_point(),scale);
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.set_width(width);
+                        let (mut name,mut address,mut mobile,mut phone,mut note)=
+                            ("수취인".to_owned(),"주소".to_owned(),"010-0000-0000".to_owned(),value.to_owned(),String::new());
+                        let highlights=FieldHighlights::new(
+                            std::array::from_fn(|i|i==3&&role==Role::LinkedPreview),
+                            std::array::from_fn(|i|i==3&&role==Role::RequiredInput),
+                            std::array::from_fn(|i|i==3&&editing));
+                        let responses=crate::composite_reception::reception_recipient_fields(
+                            ui,&mut name,&mut address,&mut mobile,&mut phone,&mut note,highlights);
+                        let target=&responses[3];
+                        let before=ui.clip_rect();
+                        if editing{
+                            edit=Some(reception_recipient_inline_cell_editor(ui,target.rect,target.interact_rect,
+                                &mut draft,focus,None,true,highlights.states(3,false)));
+                            assert_eq!(ui.clip_rect(),before,"recipient overlay leaked parent clip");
+                        }
+                        read=Some(target.clone());
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                let read=read.expect("real phone read control");
+                let clip=samples.iter().rev().find(|sample|sample.role=="recipient field hit"&&sample.rect==read.rect)
+                    .expect("independent contact child clip").clip.intersect(screen);
+                (read,edit,clip,output)
+            };
+            let check=|read:&Response,edit:Option<&Response>,clip:Rect,output:&egui::FullOutput|{
+                let expected=read.rect.intersect(clip);
+                let actual=edit.unwrap_or(read).interact_rect.intersect(screen);
+                if expected.is_positive(){
+                    assert_rect_geometry("scrolled phone hit",actual,expected,0.5);
+                    assert_single_input_perimeter(output,read.rect,clip,screen,crate::highlight::palette(role).stroke);
+                }else{
+                    assert!(!actual.is_positive(),"fully hidden phone acquired a hit target");
+                }
+                // Compare actual glyph and surface clips against the child.
+                for paint in &output.shapes{
+                    let mut texts=Vec::new();
+                    collect_input(&paint.shape,value,&mut texts);
+                    for text in texts{
+                        let visible=text.rect.intersect(paint.clip_rect).intersect(screen);
+                        if visible.is_positive(){
+                            assert!(expected.is_positive(),"hidden phone painted a glyph");
+                            crate::ui_test_support::assert_rect_inside("scrolled phone glyph",visible,expected,0.5);
+                        }
+                    }
+                    fn check_shapes(shape:&egui::Shape,paint_clip:Rect,screen:Rect,target:Rect,expected:Rect){
+                        match shape{
+                            egui::Shape::Rect(s) if (s.rect.left()-target.left()).abs()<=0.5
+                                &&(s.rect.right()-target.right()).abs()<=0.5
+                                &&(s.rect.top()-target.top()).abs()<=0.5
+                                &&(s.rect.bottom()-target.bottom()).abs()<=0.5
+                                &&(s.fill.a()>0||s.stroke.width>0.0)=>{
+                                let visible=s.rect.intersect(paint_clip).intersect(screen);
+                                if visible.is_positive(){
+                                    assert!(expected.is_positive(),"hidden phone painted outside child");
+                                    crate::ui_test_support::assert_rect_inside("scrolled phone surface",visible,expected,0.5);
+                                }
+                            }
+                            egui::Shape::Vec(shapes)=>for shape in shapes{check_shapes(shape,paint_clip,screen,target,expected);},
+                            _=>{}
+                        }
+                    }
+                    check_shapes(&paint.shape,paint.clip_rect,screen,read.rect,expected);
+                }
+            };
+            let _=frame(false,false,vec![]);
+            let (read,_,clip,output)=frame(false,false,vec![]);
+            let initial=read.rect;
+            let visible=initial.intersect(clip);
+            assert!(visible.width()<initial.width()-1.0,"fixture did not clip the actual phone");
+            if width==200.0{assert!(!visible.is_positive(),"fixture did not hide the phone");}
+            else{assert!(visible.is_positive(),"fixture did not partially show the phone");}
+            check(&read,None,clip,&output);
+            let (read,edit,clip,output)=frame(true,true,vec![]);
+            let edit=edit.expect("actual phone overlay");
+            assert_rect_geometry("scrolled same rect handoff",edit.rect,read.rect,0.5);
+            check(&read,Some(&edit),clip,&output);
+            ctx.memory_mut(|memory|memory.surrender_focus(edit.id));
+            let (read,_,clip,output)=frame(false,false,vec![]);
+            check(&read,None,clip,&output);
+            let point=egui::pos2(clip.center().x,read.rect.center().y);
+            let _=frame(false,false,vec![egui::Event::PointerMoved(point),
+                egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(-240.0,0.0),modifiers:Default::default()}]);
+            let mut moved=None;
+            for _ in 0..12{
+                let current=frame(false,false,vec![egui::Event::PointerMoved(point)]);
+                if current.0.rect.left()<initial.left()-2.0&&current.0.rect.intersect(current.2).is_positive(){
+                    moved=Some(current);break;
+                }
+            }
+            let (read,_,clip,output)=moved.expect("actual horizontal scroll did not reveal phone");
+            check(&read,None,clip,&output);
+            let (read,edit,clip,output)=frame(true,true,vec![]);
+            check(&read,edit.as_ref(),clip,&output);
+            drop(frame);
+            assert_eq!(draft,value);
         }
     }
     #[test]

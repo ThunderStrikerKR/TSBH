@@ -759,9 +759,9 @@ pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,regis
     id:egui::Id,ime_guard:bool)->Response{
     suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"")
 }
-pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
+pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,
     id:egui::Id,ime_guard:bool,hint:&str)->Response{
-    suggestion_text_field_inner(ui,value,width,inline.then(||typography::registry_input_text_margin(0,0)),id,ime_guard,hint)
+    suggestion_text_field_inner(ui,value,width,None,id,ime_guard,hint)
 }
 fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     id:egui::Id,ime_guard:bool,hint:&str)->Response{
@@ -1082,9 +1082,13 @@ impl From<crate::highlight::States> for RecipientEditorState{
     fn from(states:crate::highlight::States)->Self{Self(states)}
 }
 pub(crate) fn reception_recipient_inline_cell_editor(
-    ui:&mut Ui,cell:Rect,value:&mut String,request_focus:bool,
+    ui:&mut Ui,cell:Rect,visible:Rect,value:&mut String,request_focus:bool,
     click_at:Option<egui::Pos2>,phone_number:bool,active:impl Into<RecipientEditorState>
 )->Response{
+    // The read response belongs to the original scroll child. The overlay
+    // is rendered by its parent; retain its clip and full cell geometry.
+    let parent_clip=ui.clip_rect();
+    ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));
     let RecipientEditorState(states)=active.into();
     let role=states.resolve();
     if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}
@@ -1098,6 +1102,7 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
     if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
     if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}
+    ui.set_clip_rect(parent_clip);
     response
 }
 

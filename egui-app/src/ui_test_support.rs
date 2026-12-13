@@ -573,7 +573,7 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
 }
 /// Actual visible outer perimeter, including both neutral and accent strokes.
 pub(crate) fn assert_single_input_perimeter(output:&egui::FullOutput,
-    target:Rect,viewport:Rect,expected:Option<egui::Stroke>)->egui::CornerRadius{
+    target:Rect,viewport:Rect,screen:Rect,expected:Option<egui::Stroke>)->egui::CornerRadius{
     fn collect(shape:&egui::Shape,clip:Rect,target:Rect,
         out:&mut Vec<(Rect,Rect,egui::Stroke,egui::StrokeKind,egui::CornerRadius)>){
         match shape{
@@ -590,12 +590,12 @@ pub(crate) fn assert_single_input_perimeter(output:&egui::FullOutput,
     }
     let mut found=Vec::new();
     for paint in &output.shapes{collect(&paint.shape,paint.clip_rect,target,&mut found);}
-    assert!(target.intersect(viewport).is_positive(),"perimeter fixture must be visible");
+    assert!(target.intersect(viewport).intersect(screen).is_positive(),"perimeter fixture must be visible");
     assert_eq!(found.len(),1,"missing or duplicate input perimeter: {target:?}");
     let (actual,clip,stroke,kind,corners)=found[0];
     assert_rect_geometry("input perimeter",actual,target,0.5);
     assert_rect_geometry("input perimeter visible bounds",
-        actual.intersect(clip).intersect(viewport),target.intersect(viewport),0.5);
+        actual.intersect(clip).intersect(screen),target.intersect(viewport).intersect(screen),0.5);
     assert_eq!(kind,egui::StrokeKind::Inside);
     if let Some(expected)=expected{
         assert_geometry_value("input perimeter","stroke width",stroke.width,expected.width,0.01);
@@ -1299,7 +1299,7 @@ mod highlight_invariance_detector_tests{
         let correct=shape(target,stroke,egui::StrokeKind::Inside);
         let mut baseline=egui::FullOutput::default();
         baseline.shapes.push(egui::epaint::ClippedShape{clip_rect:viewport,shape:correct.clone()});
-        assert_eq!(assert_single_input_perimeter(&baseline,target,viewport,Some(stroke)),radius);
+        assert_eq!(assert_single_input_perimeter(&baseline,target,viewport,Rect::EVERYTHING,Some(stroke)),radius);
         for (label,shapes,clip) in [
             ("missing",vec![],viewport),
             ("duplicate",vec![correct.clone(),correct.clone()],viewport),
@@ -1308,11 +1308,12 @@ mod highlight_invariance_detector_tests{
             ("wrong width",vec![shape(target,egui::Stroke::new(1.0,stroke.color),egui::StrokeKind::Inside)],viewport),
             ("outside",vec![shape(target,stroke,egui::StrokeKind::Outside)],viewport),
             ("clipped",vec![correct.clone()],viewport.shrink(2.0)),
+            ("over-wide clip",vec![correct.clone()],target),
         ]{
             let mut out=egui::FullOutput::default();
             out.shapes=shapes.into_iter().map(|shape|egui::epaint::ClippedShape{clip_rect:clip,shape}).collect();
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                assert_single_input_perimeter(&out,target,viewport,Some(stroke)))).is_err(),
+                assert_single_input_perimeter(&out,target,viewport,Rect::EVERYTHING,Some(stroke)))).is_err(),
                 "perimeter detector accepted {label}");
         }
     }

@@ -1789,7 +1789,7 @@ impl ManualWorkspace {
     /// Overlay the approved Reception TextEdit on the already allocated
     /// recipient/item/freight cell. Editing never changes row geometry.
     fn selected_cell_editor_on_rect(
-        &mut self,ui:&mut egui::Ui,rect:egui::Rect,active:impl Into<crate::input::RecipientEditorState>,busy:bool
+        &mut self,ui:&mut egui::Ui,rect:egui::Rect,visible:egui::Rect,active:impl Into<crate::input::RecipientEditorState>,busy:bool
     )->(egui::Response,Option<CellNavigationKey>,bool){
         let slot=egui::Id::new(("manual-worksheet-editor",self.selected_recipient,
             self.selected_item.as_deref(),self.selected_field.as_str()));
@@ -1812,7 +1812,7 @@ impl ManualWorkspace {
                 )
             }else{
                 crate::input::reception_recipient_inline_cell_editor(
-                    ui,rect,&mut self.edit_text,focus,click_at,
+                    ui,rect,visible,&mut self.edit_text,focus,click_at,
                     matches!(self.selected_field.as_str(),"mobile"|"phone"),
                     active
                 )
@@ -1844,7 +1844,7 @@ impl ManualWorkspace {
         let (pointer_down,outside)=ui.input(|input|(
             input.pointer.any_down(),
             input.pointer.any_released() &&
-                input.pointer.interact_pos().is_some_and(|pos|!rect.contains(pos))));
+                input.pointer.interact_pos().is_some_and(|pos|!visible.contains(pos))));
         let blurred=if numeric{
             crate::input::reception_numeric_edit_finished(&response,step_interaction)
         }else{cell_navigation::worksheet_blur_finished(&response,false)};
@@ -2544,7 +2544,7 @@ impl ManualWorkspace {
                                                                 let recommended=drag_recommendations.contains(&target);
                                                                 let hovered=self.assignment_gesture.dragging.is_some()
                                                                     && manual_assignment_target_supported(&target)
-                                                                    && manual_assignment_drop_hit(fields,response.rect,drag_pointer);
+                                                                    && manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer);
                                                                 if hovered{
                                                                     drop_targets.observe(target.clone());
                                                                 }
@@ -2555,7 +2555,7 @@ impl ManualWorkspace {
                                                                 if selected && self.cell_editor_open() {
                                                                     let (editing,navigation,finished)=
                                                                         self.selected_cell_editor_on_rect(
-                                                                            fields,response.rect,
+                                                                            fields,response.rect,response.interact_rect,
                                                                             recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy
                                                                         );
                                                                     if let Some(navigation)=navigation{
@@ -2580,7 +2580,7 @@ impl ManualWorkspace {
                                                                     }
                                                                 }
                                                                 if recommended{
-                                                                    paint_manual_assignment_recommendation(fields,response.rect,hovered);
+                                                                    paint_manual_assignment_recommendation(fields,response.interact_rect,hovered);
                                                                 }
                                                             }
                                                         }
@@ -2666,7 +2666,7 @@ impl ManualWorkspace {
                                                                     let interaction=if selected && field!="product" && self.cell_editor_open(){
                                                                         let (editing,navigation,finished)=
                                                                             self.selected_cell_editor_on_rect(
-                                                                                items_ui,response.rect,
+                                                                                items_ui,response.rect,response.rect,
                                                                                 source_highlight::is_active(
                                                                                     active_link.as_ref(),key
                                                                                 ),busy
@@ -2806,7 +2806,7 @@ impl ManualWorkspace {
                                                                 if let Some(rect)=freight.amount_rect {
                                                                     let (_,navigation,finished)=
                                                                         self.selected_cell_editor_on_rect(
-                                                                            items_ui,rect,false,busy
+                                                                            items_ui,rect,rect,false,busy
                                                                         );
                                                                     if finished && self.edit_text!=self.current_value(){
                                                                         submit_direct=true;

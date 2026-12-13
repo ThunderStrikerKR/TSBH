@@ -237,7 +237,7 @@ impl AddressSearchPopup{
             row.add_enabled_ui(editable,|row|{
                 let width=row.available_width();
                 input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
-                    false,detail_id,ime_guard,"상세주소를 입력하세요.")
+                    detail_id,ime_guard,"상세주소를 입력하세요.")
             }).inner
         });
         if editable&&focus_detail{response.request_focus();}
@@ -325,7 +325,7 @@ impl AddressSearchPopup{
                             let input_width=(row.available_width()-search_width-theme::SPACE_8).max(1.0);
                             let response=row.add_enabled_ui(!self.selection_locked(),|row|
                                 input::suggestion_text_field_with_hint(row,&mut self.query,input_width,
-                                    false,editor_id,guard,HINT)).inner;
+                                    editor_id,guard,HINT)).inner;
                             if self.focus_search{response.request_focus();self.focus_search=false;}
                             if response.changed(){
                                 self.changed();step=None;result_enter=false;

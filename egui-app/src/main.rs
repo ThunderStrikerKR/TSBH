@@ -8507,7 +8507,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         e.target.selection.shipment_id==ship.id && e.cell.target==target){
                                         let navigation=cell_navigation::consume_worksheet_navigation_before_editor(contents.ctx(),confirmed_editor_slot(&ship.id,&target));
                                         let result=crate::input::reception_recipient_inline_cell_editor(
-                                            contents,response.rect,&mut editor.cell.text,editor.cell.focus_next,
+                                            contents,response.rect,response.interact_rect,&mut editor.cell.text,editor.cell.focus_next,
                                             editor.cell.click_at.take(),matches!(field,"mobile"|"phone"),
                                             recipient_highlights.states(field_index,crate::one_touch::recipient(contents,field_index)));
                                         cell_navigation::remember_worksheet_editor(contents.ctx(),
@@ -9389,7 +9389,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             .filter(|edit|edit.target==target) {
                                             let navigation=cell_navigation::consume_worksheet_navigation_before_editor(fields.ctx(),inline_editor_slot(&target));
                                             let edit_response=crate::input::reception_recipient_inline_cell_editor(
-                                                fields,response.rect,&mut editor.text,
+                                                fields,response.rect,response.interact_rect,&mut editor.text,
                                                 editor.focus_next,
                                                 editor.click_at.take(),
                                                 matches!(field,"mobile"|"phone"),

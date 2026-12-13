@@ -129,7 +129,24 @@ const recipientStateEquivalences=[
     `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
       fields,response.rect,source_highlight::is_active(active_link.as_ref(),&key),busy);`,
     `let (editing,navigation,finished)=self.selected_cell_editor_on_rect(
-      fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`]
+      fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`],
+  // Exact clip forwarding changes paint/hit behavior, not layout allocation.
+  // Full original fingerprints and independent clip contracts are retained.
+  ["manual_workspace.rs","show",
+    `fields,response.rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`,
+    `fields,response.rect,response.interact_rect,recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index)),busy);`],
+  ["manual_workspace.rs","show",
+    "manual_assignment_drop_hit(fields,response.rect,drag_pointer)",
+    "manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer)"],
+  ["manual_workspace.rs","show",
+    "paint_manual_assignment_recommendation(fields,response.rect,hovered)",
+    "paint_manual_assignment_recommendation(fields,response.interact_rect,hovered)"],
+  ["manual_workspace.rs","show",
+    "self.selected_cell_editor_on_rect(items_ui,response.rect,source_highlight::is_active(active_link.as_ref(),key),busy)",
+    "self.selected_cell_editor_on_rect(items_ui,response.rect,response.rect,source_highlight::is_active(active_link.as_ref(),key),busy)"],
+  ["manual_workspace.rs","show",
+    "self.selected_cell_editor_on_rect(items_ui,rect,false,busy)",
+    "self.selected_cell_editor_on_rect(items_ui,rect,rect,false,busy)"]
 ].map(([file,owner,before,after])=>({
   file,owner,before:tokenizeRust(before).map(t=>t.v),after:tokenizeRust(after).map(t=>t.v)
 }));
