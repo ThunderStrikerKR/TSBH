@@ -651,6 +651,15 @@ pub(crate) fn flexible_text_field(
     allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None)
 }
 
+/// Same flexible input geometry, with the shared persistent validation outline.
+pub(crate) fn flexible_text_field_with_required(
+    ui:&mut Ui,value:&mut String,width:f32,placeholder:&str,required:bool
+)->Response{
+    let response=flexible_text_field(ui,value,width,placeholder);
+    if required{crate::highlight::field_outline(ui,response.rect,crate::highlight::Role::RequiredInput);}
+    response
+}
+
 /// Editable registry cell: the grid already supplies the resting border.
 pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
     let width=form_field_width(ui,width);

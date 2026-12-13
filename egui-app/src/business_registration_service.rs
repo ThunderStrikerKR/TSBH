@@ -95,7 +95,7 @@ fn echo_matches(row:&Value,request:&Value)->bool{
     sent.iter().all(|(k,v)|echo.get(k)==Some(v))&&echo.iter().all(|(k,v)|
         sent.get(k)==Some(v)||v.as_str()==Some(""))
 }
-pub(crate) fn run(lookup:Lookup)->Result<Value,String>{
+fn run_single(lookup:Lookup)->Result<Value,String>{
     let number=lookup.number();
     if number.len()!=10||!number.bytes().all(|b|b.is_ascii_digit()){return Err("사업자등록번호를 확인하세요.".into());}
     match &lookup{
@@ -123,4 +123,36 @@ pub(crate) fn run(lookup:Lookup)->Result<Value,String>{
             Ok(info)
         }
     }
+}
+
+
+// Diagnose only values explicitly supplied by the user. The original full
+// verification remains the sole persisted result; probes cannot approve it.
+pub(crate) fn run(lookup:Lookup)->Result<Value,String>{
+    let mut info=run_single(lookup.clone())?;
+    let Lookup::Verify(request)=lookup else{return Ok(info)};
+    if info["verification"]["result"]!="notMatched"{return Ok(info);}
+    let mut base=json!({});
+    for key in ["b_no","start_dt","p_nm"]{base[key]=request[key].clone();}
+    let diagnose=||->Result<Vec<&'static str>,String>{
+        let core=run_single(Lookup::Verify(base.clone()))?;
+        if core["verification"]["result"]=="notMatched"{
+            return Ok(vec!["registrationNo","representative","openingDate"]);
+        }
+        let mut failures=Vec::new();
+        for (api,field) in [("b_nm","name"),("b_adr","address"),("b_sector","industry"),("b_type","category")]{
+            if let Some(value)=request.get(api){
+                let mut probe=base.clone();
+                probe[api]=value.clone();
+                let result=run_single(Lookup::Verify(probe))?;
+                if result["verification"]["result"]=="notMatched"{failures.push(field);}
+            }
+        }
+        Ok(failures)
+    };
+    match diagnose(){
+        Ok(fields)=>info["mismatchFields"]=json!(fields),
+        Err(error)=>info["diagnosticError"]=json!(error),
+    }
+    Ok(info)
 }
