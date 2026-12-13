@@ -1933,7 +1933,111 @@ pub(crate) mod general_screen_geometry_tests {
                 }
             }
         }
+        assert_dispatch_fulfillment_registry_content();
     }
+
+    // Part of the existing mandatory native registry regression.
+    fn assert_dispatch_fulfillment_registry_content(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,ComponentGeometry};
+        const FULL:&str="택배, 화물, 직접 배송, 퀵 배송, 방문 수령, 기타";
+        fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
+            let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
+            assert_eq!(cells.len(),15,"three actual dispatch rows with five columns");
+            cells
+        }
+        fn inks(shape:&egui::Shape,label:&str,out:&mut Vec<egui::Color32>){
+            match shape{
+                egui::Shape::Text(text) if text.galley.text()==label=>{
+                    for section in &text.galley.job.sections{
+                        let ink=section.format.color;
+                        out.push(text.override_text_color.unwrap_or(
+                            if ink==egui::Color32::PLACEHOLDER{text.fallback_color}else{ink}));
+                    }
+                }
+                egui::Shape::Vec(shapes)=>for shape in shapes{inks(shape,label,out);},
+                _=>{}
+            }
+        }
+        for (width,scale) in [(1400.0,1.0),(720.0,1.25)]{
+            let ctx=test_context();
+            let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+            let mut page=crate::settings_view::SettingsView::geometry_dispatch_fulfillment_registry_fixture(
+                Arc::clone(&gateway),ctx.clone());
+            let original=page.geometry_dispatch_detail_state().0.clone();
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,1000.0));
+            let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
+            let mut draw=|events:Vec<egui::Event>|{
+                let mut raw=egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.1),
+                    predicted_dt:0.1,events,focused:true,..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).expect("dispatch viewport").native_pixels_per_point=Some(scale);
+                let output=ctx.run(raw,|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|root|{
+                        let mut host=root.new_child(egui::UiBuilder::new()
+                            .id_salt("fulfillment-registry-content").max_rect(work).layout(Layout::top_down(Align::Min)));
+                        host.set_clip_rect(work);host.set_width(work.width());
+                        page.show_page(&mut host,Arc::clone(&gateway));
+                    });
+                });
+                (output,finish_component_geometry(screen))
+            };
+            for _ in 0..3{let _=draw(vec![]);}
+            let (_,mut samples)=draw(vec![]);
+            let before=cells(&samples)[3].rect.left();
+            if width==720.0{
+                let pointer=cells(&samples)[0].rect.intersect(cells(&samples)[0].clip).center();
+                for frame in 0..12{
+                    let mut events=Vec::new();
+                    if frame==0{events.push(egui::Event::PointerMoved(pointer));}
+                    if frame<3{events.push(egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
+                        delta:egui::vec2(-1200.0,0.0),modifiers:egui::Modifiers::NONE});}
+                    samples=draw(events).1;
+                }
+                assert!(cells(&samples)[3].rect.left()<before-0.5,"native horizontal scrolling must expose fulfillment");
+            }
+            let (output,samples)=draw(vec![egui::Event::PointerGone]);
+            let data=cells(&samples);
+            for (index,label,overflow) in [(3,FULL,true),(8,"택배",false),(13,"미설정",false)]{
+                let cell=data[index];
+                assert!(cell.clip.expand(0.5).contains_rect(cell.rect),"fulfillment column must be reachable: {width}");
+                let (rect,clip)=painted_text_rects(&output,label).into_iter()
+                    .find(|(rect,clip)|cell.rect.expand(0.5).contains_rect(*clip)
+                        &&rect.intersect(*clip).is_positive())
+                    .unwrap_or_else(||panic!("missing actual fulfillment caption {label}"));
+                assert_eq!(!clip.expand(0.5).contains_rect(rect),overflow,"caption clipping {label}");
+            }
+            let mut colors=Vec::new();
+            for shape in &output.shapes{inks(&shape.shape,FULL,&mut colors);}
+            let muted=typography::management_table_cell_color_with_state(
+                typography::ManagementTableCellRole::Muted,theme::TextState::Normal);
+            assert!(!colors.is_empty()&&colors.iter().all(|ink|*ink==muted),"inactive fulfillment ink");
+            // Hover fitting cells first, then the overflowing one. Advance
+            // native time without repeating movement and resetting hover delay.
+            for (index,label) in [(8,"택배"),(13,"미설정"),(3,FULL)]{
+                let pointer=data[index].rect.center();
+                let _=draw(vec![egui::Event::PointerMoved(pointer)]);
+                let mut fully_visible=0;
+                for _ in 0..16{
+                    let (output,_)=draw(vec![]);
+                    fully_visible=painted_text_rects(&output,label).iter()
+                        .filter(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect)).count();
+                }
+                // Fitting: exactly one cell caption; overflowing: exactly
+                // one fully visible original caption supplied by the tooltip.
+                assert_eq!(fully_visible,1,"missing or duplicate full caption {label}, width={width}");
+            }
+            let pointer=data[3].rect.center();
+            for pressed in [true,false]{
+                let _=draw(vec![egui::Event::PointerButton{pos:pointer,button:egui::PointerButton::Primary,
+                    pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+            drop(draw);
+            assert_eq!(page.geometry_dispatch_detail_state().1,Some(&original[0]),
+                "click on overflowing fulfillment cell must open the correct original row");
+            assert_eq!(page.geometry_dispatch_detail_state().0,&original,"hover/click must not change settings");
+        }
+    }
+
     #[test]
     fn actual_account_registry_input_highlights_match_cells(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,

@@ -1680,3 +1680,7 @@
 
 ### 303차 후속 / 상품 인도 방식 체크박스 밀도 (2026-12-14 KST)
 - 사용자 화면 피드백 및 Q1 승인. 기준 Asterism MAIN 1f376988baa3ca6682d2c038e2bab2725e1228b4. 원인: modal_labeled_row_with_width의 36pt interact_size.y와 폼 기본 8pt gap이 6개 선택 항목 내부까지 상속되어 44pt pitch. checkbox::compact_group에서 child 전용 24pt native 최소 높이 및 4pt 내부 간격(3행 80pt 목표), 기존 2열/단열 전환과 선택/저장/아이콘/폰트/외부 8pt 간격 유지. 일반 입력/표/독립 체크박스 영향 없음. 기존 공통 checkbox 렌더 fixture에 실제 native 3행의 높이/간격/상태/외부 style 보존 확인 추가, 새 테스트 함수 및 CI job 없음. 기존 composite 소비자 및 공통 API inventory 갱신. 실제 Windows 라벨/첫 행 정렬, 작은 폭, 스크롤 및 DPI 미검증. PATCH/STATIC / NOT_VERIFIED. 주소검색 우편번호/건물명 위계는 별도 UX 설계 요청이며 이 변경에 포함하지 않음.
+
+### 305차 FUL-A05 — 입출고지 목록 native 검증 보강 (2026-12-14 KST)
+- 기준 MAIN 63cbbca36078fd23c08393493da0721093dc82da. 304차 상세형 목록 5열 [160,300,125,220,32], 8pt 간격 4개, 최소 869pt/카드 최대 960pt. 기존 registry_cell → paint_management_caption → overflow_region_tooltip 경로 및 FUL canonical label 유지. 운영 표시/UI/업무 엔진 수정 불필요.
+- Q1 승인: 기존 mandatory actual_settings_registry_actions_remain_complete에서 별도 합성 fixture로 6개 역순 저장/일시 중지, 단일 택배, legacy missing 검증. 1400pt/100%, 720pt/125% native 표/가로 스크롤, 실제 paint 원문/clip 및 muted ink, hover 시간으로 fitting tooltip 중복 방지/overflow 전체 원문 단일 표시, 해당 셀 native 클릭으로 원래 행 상세 진입/데이터 불변을 검사. 기존 fixture 및 검증 유지. 생산 코드/공통 table/tooltip/304차 UI/CI workflow 변경 없음. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.

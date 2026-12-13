@@ -2537,6 +2537,18 @@ impl SettingsView {
         page
     }
 
+    pub(crate) fn geometry_dispatch_fulfillment_registry_fixture(gateway:Arc<dyn BandoGateway>,ctx:Context)->Self{
+        let mut page=Self::geometry_registry_fixture(gateway,ctx,7,3,false);
+        // Reverse persisted order to verify canonical labels. The long row
+        // is inactive but editable. The third row remains legacy missing.
+        page.draft["dispatchLocations"][0]["fulfillmentMethods"]=json!(["OTHER","PICKUP","QUICK","SELF_DELIVERY","CARGO","PARCEL"]);
+        page.draft["dispatchLocations"][0]["active"]=json!(false);
+        page.draft["dispatchLocations"][1]["fulfillmentMethods"]=json!(["PARCEL"]);
+        page.draft["dispatchLocations"][1]["active"]=json!(true);
+        page.source["settings"]=page.draft.clone();
+        page
+    }
+
     pub(crate) fn geometry_dispatch_fulfillment_fixture(gateway:Arc<dyn BandoGateway>,ctx:Context)->Self{
         let mut page=Self::geometry_fixture(gateway,ctx,7,true);
         page.draft=json!({"dispatchLocations":canonical("dispatchLocations",None)});
