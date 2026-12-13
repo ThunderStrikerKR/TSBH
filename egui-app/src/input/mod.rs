@@ -724,11 +724,11 @@ pub(crate) fn fixed_hyphen_field(
 }
 
 /// Editable registry cell: the grid already supplies the resting border.
-pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32)->Response{
+pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32,margin:egui::Margin)->Response{
     let slot=ui.max_rect();
     let width=form_field_width(ui,width);
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
-        typography::registry_input_text_margin()).frame(false);
+        margin).frame(false);
     let response=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit,None);
     registry_field_outline(ui,&response,slot);
     response
@@ -766,16 +766,21 @@ pub(crate) fn suggestion_ime_state(ctx:&egui::Context,focused:bool,was_composing
 
 /// Same native editor geometry; explicit ID lets the suggestion owner
 /// consume navigation keys before TextEdit handles them.
-pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
+pub(crate) fn suggestion_text_field(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     id:egui::Id,ime_guard:bool)->Response{
-    suggestion_text_field_with_hint(ui,value,width,inline,id,ime_guard,"")
+    suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"")
 }
 pub(crate) fn suggestion_text_field_with_hint(ui:&mut Ui,value:&mut String,width:f32,inline:bool,
+    id:egui::Id,ime_guard:bool,hint:&str)->Response{
+    suggestion_text_field_inner(ui,value,width,inline.then(||typography::registry_input_text_margin(0,0)),id,ime_guard,hint)
+}
+fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     id:egui::Id,ime_guard:bool,hint:&str)->Response{
     // The table allocated this slot before native text measurement.
     let slot=ui.max_rect();
     let width=form_field_width(ui,width);
-    let margin=if inline{typography::registry_input_text_margin()}else{typography::form_input_text_margin()};
+    let inline=registry_margin.is_some();
+    let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);
     let mut edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         margin).frame(!inline).id(id);
     if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}

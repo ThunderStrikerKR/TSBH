@@ -298,7 +298,7 @@ struct InputSuggestionState{
 /// Consume only this editor's navigation keys before native TextEdit.
 /// A composition/commit pass is left to the native IME.
 pub(crate) fn management_input_suggestions(
-    ui:&mut Ui,current:&mut String,width:f32,inline:bool,
+    ui:&mut Ui,current:&mut String,width:f32,registry_margin:Option<egui::Margin>,
     choices:impl Fn(&str)->Vec<&'static str>,
 )->Response{
     let editor_id=ui.next_auto_id().with("management-input-suggestion-editor");
@@ -346,7 +346,7 @@ pub(crate) fn management_input_suggestions(
         if let Some(id)=state.popup{crate::overlay::dismiss_input_menu(&ctx,id);}
         state.active=None;
     }
-    let mut owner=crate::input::suggestion_text_field(ui,current,width,inline,editor_id,ime_guard);
+    let mut owner=crate::input::suggestion_text_field(ui,current,width,registry_margin,editor_id,ime_guard);
     let options=choices(current);
     if owner.changed()||state.query!=*current||state.active.is_some_and(|n|n>=options.len()){
         state.active=None;

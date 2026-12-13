@@ -233,6 +233,9 @@ pub(crate) fn management_master_column_rules(
     if clip.width()<=0.0 || clip.height()<=0.0{return;}
     let painter=ui.painter().with_shared_clip(clip);
     for x in boundaries{
+        #[cfg(test)]
+        crate::ui_test_support::record_component_geometry("table column divider",
+            Rect::from_min_max(egui::pos2(x-0.5,region.top()),egui::pos2(x+0.5,region.bottom())),clip,None);
         if x>clip.left() && x<clip.right() {
             let half=theme::SOFT_DIVIDER_WIDTH/2.0;
             theme::paint_soft_rule(&painter,Rect::from_min_max(
@@ -433,7 +436,11 @@ fn registry_table_inner<const N:usize>(
                 let tone=if real{crate::table::RowTone::SelectedIf(selected(index))}
                     else{crate::table::RowTone::Alternating};
                 crate::table::fixed_row(body,index,rect,index,&widths,gap,tone,|row,cells|{
-                    if real{draw(row,cells,index,rect);}
+                    if real{
+                        #[cfg(test)]
+                        crate::ui_test_support::record_component_geometry("registry grid row",rect,row.clip_rect(),None);
+                        draw(row,cells,index,rect);
+                    }
                 });
             }
         });
@@ -1900,15 +1907,26 @@ pub(crate) fn freight_settings_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::H
     control_cell(ui,id,rect,clip,layout,true,true,draw)
 }
 
-/// Registry text editors share the full cell's clip and symmetric focus inset.
-pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cell:Rect,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32)->R)->R{
-    let rect=crate::ui_layout::geometry::aligned_rect(cell.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));
-    let clip=ui.clip_rect().intersect(cell);
+/// Actual visible column ends at the midpoint between content cells.
+fn registry_grid_column(cells:&[Rect],index:usize)->Rect{
+    let cell=cells[index];
+    let left=if index==0{cell.left()}else{(cells[index-1].right()+cell.left())*0.5};
+    let right=if index+1==cells.len(){cell.right()}else{(cell.right()+cells[index+1].left())*0.5};
+    Rect::from_min_max(egui::pos2(left,cell.top()),egui::pos2(right,cell.bottom()))
+}
+/// Clip and inset against the grid, not the gap-excluding content rectangle.
+pub(crate) fn registry_edit_cell<R>(ui:&mut Ui,cells:&[Rect],index:usize,id:impl std::hash::Hash,draw:impl FnOnce(&mut Ui,f32,egui::Margin)->R)->R{
+    let cell=cells[index];
+    let column=registry_grid_column(cells,index);
+    let rect=crate::ui_layout::geometry::aligned_rect(column.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));
+    let clip=ui.clip_rect().intersect(column);
+    let margin=typography::registry_input_text_margin(
+        (cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8);
     #[cfg(test)]
-    crate::ui_test_support::record_component_geometry("registry input cell",cell,clip,None);
+    crate::ui_test_support::record_component_geometry("registry input cell",cell,ui.clip_rect(),None);
     let enabled=ui.is_enabled();
     control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
-        |editor|draw(editor,rect.width()))
+        |editor|draw(editor,rect.width(),margin))
 }
 // The worksheet's browse and edit modes use one trailing guide.
 // Retain the full-column paint clip (including the focused editor border).

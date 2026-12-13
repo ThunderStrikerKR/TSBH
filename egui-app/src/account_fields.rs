@@ -149,13 +149,13 @@ struct NumberEdit{
     pending:bool,
 }
 
-pub(super) fn edit_registry_cell(ui:&mut Ui,cell:eframe::egui::Rect,id:impl std::hash::Hash,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
-    crate::table::registry_edit_cell(ui,cell,id,|editor,width|edit(editor,key,bank,current,width,true,stored_number))
+pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
+    crate::table::registry_edit_cell(ui,cells,column,id,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))
 }
 pub(super) fn edit_form(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32)->Response{
-    edit(ui,key,bank,current,width,false,None)
+    edit(ui,key,bank,current,width,None,None)
 }
-fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool,stored_number:Option<&str>)->Response{
+fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,registry_margin:Option<eframe::egui::Margin>,stored_number:Option<&str>)->Response{
     let before=(key=="number").then(||current.clone());
     let before_cursor=if before.is_some(){crate::input::separator_cursor_before_edit(ui)}else{None};
     let explicit_hyphen=before.is_some()&&ui.input(|input|input.events.iter().any(|event|
@@ -163,9 +163,9 @@ fn edit(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32,inline:bool,
     ));
     let history=before.is_some()&&crate::input::separator_history_shortcut_only(ui);
     if key=="bank"{
-        return crate::dropdown::management_input_suggestions(ui,current,width,inline,suggestions);
+        return crate::dropdown::management_input_suggestions(ui,current,width,registry_margin,suggestions);
     }
-    let mut response=if inline{crate::input::registry_text_field(ui,current,width)}
+    let mut response=if let Some(margin)=registry_margin{crate::input::registry_text_field(ui,current,width,margin)}
         else{crate::input::flexible_text_field(ui,current,width,"")};
     if let Some(before)=before{
         let id=response.id.with("account-number-live-edit");

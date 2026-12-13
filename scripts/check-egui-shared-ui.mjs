@@ -2886,34 +2886,47 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   };
   check("settings_view.rs","show_account_rows",[
     ['for (column,key) in ["bank","number","holder"].into_iter().enumerate()',1],
-    ["account_fields::edit_registry_cell(row,cell,(&id,key),key,&bank,&mut current,stored_number)",1],
+    ["account_fields::edit_registry_cell(row,&cells,column,(&id,key),key,&bank,&mut current,stored_number)",1],
     ["highlight::field_outline(",0]
   ]);
   check("account_fields.rs","edit_registry_cell",[
-    ["crate::table::registry_edit_cell(ui,cell,id,|editor,width|edit(editor,key,bank,current,width,true,stored_number))",1]
+    ["crate::table::registry_edit_cell(ui,cells,column,id,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))",1]
   ]);
   check("account_fields.rs","edit",[
-    ["crate::dropdown::management_input_suggestions(ui,current,width,inline,suggestions)",1],
-    ["crate::input::registry_text_field(ui,current,width)",1],["highlight::field_outline(",0]
+    ["crate::dropdown::management_input_suggestions(ui,current,width,registry_margin,suggestions)",1],
+    ["crate::input::registry_text_field(ui,current,width,margin)",1],["highlight::field_outline(",0]
+  ]);
+  check("table/mod.rs","registry_grid_column",[
+    ["let left=if index==0{cell.left()}else{(cells[index-1].right()+cell.left())*0.5};",1],
+    ["let right=if index+1==cells.len(){cell.right()}else{(cell.right()+cells[index+1].left())*0.5};",1],
+    ["Rect::from_min_max(egui::pos2(left,cell.top()),egui::pos2(right,cell.bottom()))",1]
   ]);
   check("table/mod.rs","registry_edit_cell",[
-    ["let rect=crate::ui_layout::geometry::aligned_rect(cell.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));",1],
-    ["let clip=ui.clip_rect().intersect(cell);",1],
-    ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,|editor|draw(editor,rect.width()))",1]
+    ["let column=registry_grid_column(cells,index);",1],
+    ["let rect=crate::ui_layout::geometry::aligned_rect(column.shrink(crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET));",1],
+    ["let clip=ui.clip_rect().intersect(column);",1],
+    ["typography::registry_input_text_margin((cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8)",1],
+    ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,|editor|draw(editor,rect.width(),margin))",1]
   ]);
   check("ui_tokens.rs",null,[["const REGISTRY_EDITOR_FOCUS_INSET:f32=3.0;",1]]);
   check("typography.rs","registry_input_text_margin",[
-    ["input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET) as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1]
+    ["input_text_margin((crate::ui_tokens::SPACE_8-crate::ui_tokens::REGISTRY_EDITOR_FOCUS_INSET) as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1],
+    ["margin.left+=leading;",1],["margin.right+=trailing;",1]
   ]);
   check("dropdown/mod.rs","management_input_suggestions",[
-    ["crate::input::suggestion_text_field(ui,current,width,inline,editor_id,ime_guard)",1]
+    ["crate::input::suggestion_text_field(ui,current,width,registry_margin,editor_id,ime_guard)",1]
   ]);
   check("input/mod.rs","registry_text_field",[
     ["let slot=ui.max_rect();let width=form_field_width(ui,width);",1],
     ["registry_field_outline(ui,&response,slot);",1],["highlight::field_outline(",0]
   ]);
-  check("input/mod.rs","suggestion_text_field_with_hint",[
+  check("input/mod.rs","suggestion_text_field",[
+    ['suggestion_text_field_inner(ui,value,width,registry_margin,id,ime_guard,"")',1]
+  ]);
+  check("input/mod.rs","suggestion_text_field_inner",[
     ["let slot=ui.max_rect();let width=form_field_width(ui,width);",1],
+    ["let inline=registry_margin.is_some();",1],
+    ["let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);",1],
     ["if inline{registry_field_outline(ui,&response,slot);}",1],["highlight::field_outline(",0]
   ]);
   check("input/mod.rs","registry_field_outline",[

@@ -509,22 +509,58 @@ fn assert_registry_action_bounds(sample:&ComponentGeometry,tolerance:f32)->bool{
 }
 /// Independent table cell trace, native input response and actual paint are
 /// three different observations. A missing input or outline is a failure.
-pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect)
+pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,output:&egui::FullOutput)
     ->Vec<(Rect,Rect,egui::Id,bool)>{
+    // Measure against the independent table row and column-rule painter.
+    fn painted_rule(shape:&egui::Shape,clip:Rect,rule:Rect,visible:Rect)->usize{
+        match shape{
+            egui::Shape::Rect(r) if r.fill==theme::border_ink(theme::BorderRole::Divider)
+                &&edges_near(r.rect,rule)&&clip.expand(0.5).contains_rect(visible)=>1,
+            egui::Shape::Vec(shapes)=>shapes.iter().map(|s|painted_rule(s,clip,rule,visible)).sum(),
+            _=>0,
+        }
+    }
     let cells=samples.iter().filter(|s|s.role=="registry input cell").collect::<Vec<_>>();
     let mut targets=Vec::new();
     for cell in cells{
-        let expected=cell.rect.shrink(3.0); // approved 42pt row / 36pt editor
+        let rows=samples.iter().filter(|s|s.role=="registry grid row"&&s.rect.contains(cell.rect.center())).collect::<Vec<_>>();
+        assert_eq!(rows.len(),1,"registry input must belong to one grid row");
+        let row=rows[0];
+        let viewport=row.clip.intersect(screen);
+        if !row.rect.intersect(viewport).is_positive(){continue;}
+        let rules=samples.iter().filter(|s|s.role=="table column divider"
+            &&(s.rect.top()-row.rect.top()).abs()<=0.5
+            &&(s.rect.bottom()-row.rect.bottom()).abs()<=0.5
+            &&row.rect.contains(s.rect.center())).collect::<Vec<_>>();
+        assert_eq!(rules.len(),3,"four account columns must have three actual grid boundaries");
+        let mut left=row.rect.left();
+        let mut right=row.rect.right();
+        for rule in rules{
+            let x=rule.rect.center().x;
+            if x<cell.rect.center().x{left=left.max(x);}else{right=right.min(x);}
+            let visible=rule.rect.intersect(viewport);
+            if visible.is_positive()&&x>viewport.left()&&x<viewport.right(){
+                let count:usize=output.shapes.iter().map(|s|painted_rule(&s.shape,s.clip_rect,rule.rect,visible)).sum();
+                assert_eq!(count,1,"missing or duplicate actual account column rule");
+            }
+        }
+        let grid=Rect::from_min_max(egui::pos2(left,row.rect.top()),egui::pos2(right,row.rect.bottom()));
+        let expected=grid.shrink(3.0);
+        assert_geometry_value("registry grid","height",row.rect.height(),42.0,0.5);
+        let visible=expected.intersect(viewport);
+        if !visible.is_positive(){continue;}
         let matches=samples.iter().filter(|s|s.role=="input"&&s.hit.is_some()
             &&cell.rect.contains(s.rect.center())).collect::<Vec<_>>();
         assert_eq!(matches.len(),1,"registry cell must render exactly one native editor: {:?}",cell.rect);
         let native=matches[0];
         let hit=native.hit.expect("registry input native hit");
-        assert_rect_inside("registry editor",native.rect,cell.rect,0.5);
-        let visible=expected.intersect(cell.clip).intersect(screen);
-        if !visible.is_positive(){continue;}
+        assert_rect_geometry("registry native editor",native.rect,expected,0.5);
+        assert_rect_geometry("registry native visible bounds",native.rect.intersect(native.clip).intersect(screen),visible,0.5);
+        if hit.enabled{
+            assert_rect_geometry("registry native hit bounds",hit.rect.intersect(screen),visible,0.5);
+        }
         assert!(!targets.iter().any(|&(_,_,id,_)|id==hit.id),"duplicate registry editor ID");
-        targets.push((cell.rect,cell.clip.intersect(screen),hit.id,hit.enabled));
+        targets.push((grid,viewport.intersect(grid),hit.id,hit.enabled));
     }
     targets
 }
@@ -565,13 +601,11 @@ pub(crate) fn assert_single_input_perimeter(output:&egui::FullOutput,
 /// computed rectangle. Every visible active cell needs exactly one outline;
 /// an inactive/disabled cell must not acquire one.
 pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
-    targets:&[(Rect,Rect,egui::Id,bool)],active:Option<egui::Id>){
-    fn collect(shape:&egui::Shape,clip:Rect,out:&mut Vec<(egui::Rect,Rect,f32,egui::StrokeKind)>){
+    targets:&[(Rect,Rect,egui::Id,bool)],active:&[egui::Id]){
+    fn collect(shape:&egui::Shape,clip:Rect,out:&mut Vec<(egui::Rect,Rect,egui::Stroke,egui::StrokeKind,egui::CornerRadius,egui::Color32)>){
         match shape{
-            egui::Shape::Rect(frame) if frame.stroke.width>0.0&&
-                frame.stroke.color==theme::border_ink(theme::BorderRole::Focus)&&
-                frame.fill==egui::Color32::TRANSPARENT=>{
-                out.push((frame.rect,clip,frame.stroke.width,frame.stroke_kind));
+            egui::Shape::Rect(frame) if frame.stroke.width>0.0&&frame.stroke.color.a()>0=>{
+                out.push((frame.rect,clip,frame.stroke,frame.stroke_kind,frame.corner_radius,frame.fill));
             }
             egui::Shape::Vec(shapes)=>for shape in shapes{collect(shape,clip,out);},
             _=>{}
@@ -583,15 +617,22 @@ pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
         let expected=cell.shrink(3.0);
         let visible=expected.intersect(clip);
         if !visible.is_positive(){continue;}
-        let found=outlines.iter().filter(|(rect,paint_clip,_,_)|
-            cell.contains(rect.center())&&rect.intersect(*paint_clip).intersect(visible).is_positive()
+        let found=outlines.iter().filter(|(rect,paint_clip,_,_,_,_)|
+            cell.contains(rect.center())&&
+            (cell.expand(0.5).contains_rect(*rect)||
+                ((rect.center()-expected.center()).length()<=3.0&&
+                (rect.width()-expected.width()).abs()<=12.0&&(rect.height()-expected.height()).abs()<=12.0))&&
+            rect.intersect(*paint_clip).intersect(visible).is_positive()
         ).collect::<Vec<_>>();
-        let wanted=if enabled&&active==Some(id){1}else{0};
+        let wanted=if enabled&&active.contains(&id){1}else{0};
         assert_eq!(found.len(),wanted,"registry highlight missing, unexpected or duplicated: {cell:?}");
         if wanted==1{
-            let &(actual,paint_clip,stroke,kind)=found[0];
+            let &(actual,paint_clip,stroke,kind,corners,fill)=found[0];
             assert_rect_geometry("registry highlight",actual,expected,0.5);
-            assert_geometry_value("registry highlight","inside stroke width",stroke,2.0,0.01);
+            assert_geometry_value("registry highlight","inside stroke width",stroke.width,2.0,0.01);
+            assert_eq!(stroke.color,theme::border_ink(theme::BorderRole::Focus));
+            assert_eq!(fill,egui::Color32::TRANSPARENT);
+            assert_eq!(corners,egui::CornerRadius::same(6));
             assert_eq!(kind,egui::StrokeKind::Inside);
             // The viewport may cut a partially visible row, but the painter
             // must never clip more than that independent cell/viewport.
@@ -599,7 +640,7 @@ pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
                 actual.intersect(paint_clip).intersect(clip),visible,0.5);
         }
     }
-    if let Some(id)=active{
+    for &id in active{
         assert!(targets.iter().any(|&(_,_,target,enabled)|target==id&&enabled),
             "required active registry cell was not rendered");
     }

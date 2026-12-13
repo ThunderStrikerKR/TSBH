@@ -2004,13 +2004,12 @@ impl SettingsView{
                 let account=&mut accounts[index];
                 let id=field(account,"id");
                 for (column,key) in ["bank","number","holder"].into_iter().enumerate(){
-                    let cell=cells[column];
                     let mut current=field(account,key);
                     let bank=field(account,"bank");
                     let stored_number=settings(&self.source)["accounts"].as_array().into_iter().flatten()
                         .find(|stored|stored["id"].as_str()==Some(id.as_str()))
                         .and_then(|stored|stored["number"].as_str());
-                    let response=account_fields::edit_registry_cell(row,cell,(&id,key),key,&bank,&mut current,stored_number);
+                    let response=account_fields::edit_registry_cell(row,&cells,column,(&id,key),key,&bank,&mut current,stored_number);
                     if key=="bank"&&added_account==Some(id.as_str())&&response.enabled(){
                         response.request_focus();
                         response.scroll_to_me(None);

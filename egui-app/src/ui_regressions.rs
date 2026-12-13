@@ -1686,7 +1686,7 @@ pub(crate) mod general_screen_geometry_tests {
         // including the bank autocomplete path, at four native scales.
         for (width,scale,read_only) in [(1400.0,1.0,false),(1400.0,1.25,false),
             (1400.0,1.5,false),(1400.0,2.0,false),(720.0,1.25,false),(1400.0,1.0,true)]{
-            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let ctx=test_context();
             let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
             let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
                 Arc::clone(&gateway),ctx.clone(),2,2,read_only);
@@ -1694,8 +1694,12 @@ pub(crate) mod general_screen_geometry_tests {
             let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
             let mut draw=|events:Vec<egui::Event>|{
                 let time=ctx.input(|i|i.time)+0.1;
-                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),
-                    predicted_dt:0.1,events,..Default::default()},|ctx|{
+                let mut raw=egui::RawInput{screen_rect:Some(screen),time:Some(time),
+                    predicted_dt:0.1,events,..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).expect("account fixture viewport").native_pixels_per_point=Some(scale);
+                let output=ctx.run(raw,|ctx|{
+                    assert_eq!(ctx.input(|input|input.content_rect()),screen,"account fixture logical screen");
+                    assert_eq!(ctx.pixels_per_point(),scale,"account fixture native DPI");
                     begin_component_geometry();
                     egui::CentralPanel::default().show(ctx,|root|{
                         let mut host=root.new_child(egui::UiBuilder::new()
@@ -1707,12 +1711,12 @@ pub(crate) mod general_screen_geometry_tests {
                 let samples=finish_component_geometry(screen);
                 assert_eq!(samples.iter().filter(|s|s.role=="registry input cell").count(),6,
                     "two accounts must render all six editor slots");
-                let targets=registry_input_targets(&samples,screen);
+                let targets=registry_input_targets(&samples,screen,&output);
                 (output,targets)
             };
             for _ in 0..3{let _=draw(vec![egui::Event::PointerGone]);}
             let (output,baseline)=draw(vec![egui::Event::PointerGone]);
-            assert_registry_input_highlights(&output,&baseline,None);
+            assert_registry_input_highlights(&output,&baseline,&[]);
             let stable=|now:&[(Rect,Rect,egui::Id,bool)]|{
                 assert_eq!(now.len(),baseline.len(),"registry editor count changed with state");
                 for &(cell,clip,id,enabled) in &baseline{
@@ -1733,18 +1737,27 @@ pub(crate) mod general_screen_geometry_tests {
                 let _=draw(vec![egui::Event::PointerMoved(point)]);
                 let (hover,targets)=draw(vec![egui::Event::PointerMoved(point)]);
                 stable(&targets);
-                assert_registry_input_highlights(&hover,&targets,enabled.then_some(id));
+                assert_registry_input_highlights(&hover,&targets,if enabled{std::slice::from_ref(&id)}else{&[]});
                 if enabled{
                     ctx.memory_mut(|memory|memory.request_focus(id));
                     let (focus,targets)=draw(vec![egui::Event::PointerGone]);
                     assert!(ctx.memory(|memory|memory.has_focus(id)),"native account editor focus not exercised");
                     stable(&targets);
-                    assert_registry_input_highlights(&focus,&targets,Some(id));
+                    assert_registry_input_highlights(&focus,&targets,&[id]);
                     // Use a real edit event on the holder field (rightmost
                     // data cell), not a separate synthetic paint helper.
                     let holder=baseline.iter().filter(|(r,_,_,_)|(r.center().y-cell.center().y).abs()<0.5)
                         .all(|(r,_,_,_)|r.right()<=cell.right()+0.5);
                     if width>=1400.0&&holder{
+                        let &(other,_,other_id,_)=baseline.iter().find(|(r,_,other_id,_)|
+                            *other_id!=id&&(r.center().y-cell.center().y).abs()<0.5)
+                            .expect("second account input");
+                        let _=draw(vec![egui::Event::PointerMoved(other.center())]);
+                        let (both,targets)=draw(vec![egui::Event::PointerMoved(other.center())]);
+                        assert!(ctx.memory(|memory|memory.has_focus(id)),"focus lost on another cell hover");
+                        stable(&targets);
+                        assert_registry_input_highlights(&both,&targets,&[id,other_id]);
+                        let _=draw(vec![egui::Event::PointerGone]);
                         let text="LongAccountHolder012345678901234567890123456789".to_owned();
                         let (edited,targets)=draw(vec![egui::Event::Key{
                             key:egui::Key::A,physical_key:None,pressed:true,repeat:false,
@@ -1753,14 +1766,14 @@ pub(crate) mod general_screen_geometry_tests {
                         assert!(!crate::ui_test_support::painted_text_rects(&edited,&text).is_empty(),
                             "long holder value was not rendered by native edit");
                         stable(&targets);
-                        assert_registry_input_highlights(&edited,&targets,Some(id));
+                        assert_registry_input_highlights(&edited,&targets,&[id]);
                     }
                     ctx.memory_mut(|memory|memory.surrender_focus(id));
                 }
                 let _=draw(vec![egui::Event::PointerGone]);
                 let (idle,targets)=draw(vec![egui::Event::PointerGone]);
                 stable(&targets);
-                assert_registry_input_highlights(&idle,&targets,None);
+                assert_registry_input_highlights(&idle,&targets,&[]);
             }
         }
     }
