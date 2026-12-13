@@ -243,14 +243,27 @@ mod shared_input_rendering_tests{
         draw_input_at(ctx,value,None,draw)
     }
     fn draw_input_at(ctx:&egui::Context,value:&str,pointer:Option<egui::Pos2>,
+        draw:impl FnMut(&mut Ui)->Response)->InputFrame{
+        draw_input_at_dpi(ctx,value,pointer,1.0,draw)
+    }
+    fn draw_input_at_dpi(ctx:&egui::Context,value:&str,pointer:Option<egui::Pos2>,scale:f32,
         mut draw:impl FnMut(&mut Ui)->Response)->InputFrame{
         let mut response=None;
         let mut next=Rect::NOTHING;
-        let output=ctx.run(egui::RawInput{
-            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,700.0))),
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,700.0));
+        // Monitor DPI is input metadata, not an egui zoom request. On a
+        // fresh context set_pixels_per_point changes zoom and begin_pass
+        // replaces RawInput.screen_rect with the previous 10000pt screen.
+        let mut raw=egui::RawInput{
+            screen_rect:Some(screen),
             events:vec![pointer.map_or(egui::Event::PointerGone,egui::Event::PointerMoved)],
             ..Default::default()
-        },|ctx|{
+        };
+        raw.viewports.get_mut(&raw.viewport_id).expect("input fixture viewport")
+            .native_pixels_per_point=Some(scale);
+        let output=ctx.run(raw,|ctx|{
+            assert_eq!(ctx.input(|i|i.content_rect()),screen,"input fixture logical screen");
+            assert_eq!(ctx.pixels_per_point(),scale,"input fixture native DPI");
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.set_width(480.0);
                 response=Some(draw(ui));
@@ -359,9 +372,9 @@ mod shared_input_rendering_tests{
         }
         // Required inputs use one visible perimeter in every state.
         for scale in [1.0,1.25,1.5,2.0]{
-            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let ctx=test_context();
             let mut draft="검증 상호".to_owned();
-            let mut render=|required,enabled,pointer|draw_input_at(&ctx,"검증 상호",pointer,|ui|{
+            let mut render=|required,enabled,pointer|draw_input_at_dpi(&ctx,"검증 상호",pointer,scale,|ui|{
                 ui.add_enabled_ui(enabled,|ui|crate::input::flexible_text_field_with_required(
                     ui,&mut draft,240.0,"",required)).inner
             });
@@ -420,10 +433,10 @@ mod shared_input_rendering_tests{
         // height independent of the owning column width and DPI.
         for scale in [1.0,1.25,1.5,2.0]{
             for (width,with_unit) in [(116.0,true),(140.0,false)]{
-                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let ctx=test_context();
                 let mut draft="12,345".to_owned();
                 let cell=std::cell::Cell::new(Rect::NOTHING);
-                let mut render=|enabled,pointer|draw_input_at(&ctx,"12,345",pointer,|ui|{
+                let mut render=|enabled,pointer|draw_input_at_dpi(&ctx,"12,345",pointer,scale,|ui|{
                     let rect=Rect::from_min_size(ui.cursor().min,Vec2::new(width,42.0));
                     cell.set(rect);
                     let clip=ui.clip_rect();
@@ -484,9 +497,9 @@ mod shared_input_rendering_tests{
             assert_eq!(draft,value);
         }
         for scale in [1.0,1.25,1.5,2.0]{
-            let ctx=test_context();ctx.set_pixels_per_point(scale);
+            let ctx=test_context();
             let mut draft="010-1234-5678".to_owned();
-            let mut draw=|required,focus|draw_input(&ctx,"010-1234-5678",|ui|{
+            let mut draw=|required,focus|draw_input_at_dpi(&ctx,"010-1234-5678",None,scale,|ui|{
                 let (cell,_)=ui.allocate_exact_size(Vec2::new(260.0,36.0),Sense::hover());
                 reception_recipient_inline_cell_editor(ui,cell,&mut draft,focus,None,true,(false,required))
             });
@@ -515,11 +528,11 @@ mod shared_input_rendering_tests{
                     (true,true,true,Some(Role::RequiredInput)),
                     (true,false,true,Some(Role::LinkedPreview)),
                 ]{
-                    let ctx=test_context();ctx.set_pixels_per_point(scale);
+                    let ctx=test_context();
                     let value=if index==2{"010-1234-5678"}else{"검증 수취인"};
                     let mut draft=value.to_owned();
                     crate::one_touch::set(&ctx,if review{crate::one_touch::Stage::Review}else{crate::one_touch::Stage::None},false);
-                    let mut draw=|editing,focus|draw_input(&ctx,value,|ui|{
+                    let mut draw=|editing,focus|draw_input_at_dpi(&ctx,value,None,scale,|ui|{
                         let (mut name,mut address,mut mobile,mut phone,mut note)=(
                             "검증 수취인".to_owned(),"검증 주소".to_owned(),"010-1234-5678".to_owned(),String::new(),String::new());
                         let highlights=FieldHighlights::new(
@@ -535,18 +548,20 @@ mod shared_input_rendering_tests{
                     });
                     let read=draw(false,false);
                     let target=read.0.rect;
+                    let viewport=ctx.input(|i|i.content_rect());
+                    crate::ui_test_support::assert_rect_inside("recipient read slot",target,viewport,0.5);
                     assert!((target.height()-36.0).abs()<=0.5);
                     let expected_stroke=expected.and_then(|role|crate::highlight::palette(role).stroke);
-                    crate::ui_test_support::assert_single_input_perimeter(&read.3,target,target,expected_stroke);
+                    crate::ui_test_support::assert_single_input_perimeter(&read.3,target,viewport,expected_stroke);
                     let _=draw(true,true);
                     let focused=draw(true,false);
                     assert!(focused.0.has_focus(),"real overlay focus missing");
                     crate::ui_test_support::assert_rect_geometry("recipient same rect handoff",focused.0.rect,target,0.5);
-                    crate::ui_test_support::assert_single_input_perimeter(&focused.3,target,target,
+                    crate::ui_test_support::assert_single_input_perimeter(&focused.3,target,viewport,
                         expected_stroke.or(Some(ctx.style().visuals.selection.stroke)));
                     ctx.memory_mut(|memory|memory.surrender_focus(focused.0.id));
                     let returned=draw(false,false);
-                    crate::ui_test_support::assert_single_input_perimeter(&returned.3,target,target,expected_stroke);
+                    crate::ui_test_support::assert_single_input_perimeter(&returned.3,target,viewport,expected_stroke);
                     crate::ui_test_support::assert_rect_geometry("recipient return",returned.0.rect,target,0.5);
                     drop(draw);assert_eq!(draft,value);
                 }
