@@ -522,8 +522,9 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
             _=>0,
         }
     }
-    let cells=samples.iter().filter(|s|s.role=="registry input cell").collect::<Vec<_>>();
+    let cells=samples.iter().filter(|s|s.role=="registry input cell");
     let mut targets=Vec::new();
+    let mut checked_rows=Vec::new();
     for cell in cells{
         let rows=samples.iter().filter(|s|s.role=="registry grid row"&&s.rect.contains(cell.rect.center())).collect::<Vec<_>>();
         assert_eq!(rows.len(),1,"registry input must belong to one grid row");
@@ -535,29 +536,32 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
             &&(s.rect.bottom()-row.rect.bottom()).abs()<=0.5
             &&row.rect.contains(s.rect.center())).collect::<Vec<_>>();
         assert_eq!(rules.len(),3,"four account columns must have three actual grid boundaries");
+        // Each row has three editors but a single set of structural rules.
+        // Inspect their actual paint once per frame/row, not once per editor.
+        let check_paint=!checked_rows.contains(&row.rect);
+        if check_paint{checked_rows.push(row.rect);}
         let mut left=row.rect.left();
         let mut right=row.rect.right();
         for rule in rules{
             let x=rule.rect.center().x;
             if x<cell.rect.center().x{left=left.max(x);}else{right=right.min(x);}
             let visible=rule.rect.intersect(viewport);
-            if visible.is_positive()&&x>viewport.left()&&x<viewport.right(){
+            if check_paint&&visible.is_positive()&&x>viewport.left()&&x<viewport.right(){
                 let count:usize=output.shapes.iter().map(|s|painted_rule(&s.shape,s.clip_rect,rule.rect,visible)).sum();
                 assert_eq!(count,1,"missing or duplicate actual account column rule: {:?}, visible={:?}, viewport={:?}, enabled={:?}",rule.rect,visible,viewport,
                     samples.iter().filter(|s|s.role=="input"&&s.hit.is_some()&&cell.rect.contains(s.rect.center())).map(|s|s.hit.unwrap().enabled).collect::<Vec<_>>());
             }
         }
         let grid=Rect::from_min_max(egui::pos2(left,row.rect.top()),egui::pos2(right,row.rect.bottom()));
-        let expected=grid;
         assert_geometry_value("registry grid","height",row.rect.height(),42.0,0.5);
-        let visible=expected.intersect(viewport);
+        let visible=grid.intersect(viewport);
         if !visible.is_positive(){continue;}
         let matches=samples.iter().filter(|s|s.role=="input"&&s.hit.is_some()
             &&cell.rect.contains(s.rect.center())).collect::<Vec<_>>();
         assert_eq!(matches.len(),1,"registry cell must render exactly one native editor: {:?}",cell.rect);
         let native=matches[0];
         let hit=native.hit.expect("registry input native hit");
-        assert_rect_geometry("registry native editor",native.rect,expected,0.5);
+        assert_rect_geometry("registry native editor",native.rect,grid,0.5);
         assert_rect_geometry("registry native visible bounds",native.rect.intersect(native.clip).intersect(screen),visible,0.5);
         if hit.enabled{
             assert_rect_geometry("registry native hit bounds",hit.rect.intersect(screen),visible,0.5);

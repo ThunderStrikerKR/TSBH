@@ -1918,14 +1918,17 @@ fn registry_grid_column(cells:&[Rect],index:usize)->Rect{
 /// perimeter, on the original clipped layer (not a foreground overlay).
 #[derive(Default)]
 pub(crate) struct RegistryInputHighlights{
-    cells:Vec<(egui::Painter,Rect,egui::Response)>,
+    cells:Vec<(egui::Painter,Rect,egui::Id,bool)>,
 }
 impl RegistryInputHighlights{
-    pub(crate) fn paint_registry_inputs(self){
-        for (painter,rect,response) in self.cells{
-            if !response.enabled(){continue;}
+    pub(crate) fn paint_registry_inputs(self,ctx:&egui::Context){
+        if self.cells.is_empty(){return;}
+        // Match Response::has_focus at paint time: the window must have
+        // keyboard focus, and the final widget focus can change during a row.
+        let focused=if ctx.input(|input|input.focused){ctx.memory(|memory|memory.focused())}else{None};
+        for (painter,rect,id,hovered) in self.cells{
             if let Some(role)=(crate::highlight::States{
-                focused:response.has_focus(),hovered:response.hovered(),..Default::default()
+                focused:focused==Some(id),hovered,..Default::default()
             }).resolve(){
                 crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);
             }
@@ -1948,7 +1951,7 @@ pub(crate) fn registry_edit_cell(ui:&mut Ui,cells:&[Rect],index:usize,id:impl st
     let response=control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
         |editor|draw(editor,rect.width(),margin));
     if response.enabled()&&rect.intersects(clip){
-        highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.clone()));
+        highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.id,response.hovered()));
     }
     response
 }

@@ -2887,7 +2887,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_view.rs","show_account_rows",[
     ['for (column,key) in ["bank","number","holder"].into_iter().enumerate()',1],
     ["account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number)",1],
-    ["highlights.paint_registry_inputs();",1],["highlight::field_outline(",0]
+    ["highlights.paint_registry_inputs(ui.ctx());",1],["highlight::field_outline(",0]
   ]);
   check("account_fields.rs","edit_registry_cell",[
     ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))",1]
@@ -2904,8 +2904,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("table/mod.rs","registry_edit_cell",[
     ["let column=registry_grid_column(cells,index);",1],
     ["let rect=crate::ui_layout::geometry::aligned_rect(column);",1],
-    ["let rect=cell.shrink(",0],["let rect=rect.shrink(",0],["let rect=column.shrink(",0],[".shrink(",0],[".shrink2(",0],
-    ["highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.clone()));",1],
+    [".shrink(",0],[".shrink2(",0],
+    ["if response.enabled()&&rect.intersects(clip){highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.id,response.hovered()));}",1],
+    ["response.clone()",0],
     ["let clip=ui.clip_rect().intersect(column);",1],
     ["typography::registry_input_text_margin((cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8)",1],
     ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,|editor|draw(editor,rect.width(),margin))",1]
@@ -2913,7 +2914,8 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("ui_tokens.rs",null,[["REGISTRY_EDITOR_FOCUS_INSET",0]]);
   check("table/mod.rs","paint_registry_inputs",[
     ["crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);",1],
-    ["focused:response.has_focus(),hovered:response.hovered()",1]
+    ["let focused=if ctx.input(|input|input.focused){ctx.memory(|memory|memory.focused())}else{None};",1],
+    ["focused:focused==Some(id),hovered,..Default::default()",1]
   ]);
   check("typography.rs","registry_input_text_margin",[
     ["input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1],
@@ -3077,7 +3079,7 @@ function registryInputMutationSelfTest(sources){
     ["registry margin overwritten","typography.rs","registry_input_text_margin",
       "margin.right+=trailing;","margin.right+=trailing; margin.left=5;"],
     ["registry deferred paint missing","settings_view.rs","show_account_rows",
-      "highlights.paint_registry_inputs();","drop(highlights);"],
+      "highlights.paint_registry_inputs(ui.ctx());","drop(highlights);"],
     ["message double outline","automatic_message_manager.rs","message_editor_surface",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{crate::highlight::paint_outline(ui.painter(),rect,geometry,role);"],

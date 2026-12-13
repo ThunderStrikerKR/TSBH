@@ -2031,7 +2031,7 @@ impl SettingsView{
                     else if !linked||!clean{let _=action.on_disabled_hover_text(if !clean{"계좌 설정을 저장한 후 이전하세요."}else{"이전할 계좌 연결이 없습니다."});}
                 });
             });
-        highlights.paint_registry_inputs();
+        highlights.paint_registry_inputs(ui.ctx());
         #[cfg(test)]
         crate::ui_test_support::record("account viewport",_account_viewport);
         if let Some(index)=delete{
