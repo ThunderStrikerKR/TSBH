@@ -35,6 +35,34 @@ pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:boo
     added
 }
 
+/// Measure the native action before allocating the input. The action width is
+/// a minimum, not a cap; a narrow control column must stack rather than grow
+/// the enclosing scroll form. Both address and postcode fields use this owner.
+pub(super) fn address_search_controls(
+    ui:&mut Ui,label:&str,label_width:f32,preferred_input:f32,
+    input:impl FnOnce(&mut Ui,f32)->egui::Response,
+)->(bool,bool){
+    let button_width=crate::button::registry_action_width(ui,"주소 검색",
+        theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH);
+    // Preserve the normal label column; reserve the measured action even
+    // when the common label row would otherwise leave only 60pt.
+    let label_width=label_width.min((ui.available_width()-theme::SPACE_8-button_width).max(1.0));
+    crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+        let stacked=line.available_width()<60.0+theme::SPACE_8+button_width;
+        let draw=|slot:&mut Ui,stacked:bool|{
+            let available=slot.available_width();
+            let input_width=if stacked{available}else{available-button_width-theme::SPACE_8};
+            let changed=input(slot,preferred_input.min(input_width.max(1.0))).changed();
+            let open=crate::button::action_with_min_width(slot,"주소 검색",
+                theme::ButtonRole::Standard,cfg!(windows),button_width).clicked();
+            (changed,open)
+        };
+        if stacked{
+            line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner
+        }else{draw(line,false)}
+    })
+}
+
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
 pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){

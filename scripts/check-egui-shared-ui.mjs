@@ -1204,6 +1204,7 @@ const compositeContracts = {
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
   "settings_view.rs:show_channel_modal":{"settings_layout::editor_sections":1},
+  "settings_layout.rs:address_search_controls":{"button::registry_action_width":1,"popup::modal_labeled_row_with_width":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:fulfillment_choices":{"popup::modal_labeled_row_with_width":1,".with_layout":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1,"ui_primitives::section_divider_symmetric":1},
@@ -3076,7 +3077,14 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["crate::input::flexible_text_field_with_required(",1],["crate::input::fixed_hyphen_field(",1]
   ]);
   check("settings_view.rs","address_search_field_with_required",[
-    ["crate::input::flexible_text_field_with_required(",1]
+    ["settings_layout::address_search_controls(",1],
+    ["crate::input::flexible_text_field_with_required(",1],
+    ["crate::button::action_with_min_width(",0]
+  ]);
+  check("settings_view.rs","postcode_search_field",[
+    ["settings_layout::address_search_controls(",1],
+    ["crate::input::flexible_text_field(",1],
+    ["crate::button::action_with_min_width(",0]
   ]);
   check("input/mod.rs","reception_text_editor_at_click",[
     ["crate::highlight_native::fixed_text_edit_geometry(&mut placed,|placed|edit.show(placed))",1],

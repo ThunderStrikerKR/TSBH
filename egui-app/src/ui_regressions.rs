@@ -1534,6 +1534,28 @@ pub(crate) mod general_screen_geometry_tests {
                     }
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
                     assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
+                    // Locate the actual painted search caption, then verify the
+                    // input and native button allocations rather than a width estimate.
+                    if kind==1&&frame==2&&(width==420.0||width==1000.0){
+                        let painted=crate::ui_test_support::painted_text_rects(&_output,"주소 검색");
+                        let index=controls.iter().position(|control|control.role=="button"&&
+                            painted.iter().any(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect)
+                                &&control.rect.expand(0.5).contains_rect(*rect)))
+                            .expect("dispatch address search button");
+                        let input=controls.get(index.checked_sub(1).expect("address input before search"))
+                            .expect("dispatch address input");
+                        let button=controls[index];
+                        assert_eq!(input.role,"input");
+                        if width==420.0{
+                            assert!((input.rect.left()-button.rect.left()).abs()<=0.5
+                                &&input.rect.bottom()<=button.rect.top()+0.5,
+                                "narrow address search must stack inside its label column");
+                        }else{
+                            assert!(input.rect.right()<=button.rect.left()+0.5
+                                &&(input.rect.center().y-button.rect.center().y).abs()<=0.5,
+                                "wide address search must retain its inline row");
+                        }
+                    }
                     if baseline.is_empty(){
                         baseline=controls.iter().map(|s|(s.role,s.rect.left(),s.rect.right())).collect();
                         reached=vec![false;controls.len()];

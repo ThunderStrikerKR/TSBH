@@ -382,24 +382,15 @@ fn address_search_field(ui:&mut Ui,row:&mut Value,label:&str)->bool{
 }
 fn address_search_field_with_required(ui:&mut Ui,row:&mut Value,label:&str,required:bool)->bool{
     let mut address=field(row,"address");
-    let (changed,open)=crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-        let response=crate::input::flexible_text_field_with_required(line,&mut address,(line.available_width()-width-theme::SPACE_8).max(1.0),"",required);
-        let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
-        (response.changed(),open)
-    });
+    let (changed,open)=settings_layout::address_search_controls(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,
+        f32::INFINITY,|slot,width|crate::input::flexible_text_field_with_required(slot,&mut address,width,"",required));
     if changed{row["address"]=json!(address);if let Some(o)=row.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}}
     open
 }
 fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str,label_width:f32)->bool{
     let mut code=field(row,key);
-    let (changed,open)=crate::popup::modal_labeled_row_with_width(ui,"우편번호",label_width,|line|{
-        let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-        let input_width=theme::SETTINGS_SENDER_POSTCODE_WIDTH.min((line.available_width()-width-theme::SPACE_8).max(1.0));
-        let response=crate::input::flexible_text_field(line,&mut code,input_width,"");
-        let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
-        (response.changed(),open)
-    });
+    let (changed,open)=settings_layout::address_search_controls(ui,"우편번호",label_width,
+        theme::SETTINGS_SENDER_POSTCODE_WIDTH,|slot,width|crate::input::flexible_text_field(slot,&mut code,width,""));
     if changed{
         row[key]=json!(code);
         if let Some(o)=row.as_object_mut(){o.remove(if key=="senderPostcode"{"senderOfficialAddress"}else{"officialAddress"});}
