@@ -736,6 +736,9 @@ fn business_verification_request_inner(row:&Value,legacy:bool)->Result<Value,&'s
     }
     for (key,api) in [("name","b_nm"),("corporationNo","corp_no"),("industry","b_sector"),("category","b_type"),("address","b_adr")]{
         if !legacy&&key=="corporationNo"{continue;}
+        if !legacy&&row.get(key).is_some_and(|value|!value.is_null()&&!value.is_string()){
+            return Err("사업자 등록정보의 입력 형식을 확인하세요.");
+        }
         let raw=row[key].as_str().unwrap_or("").trim();
         if raw.is_empty(){continue;}
         request[api]=if key=="corporationNo"{
@@ -764,6 +767,22 @@ pub fn business_identity_format_error(row:&Value,prior:Option<&Value>)->Option<&
             business_corporation_number(raw).map(|n|format!("{}-{}",&n[..6],&n[6..]))
         };
         if canonical.as_deref()!=Some(raw){return Some(error);}
+    }
+    for (key,error) in [("representative","대표자명 입력 형식을 확인하세요."),
+        ("name","상호명 입력 형식을 확인하세요."),("address","사업장 주소 입력 형식을 확인하세요."),
+        ("industry","업태 입력 형식을 확인하세요."),("category","종목 입력 형식을 확인하세요.")]{
+        if prior.is_some_and(|old|old.get(key)==row.get(key)){continue;}
+        if row.get(key).is_some_and(|value|!value.is_null()&&!value.is_string()){return Some(error);}
+    }
+    if !prior.is_some_and(|old|old.get("email")==row.get("email")){
+        if let Some(value)=row.get("email").filter(|value|!value.is_null()){
+            let Some(raw)=value.as_str()else{return Some("이메일 형식을 확인하세요.");};
+            if !raw.is_empty()&&!raw.split_once('@').is_some_and(|(local,domain)|
+                !local.is_empty()&&!domain.is_empty()&&!domain.contains('@')&&
+                !raw.chars().any(|c|c.is_whitespace()||c.is_control())){
+                return Some("이메일 형식을 확인하세요.");
+            }
+        }
     }
     if !prior.is_some_and(|old|old.get("subBusinessNo")==row.get("subBusinessNo")){
         if let Some(value)=row.get("subBusinessNo"){
@@ -800,16 +819,23 @@ pub fn business_status_valid(status:&Value)->bool{
     }
 }
 
-pub fn business_verification_valid(row:&Value,verification:&Value)->bool{
+fn business_verification_matches(row:&Value,verification:&Value,legacy:bool)->bool{
     let Some(fields)=verification.as_object()else{return false};
     if fields.len()!=4||!business_checked_at(&verification["checkedAt"])||
         !matches!(verification["result"].as_str(),Some("matched"|"notMatched")){return false;}
-    // Old evidence remains readable but does not become evidence of a different request.
-    [false,true].into_iter().any(|legacy|{
-        let Ok(request)=business_verification_request_inner(row,legacy)else{return false};
-        let (names,digest)=business_verification_binding(&request);
-        verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
-    })
+    let Ok(request)=business_verification_request_inner(row,legacy)else{return false};
+    let (names,digest)=business_verification_binding(&request);
+    verification["fields"]==serde_json::json!(names)&&verification["requestDigest"].as_str()==Some(digest.as_str())
+}
+pub fn business_verification_valid(row:&Value,verification:&Value)->bool{
+    // Read compatibility only: historical bindings do not authorize a new confirmation.
+    business_verification_matches(row,verification,false)||business_verification_matches(row,verification,true)
+}
+
+/// Current request scope only. The digest is not a signature from NTS.
+pub fn business_verification_current(row:&Value)->bool{
+    business_official_error(row).is_none()&&
+        business_verification_matches(row,&row["officialBusiness"]["verification"],false)
 }
 
 pub fn business_official_error(row:&Value)->Option<&'static str>{
@@ -909,6 +935,15 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
             ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address","officialBusiness"]
                 .iter().any(|key|previous.get(*key)!=row.get(*key))){
             if let Some(error)=business_official_error(row){return Err(error.into());}
+            if let Some(verification)=row["officialBusiness"].get("verification"){
+                let unchanged=prior.is_some_and(|previous|
+                    previous["officialBusiness"].get("verification")==Some(verification)&&
+                    ["registrationNo","openingDate","representative","name","corporationNo","industry","category","address"]
+                        .iter().all(|key|previous.get(*key)==row.get(*key)));
+                if !unchanged&&!business_verification_current(row){
+                    return Err("현재 등록정보의 검증 범위가 아닙니다. 다시 조회하세요.".into());
+                }
+            }
         }
         if let Some(previous)=prior{
             if previous.get("legacyCatalogKey").is_some()&&previous.get("legacyCatalogKey")!=row.get("legacyCatalogKey"){

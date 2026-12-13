@@ -89,6 +89,7 @@ struct BusinessModal{
     lookup_error:Option<String>,key_available:bool,
     notice_origin:Option<crate::floating_notice::Anchor>,
     mismatch_fields:Vec<String>,
+    verification_stale:bool,
     number_key:String,
     verification_request:Result<Value,&'static str>,
     classification:Option<(&'static str,&'static str)>,
@@ -97,6 +98,7 @@ struct BusinessModal{
 impl BusinessModal{
     fn from_row(mut row:Value,number_locked:bool)->Self{
         let mut lookup_error=None;
+        let had_verification=row["officialBusiness"].get("verification").is_some();
         if bando_data_access::business_official_error(&row).is_some(){
             // Keep a valid independent status if only the verification is stale.
             if !bando_data_access::business_verification_valid(&row,&row["officialBusiness"]["verification"]){
@@ -111,9 +113,10 @@ impl BusinessModal{
         let classification=bando_data_access::business_number_classification(&number_key);
         let verification_request=bando_data_access::business_verification_request(&row);
         let suggest_type=field(&row,"businessType").is_empty();
+        let verification_stale=had_verification&&!bando_data_access::business_verification_current(&row);
         Self{row,number_locked,error:None,job:Default::default(),lookup:None,lookup_error,
             key_available:crate::business_registration_service::key_available(),
-            notice_origin:None,mismatch_fields:Vec::new(),
+            notice_origin:None,mismatch_fields:Vec::new(),verification_stale,
             number_key,verification_request,classification,suggest_type}
     }
     fn remove_verification(&mut self){
@@ -135,6 +138,9 @@ impl BusinessModal{
         let request=bando_data_access::business_verification_request(&self.row);
         let number_changed=number!=self.number_key;
         let request_changed=request!=self.verification_request;
+        if (number_changed||request_changed)&&self.row["officialBusiness"].get("verification").is_some(){
+            self.verification_stale=true;
+        }
         if number_changed{
             if let Some(row)=self.row.as_object_mut(){row.remove("officialBusiness");}
             self.classification=bando_data_access::business_number_classification(&number);
@@ -201,13 +207,14 @@ impl BusinessModal{
     fn poll(&mut self,ctx:&Context){
         let Some(result)=self.job.poll()else{return};
         let Some(lookup)=self.lookup.take()else{return};
-        if !self.current_lookup(&lookup){return;}
+        if !self.current_lookup(&lookup){self.notice_origin=None;return;}
         use crate::floating_notice::Tone;
         match result{
             Err(error)=>self.lookup_notice(ctx,Tone::Error,error),
             Ok(info)=>{
                 if info["registrationNo"].as_str()!=Some(self.number_key.as_str()){
                     self.lookup_notice(ctx,Tone::Error,"국세청 조회 대상이 현재 사업자와 일치하지 않습니다.");
+                    self.notice_origin=None;
                     return;
                 }
                 let mut next=self.row["officialBusiness"].clone();
@@ -228,6 +235,7 @@ impl BusinessModal{
                 }else{
                     self.lookup_error=None;
                     if let Some(result)=info["verification"]["result"].as_str(){
+                        self.verification_stale=false;
                         self.mismatch_fields=info["mismatchFields"].as_array().into_iter().flatten()
                             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
                         if result=="matched"{
@@ -242,6 +250,7 @@ impl BusinessModal{
                             self.lookup_notice(ctx,Tone::Validation,"등록정보가 일치하지 않습니다. 입력값을 다시 확인하세요.");
                         }
                     }else if info["status"]["result"]=="notFound"{
+                        self.verification_stale=self.verification_stale||previous.as_ref().is_some_and(|old|old.get("verification").is_some());
                         self.mismatch_fields.clear();
                         self.lookup_notice(ctx,Tone::Validation,"국세청에 등록되지 않은 사업자등록번호입니다.");
                     }else{
@@ -1248,15 +1257,15 @@ impl SettingsView{
                                 });
                                 section(form,"국세청 등록정보",|ui|{
                                     let evidence=&modal.row["officialBusiness"]["verification"];
-                                    let current=modal.verification_request.as_ref().ok().is_some_and(|request|{
-                                        let (names,digest)=bando_data_access::business_verification_binding(request);
-                                        evidence["fields"]==json!(names)&&evidence["requestDigest"].as_str()==Some(digest.as_str())
-                                    });
-                                    let status=match (evidence["result"].as_str(),current){
-                                        (Some("matched"),true)=>"확인 완료",
-                                        (Some("notMatched"),true)=>"등록정보 확인 불가",
-                                        (Some(_),false)=>"재확인 필요",
-                                        _=>"미확인",
+                                    let current=bando_data_access::business_verification_current(&modal.row);
+                                    let status=if modal.job.pending(){"확인 중"}else{
+                                        match (evidence["result"].as_str(),current){
+                                            (Some("matched"),true)=>"확인 완료",
+                                            (Some("notMatched"),true)=>"등록정보 불일치",
+                                            (Some(_),false)=>"재확인 필요",
+                                            _ if modal.verification_stale=>"재확인 필요",
+                                            _=>"미확인",
+                                        }
                                     };
                                     let status_only=modal.verification_request.is_err();
                                     let clicked=crate::popup::modal_labeled_row_with_width(ui,"등록정보 확인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
