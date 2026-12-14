@@ -2620,11 +2620,13 @@ pub(crate) mod general_screen_geometry_tests {
             assert_registry_input_highlights(&output,&before,&[]);
             let &(first,first_clip,first_id,_)=before.first().expect("initial account editor");
             let pointer=first.intersect(first_clip).center();
-            // Non-row-aligned vertical movement and a narrow horizontal
-            // movement exercise partial cells, not merely fitting lists.
+            // Ten reserved 42pt rows and eleven records leave only one
+            // row of vertical overflow. A 63pt wheel event can clamp to
+            // the bottom (a whole row), even though the request is not
+            // row-aligned. Request half a row to exercise a partial cell.
             let _=draw(vec![egui::Event::PointerMoved(pointer)]);
             let _=draw(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
-                delta:egui::vec2(if width<1000.0{-93.0}else{0.0},-63.0),modifiers:egui::Modifiers::NONE}]);
+                delta:egui::vec2(if width<1000.0{-93.0}else{0.0},-21.0),modifiers:egui::Modifiers::NONE}]);
             for _ in 0..12{let _=draw(vec![]);}
             let (output,samples)=draw(vec![egui::Event::PointerGone]);
             let targets=registry_input_targets(&samples,screen,&output);

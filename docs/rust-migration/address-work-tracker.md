@@ -1210,3 +1210,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 321차 A07 관리 geometry 계약 검사 정합화
 
 - 상세 docs/egui-ui-design-contract.md 321차 관리 화면 검사 실패 4건 절. 308차 승인 24pt 헤더 간격으로 기존 KPI anchor fixture 기대값 5개 폭 정정, 실제 header exit cursor point와 widget rect를 구분(기존 다른 rect/좌표/간격 단언 보존). 생산 UI 불변. 기존 recipient/계좌 clip fixture, 송하인 이전 폭, SC apply 실패 OPEN. 320차 ordering 계약 수정 668f3634 보존; 최신 자동 검사 미회수. A06/A07 PARTIAL/A08 BLOCKED/ASR visual FAIL.
+
+### 323차 IHC A07 입력/계좌 검사 조건 및 실제 CI 회수
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 323차 A07 절. b2808417 layout/unused 양 OS/terminology/performance PASS, output FAIL, compile 등 취소. 570022f0 Windows source compile PASS(통합 미종료). 실제 로그의 수취인/계좌 부분 clip fixture 조건을 실제 좁은 child pane 및 21pt half-row wheel로 교정, 기존 실제 hit/paint/focus/clip/scroll 단언 유지. 생산 UI 변경0. 송하인 이전 420pt/125% 0.8pt overflow 원인 및 실제 교정 OPEN, SC 별도 유지. 최신 native 및 실제 Windows 검수 미확보. A06/A07 PARTIAL/A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.

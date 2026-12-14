@@ -590,8 +590,19 @@ mod shared_input_rendering_tests{
                 begin_component_geometry();
                 let output=ctx.run(raw,|ctx|{
                     assert_eq!(ctx.pixels_per_point(),scale);
-                    egui::CentralPanel::default().show(ctx,|ui|{
-                        ui.set_width(width);
+                    egui::CentralPanel::default().show(ctx,|root|{
+                        // Model the docked narrow pane with a real child layout
+                        // and clip, not a width hint on the full central panel.
+                        let bounds=Rect::from_min_size(root.available_rect_before_wrap().min,
+                            Vec2::new(width,root.available_height()));
+                        let clip=bounds.intersect(root.clip_rect());
+                        let mut pane=root.new_child(egui::UiBuilder::new()
+                            .id_salt("recipient-scroll-fixture-pane").max_rect(bounds)
+                            .layout(egui::Layout::top_down(egui::Align::Min)));
+                        pane.set_clip_rect(clip);
+                        pane.set_width(width);
+                        let ui=&mut pane;
+                        assert!((ui.available_width()-width).abs()<=0.5,"fixture pane width");
                         let (mut name,mut address,mut mobile,mut phone,mut note)=
                             ("수취인".to_owned(),"주소".to_owned(),"010-0000-0000".to_owned(),value.to_owned(),String::new());
                         let highlights=FieldHighlights::new(
