@@ -1201,6 +1201,12 @@ mod management_table_type_roles_tests {
 
 /// Proportional text roles for custom-painted text and caret measurements.
 pub fn metadata_font()->FontId{FontId::proportional(FONT_METADATA)}
+/// Selected address is a primary value, not a heading or search-list row.
+pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_SECTION_HEADING)}
+/// Postal code and building name are related secondary values, not status.
+pub fn address_detail_metadata(text:&str)->RichText{
+    RichText::new(text).size(FONT_FIELD_LABEL).color(text_ink(TextRole::Label,TextState::Normal))
+}
 pub fn body_font()->FontId{FontId::proportional(FONT_BODY)}
 pub fn reception_source_font()->FontId{FontId::proportional(FONT_RECEPTION_SOURCE_TEXT)}
 pub fn ocr_review_font()->FontId{FontId::proportional(FONT_OCR_REVIEW_TEXT)}

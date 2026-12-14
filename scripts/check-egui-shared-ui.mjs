@@ -1206,7 +1206,7 @@ const compositeContracts = {
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
   "address_search_popup.rs:show":{"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
-  "address_search_popup.rs:detail_controls":{"ui_layout::search_status_row":1,"ui_layout::search_detail_field":1},
+  "address_search_popup.rs:detail_controls":{"ui_layout::search_detail_header":1,"ui_layout::search_detail_field":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
@@ -3627,10 +3627,88 @@ function walkRustFiles(p){
   return readdirSync(p,{withFileTypes:true}).flatMap(e=>
     e.isDirectory()?walkRustFiles(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
 }
+// Address confirmation must enforce visible hierarchy in the shared owner.
+const addressDetailHierarchyRules=[
+  [
+    "theme.rs",
+    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;",
+    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 880.0;"
+  ],
+  [
+    "typography.rs",
+    "pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_SECTION_HEADING)}",
+    "pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_BODY)}"
+  ],
+  [
+    "typography.rs",
+    "pub fn address_detail_metadata(text:&str)->RichText{ RichText::new(text).size(FONT_FIELD_LABEL).color(text_ink(TextRole::Label,TextState::Normal)) }",
+    "pub fn address_detail_metadata(text:&str)->RichText{ RichText::new(text).size(FONT_BODY).color(text_ink(TextRole::Value,TextState::Normal)) }"
+  ],
+  [
+    "ui_layout.rs",
+    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;",
+    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=600.0;"
+  ],
+  [
+    "ui_layout.rs",
+    "layout(base.to_owned(),typography::address_detail_primary_font(),ink,width)",
+    "layout(base.to_owned(),typography::body_font(),ink,width)"
+  ],
+  [
+    "ui_layout.rs",
+    "row.available_width().min(SEARCH_DETAIL_INPUT_MAX_WIDTH).max(1.0)",
+    "row.available_width().max(1.0)"
+  ],
+  [
+    "ui_layout.rs",
+    "input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))",
+    "input(ui,width)"
+  ],
+  [
+    "ui_layout.rs",
+    "typography::address_detail_metadata(building)",
+    "typography::caption(building)"
+  ],
+  [
+    "ui_layout.rs",
+    "typography::address_detail_metadata(postcode)",
+    "typography::caption(postcode)"
+  ],
+  [
+    "address_search_popup.rs",
+    "let width=if detail_stage{ popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH) }else{popup::modal_wide_content_width(work_area.width())};",
+    "let width=popup::modal_wide_content_width(work_area.width());"
+  ],
+  [
+    "address_search_popup.rs",
+    "ui_layout::search_detail_header(ui,postcode,!editable,editable&&!ime_guard)",
+    "ui_layout::search_status_row(ui,postcode,ink,None)"
+  ]
+];
+function auditAddressDetailHierarchy(source,file){
+  const code=productionTokens(source).map(t=>t.literal??t.v);
+  return addressDetailHierarchyRules.filter(([path,required])=>path===file&&contractCount(code,required)!==1)
+    .map(([,required])=>({line:1,rule:"address detail hierarchy requires "+required}));
+}
+function addressDetailHierarchySelfTest(root){
+  for(const [file,required,mutation] of addressDetailHierarchyRules){
+    const source=readFileSync(resolve(root,"egui-app/src",file),"utf8");
+    assert.equal(auditAddressDetailHierarchy(source,file).length,0,"address detail positive "+file);
+    const code=productionTokens(source).map(t=>t.literal??t.v);
+    const before=productionTokens(required).map(t=>t.literal??t.v);
+    const after=productionTokens(mutation).map(t=>t.literal??t.v);
+    const index=code.findIndex((_,i)=>before.every((token,j)=>code[i+j]===token));
+    assert.ok(index>=0,"missing address detail mutation anchor "+file);
+    code.splice(index,before.length,...after);
+    assert.equal(contractCount(code,required),0,"address detail mutation escaped "+file);
+  }
+}
+
 function main(){
   const selection=selectedContracts(process.argv.slice(2));
   const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
   if(selection){auditSelectedContracts(root,selection);return;}
+  addressDetailHierarchySelfTest(root);
   maximumFormHeightSelfTest(root);
   enforcementPolicySelfTest();
   settingsSectionSelfTest();
@@ -3682,7 +3760,7 @@ function main(){
       else{failures++;console.error(file+": "+rule);}
     }
     const review=[];
-    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}

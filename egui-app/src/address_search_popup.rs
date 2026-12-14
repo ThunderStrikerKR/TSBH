@@ -252,10 +252,8 @@ impl AddressSearchPopup{
         let Some(base)=self.form.address(item)else{return false};
         let editable=!self.selection_locked();
         let required=self.detail_pending&&self.detail_address.trim().is_empty();
-        let metadata=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
-        let status=if self.selection_locked(){format!("{postcode} / 선택 주소 확인 중…")}else{postcode.to_owned()};
-        let back=ui_layout::search_status_row(ui,&status,metadata,Some(("다시 검색",editable&&!ime_guard)));
+        let back=ui_layout::search_detail_header(ui,postcode,!editable,editable&&!ime_guard);
         let response=ui_layout::search_detail_field(ui,base,item.building.as_str(),|row,width|{
             row.add_enabled_ui(editable,|row|
                 input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
@@ -293,7 +291,9 @@ impl AddressSearchPopup{
         // reopen the search state through the existing invalidation path.
         if self.detail_open{self.poll();}
         let detail_stage=self.detail_open;
-        let width=popup::modal_wide_content_width(work_area.width());
+        let width=if detail_stage{
+            popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)
+        }else{popup::modal_wide_content_width(work_area.width())};
         let preferred=if detail_stage{DETAIL_PREFERRED_HEIGHT}else{PREFERRED_HEIGHT};
         let body_height=popup::modal_editor_body_max_height(work_area.height().min(preferred));
         let height=body_height+theme::MODAL_HEADER_HEIGHT+

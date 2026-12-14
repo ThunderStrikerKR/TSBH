@@ -533,6 +533,8 @@ pub const MODAL_PANEL_PADDING_X: f32 = SPACE_12;
 pub const MODAL_PANEL_PADDING_Y: f32 = SPACE_12;
 pub const MODAL_DECISION_MAX_WIDTH: f32 = 560.0;
 pub const MODAL_DEFAULT_MAX_WIDTH: f32 = 880.0;
+/// Address confirmation is a compact form, not a result-list workspace.
+pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;
 // Product detail uses the standard 880pt two-column editor width while
 // preserving the fixed 320pt image and the shared Kakao-safe modal master.
 pub const PRODUCT_DETAIL_MODAL_WIDTH: f32 = MODAL_DEFAULT_MAX_WIDTH;

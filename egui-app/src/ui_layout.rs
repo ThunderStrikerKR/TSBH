@@ -247,6 +247,7 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
 const SEARCH_ACTION_WIDTH:f32=96.0;
 const SEARCH_POSTCODE_WIDTH:f32=76.0;
 const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;
+const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;
 
 /// Fixed search body owns both toolbar gaps and the remaining list height.
 /// State may be updated between the search input, status, and result list.
@@ -294,13 +295,27 @@ pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option
     })
 }
 
+/// Selected-address header separates postal metadata from transient status.
+pub(crate) fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool)->bool{
+    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,"다시 검색",|row,leading,width|{
+        fixed_row(row,Vec2::new(leading,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|slot|{
+            slot.add(truncated_label(typography::address_detail_metadata(postcode)));
+            if checking{
+                slot.add(truncated_label(typography::caption("선택 주소 확인 중…")));
+            }
+        });
+        row.add_space(theme::SPACE_8);
+        crate::button::action_with_min_width(row,"다시 검색",theme::ButtonRole::Standard,enabled,width).clicked()
+    })
+}
+
 /// Keep the full base address readable; only pair it with the detail editor
 /// when the minimum input width fits. Metadata is not an interaction target.
 pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
     input:impl FnOnce(&mut Ui,f32)->egui::Response)->egui::Response{
     let width=ui.available_width().max(1.0);
     let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
-    let base_galley=ui.painter().layout(base.to_owned(),typography::body_font(),ink,width);
+    let base_galley=ui.painter().layout(base.to_owned(),typography::address_detail_primary_font(),ink,width);
     let base_width=base_galley.size().x.ceil();
     let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+SEARCH_DETAIL_INPUT_MIN_WIDTH<=width{
         fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|row|{
@@ -310,18 +325,18 @@ pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
             let y=rect.center().y-base_galley.size().y*0.5+
                 f32::from(margin.top-margin.bottom)*0.5;
             row.painter().galley(egui::pos2(rect.left(),y),base_galley,ink);
-            let input_width=row.available_width().max(1.0);
+            let input_width=row.available_width().min(SEARCH_DETAIL_INPUT_MAX_WIDTH).max(1.0);
             input(row,input_width)
         }).1
     }else{
         let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
         ui.painter().galley(rect.min,base_galley,ink);
         ui.add_space(theme::SPACE_8);
-        input(ui,width)
+        input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))
     };
     if !building.is_empty(){
-        ui.add_space(theme::SPACE_8);
-        search_result_metadata(ui,building);
+        ui.add_space(theme::SPACE_4);
+        ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());
     }
     response
 }
@@ -788,3 +803,50 @@ pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:
     TagBlockEdit{changed,add,remove}
 }
 
+
+
+#[cfg(test)]
+mod address_detail_hierarchy_tests{
+    use super::*;
+
+    #[test]
+    fn detail_address_owns_primary_paint_and_bounded_native_editor(){
+        use crate::ui_test_support::{test_context,painted_text_rects};
+        let base="경기도 의정부시 경의로75번길 54";
+        let building="재훈빌라";
+        for scale in [1.0,1.25,1.5,2.0]{
+            for width in [660.0,420.0,200.0]{
+                let ctx=test_context();
+                ctx.set_pixels_per_point(scale);
+                let mut editor=Rect::NOTHING;
+                let mut value=String::new();
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width+40.0,500.0));
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|root|{
+                        fixed_row(root,Vec2::new(width,300.0),Layout::top_down(Align::Min),|ui|{
+                            assert_eq!(typography::address_detail_primary_font().size,16.0);
+                            search_detail_header(ui,"11652",false,true);
+                            editor=search_detail_field(ui,base,building,|row,w|{
+                                crate::input::suggestion_text_field_with_hint(row,&mut value,w,
+                                    egui::Id::new("address detail regression"),false,"",false)
+                            }).rect;
+                        });
+                    });
+                });
+                let postal=painted_text_rects(&output,"11652")[0].0;
+                let main=painted_text_rects(&output,base)[0].0;
+                let secondary=painted_text_rects(&output,building)[0].0;
+                assert!(editor.width()<=261.0&&editor.width()>0.0,"{width}/{scale}: {editor:?}");
+                assert!(postal.bottom()<=main.top()+1.0);
+                assert!(secondary.top()>=editor.bottom()-1.0);
+                assert!((main.left()-secondary.left()).abs()<=1.0);
+                if width==660.0{
+                    assert!(editor.left()>=main.right());
+                    assert!((editor.width()-260.0).abs()<=1.0);
+                }else if width==200.0{
+                    assert!(editor.top()>=main.bottom()-1.0);
+                }
+            }
+        }
+    }
+}
