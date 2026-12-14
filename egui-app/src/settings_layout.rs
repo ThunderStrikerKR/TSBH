@@ -116,6 +116,7 @@ impl InputAction{
 const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;
 const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
 const FULFILLMENT_MIN_PANE_WIDTH:f32=112.0;
+const TRANSFER_CHOICE_MIN_PANE_WIDTH:f32=214.0;
 
 /// Shared measured input/action composition with narrow-width fallback.
 fn input_action_controls(
@@ -180,12 +181,12 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 /// before the window height is chosen.
 pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let value_width=editor_value_width(ctx,body_width);
-        let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};
+        let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
+        let columns=if crate::popup::modal_pair_fits(value_width,FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8){2}else{1};
         let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);
         let checkbox_height=(choices as f32*theme::SPACE_24
             +choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);
-        let address_height=theme::INPUT_HEIGHT+input_action_extra_height(ctx,body_width,InputAction::AddressSearch);
+        let address_height=theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width);
         [
             (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
             if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},
@@ -193,12 +194,9 @@ pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
     })
 }
 
-/// A finite editor reserves its largest branch, never its current state.
-/// The input/action owner switches to stacked rows when the value column
-/// is too narrow. Use the preferred full label budget conservatively.
-fn input_action_extra_height(ctx:&Context,body_width:f32,action:InputAction)->f32{
-    let value_width=editor_value_width(ctx,body_width);
-    if input_action_is_stacked(value_width,action.button_width_at(ctx,&ctx.style())){
+/// Reserve the maximum branch from the same measured value/action widths.
+fn input_action_extra_height(value_width:f32,button_width:f32)->f32{
+    if input_action_is_stacked(value_width,button_width){
         theme::ACTION_STANDARD_HEIGHT+theme::SPACING
     }else{0.0}
 }
@@ -209,8 +207,9 @@ fn detail_rows(editing:bool,count:usize)->(usize,f32){
 
 pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let lookup_extra=input_action_extra_height(ctx,body_width,InputAction::BusinessLookup);
-        let address_extra=input_action_extra_height(ctx,body_width,InputAction::AddressSearch);
+        let (value_width,address_width,lookup_width)=editor_value_widths(ctx,body_width);
+        let lookup_extra=input_action_extra_height(value_width,lookup_width);
+        let address_extra=input_action_extra_height(value_width,address_width);
         [
             (9,9.0*theme::INPUT_HEIGHT+lookup_extra),
             // Email, subsidiary number, optional heading, address, industry,
@@ -232,7 +231,8 @@ pub(super) fn channel_editor_body_height(_ctx:&Context,area:egui::Rect,width:f32
 
 // Shared maximum layout of the seven sender fields in edit and transfer.
 fn sender_field_sections(ctx:&Context,body_width:f32)->[(usize,f32);3]{
-    [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(ctx,body_width,InputAction::AddressSearch)),field_rows(2)]
+    let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
+    [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width)),field_rows(2)]
 }
 pub(super) const SENDER_LOCATION_ROWS:usize=5;
 pub(super) fn sender_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
@@ -258,15 +258,22 @@ fn detail_action_min_at(ctx:&Context,style:&egui::Style)->f32{
         .fold(0.0,f32::max)
 }
 fn editor_control_min(ui:&Ui)->f32{
-    editor_control_min_at(ui.ctx(),ui.style())
+    editor_control_widths(ui.ctx(),ui.style()).0
 }
-fn editor_control_min_at(ctx:&Context,style:&egui::Style)->f32{
-    detail_action_min_at(ctx,style).max(InputAction::AddressSearch.button_width_at(ctx,style))
-        .max(InputAction::BusinessLookup.button_width_at(ctx,style))
+
+/// One measurement of each caption for a layout budget; keep the two
+/// action widths for the corresponding responsive branches.
+fn editor_control_widths(ctx:&Context,style:&egui::Style)->(f32,f32,f32){
+    let address=InputAction::AddressSearch.button_width_at(ctx,style);
+    let lookup=InputAction::BusinessLookup.button_width_at(ctx,style);
+    let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);
+    (minimum,address,lookup)
 }
-fn editor_value_width(ctx:&Context,body_width:f32)->f32{
+fn editor_value_widths(ctx:&Context,body_width:f32)->(f32,f32,f32){
     let style=ctx.style();
-    crate::popup::modal_grid_geometry(body_width,editor_control_min_at(ctx,&style)).1
+    let (minimum,address,lookup)=editor_control_widths(ctx,&style);
+    let (_,value)=crate::popup::modal_grid_geometry(body_width,minimum);
+    (value,address,lookup)
 }
 fn input_action_is_stacked(value_width:f32,button_width:f32)->bool{
     value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width
@@ -352,7 +359,7 @@ fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole
         // The framed three-option group uses two columns only when both
         // panes keep their approved minimum width. Five options are vertical.
         let choice_rows=if matches!(role,TransferRole::Dispatch){5}
-            else if body_width-2.0*theme::SPACE_12>=2.0*214.0+theme::SPACE_24{2}else{3};
+            else if crate::popup::modal_pair_fits(body_width-2.0*theme::SPACE_12,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24){2}else{3};
         let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status;
         let (target,[identity,address,contact])=match role{
             TransferRole::Dispatch=>(field_rows(1),[(0,0.0);3]),
@@ -445,7 +452,7 @@ pub(super) fn transfer_choices<const N:usize>(form:&mut crate::popup::ModalSecti
                         group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                         group.spacing_mut().item_spacing.y=0.0;
                         if N==3{
-                            crate::popup::modal_body_pair_with_gap(group,selected,214.0,theme::SPACE_24,
+                            crate::popup::modal_body_pair_with_gap(group,selected,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24,
                                 |left,selected|{
                                     draw(left,selected,0,labels[0]);
                                     draw(left,selected,2,labels[2]);
@@ -520,6 +527,31 @@ pub(super) fn sender_location_row(line:&mut Ui,id:&str,label:&str,checked:&mut b
 #[cfg(test)]
 mod maximum_settings_form_height_tests{
     use super::*;
+    #[test]
+    fn measured_editor_width_budget_reuses_native_caption_minima(){
+        let ctx=Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            let style=ctx.style();
+            let (minimum,address,lookup)=editor_control_widths(ctx,&style);
+            for body_width in [240.0,300.0,380.0,520.0,560.0]{
+                let (value,measured_address,measured_lookup)=editor_value_widths(ctx,body_width);
+                assert_eq!(measured_address,address);
+                assert_eq!(measured_lookup,lookup);
+                assert_eq!(value,crate::popup::modal_grid_geometry(body_width,minimum).1);
+                for button_width in [address,lookup]{
+                    let extra=input_action_extra_height(value,button_width);
+                    assert_eq!(extra,if input_action_is_stacked(value,button_width){
+                        theme::ACTION_STANDARD_HEIGHT+theme::SPACING
+                    }else{0.0});
+                }
+            }
+            for (minimum,gap) in [(FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8),(TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24)]{
+                let threshold=2.0*minimum+gap;
+                assert!(!crate::popup::modal_pair_fits(threshold-0.5,minimum,gap));
+                assert!(crate::popup::modal_pair_fits(threshold,minimum,gap));
+            }
+        });
+    }
     #[test]
     fn finite_editors_reserve_maximum_branches_and_only_workspace_caps_height(){
         let ctx=Context::default();
