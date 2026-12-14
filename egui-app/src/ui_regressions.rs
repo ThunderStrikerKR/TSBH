@@ -2747,9 +2747,13 @@ pub(crate) mod general_screen_geometry_tests {
             // Content extent measures logical data, not an allocated widget.
             // A truly empty table has zero content height; its actual viewport
             // and every protected layout rectangle must still be positive.
-            let valid_size=if *kind=="row content extent"{
-                rect.width()>0.0 && rect.height()>=0.0
-            }else{rect.is_positive()};
+            let valid_size=match *kind{
+                "row content extent"=>rect.width()>0.0&&rect.height()>=0.0,
+                // A cursor marker is a point, not a widget. The common
+                // header-gap contract independently measures its Y position.
+                "management header exit"=>rect.size()==Vec2::ZERO,
+                _=>rect.is_positive(),
+            };
             assert!([rect.left(),rect.top(),rect.right(),rect.bottom()].iter().all(|v|v.is_finite())
                 && valid_size,"{name}/{tab}/{kind}: invalid {rect:?}");
             if *kind=="table header"{

@@ -1333,18 +1333,21 @@ mod management_primary_card_geometry_tests {
 
     #[test]
     fn standard_workspace_matches_freight_primary_card_anchor() {
-        // Title + tabs + four single-row KPI cards + their shared spacing.
-        assert!((management_primary_card_top_offset(1200.0)-214.0).abs()<0.01);
+        // Independent approved reference: the former 214pt anchor gains
+        // 12pt from the 308th-round header/content gap (12 -> 24pt).
+        assert!((management_primary_card_top_offset(1200.0)-226.0).abs()<0.01);
     }
 
     #[test]
     fn narrower_workspaces_reserve_space_for_wrapped_freight_kpis() {
-        assert!((management_primary_card_top_offset(650.0)-302.0).abs()<0.01);
-        assert!((management_primary_card_top_offset(250.0)-478.0).abs()<0.01);
+        // Each additional 80pt KPI row adds its 8pt gap. The approved
+        // header change is applied once, not once per wrapped row.
+        assert!((management_primary_card_top_offset(650.0)-314.0).abs()<0.01);
+        assert!((management_primary_card_top_offset(250.0)-490.0).abs()<0.01);
         // A 950pt pane fits four cards before the 12pt + 12pt page inset,
         // but only three inside it; reserve the wrapped second row.
-        assert!((management_primary_card_top_offset(950.0)-302.0).abs()<0.01);
-        assert!((management_primary_card_top_offset(968.0)-214.0).abs()<0.01);
+        assert!((management_primary_card_top_offset(950.0)-314.0).abs()<0.01);
+        assert!((management_primary_card_top_offset(968.0)-226.0).abs()<0.01);
     }
 }
 
