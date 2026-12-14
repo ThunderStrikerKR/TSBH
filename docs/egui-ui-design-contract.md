@@ -771,3 +771,10 @@
 - 기준 MAIN 7c991185f9e0cd83c487a38c861688a301e3c89b. R01 static CI 49181705169 / 151295892231: button -> ui_layout 상위 참조 1 및 순환 3. 기존 geometry::fixed_detached_row 하위 owner 직접 소비로 수정. 기존 50pt main strip footprint 및 3pt inset/blue palette 유지. dependency gate 완화 없음.
 - 상품/운임/거래처/엑셀/설정의 tabbed page heading, title row, gap, scroll host 분산. 주문 내역/일일 결산은 탭 없는 scope selector. ui_layout::management_page_header 단일 owner로 7개 운영 화면 연결; tabbed title 34pt 고정, title-only wrap 허용, 동일 12pt page inset, explicit 8pt title-to-tabs/12pt body gap, common horizontal scroll viewport. 업무별 title side action/help/scope/KPI/leave guard 보존. freight forwarding helper 제거, settings wrapper는 복구 action 및 결과만 담당. R01 관리 card anchor +6pt의 수치 테스트 정합화.
 - 기존 static gate에 page header entry/count/직접 title/tab 경로 금지 및 shared owner 계약 추가. 기존 pending master 및 settings conflict fixture를 실제 공유 경로로 이전, 기존 settings native geometry fixture에 실제 5개 tabbed screen의 좌표/높이 비교 (1/1.25/1.5 DPI) 추가. NAV-F-R02~06 PATCHED / NOT_VERIFIED, 실제 CI 및 좁은 화면/제품 검수 미완료. 기존 SHD 별도 검증 책임 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 308차 NAV-F-R07 — 306차 관리 헤더 검증 인계 (2026-12-14 KST)
+
+- 기준 MAIN `4163ec1babf4be2c426a4b4c1eea2a924fbbbcd7`. 306차 마지막 사용자 지시 ‘이거는 왜 다른거야?’에 대한 NAV-F-R02~06 통합 구현을 보존한다. 원본 두 캡처 및 마지막 Q1 전문은 직접 재확보하지 못했으므로 306차 계약 및 실제 커밋을 인계 근거로 사용.
+- 자동 Native CI `49184190373`: state-layout (shared UI bypass 검사 포함), terminology, egui-contract (테스트 바이너리 컴파일 포함) 성공. Windows unused-code job `151303877995`에서 settings_view.rs의 미사용 SharedAllocationExt 및 production-only Vec2 import 진단 확인. 불필요 import 제거 및 테스트의 Vec2 직접 한정만 적용. 검사 완화, 디자인 변경, 신규 컴포넌트 없음.
+- design-ownership job `151303877980`: input/mod.rs:1098,1112 raw clip API 2건. output job `151303878145`도 실패. 두 관련 소스(input/mod.rs 및 workflow_issues.rs)는 직전 MAIN 7c991185 대비 blob 동일; NAV-F 헤더 변경과 분리하여 보고하며 타 차수 소스는 변경하지 않음. 전체 원인 귀속은 별도 검증 필요.
+- Windows compile 및 mandatory shared design ownership/rendered geometry 결과 미회수, 제품 캡처 미확인. PATCHED / NOT_VERIFIED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.

@@ -1,10 +1,9 @@
 //! React SettingsView + SettingsPanel native UI. Controls, field keys,
  //! section order, dirty-tab guard and CAS saves match the original React
  //! implementation. The shared theme/components own visual tokens.
-use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::{gateway::BandoGateway, settings_store, theme::{self,ButtonRole}, typography};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
-use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
+use eframe::egui::{self,Align,Context,Layout,Ui};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
 #[path="account_fields.rs"]
@@ -2427,7 +2426,7 @@ mod management_async_layout_tests{
             let mut measured=None;
             let mut raw=egui::RawInput::default();
             raw.screen_rect=Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,Vec2::new(1280.0,720.0)
+                egui::Pos2::ZERO,egui::Vec2::new(1280.0,720.0)
             ));
             let _=ctx.run(raw,|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
