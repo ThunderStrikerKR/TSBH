@@ -102,6 +102,12 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             payload["rule"]=rule.clone();
             payload["versionId"]=json!(unique("amount-rate",0)?);
         }
+        "set_amount_tariff_active"|"delete_amount_tariff" => {
+            payload["tariffId"]=json!(required(data,"tariffId")?);
+            if action=="set_amount_tariff_active"{
+                payload["active"]=json!(data["active"].as_bool().ok_or("금액별 운임 사용 상태 오류")?);
+            }
+        }
         "save_amount_tariff" => {
             if data.get("tariffId").is_some(){
                 payload["tariffId"]=json!(required(data,"tariffId")?);

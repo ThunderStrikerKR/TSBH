@@ -712,6 +712,14 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 required_str(payload,"versionId")?,required_str(payload,"now")?)?;
             Ok(json!({"shipping":next}))
         }
+        "set_amount_tariff_active"|"delete_amount_tariff" => {
+            let state=req(payload,"state")?;
+            let active=if action=="set_amount_tariff_active"{
+                Some(field(payload,"active").as_bool().ok_or("금액별 운임 사용 상태 오류")?)
+            }else{None};
+            let next=super::amount_freight::change_amount_tariff_state(state,required_str(payload,"tariffId")?,active)?;
+            Ok(json!({"shipping":next}))
+        }
         "save_amount_tariff" => {
             let shipping=req(payload,"shipping")?;
             let version=required_str(payload,"versionId")?;

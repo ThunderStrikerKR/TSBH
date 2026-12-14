@@ -1241,7 +1241,7 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
             }
             validate_channel_policy_refs(settings,row)?;
             if let Some(FreightPolicy::RegisteredTariff(tariff))=parsed.as_ref().and_then(|p|p.freight()){
-                if crate::rules::amount_freight::registered_amount_tariff(&state["shipping"],tariff)?.is_none(){
+                if crate::rules::amount_freight::selectable_amount_tariff(&state["shipping"],tariff)?.is_none(){
                     return Err("등록된 금액별 운임 정책을 선택하세요.".into());
                 }
             }

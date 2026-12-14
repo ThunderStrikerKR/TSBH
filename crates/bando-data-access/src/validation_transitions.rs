@@ -196,7 +196,7 @@ fn rate_history(old:&Value,new:&Value,history_old:&Value,history_new:&Value)->Ch
 }
 pub(super) fn shipping_history(before:&Value,next:&Value)->CheckResult{
     let a=&before["shipping"];let b=&next["shipping"];if a==b{return Ok(());}
-    crate::rules::amount_freight::validate_amount_tariff_transition(a,b)?;
+    crate::rules::amount_freight::validate_amount_tariff_state_transition(before,next)?;
     for group in list(&a["groups"]){
         let new=find(&b["groups"],text(group,"id")).ok_or("기존 배송 그룹 이력 삭제")?;
         rate_history(&group["current"],&new["current"],&group["history"],&new["history"])?;

@@ -623,6 +623,35 @@ fn verify_order_domain(tx:&Transaction<'_>,old:Value,next:&Value)
     crate::read_order_entities(tx,None)
 }
 
+// Auxiliary working rows are outside the hydrated order list. Inspect
+// persisted payloads within the same authoritative write transaction.
+fn validate_amount_tariff_working_rows(tx:&Transaction<'_>,before:&Value,after:&Value)->Result<(),String>{
+    use crate::rules::amount_freight::tariff_record_reference;
+    if before["shipping"]["amountTariffs"]==after["shipping"]["amountTariffs"]{return Ok(());}
+    let Some(records)=before["shipping"]["amountTariffs"].as_array()else{return Ok(());};
+    for record in records{
+        let next=after["shipping"]["amountTariffs"].as_array().into_iter().flatten().find(|r|r["id"]==record["id"]);
+        if next.is_some_and(|r|r["active"]!=false||record["active"]==false){continue;}
+        for (table,query) in [
+            ("reception_working_orders","SELECT payload FROM reception_working_orders"),
+            ("reception_confirmed_edits","SELECT payload FROM reception_confirmed_edits UNION ALL SELECT base_payload FROM reception_confirmed_edits"),
+        ]{
+            let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",[table],|r|r.get(0)).map_err(err)?;
+            if !exists{continue;}
+            let mut stmt=tx.prepare(query).map_err(err)?;
+            let mut rows=stmt.query([]).map_err(err)?;
+            while let Some(row)=rows.next().map_err(err)?{
+                let raw:String=row.get(0).map_err(err)?;
+                let value:Value=serde_json::from_str(&raw).map_err(err)?;
+                if tariff_record_reference(&value,record){
+                    return Err("미완료 주문에서 사용하는 금액별 운임 정책입니다.".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn write_validated(tx:&Transaction<'_>,current:&Value,mut state:Value,
     current_revision:u64,validate_orders:bool,prefer_workflow_patch:bool)->Result<(Value,WriteScope),String>{
     // A category topology change can invalidate unchanged product rows.
@@ -630,7 +659,8 @@ fn write_validated(tx:&Transaction<'_>,current:&Value,mut state:Value,
     crate::price_tiers::validate_transition(current,&state)?;
     // Amount tariffs are stored in the existing freight envelope. Protect
     // their append-only versions at the authoritative SQLite write boundary.
-    crate::rules::amount_freight::validate_amount_tariff_transition(&current["shipping"],&state["shipping"])?;
+    crate::rules::amount_freight::validate_amount_tariff_state_transition(current,&state)?;
+    validate_amount_tariff_working_rows(tx,current,&state)?;
     let products_changed = current["products"] != state["products"];
     if products_changed{crate::price_tiers::validate_extra_prices(current,&state)?;}
     let clients_changed = current["clients"] != state["clients"];

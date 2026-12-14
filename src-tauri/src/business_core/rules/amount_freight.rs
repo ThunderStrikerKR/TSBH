@@ -37,6 +37,67 @@ pub fn registered_amount_tariff(shipping:&Value,id:&str)->Result<Option<AmountTa
     Ok(Some(AmountTariff::parse(field(record,"current"))?))
 }
 
+/// The historical reader remains available for inactive policies; only new
+/// policy selection requires an active row.
+pub fn selectable_amount_tariff(shipping:&Value,id:&str)->Result<Option<AmountTariff>,String>{
+    let tariff=registered_amount_tariff(shipping,id)?;
+    Ok(tariff.filter(|_|rows(field(shipping,"amountTariffs")).iter()
+        .any(|r|str_field(r,"id")==id&&r["active"]!=false)))
+}
+pub fn tariff_record_reference(value:&Value,record:&Value)->bool{
+    fn matches_value(value:&Value,ids:&[&str])->bool{
+        match value{
+            Value::String(s)=>ids.contains(&s.as_str()),
+            Value::Array(a)=>a.iter().any(|v|matches_value(v,ids)),
+            Value::Object(o)=>o.iter().any(|(k,v)|ids.contains(&k.as_str())||matches_value(v,ids)),
+            _=>false,
+        }
+    }
+    let ids=std::iter::once(str_field(record,"id"))
+        .chain(std::iter::once(str_field(&record["current"],"version")))
+        .chain(rows(&record["history"]).iter().map(|v|str_field(v,"version")))
+        .filter(|id|!id.is_empty()).collect::<Vec<_>>();
+    matches_value(value,&ids)
+}
+fn referenced_outside_master(state:&Value,record:&Value)->bool{
+    state.as_object().is_some_and(|root|root.iter().any(|(key,value)|{
+        if key=="shipping"{value.as_object().is_some_and(|o|o.iter()
+            .any(|(k,v)|k!="amountTariffs"&&tariff_record_reference(v,record)))}
+        else{tariff_record_reference(value,record)}
+    }))
+}
+pub fn tariff_in_use(state:&Value,record:&Value)->bool{
+    if str_field(record,"id")==LEGACY_DIRECT_TARIFF_ID||
+        !state["settings"].is_object()||!state["orders"].is_array()||
+        tariff_record_reference(&state["settings"]["salesChannels"],record){return true;}
+    let shipments=rows(&state["workflow"]["shipments"]);
+    let pending=|ship:&Value|ship["transferred"]!=true&&ship["legacyArchived"]!=true;
+    shipments.iter().any(|ship|pending(ship)&&tariff_record_reference(ship,record))||
+        rows(&state["orders"]).iter().any(|o|
+            o["deletedAt"].is_null()&&tariff_record_reference(o,record)&&
+            (str_field(o,"confirmedAt").is_empty()||shipments.iter().any(|ship|
+                pending(ship)&&ship["orderId"].is_string()&&ship["orderId"]==o["id"])))
+}
+pub fn tariff_deletable(state:&Value,record:&Value)->bool{
+    !tariff_in_use(state,record)&&record["history"].as_array().is_some_and(Vec::is_empty)&&
+        !referenced_outside_master(state,record)
+}
+/// The authoritative before/after state owns persisted reference checks.
+pub fn validate_amount_tariff_state_transition(before:&Value,after:&Value)->Result<(),String>{
+    validate_amount_tariff_transition(&before["shipping"],&after["shipping"])?;
+    if before["shipping"]["amountTariffs"]==after["shipping"]["amountTariffs"]{return Ok(());}
+    for old in rows(&before["shipping"]["amountTariffs"]){
+        let new=rows(&after["shipping"]["amountTariffs"]).iter().find(|r|r["id"]==old["id"]);
+        if new.is_none()&&(!tariff_deletable(before,old)||!tariff_deletable(after,old)){
+            return Err("사용 중이거나 이력이 있는 금액별 운임 정책은 삭제할 수 없습니다.".into());
+        }
+        if new.is_some_and(|r|r["active"]==false)&&old["active"]!=false&&
+            (tariff_in_use(before,old)||tariff_in_use(after,old)){
+            return Err("사용 중인 금액별 운임 정책은 일시 중지할 수 없습니다.".into());
+        }
+    }
+    Ok(())
+}
 fn version(value:&Value)->Result<&str,String>{
     AmountTariff::parse(value)?;
     let version=str_field(value,"version");
@@ -55,6 +116,7 @@ pub fn validate_amount_tariffs(shipping:&Value)->Result<(),String>{
         if id.is_empty()||id.trim()!=id||!ids.insert(id)||str_field(row,"name").trim().is_empty(){
             return Err("금액별 운임 정책 식별 정보를 확인하세요.".into());
         }
+        if row.get("active").is_some_and(|v|!v.is_boolean()){return Err("금액별 운임 사용 상태 오류".into());}
         let history=field(row,"history").as_array().ok_or("금액별 운임 이력 오류")?;
         let mut versions=std::collections::HashSet::new();
         for rule in history.iter().chain(std::iter::once(field(row,"current"))){
@@ -64,8 +126,8 @@ pub fn validate_amount_tariffs(shipping:&Value)->Result<(),String>{
     Ok(())
 }
 
-/// A save may append one tariff or replace its current version, keeping
-/// every prior version exactly. No implicit removal or rewrite.
+/// Preserve all prior versions. Only history-free nonlegacy removals pass
+/// this structural check; full-state and persisted-reference checks follow.
 pub fn validate_amount_tariff_transition(before:&Value,after:&Value)->Result<(),String>{
     if before.get("amountTariffs")==after.get("amountTariffs"){return Ok(());}
     validate_amount_tariffs(after)?;
@@ -74,8 +136,15 @@ pub fn validate_amount_tariff_transition(before:&Value,after:&Value)->Result<(),
     }
     for old in rows(field(before,"amountTariffs")){
         let id=str_field(old,"id");
-        let new=rows(field(after,"amountTariffs")).iter().find(|r|str_field(r,"id")==id)
-            .ok_or("기존 금액별 운임 정책을 삭제할 수 없습니다.")?;
+        let Some(new)=rows(field(after,"amountTariffs")).iter().find(|r|str_field(r,"id")==id)else{
+            if id==LEGACY_DIRECT_TARIFF_ID||!old["history"].as_array().is_some_and(Vec::is_empty){
+                return Err("기존 금액별 운임 정책의 이력을 삭제할 수 없습니다.".into());
+            }
+            continue;
+        };
+        if id==LEGACY_DIRECT_TARIFF_ID&&new["active"]==false&&old["active"]!=false{
+            return Err("기존 소매 운임의 연결을 먼저 이전하세요.".into());
+        }
         let old_history=field(old,"history").as_array().ok_or("기존 금액별 운임 이력 오류")?;
         let new_history=field(new,"history").as_array().ok_or("금액별 운임 이력 오류")?;
         if old["name"]!=new["name"]||!new_history.starts_with(old_history){
@@ -148,6 +217,18 @@ fn write_amount_tariff(shipping:&Value,id:&str,name:Option<&str>,tariff:AmountTa
     Ok(next)
 }
 
+pub(super) fn change_amount_tariff_state(state:&Value,id:&str,active:Option<bool>)->Result<Value,String>{
+    let mut next=state.clone();
+    let records=next["shipping"]["amountTariffs"].as_array_mut().ok_or("금액별 운임 정책 목록 오류")?;
+    let index=records.iter().position(|r|str_field(r,"id")==id).ok_or("등록된 금액별 운임 정책을 선택하세요.")?;
+    match active{
+        Some(active)=>{if (records[index]["active"]!=false)!=active{records[index]["active"]=json!(active);}},
+        None=>{records.remove(index);}
+    }
+    validate_amount_tariff_state_transition(state,&next)?;
+    Ok(next["shipping"].clone())
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -177,6 +258,32 @@ mod tests{
         assert!(create_amount_tariff(&changed,"a","중복",&json!({"freeThreshold":0,"baseFee":0}),"v5","t5").is_err());
         assert!(save_amount_tariff(&changed,"missing",&json!({"freeThreshold":0,"baseFee":0}),"v5","t5").is_err());
         for key in ["epoch","groups","productRules","combinations"]{assert_eq!(changed[key],base[key]);}
+    }
+    #[test]
+    fn lifecycle_preserves_history_and_blocks_current_and_historical_references(){
+        let shipping=create_amount_tariff(&json!({}),"a","정책",&json!({"freeThreshold":50000,"baseFee":3000}),"v1","t1").unwrap();
+        let mut state=json!({"shipping":shipping,"settings":{"salesChannels":[]},"orders":[]});
+        let deleted=change_amount_tariff_state(&state,"a",None).unwrap();
+        assert_eq!(deleted["amountTariffs"],json!([]));
+        state["settings"]["salesChannels"]=json!([{"policy":{"freight":{"kind":"REGISTERED_TARIFF","tariffId":"a"}}}]);
+        assert!(change_amount_tariff_state(&state,"a",None).is_err());
+        assert!(change_amount_tariff_state(&state,"a",Some(false)).is_err());
+        state["settings"]["salesChannels"]=json!([]);
+        state["orders"]=json!([{"id":"o","confirmedAt":"t1","confirmationSnapshot":{"tariffVersion":"v1"}}]);
+        assert!(change_amount_tariff_state(&state,"a",None).is_err());
+        state["workflow"]=json!({"shipments":[{"orderId":"o","transferred":false}]});
+        assert!(change_amount_tariff_state(&state,"a",Some(false)).is_err());
+        state["workflow"]["shipments"][0]["transferred"]=json!(true);
+        let disabled=change_amount_tariff_state(&state,"a",Some(false)).unwrap();
+        assert_eq!(disabled["amountTariffs"][0]["current"],state["shipping"]["amountTariffs"][0]["current"]);
+        assert!(selectable_amount_tariff(&disabled,"a").unwrap().is_none());
+        assert!(registered_amount_tariff(&disabled,"a").unwrap().is_some());
+        state["shipping"]=disabled;
+        assert!(change_amount_tariff_state(&state,"a",Some(true)).is_ok());
+        state["orders"]=json!([]);
+        state["workflow"]=json!({});
+        state["shipping"]=save_amount_tariff(&state["shipping"],"a",&json!({"freeThreshold":60000,"baseFee":3000}),"v2","t2").unwrap();
+        assert!(change_amount_tariff_state(&state,"a",None).is_err());
     }
     #[test]
     fn changes_archive_exact_previous_version_and_reject_bypass(){

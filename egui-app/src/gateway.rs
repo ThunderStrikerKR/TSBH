@@ -902,6 +902,21 @@ impl BandoGateway for LocalGateway {
             .map_err(|e|e.to_string())?;
         let committed=bando_data_access::update_v2_entity_if_changed(&mut conn,true,|before|{
         let current=before["revision"].as_u64().ok_or("운영 DB 리비전 오류")?;
+        if action=="delete_amount_tariff"||(action=="set_amount_tariff_active"&&data["active"]==false){
+            let record=before["shipping"]["amountTariffs"].as_array().into_iter().flatten()
+                .find(|r|r["id"]==data["tariffId"]).ok_or("등록된 금액별 운임 정책을 선택하세요.")?;
+            let source=crate::preview_store::PreviewStore::load_initialized_source()?;
+            use bando_data_access::native_rules::amount_freight::tariff_record_reference;
+            for draft in &source.drafts{
+                if [draft.pricing_preview.as_ref(),draft.manual_model.as_ref(),draft.analysis_evidence.as_ref()]
+                    .into_iter().flatten().any(|value|tariff_record_reference(value,record))||
+                    draft.edit_history.iter().any(|value|tariff_record_reference(value,record))||
+                    before["settings"]["salesChannels"].as_array().into_iter().flatten()
+                        .any(|channel|draft.sales_channel_id.as_deref().is_some_and(|id|channel["id"].as_str()==Some(id))&&tariff_record_reference(channel,record)){
+                    return Err("미확정 주문에서 사용하는 금액별 운임 정책입니다.".into());
+                }
+            }
+        }
         if let Some(token)=data["expectedScope"].as_str(){
             if token!=bando_data_access::management_scope_token(before,"shipping"){
                 return Err("운임 기준 또는 배송 그룹 구성이 변경되었습니다. 입력 내용을 유지합니다.".into());
