@@ -693,6 +693,35 @@ mod migration_tests {
         assert_eq!(quote["totals"]["subtotal"],19800);
         assert_eq!(quote["totals"]["shipping"],6000);
         assert_eq!(quote["totals"]["total"],25800);
+        // The old agency and dealer routes each accept a parcel and a quick
+        // delivery in the same reception. Only the parcel receives the island
+        // surcharge and the customer's parcel freight exemption.
+        let mut mixed = order;
+        let mut quick = mixed["recipients"][0].clone();
+        quick["id"] = json!("quick-recipient");
+        quick["items"][0]["id"] = json!("quick-item");
+        quick["quickDelivery"] = json!(true);
+        quick["shippingCharges"]["FACTORY"] = json!(25000);
+        mixed["recipients"].as_array_mut().unwrap().push(quick);
+        let mut exempt_client = client;
+        exempt_client["shippingFeeExcluded"] = json!(true);
+        for order_type in ["AGENCY", "DEALER"] {
+            mixed["orderType"] = json!(order_type);
+            let quote = reception_quote(&json!({
+                "order":mixed,"state":state,"client":exempt_client
+            })).unwrap();
+            assert_ne!(quote["order"]["recipients"][0]["quickDelivery"], true);
+            assert_eq!(quote["order"]["recipients"][1]["quickDelivery"], true);
+            let parcel = &quote["freightLines"][0];
+            let quick = &quote["freightLines"][1];
+            assert_eq!(parcel["recipientId"], "r");
+            assert_eq!(parcel["appliedCharge"], 6000);
+            assert_eq!(parcel["billableCharge"], 0);
+            assert_eq!(quick["recipientId"], "quick-recipient");
+            assert_eq!(quick["appliedCharge"], 25000);
+            assert_eq!(quick["billableCharge"], 25000);
+            assert_eq!(quote["totals"]["shipping"], 25000);
+        }
     }
     #[test]
     fn two_recipients_with_complete_freight_and_mixed_vat_get_order_total(){
