@@ -146,10 +146,10 @@ pub(super) fn readonly_row(ui:&mut Ui,label:&str,value:&str){
 }
 
 #[derive(Clone,Copy)]
-enum InputAction{AddressSearch,BusinessLookup}
+enum InputAction{AddressSearch,BusinessLookup,Manage}
 impl InputAction{
     fn caption(self)->&'static str{
-        match self{Self::AddressSearch=>"주소 검색",Self::BusinessLookup=>"조회"}
+        match self{Self::AddressSearch=>"주소 검색",Self::BusinessLookup=>"조회",Self::Manage=>"관리"}
     }
     fn button_width(self,ui:&Ui)->f32{
         self.button_width_at(ui.ctx(),ui.style())
@@ -159,7 +159,7 @@ impl InputAction{
             theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH)
     }
     fn enabled(self)->bool{
-        match self{Self::AddressSearch=>cfg!(windows),Self::BusinessLookup=>true}
+        match self{Self::AddressSearch=>cfg!(windows),Self::BusinessLookup|Self::Manage=>true}
     }
 }
 
@@ -191,6 +191,15 @@ fn input_action_controls(
     })
 }
 
+/// Registry selector with the existing measured adjacent management action.
+pub(super) fn managed_directory_controls(ui:&mut Ui,label:&str,caption:&str,selected:&mut String,
+    options:impl IntoIterator<Item=(String,String)>)->bool{
+    input_action_controls(ui,label,FieldRow::Editor,theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH,InputAction::Manage,|slot,width|{
+        crate::dropdown::management_dropdown(slot,caption,width,true,|menu|{
+            for (id,label) in options{crate::dropdown::management_dropdown_option(menu,selected,id,&label);}
+        })
+    }).1.clicked()
+}
 pub(super) fn address_search_controls(
     ui:&mut Ui,label:&str,row:FieldRow,value:&mut String,required:bool,
 )->(bool,bool){
@@ -278,12 +287,17 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
     })
 }
 
-pub(super) fn channel_editor_body_height(_ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|_|[
-        field_rows(3), // include the custom platform input
-        field_rows(4), // include the explicit legacy template selection
-        detail_rows(editing,2),
-    ])
+pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
+    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
+        let (value_width,_,_)=editor_value_widths(ctx,body_width);
+        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());
+        [
+            field_rows(3),
+            field_rows(4),
+            (1,theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)),
+            detail_rows(editing,2),
+        ]
+    })
 }
 
 // Shared maximum layout of the seven sender fields in edit and transfer.

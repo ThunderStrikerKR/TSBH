@@ -83,6 +83,55 @@ struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String}
+fn channel_uses_parcel_policy(row:&Value)->bool{
+    row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
+        &&row["policy"]["fulfillmentMethod"]=="PARCEL"
+}
+fn channel_sender_choices(row:&Value,draft:&Value)->(Vec<(String,String)>,String){
+    let mut choices=Vec::new();
+    if row["policy"]["transactionType"]=="B2B"{choices.push(("client".into(),"주문 거래처".into()));}
+    for sender in draft["senderProfiles"].as_array().into_iter().flatten(){
+        if sender["active"]!=false&&sender_complete(sender){
+            choices.push((format!("registered:{}",field(sender,"id")),sender_caption(sender)));
+        }
+    }
+    let selected=match row["policy"]["sender"].as_str(){
+        Some("RECOGNIZED_CLIENT")=>"client".into(),
+        Some("REGISTERED_SENDER")=>format!("registered:{}",field(row,"senderId")),
+        _=>String::new(),
+    };
+    (choices,selected)
+}
+fn apply_channel_sender_choice(row:&mut Value,selected:&str){
+    if !channel_uses_parcel_policy(row){return;}
+    if selected=="client"&&row["policy"]["transactionType"]=="B2B"{
+        row["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
+        row["senderId"]=json!("");
+    }else if let Some(id)=selected.strip_prefix("registered:").filter(|id|!id.is_empty()){
+        row["policy"]["sender"]=json!("REGISTERED_SENDER");
+        row["senderId"]=json!(id);
+    }
+}
+#[cfg(test)]
+#[test]
+fn channel_sender_choice_preserves_parcel_scope_and_registered_identity(){
+    let draft=json!({"senderProfiles":[
+        {"id":"s","name":"송하인","address":"가상로 1","phone":"02-1234-5678","active":true},
+        {"id":"inactive","name":"송하인","address":"가상로 2","phone":"02-1234-5678","active":false}]});
+    let mut row=json!({"policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL","sender":"RECOGNIZED_CLIENT"}});
+    let (choices,selected)=channel_sender_choices(&row,&draft);
+    assert_eq!(selected,"client");
+    assert!(choices.iter().any(|(id,_)|id=="client"));
+    assert!(choices.iter().any(|(id,_)|id=="registered:s"));
+    assert!(!choices.iter().any(|(id,_)|id=="registered:inactive"));
+    apply_channel_sender_choice(&mut row,"registered:s");
+    assert_eq!(row["senderId"],"s");
+    row["policy"]["transactionType"]=json!("B2C");
+    assert!(!channel_sender_choices(&row,&draft).0.iter().any(|(id,_)|id=="client"));
+    let before=row.clone();apply_channel_sender_choice(&mut row,"client");assert_eq!(row,before);
+    row["policy"]["fulfillmentMethod"]=json!("PICKUP");
+    let before=row.clone();apply_channel_sender_choice(&mut row,"registered:other");assert_eq!(row,before);
+}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum BusinessConfirmation{Unchecked,Stale,Matched,NotMatched}
 impl BusinessConfirmation{
@@ -353,6 +402,8 @@ pub struct SettingsView{
     reload_confirmation:bool,
     account_transfer:Option<AccountTransfer>,
     sender_modal:Option<SenderModal>,
+    // Some while the channel-owned registry is open; keep its pending ID protected.
+    sender_management:Option<String>,
     dispatch_modal:Option<DispatchModal>,
     business_modal:Option<BusinessModal>,
     channel_modal:Option<ChannelModal>,
@@ -544,7 +595,7 @@ impl SettingsView{
             tab:SettingsTab::Basic,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),source:Value::Null,draft:Value::Null,
             loaded:false,loading,saving:None,
             folder_picker:None,requested_tab:None,switch_after_save:false,
-            reload_confirmation:false,account_transfer:None,sender_modal:None,dispatch_modal:None,business_modal:None,channel_modal:None,
+            reload_confirmation:false,account_transfer:None,sender_modal:None,sender_management:None,dispatch_modal:None,business_modal:None,channel_modal:None,
             dispatch_usage_job:crate::latest_job::LatestJob::default(),dispatch_usage_revision:None,dispatch_usage:Value::Null,
             error:None,notice:None,address_popup:None,
             address_install_job:crate::latest_job::LatestJob::default()
@@ -1186,9 +1237,10 @@ impl SettingsView{
             Role::Sender=>{
                 let counts=bando_data_access::sender_reference_counts(&self.draft,&id);
                 let legacy=row["legacyDefault"]==true;
-                let used=counts.iter().any(|n|*n>0)||legacy;
+                let pending=self.sender_management.as_deref()==Some(id.as_str());
+                let used=counts.iter().any(|n|*n>0)||legacy||pending;
                 let reasons=["사업자","판매 경로","출고지"].into_iter().zip(counts)
-                    .filter_map(|(label,n)|(n>0).then_some(label)).chain(legacy.then_some("기존 기본 송하인")).collect::<Vec<_>>();
+                    .filter_map(|(label,n)|(n>0).then_some(label)).chain(legacy.then_some("기존 기본 송하인")).chain(pending.then_some("편집 중인 판매 경로")).collect::<Vec<_>>();
                 let reason=format!("{}에서 사용하는 송하인입니다. 연결을 변경한 후 삭제 또는 사용 중지하세요.",reasons.join(", "));
                 (used,used,true,reason,counts)
             }
@@ -1197,7 +1249,7 @@ impl SettingsView{
         DirectoryDetail{active,used,current,counts,
             delete_reason:used.then(||reason.clone()),
             toggle_reason:if active&&current{Some(reason)}else if !active&&!resume{Some("활성 사업자에 연결된 판매 경로만 사용 재개할 수 있습니다.".into())}else{None},
-            transfer_reason:(role==Role::Sender).then(||(!counts.iter().any(|n|*n>0)).then_some("이전할 사업자, 판매 경로 및 출고지 연결이 없습니다."))}
+            transfer_reason:(role==Role::Sender&&self.sender_management.is_none()).then(||(!counts.iter().any(|n|*n>0)).then_some("이전할 사업자, 판매 경로 및 출고지 연결이 없습니다."))}
     }
     fn apply_directory_detail(&mut self,role:settings_registry::Role,original:&Value,action:settings_layout::DetailAction)->bool{
         use settings_registry::Role;
@@ -1469,6 +1521,14 @@ impl SettingsView{
     pub fn has_channel_modal(&self)->bool{self.channel_modal.is_some()}
     pub fn show_channel_modal(&mut self,ctx:&Context,area:egui::Rect){
         let Some(mut modal)=self.channel_modal.take()else{return;};
+        // Only one window owns interaction. The parent channel draft remains
+        // intact while the shared registry or its existing editor is shown.
+        if self.sender_management.is_some(){
+            if self.sender_modal.is_some(){self.show_sender_modal(ctx,area);}
+            else{self.show_sender_registry_dialog(ctx,area);}
+            self.channel_modal=Some(modal);
+            return;
+        }
         let rows=self.draft["salesChannels"].as_array().cloned().unwrap_or_default();
         let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -1530,6 +1590,18 @@ impl SettingsView{
                                     if before!=modal.legacy_template{modal.error=None;}
                                 }
                             });
+                            if channel_uses_parcel_policy(&modal.row){
+                                sections.section("배송 설정",|ui|{
+                                    let (choices,mut selected)=channel_sender_choices(&modal.row,&self.draft);
+                                    let caption=choices.iter().find(|(id,_)|id==&selected)
+                                        .map(|(_,name)|name.as_str()).unwrap_or("송하인 선택");
+                                    let caption=caption.to_owned();
+                                    let previous=selected.clone();
+                                    let manage=settings_layout::managed_directory_controls(ui,"송하인",&caption,&mut selected,choices);
+                                    if previous!=selected{apply_channel_sender_choice(&mut modal.row,&selected);}
+                                    if manage{self.sender_management=Some(field(&modal.row,"senderId"));}
+                                });
+                            }
                             if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){
                                 sections.section("상세 관리",|ui|{
                                     let blocked=manage_blocked||original!=&modal.row;
@@ -1549,7 +1621,8 @@ impl SettingsView{
                     });
                 });
                 cancel|=close;
-        if cancel{return;}
+        if cancel{self.sender_management=None;return;}
+        if self.sender_management.is_some(){self.channel_modal=Some(modal);return;}
         if let (Some(action),Some(original))=(detail_action,original.as_ref()){
             if !manage_blocked&&original==&modal.row&&self.apply_directory_detail(settings_registry::Role::Channel,original,action){
                 return;
@@ -1599,7 +1672,13 @@ impl SettingsView{
                 if added{
                     open=Some(SenderModal::edit(json!({"active":true})));
                 }
-            settings_registry::detail_rows(form,settings_registry::Role::Sender,"sender-registry",
+            self.sender_registry_rows(form,&rows,editable,&mut open);
+            if let Some(modal)=open{self.sender_modal=Some(modal);}
+            (!self.has_legacy_sender_review()).then(||self.save_enabled())
+        })
+    }
+    fn sender_registry_rows(&self,ui:&mut Ui,rows:&[Value],editable:bool,open:&mut Option<SenderModal>){
+            settings_registry::detail_rows(ui,settings_registry::Role::Sender,"sender-registry",
                 ["송하인","주소","연락처","상태"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_SENDER_COLUMNS,3).left_text_headings(),
                 rows.len(),editable,|row,cells,i,clicked|{
@@ -1611,11 +1690,26 @@ impl SettingsView{
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},j==3,(&id,j));
                     }
-                    if clicked{open=Some(SenderModal::edit(sender.clone()));}
+                    if clicked{*open=Some(SenderModal::edit(sender.clone()));}
                 });
-            if let Some(modal)=open{self.sender_modal=Some(modal);}
-            (!self.has_legacy_sender_review()).then(||self.save_enabled())
-        })
+    }
+    fn show_sender_registry_dialog(&mut self,ctx:&Context,area:egui::Rect){
+        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let editable=!self.read_only()&&!self.busy();
+        let mut open=None;
+        let mut close=false;
+        crate::popup::modal_backdrop(ctx,"channel-sender-registry-backdrop",false);
+        crate::popup::bounded_modal_window(ctx,"송하인 관리","channel-sender-registry",area,560.0).show(ctx,|ui|{
+            crate::popup::modal_flow_workspace(ui,|workspace|{
+                let (closed,action)=workspace.header_with_status_actions("송하인 관리","닫기",true,self.error.as_deref(),&[("신규 등록",editable)]);
+                close=closed;
+                if action==Some(0){open=Some(SenderModal::edit(json!({"active":true})));}
+                workspace.toolbar_list_region("channel-sender-registry-list",area.height(),|ui|{
+                    self.sender_registry_rows(ui,&rows,editable,&mut open);
+                });
+            });
+        });
+        if close{self.sender_management=None;}else if let Some(modal)=open{self.sender_modal=Some(modal);}
     }
     fn has_legacy_sender_review(&self)->bool{
         if bando_data_access::legacy_sender(&self.draft).is_some(){return false;}
@@ -1690,7 +1784,7 @@ impl SettingsView{
             SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
             SenderModalKind::Transfer{..}=>"송하인 이전",
         };
-        let locations=matches!(&modal.kind,SenderModalKind::Edit).then(||
+        let locations=(self.sender_management.is_none()&&matches!(&modal.kind,SenderModalKind::Edit)).then(||
             canonical("dispatchLocations",self.draft.get("dispatchLocations")));
         if let Some(locations)=locations.as_ref(){
             let id=field(&modal.row,"id");
