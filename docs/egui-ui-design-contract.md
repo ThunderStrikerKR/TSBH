@@ -1293,3 +1293,9 @@
 - settings section owner 정적 계약/자체 fixture를 실제 이전 root right 보존 계산과 연결, 기존 하위 group/간격/24pt/정적 exact 검사는 유지; 원래 무제한 폭으로 회귀하는 mutation도 거부. 합격 기준 완화 없음.
 - 7f6df72d actual CI 잔여 FAIL 6개: account rule, channel valid apply, reception pane, reception section, sender transfer section, registry actions. 송하인 group의 0.8pt 초과는 2aa5c48d에 이미 들어간 공통 wrapped button preflight가 재검증되지 못했으므로 원인 후보를 유지하고 추가 임의 DPI 보정/허용오차 확대/설계 확장하지 않음. 현재 고정 뷰포트 재사용과 검사 컴파일/정적 차단 해소를 먼저 반영. 실제 송하인 group 및 계좌/registry/접수 native 결과 미확보. 판매 경로 valid apply는 SC 범위.
 - A06/A07 PARTIAL, A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. 최신 Rust/Node/Windows 직접 검수 미실행. Work/새 브랜치/수동 CI/신규 테스트 파일/기존 기능 폐기 없음.
+
+### 324차 A07 회귀 증거 회수 및 CI 차단 상태
+
+- 323차 8c37680f/49259672354: manual-classification 151550180652 및 recognition-core 151550180725 최종 PASS. manual 팝업 높이/외곽 chrome, 수량·운임 scroll, 공통 관리 표 경계/rail/마지막 행 접근, 상품/카테고리/모델/브랜드/별칭 팝업 관련 개별 검사 PASS. 해당 SHA의 compile/compile은 취소되어 A07 general_screen_geometry_tests 전체 결과 아님.
+- 322차 246d995f/49261080685: layout 151554945554 PASS (120 파일, 신규 content sizing 위반 0, shared UI 위반 0/권고 5, 최대 폼 mutation 93, IHC admission 38). 수동 분류 본문 fixed_row 및 카드 fixed_result_viewport 재사용으로 a4b094cd의 신규 규격 위반 2건 해소. navigation, 양 OS unused, terminology, category, design-ownership, output, performance PASS. Windows compile job 151554946832에서 실제 소스 컴파일/알림/image journal/mandatory popup geometry PASS; mandatory shared design ownership and rendered control contracts FAIL 확인. 해당 job은 진행 중이며 회수한 로그는 10:18:34Z까지로 개별 실패명/좌표 미수록. native security boundary regressions 별도 FAIL, 원인 미확정. 결과를 추측해 수정하거나 PASS 처리하지 않음.
+- 잔여: 기존 account partial rule, reception pane/section, sender transfer, registry actions 5건의 최신 개별 결과 및 SC valid apply 결과 회수 필요. 병행 MAIN 변경 및 후속 CI 취소와 기존 job 결과를 구분. A06/A07 PARTIAL, A08 BLOCKED, ASR visual FAIL/NOT_APPROVED 유지. Windows 실제 제품 시각 증거 없음. 이번 기록은 검증 원장만 갱신하며 운영 코드, 검사 조건, 업무 데이터 및 기존 기능 변경 없음. Work/새 브랜치/수동 CI 없음. 기존 실행을 중복시키지 않도록 문서 전용 [skip ci].
