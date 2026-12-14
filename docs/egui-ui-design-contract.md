@@ -838,3 +838,8 @@
 - 기준 main ad1e0a1의 입출고지 화살표 제거 및 업무 이벤트 보존. 상품 일반/선택, 배송 그룹, 조합 이력은 `RowTone::Interactive`로 행 배경 1회 렌더링. 별칭/브랜드/모델군의 기존 registry 선택/호버 위에 재도색하던 호출도 제거(기존 선택 판단 보존). 거래처 전용 복합 행은 독립 클릭 반응이 있어 기존 공통 interactive painter 사용 유지.
 - `row_scope`가 상속 clip과 실제 row rect를 교차하여 단일 행 clip 소유. fixed/read-only 중복 제한 제거. history 펼침의 전체 row rect 및 기존 업무 hit 유지. 공통 `body_column_region`으로 fixed/history/read-only/client body 구분선의 마지막 1pt 제외. native 및 reception inline 레일의 header band/perimeter 중첩 분리 helper 공유.
 - 기존 UI gate의 owner 계약 갱신 및 화면 콜백에서 배경 재도색 호출 금지, 기존 native 표 회귀에 row clip과 단일 paint 검증 추가. 기존 셀 하이라이트 전체 셀/2pt Inside, 10행 420pt, 너비/열배분/색상/여백 보존. R03 실제 native rail 외곽 측정 및 R04 사용되지 않는 rail 전달 제거, R06 경계별 실제 상호작용 검증은 후속 잔여. R02/R05도 전체 실행 검증 필요. R07 부분 적용. 기존 CI self-test 및 E0282 장애 미해결. 신규 브랜치/Work/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.
+
+### 307차 SUI 상세 목록 통합 (사용자 Q1 승인)
+- 송하인/사업자/판매 경로를 입출고지와 동일한 공통 detail_rows 기반 전체 행 클릭 목록으로 전환. 전용 버튼 열 및 화살표 없음. 데이터 열 각각 4/3/4개. 계좌 직접 편집과 기존 공통 표 레이아웃/10행 예약 보존.
+- 기존 레코드 편집창의 상세 관리 구획으로 삭제/사용 중지·재개/송하인 연결 이전 이동. 신규 등록에는 표시하지 않음. 사업자·판매 경로에 이전 기능을 추가하지 않음. 기존 저장 및 송하인 이전 흐름 유지. 원본 draft 및 revision 일치 사용량으로 명령 권한 재평가, 읽기 전용·처리 중·미적용 수정 상태 차단.
+- 기존 정적 공통 UI 검사 및 native 행 클릭/열 수/팝업 구획 회귀 갱신. 308차 최신 표 owner 변경 기준 합성. 기존 CI 장애 포함 실제 컴파일, 회귀 및 Windows 검증 미확인. 신규 브랜치/Work/수동 CI/추가 빌드 없음. PATCHED / NOT_VERIFIED.

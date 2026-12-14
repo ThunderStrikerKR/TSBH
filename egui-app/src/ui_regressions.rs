@@ -1546,7 +1546,7 @@ pub(crate) mod general_screen_geometry_tests {
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
-                    let expected:usize=match kind{0|4|5|7=>3,1|3=>2,2=>4,6=>6,_=>0};
+                    let expected:usize=match kind{0|7=>4,4|5|3=>3,1=>2,2=>5,6=>6,_=>0};
                     let statuses=samples.iter().filter(|s|s.role=="settings editor status").collect::<Vec<_>>();
                     assert_eq!(statuses.len(),if needs_status{1}else{0},"settings form {kind}: status owner");
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
@@ -1887,7 +1887,7 @@ pub(crate) mod general_screen_geometry_tests {
     }
 
     #[test]
-    fn business_optional_section_click_and_error_reveal_keep_two_boundaries(){
+    fn business_optional_section_click_and_error_reveal_keep_three_boundaries(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
         let ctx=test_context();
         let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -1905,8 +1905,8 @@ pub(crate) mod general_screen_geometry_tests {
             (output,finish_component_geometry(screen))
         };
         let check=|samples:&[crate::ui_test_support::ComponentGeometry],opened:bool|{
-            assert_eq!(samples.iter().filter(|s|s.role=="editor section group").count(),3);
-            assert_eq!(samples.iter().filter(|s|s.role=="editor section boundary").count(),2);
+            assert_eq!(samples.iter().filter(|s|s.role=="editor section group").count(),4);
+            assert_eq!(samples.iter().filter(|s|s.role=="editor section boundary").count(),3);
             let inputs=samples.iter().filter(|s|s.form.is_some()&&s.role=="input").count();
             assert_eq!(inputs,if opened{9}else{6},"optional fields must actually render only when open");
         };
@@ -1936,20 +1936,20 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
         let mut registry_width:Option<f32>=None;
-        for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,0)]{
+        for (tab,buttons,data_columns) in [(1,0,3),(2,2,3),(3,0,4),(4,0,4),(7,0,4)]{
             let mut heights=std::collections::BTreeMap::new();
             let cases=[(1400.0,2,1.0,false,0),(1400.0,10,1.0,false,0),
                 (1400.0,11,1.0,false,0),(1400.0,2,1.5,true,2),
-                (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,4)];
-            let extra=(tab==7).then_some([(1400.0,2,1.0,false,1),(1400.0,2,1.0,false,2),
-                (1400.0,2,1.0,false,3),(1400.0,2,1.0,false,4)]);
-            for (width,count,scale,read_only,column) in cases.into_iter().chain(extra.into_iter().flatten()){
+                (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,data_columns)];
+            let extra=(1..=data_columns).filter(|_|buttons==0).map(|column|(1400.0,2,1.0,false,column));
+            for (width,count,scale,read_only,column) in cases.into_iter().chain(extra){
                 let ctx=test_context();ctx.set_pixels_per_point(scale);
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
                     Arc::clone(&gateway),ctx.clone(),tab,count,read_only);
                 let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,1000.0));
                 let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
+                let original=(buttons==0).then(||page.geometry_detail_registry_state(tab).0.clone());
                 let mut target=None;
                 let mut wheel=false;
                 let mut complete_rows=0;
@@ -1959,7 +1959,7 @@ pub(crate) mod general_screen_geometry_tests {
                         let mut events=vec![egui::Event::PointerMoved(pos)];
                         if wheel{events.push(egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
                             delta:egui::vec2(-1500.0,0.0),modifiers:egui::Modifiers::NONE});}
-                        if tab==7&&frame>=14{events.push(egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                        if buttons==0&&frame>=14{events.push(egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
                             pressed:frame==14,modifiers:egui::Modifiers::NONE});}
                         events
                     });
@@ -2013,7 +2013,7 @@ pub(crate) mod general_screen_geometry_tests {
                         assert!((viewport.rect.height()-10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
                             "tab {tab}, count {count}: ten-row viewport must remain reserved: {:?}",viewport.rect);
                     }
-                    if tab==7{
+                    if buttons==0{
                         assert!(registry.is_empty(),"detail list must not render old row buttons");
                         let grid=samples.iter().filter(|s|s.role=="registry grid row").collect::<Vec<_>>();
                         let detail=samples.iter().filter(|s|s.role=="registry row").collect::<Vec<_>>();
@@ -2025,14 +2025,14 @@ pub(crate) mod general_screen_geometry_tests {
                         }
                         complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();
                         let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
-                        assert_eq!(cells.len(),detail.len()*4,"each native row must own exactly four data columns");
-                        for (cells,row) in cells.chunks_exact(4).zip(&grid){
+                        assert_eq!(cells.len(),detail.len()*data_columns,"each native row must own only data columns");
+                        for (cells,row) in cells.chunks_exact(data_columns).zip(&grid){
                             assert!((cells[0].rect.left()-row.rect.left()).abs()<=0.5
-                                &&(cells[3].rect.right()-row.rect.right()).abs()<=0.5,
+                                &&(cells[data_columns-1].rect.right()-row.rect.right()).abs()<=0.5,
                                 "data columns must span the row without an empty action column");
                         }
                         if frame==12{
-                            target=if column==4{
+                            target=if column==data_columns{
                                 Some(grid.last().map_or(card.rect.center(),|row|
                                     egui::pos2(row.rect.center().x,row.rect.bottom()+theme::SPACE_12)))
                             }else{
@@ -2042,12 +2042,16 @@ pub(crate) mod general_screen_geometry_tests {
                                 })
                             };
                             assert!(target.is_some(),"target column {column} must be reachable");
-                            if column==4{assert!(detail.iter().all(|hit|!hit.rect.contains(target.unwrap())),
+                            if column==data_columns{assert!(detail.iter().all(|hit|!hit.rect.contains(target.unwrap())),
                                 "blank-space case must not intersect a registered row");}
                         }
                         if frame==15{
-                            assert_eq!(page.has_dispatch_modal(),!read_only&&column!=4&&count>0,
-                                "native row click at column {column} must respect actual row bounds and edit permission");
+                            let (draft,modal)=page.geometry_detail_registry_state(tab);
+                            let should_open=!read_only&&column!=data_columns&&count>0;
+                            assert_eq!(modal.is_some(),should_open,
+                                "native row click at tab {tab}, column {column} must respect bounds and permission");
+                            assert_eq!(Some(draft),original.as_ref(),"opening a detail must not change draft data");
+                            if let Some(modal)=modal{assert_eq!(modal["id"],draft[0]["id"],"must open the clicked record");}
                         }
                         continue;
                     }
@@ -2058,11 +2062,7 @@ pub(crate) mod general_screen_geometry_tests {
                     complete_rows=0;
                     for group in registry.chunks(buttons){
                         let row=group[0].registry.unwrap().row;
-                        let toggle=if row%2==0{"중지"}else{"재개"};
-                        let expected:Vec<&str>=match tab{
-                            2=>vec!["삭제","이전"],1|4=>vec!["삭제",toggle,"수정"],
-                            3=>vec!["삭제",toggle,"이전","수정"],_=>unreachable!(),
-                        };
+                        let expected=vec!["삭제","이전"];
                         assert_eq!(group.iter().map(|s|s.registry.unwrap().label).collect::<Vec<_>>(),expected);
                         assert!(group.iter().all(|s|s.registry.unwrap().row==row));
                         if visible.iter().filter(|&&index|index==row).count()==buttons{complete_rows+=1;}

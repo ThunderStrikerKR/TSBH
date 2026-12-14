@@ -15,13 +15,11 @@ impl Role{
             Self::Business=>"＋ 사업자 추가",Self::Channel=>"＋ 판매 경로 추가",Self::Sender=>"＋ 송하인 추가"}
     }
     fn action_order(self)->&'static [ActionKind]{
-        use ActionKind::{Delete,Toggle,Transfer,Edit};
+        use ActionKind::{Delete,Transfer};
         // Right-to-left allocation; preserve the existing business order.
         match self{
             Self::Account=>&[Delete,Transfer],
-            Self::Business|Self::Channel=>&[Delete,Toggle,Edit],
-            Self::Sender=>&[Delete,Toggle,Transfer,Edit],
-            Self::Dispatch=>&[],
+            Self::Business|Self::Channel|Self::Sender|Self::Dispatch=>&[],
         }
     }
     fn action_width(self)->f32{
@@ -30,14 +28,10 @@ impl Role{
     }
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum ActionKind{Delete,Toggle,Transfer,Edit}
+enum ActionKind{Delete,Transfer}
 impl ActionKind{
-    fn caption(self,active:bool)->&'static str{
-        match self{
-            Self::Delete=>"삭제",Self::Edit=>"수정",
-            Self::Toggle=>if active{"중지"}else{"재개"},
-            Self::Transfer=>"이전",
-        }
+    fn caption(self)->&'static str{
+        match self{Self::Delete=>"삭제",Self::Transfer=>"이전"}
     }
     fn button_role(self)->theme::ButtonRole{
         if self==Self::Delete{theme::ButtonRole::Danger}else{theme::ButtonRole::Standard}
@@ -47,10 +41,7 @@ impl ActionKind{
 fn measured_action_width(ui:&Ui,role:Role)->f32{
     let minimum=role.action_width();
     role.action_order().iter().copied().fold(minimum,|width,kind|{
-        let measure=|active|crate::button::registry_action_width(ui,
-            kind.caption(active),kind.button_role(),minimum);
-        let width=width.max(measure(true));
-        if kind==ActionKind::Toggle{width.max(measure(false))}else{width}
+        width.max(crate::button::registry_action_width(ui,kind.caption(),kind.button_role(),minimum))
     })
 }
 /// Existing add event is resolved before rendering the body.
@@ -84,7 +75,7 @@ pub(super) struct RowActions{
 pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
     columns:table::RegistryColumns<N>,count:usize,reveal:Option<usize>,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect,RowActions))->Rect{
-    assert!(role!=Role::Dispatch,"detail registries do not reserve row buttons");
+    assert!(role==Role::Account,"only account rows reserve inline actions");
     let width=measured_action_width(ui,role);
     let columns=columns.with_registry_action_minimum(width,role.action_order().len());
     table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|table::RowTone::Alternating,
@@ -102,7 +93,7 @@ pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,l
 pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
     columns:table::RegistryColumns<N>,count:usize,enabled:bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,bool))->Rect{
-    assert!(role==Role::Dispatch,"only the reviewed detail role may use this entry");
+    assert!(role!=Role::Account,"account rows retain direct editing");
     table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,
         |_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating},
         |row,cells,index,rect|{
@@ -118,22 +109,16 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
 pub(super) struct Actions<'a>{ui:&'a mut Ui,row:RowActions,next:usize}
 impl Actions<'_>{
     pub(super) fn delete(&mut self,enabled:bool)->Response{
-        self.action(ActionKind::Delete,true,enabled)
-    }
-    pub(super) fn toggle(&mut self,active:bool,enabled:bool)->Response{
-        self.action(ActionKind::Toggle,active,enabled)
+        self.action(ActionKind::Delete,enabled)
     }
     pub(super) fn transfer(&mut self,enabled:bool)->Response{
-        self.action(ActionKind::Transfer,true,enabled)
+        self.action(ActionKind::Transfer,enabled)
     }
-    pub(super) fn edit(&mut self,enabled:bool)->Response{
-        self.action(ActionKind::Edit,true,enabled)
-    }
-    fn action(&mut self,kind:ActionKind,active:bool,enabled:bool)->Response{
+    fn action(&mut self,kind:ActionKind,enabled:bool)->Response{
         assert_eq!(self.row.role.action_order().get(self.next),Some(&kind),
             "registry action must match the reserved role and order");
         self.next+=1;
-        let label=kind.caption(active);
+        let label=kind.caption();
         let response=crate::button::action_with_min_width(self.ui,label,kind.button_role(),enabled,self.row.width);
         #[cfg(test)]
         crate::ui_test_support::record_registry_action(label,&response,self.row.cell,self.row.viewport,self.row.index);

@@ -129,7 +129,7 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 /// Closed detail commands; the caller supplies permission reasons only.
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum DetailAction{Transfer,Toggle,Delete}
-pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<&str>,
+pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Option<&str>>,
     toggle_reason:Option<&str>,delete_reason:Option<&str>)->Option<DetailAction>{
     // Measure both state captions so pausing or resuming cannot shift any
     // label or button. All commands share the same preferred width and floor.
@@ -143,10 +143,11 @@ pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<&str>
     let label_width=action_label_width(ui,theme::MODAL_FORM_LABEL_WIDTH,action_min);
     let mut selected=None;
     for (action,label,caption,role,reason) in [
-        (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason),
+        (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason.flatten()),
         (DetailAction::Toggle,"운영 관리",if active{"일시 중지"}else{"사용 재개"},theme::ButtonRole::Standard,toggle_reason),
         (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
     ]{
+        if action==DetailAction::Transfer&&transfer_reason.is_none(){continue;}
         let response=crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
             let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH).max(action_min);
             crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
