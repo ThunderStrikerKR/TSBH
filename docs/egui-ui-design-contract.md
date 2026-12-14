@@ -1042,3 +1042,11 @@
 ### 313차 COMPACT-CHOICE-01-A01 — 공통 레이아웃 의존성 방향 정정 (2026-12-14 KST)
 - 309차 최신 인계 기록 기준 MAIN ccc0aba42510750de8e4a1ec0e28067e1d9b12af. CI 49206873775 layout job 151377217836의 checkbox→popup 상향 의존성 실패를 해결하기 위해 기존 두 열 전환 판정의 동일 산식만 하위 ui_layout/geometry.rs의 pair_fits로 이동. popup 렌더링, 설정 이전 높이 계산, checkbox 측정 및 기존 설정 경계 테스트가 모두 같은 함수 호출. 기존 popup API는 제거하고 공개 API inventory 및 최대 높이 계약의 소유 위치/호출 경로 갱신. 기존 변조를 새 owner로 이전하고 checkbox의 상향 호출 복원 변조 추가. dependency rank 또는 예외 변경 없음.
 - 112/8/24/4pt와 128/24/1pt, 5/10행, rail, 업무 데이터 및 병행 310/311/312 변경 보존. A02~A07은 별도 잔여. 이 기록은 소스 변경 근거이며 전체 Node 검사, Rust 컴파일, Windows 화면 및 후속 자동 CI 증거 미확보. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI/추가 빌드 없음.
+
+### 314차 IHC-P3 / G05~07 최초 조합 진입 및 실행 연결 (2026-12-14)
+
+- IHC 기준 MAIN bc9451864e55e19f899cafbce577b81fc3b16598. 311차 주소 전용 owner/정적 변조/실제 팝업 회귀 재작성 금지. G05/G07 첫 적용은 새 공통 모달, 관리 스크롤 페이지, 검색 본문/완성 및 압축 선택 그룹 진입 경로. 기존 compositeContracts의 실제 파일:함수 및 역할별 호출 수 사용. 별도 설계 매핑 JSON/DSL/전역 검사/Job 없음.
+- 기존 shared UI gate의 auditIhcFirstComposition은 기준선 production root 호출 수와 비교하고 신규/증가 root의 정확한 root/body 등록 및 모달 workspace 호출 내부의 본문 조합을 요구. 잘못된 namespace/alias, 미등록 scope, 누락/중복 호출, 다른 함수 또는 workspace 외부 본문, 주석 호출을 거부. 기준선의 root 수는 소급 수정하지 않으며 기준선 소스 누락은 기존 reader에서 실패 처리. 기존 token/owner/raw/state-layout 및 승인 예외 불변.
+- G06: 기존 mandatory compile group에 이미 존재한 주소 공통 geometry 및 실제 AddressSearchPopup 상호작용 fixture 2개 선택과 정확한 이름 검증을 연결. 새 Rust 테스트/Job/빌드 설정 없이 기존 target에 두 필터 추가. 실제 실행 결과와 비용 미확인. ASR visual FAIL/OPEN 및 기존 7개 검수 항목 유지.
+- 한계: 신규 root와 호출 위치에 대한 초기 정적 경계. 비모달 신규 UI 전체, 기존 함수 내 임의 조합, 임의 Rust 조건/별칭/데이터 의미, 실제 glyph/clip을 완전 분석하지 못함. 호출의 실제 실행 및 질적 정보 위계는 geometry/action과 Windows 실화면으로 확인. 미포함 역할은 기존 owner/승인 레퍼런스 유지 후 실제 결함에 맞춰 확대. 전체 최초 생성 품질 보장 주장 금지.
+- 실제 tokenizer/productionTokens/functionScopes/callOpen으로 추가 selftest 15개 assertion V8 통과, 변환된 전체 JS 문법 파싱 통과. 전체 Node CLI/Git 기준선/기존 전체 selftest/Rust/CI/Windows 실행 미확인. G05/G06/G07 PATCH/PARTIAL, P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN. 운영 UI/업무/보안/배포 변경 없음.

@@ -380,6 +380,8 @@ jobs:
             'ui_test_support::unaligned_detector_tests::',
             'ui_layout::logical_alignment_tests::',
             'ui_layout::pixel_paint::tests::',
+            'ui_layout::address_detail_hierarchy_tests::',
+            'address_search_popup::address_popup_interaction_tests::',
             'popup::regression_tests::modal_editor_workspace_geometry_tests::fractional_modal_geometry_uses_logical_anchors_not_device_pixels',
             'modal_work_area_geometry_tests::',
             # Run the entire screen suite, including newly added tests, not a brittle subset.
@@ -429,7 +431,9 @@ jobs:
             'ui_regressions::shared_composite_layout_contract_tests::compact_date_rows_and_price_cells_keep_approved_geometry',
             'scrollbar::regression_tests::shared_scrollbar_rendered_geometry_tests::stable_form_rail_preserves_native_width_during_transitions',
             'ui_test_support::shared_component_screen_trace_tests::stable_form_detector_rejects_rail_overlap_and_horizontal_clip',
-            'ui_regressions::general_screen_geometry_tests::actual_settings_scroll_forms_reserve_rail_space'
+            'ui_regressions::general_screen_geometry_tests::actual_settings_scroll_forms_reserve_rail_space',
+            'ui_layout::address_detail_hierarchy_tests::detail_address_owns_primary_paint_and_bounded_native_editor',
+            'address_search_popup::address_popup_interaction_tests::actual_popup_select_edit_ime_and_return_keep_draft'
           )
           foreach ($test in $requiredRegistryTests) {
             if ($listed -notcontains "$($test): test") { $failed += "$test (missing mandatory clipping regression)" }

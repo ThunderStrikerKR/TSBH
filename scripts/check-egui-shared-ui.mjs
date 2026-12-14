@@ -935,19 +935,19 @@ function auditUiCopy(source,file,previous=""){
   }
   return violations;
 }
-function uiCopyBaselineReader(root){
+function uiCopyBaselineReader(root,baseline=uiCopyBaseline){
   const git=(args)=>execFileSync("git",["-C",root,...args],{encoding:"utf8",maxBuffer:16*1024*1024});
   // The existing full layout workflow checks out complete history. A missing
   // baseline is a verification blocker, never a silently skipped success.
   const prefix="egui-app/src/";
-  const known=new Set(git(["ls-tree","-r","--name-only","-z",uiCopyBaseline,"--",prefix]).split("\0").filter(Boolean));
+  const known=new Set(git(["ls-tree","-r","--name-only","-z",baseline,"--",prefix]).split("\0").filter(Boolean));
   if(!known.size)throw Error("Missing UI copy approval baseline");
-  const changed=new Set(git(["diff","--name-only","--no-renames","-z",uiCopyBaseline,"--",prefix]).split("\0").filter(Boolean));
+  const changed=new Set(git(["diff","--name-only","--no-renames","-z",baseline,"--",prefix]).split("\0").filter(Boolean));
   return (file,source)=>{
     const path=prefix+file;
     if(!known.has(path))return "";
     if(!changed.has(path))return source;
-    return git(["show",uiCopyBaseline+":"+path]);
+    return git(["show",baseline+":"+path]);
   };
 }
 
@@ -4198,11 +4198,90 @@ function addressDetailHierarchySelfTest(root){
   console.log("ADDRESS_DETAIL_HIERARCHY_SELFTEST",addressDetailMutations.length);
 }
 
+// First-use IHC admission: reuse the scoped composition contract registry.
+const ihcCompositionBaseline="bc9451864e55e19f899cafbce577b81fc3b16598";
+const ihcWorkspaces=["popup::fixed_form_editor_window","popup::modal_editor_workspace","popup::modal_flow_workspace","popup::modal_flow_workspace_measured"];
+const ihcModalRoots=["popup::modal_window","popup::nested_modal_window",...ihcWorkspaces];
+const ihcRoots=[...ihcModalRoots,"ui_layout::management_scroll_page","ui_layout::search_body","ui_layout::search_detail_form","checkbox::compact_choice_group"];
+const ihcBodies=["settings_layout::editor_sections","settings_layout::transfer_form","popup::modal_section_stack",".fixed_form_region","ui_layout::fixed_result_viewport","table::registry_table","table::registry_table_reserved_rows","table::registry_table_min_rows","table::management_readonly_table","ui_layout::search_body","ui_layout::search_detail_form"];
+const ihcRoles=new Set([...ihcRoots,...ihcBodies]);
+const ihcNames=new Map(ihcRoots.map(role=>[role.split("::")[1],role]));
+const ihcOwners={popup:"popup/mod.rs",ui_layout:"ui_layout.rs",checkbox:"checkbox/mod.rs"};
+function ihcCompositionCalls(source,file){
+  const result=new Map();
+  if(testOnlyUiFile(file)||source.startsWith("#![cfg(test)]"))return result;
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  for(let i=0;i<v.length;i++){
+    if(tokens[i].kind==="literal"||v[i-1]==="fn")continue;
+    const name=v[i],root=ihcNames.get(name),qualified=v[i-1]==="::"?v[i-2]+"::"+name:null;
+    const method=v[i-1]==="."?"."+name:null,open=callOpen(v,pairs,i+1);
+    if(root&&file===ihcOwners[root.split("::")[0]])continue;
+    const role=root&&(open<0||qualified!==root)?"alias:"+root:
+      open>=0?(ihcRoles.has(qualified)?qualified:ihcRoles.has(method)?method:null):null;
+    if(!role)continue;
+    const scope=file+":"+scopes[i];
+    if(!result.has(scope))result.set(scope,new Map());
+    const calls=result.get(scope);
+    if(!calls.has(role))calls.set(role,[]);
+    calls.get(role).push({index:i,end:open>=0?pairs.get(open):i,line:tokens[i].line});
+  }
+  return result;
+}
+function auditIhcFirstComposition(source,file,before,contracts=compositeContracts){
+  if(source===before)return [];
+  const previous=ihcCompositionCalls(before,file),current=ihcCompositionCalls(source,file);
+  const hits=[],entries=(calls,role)=>calls?.get(role)??[],count=(calls,role)=>entries(calls,role).length;
+  for(const [scope,calls] of current){
+    const old=previous.get(scope);
+    const flag=(role,rule)=>hits.push({line:entries(calls,role)[0]?.line??1,rule:"IHC first composition "+scope+": "+rule});
+    for(const [role,uses] of calls)
+      if(role.startsWith("alias:")&&uses.length>count(old,role))flag(role,"direct qualified owner required: "+role.slice(6));
+    const fresh=ihcRoots.filter(role=>count(calls,role)>count(old,role));
+    if(!fresh.length)continue;
+    const registered=contracts[scope];
+    if(!registered){flag(fresh[0],"register new role in existing compositeContracts");continue;}
+    for(const role of ihcRoles)
+      if(count(calls,role)!==(registered[role]??0))flag(role,"role count must match registered "+role);
+    if(ihcModalRoots.some(role=>count(calls,role)>0)){
+      const workspaces=ihcWorkspaces.flatMap(role=>entries(calls,role));
+      const bodies=ihcBodies.filter(role=>registered[role]>0).flatMap(role=>entries(calls,role));
+      if(!workspaces.length||!bodies.length)flag(fresh[0],"reviewed workspace and body required");
+      else for(const w of workspaces)
+        if(!bodies.some(b=>b.index>w.index&&b.end<w.end))flag(fresh[0],"registered body must be inside workspace call");
+    }
+  }
+  return hits;
+}
+function ihcFirstCompositionSelfTest(){
+  const file="new_editor.rs",body="master.fixed_form_region(id,height,draw);";
+  const good="fn show(){popup::modal_window(ctx);popup::modal_flow_workspace(ui,|master|{"+body+"});}";
+  const rules={[file+":show"]:{"popup::modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1}};
+  const check=(s,b="",r=rules)=>auditIhcFirstComposition(s,file,b,r);
+  assert.equal(check(good).length,0);
+  assert.equal(check(good,good,{}).length,0);
+  assert.equal(check(good+" fn helper(){}",good,{}).length,0);
+  assert.ok(check(good,"",{}).length>0);
+  assert.ok(check(good.replace(body,"")).length>0);
+  assert.ok(check(good.replace(body,"")+" fn other(){"+body+"}").length>0);
+  assert.ok(check(good.replace(body,"").replace("});}","});"+body+"}")).length>0);
+  assert.ok(check(good.replace("popup::modal_window","fake::modal_window")).length>0);
+  assert.ok(check(good.replace("popup::modal_window(ctx);","use crate::popup::modal_window as w;w(ctx);")).length>0);
+  assert.ok(check(good.replace("popup::modal_window(ctx);","popup::modal_window(ctx);popup::modal_window(ctx);")).length>0);
+  assert.ok(check(good,"",{[file+":show"]:{"popup::modal_window":1,"popup::modal_flow_workspace":1}}).length>0);
+  assert.ok(check(good.replace(body,"// "+body+"\n")).length>0);
+  assert.equal(check("#[cfg(test)] mod tests {"+good+"}","",{}).length,0);
+  const compact="fn options(){checkbox::compact_choice_group(ui,values,draw);}";
+  assert.equal(check(compact,"",{[file+":options"]:{"checkbox::compact_choice_group":1}}).length,0);
+  assert.ok(check(compact,"",{}).length>0);
+  console.log("IHC_FIRST_COMPOSITION_SELFTEST",15);
+}
+
 function main(){
   const selection=selectedContracts(process.argv.slice(2));
   const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
   if(selection){auditSelectedContracts(root,selection);return;}
   addressDetailHierarchySelfTest(root);
+  ihcFirstCompositionSelfTest();
   maximumFormHeightSelfTest(root);
   enforcementPolicySelfTest();
   settingsSectionSelfTest();
@@ -4226,6 +4305,7 @@ function main(){
   if(process.argv.includes("--self-test"))return;
   const files=walkRustFiles(resolve(root,"egui-app/src"));
   const baselineCopy=uiCopyBaselineReader(root);
+  const baselineIhc=uiCopyBaselineReader(root,ihcCompositionBaseline);
   let failures=0,advisories=0;
   const graph=new Map();
   const contractSources=new Map(),tableContexts=new Map(),tableFiles=requiredTableContractFiles();
@@ -4238,6 +4318,7 @@ function main(){
     for(const hit of auditUiCopy(source,file,baselineCopy(file,source))){
       failures++;console.error(file+":"+hit.line+" "+hit.rule);
     }
+    for(const hit of auditIhcFirstComposition(source,file,baselineIhc(file,source))){failures++;console.error(file+":"+hit.line+" "+hit.rule);}
     if(contractFiles.has(file))contractSources.set(file,source);
     if(tableFiles.has(file))tableContexts.set(file,tableParse(source,file));
     const owner=dependencyOwner(file);
