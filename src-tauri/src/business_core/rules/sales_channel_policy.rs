@@ -61,7 +61,7 @@ fn parse_pricing(value:&Value)->Result<PricingPolicy,String>{
         };
     Ok(pricing)
 }
-fn parse_freight(value:&Value)->Result<FreightPolicy,String>{
+pub(super) fn parse_freight(value:&Value)->Result<FreightPolicy,String>{
         let freight = match value["freight"].as_str() {
             Some("DELIVERY_GROUP") => FreightPolicy::DeliveryGroup,
             _ if value["freight"].is_object() => {

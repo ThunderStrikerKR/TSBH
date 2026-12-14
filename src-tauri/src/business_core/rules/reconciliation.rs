@@ -677,10 +677,11 @@ pub(super) fn proven_financial_preservation(state:&Value,index:usize)->Result<bo
     let client=party(state,order).ok_or("거래처 정보를 확인하세요.")?;
     let new=billing(state,index)?;
     if !same_billing_effect(state,index,str_field(ship,"billingSignature"),&new)?{return Ok(false);}
-    if stages::read(ship)[3] && str_field(client,"payment")=="PREPAID" &&
+    let payment=super::sales_channel_decision::payment_method(state,order,client)?;
+    if stages::read(ship)[3] && payment=="PREPAID" &&
         super::workflow::payment_due(state,ship,order,client)?!=Some(0){return Ok(false);}
     // An unknown payment policy is not sufficient approval evidence.
-    Ok(matches!(str_field(client,"payment"),"PREPAID"|"POSTPAID"))
+    Ok(matches!(payment,"PREPAID"|"POSTPAID"))
 }
 
 pub(super) fn billing(state:&Value,index:usize)->Result<String,String> {

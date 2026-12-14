@@ -34,6 +34,63 @@ pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
     }
 }
 
+/// Existing first-confirmation snapshot owns only the terms still needed
+/// by later steps. Price/VAT/sender results already have their own fields.
+pub(super) fn current_order_terms(state:&Value,order:&Value,client:&Value)
+    ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
+    use super::sales_channel_policy::{TransactionType,FULFILLMENT_METHODS,parse_freight};
+    if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+        if let Some(terms)=order.pointer("/confirmationSnapshot/salesChannelTerms"){
+            if order.pointer("/confirmationSnapshot/data/salesChannelId")!=order.get("salesChannelId"){
+                return Err("최초 확정 판매 경로가 현재 주문과 일치하지 않습니다.".into());
+            }
+            let transaction=match terms["transactionType"].as_str(){
+                Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
+                _=>return Err("확정 거래 유형 근거 누락".into()),
+            };
+            let method=str_field(terms,"fulfillmentMethod");
+            if !FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method){
+                return Err("확정 상품 인도 방식 근거 누락".into());
+            }
+            let freight=if method=="PARCEL"{Some(parse_freight(terms)?)}else{
+                if !terms.get("freight").is_some_and(Value::is_null){
+                    return Err("확정 운임 기준이 인도 방식과 일치하지 않습니다.".into());
+                }
+                None
+            };
+            return Ok(Some((transaction,method.to_owned(),freight)));
+        }
+        if selected_current_channel(state,order).is_some(){
+            return Err("최초 확정 판매 경로 정책 근거가 없습니다.".into());
+        }
+        return Ok(None);
+    }
+    Ok(current_reception_policy(state,order,client)?.map(|p|(p.transaction_type,p.fulfillment_method,p.freight)))
+}
+
+pub(super) fn is_current_order(state:&Value,order:&Value)->bool{
+    order.pointer("/confirmationSnapshot/salesChannelTerms").is_some()||selected_current_channel(state,order).is_some()
+}
+
+/// The old two-stage route represents an externally paid legacy receipt.
+/// A v2 channel is not proof of payment and must not inherit this shortcut.
+pub(super) fn legacy_direct_payment(state:&Value,order:&Value)->bool{
+    !is_current_order(state,order)&&super::direct_shipment_policy::enabled(order)
+}
+
+/// Reuse existing dealer payment terms. A consumer sale never creates a
+/// customer-credit approval, even if the compatibility shell says POSTPAID.
+pub(super) fn payment_method<'a>(state:&Value,order:&Value,client:&'a Value)->Result<&'a str,String>{
+    use super::sales_channel_policy::TransactionType;
+    let payment=str_field(client,"payment");
+    match current_order_terms(state,order,client)?.map(|(transaction,_,_)|transaction){
+        Some(TransactionType::B2C)=>Ok("PREPAID"),
+        Some(TransactionType::B2B) if !matches!(payment,"PREPAID"|"POSTPAID")=>
+            Err("거래처의 결제 조건을 확인하세요.".into()),
+        _=>Ok(payment),
+    }
+}
+
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
 pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
@@ -206,5 +263,30 @@ mod current_channel_tests{
         assert_eq!(reception_sales_channel_decision(&state,&order,&client)["status"],"INVALID_SELECTION");
         order.as_object_mut().unwrap().remove("salesChannelId");
         assert_ne!(reception_sales_channel_decision(&state,&order,&client)["status"],"AUTO");
+    }
+}
+
+#[cfg(test)]
+mod frozen_terms_tests{
+    use super::*;
+    #[test]
+    fn frozen_channel_terms_are_independent_of_live_channel_and_consumer_cannot_inherit_credit(){
+        let state=json!({"settings":{"salesChannels":[]}});
+        let mut order=json!({"id":"o","orderType":"RETAIL","directShipmentVersion":1,
+            "salesChannelId":"c","confirmedAt":"2026-12-14",
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},
+                "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PARCEL",
+                    "freight":{"kind":"REGISTERED_TARIFF","tariffId":"t"}}}});
+        let client=json!({"payment":"POSTPAID"});
+        assert_eq!(payment_method(&state,&order,&client).unwrap(),"PREPAID");
+        assert!(!legacy_direct_payment(&state,&order));
+        let terms=current_order_terms(&state,&order,&client).unwrap().unwrap();
+        assert_eq!(terms.2,Some(super::super::sales_channel_policy::FreightPolicy::RegisteredTariff("t".into())));
+        order["confirmationSnapshot"]["salesChannelTerms"]["transactionType"]=json!("B2B");
+        assert_eq!(payment_method(&state,&order,&client).unwrap(),"POSTPAID");
+        assert!(payment_method(&state,&order,&json!({})).is_err());
+        order["salesChannelId"]=json!("other");
+        assert!(current_order_terms(&state,&order,&client).is_err());
+        assert!(legacy_direct_payment(&state,&json!({"orderType":"RETAIL","directShipmentVersion":1})));
     }
 }

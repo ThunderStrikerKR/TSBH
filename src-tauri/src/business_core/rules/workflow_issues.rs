@@ -320,7 +320,7 @@ fn payment_renotice_required(state:&Value,group_id:&str)->Result<bool,String>{
 pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
     let (gi,ships)=active_shipments(state,group_id)?;
     let (order,_)=context(state,ships[0])?;
-    if super::direct_shipment_policy::enabled(order){return Ok(false);}
+    if super::sales_channel_decision::legacy_direct_payment(state,order){return Ok(false);}
     let group=&state["workflow"]["groups"][gi];
     if payment_renotice_required(state,group_id)?{return Ok(true);}
     let Some(notice)=rows(field(group,"notices")).last()else{
@@ -467,7 +467,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
                 "발송지를 확인하세요".into(),1,"product"));
         }
         let shipment_fee=if let Some(client)=w::party(state,shipment_order){
-            w::billable_fee_total(ship,row,shipment_order,client)
+            w::billable_fee_total(state,ship,row,shipment_order,client)
         }else{w::fee_total(ship,row,shipment_order)};
         let quick_missing=flag(row,"quickDelivery") && rows(field(row,"items")).iter().any(|item|
             super::manual_freight(row,str_field(item,"origin")).ok().flatten().is_none());
@@ -480,7 +480,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
                 "배송 운임을 확인하세요".into(),2,"freight"));
         }
     }
-    if str_field(order,"orderType")=="RETAIL"{
+    if str_field(order,"orderType")=="RETAIL"&&!super::sales_channel_decision::is_current_order(state,order){
         if !super::direct_shipment_policy::enabled(order){
             issues.retain(|i|!["PRICE","FREIGHT"].contains(&str_field(i,"kind")));
         }
@@ -576,7 +576,7 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
             field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null(){
             messages.push(format!("{prefix}판매금액 / 운임 미확정"));
         }
-        if str_field(order,"orderType")!="RETAIL"{
+        if str_field(order,"orderType")!="RETAIL"||super::sales_channel_decision::is_current_order(state,order){
             if next>=2&&field(&w::shipment_totals(state,str_field(ship,"id"))?,"total").is_null()
                 &&messages.is_empty(){
                 messages.push(format!("{prefix}청구액 미확정"));
@@ -589,8 +589,11 @@ pub(super) fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<Stri
                 if !super::workflow_stages::read(ship)[2]{
                     messages.push(format!("{prefix}계좌 안내 완료 필요"));
                 }
-                if str_field(client,"payment")=="PREPAID"&&!flag(ship,"legacyApproval"){
-                    let due=w::payment_due(state,ship,order,client)?;
+                let payer=w::party(state,order).unwrap_or(client);
+                let current=super::sales_channel_decision::is_current_order(state,order);
+                if super::sales_channel_decision::payment_method(state,order,payer)?=="PREPAID"&&
+                    (current||!flag(ship,"legacyApproval")){
+                    let due=w::payment_due(state,ship,order,payer)?;
                     group_due=match (group_due,due){
                         (Some(sum),Some(amount))=>sum.checked_add(amount),
                         _=>None,

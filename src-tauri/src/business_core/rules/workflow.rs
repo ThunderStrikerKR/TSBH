@@ -115,9 +115,12 @@ pub(super) fn fee_total(ship: &Value, row: &Value, order: &Value) -> Option<i64>
         .collect::<Option<Vec<_>>>().and_then(checked_sum);
     super::remote_delivery::multiply_shipment(base,row,ship,order)
 }
-pub(super) fn billable_fee_total(ship:&Value,row:&Value,order:&Value,client:&Value)->Option<i64>{
+pub(super) fn billable_fee_total(state:&Value,ship:&Value,row:&Value,order:&Value,client:&Value)->Option<i64>{
+    let exempt=if super::sales_channel_decision::is_current_order(state,order){
+        super::shipping::reception_client_exempt(order,state,client).ok()?
+    }else{flag(client,"shippingFeeExcluded")};
     super::shipping::billing_charge(fee_total(ship,row,order),
-        flag(client,"shippingFeeExcluded")&&!flag(row,"quickDelivery"),shipment_freight_code(order,row)).0
+        exempt&&!flag(row,"quickDelivery"),shipment_freight_code(order,row)).0
 }
 fn frozen_snapshot<'a>(state: &'a Value, ship: &'a Value) -> Option<&'a Value> {
     if !flag(ship,"transferred") || has_value(field(ship,"latestRecipient")) {return None;}
@@ -141,7 +144,7 @@ pub(super) fn shipment_totals(state: &Value, shipment_id: &str) -> Result<Value,
         .and_then(|rs|rs.get(ri))
         .ok_or_else(||"수취인 정보를 확인하세요.".to_string())?;
     let client=party(state,order).ok_or_else(||"거래처 정보를 확인하세요.".to_string())?;
-    pricing::shipment_amounts(order,row,billable_fee_total(ship,row,order,client))
+    pricing::shipment_amounts(order,row,billable_fee_total(state,ship,row,order,client))
 }
 pub(super) use super::sales_channel_decision::reception_sales_channel_decision;
 
@@ -330,7 +333,7 @@ pub(super) fn evaluate(payload:&Value)->Result<Value,String> {
     let needs_notice=super::workflow_issues::notice_pending(state,group_id)?;
     let first=&state["workflow"]["shipments"][ids[0]];
     let (_,oi,_)=shipment_indices(state,str_field(first,"id"))?;
-    let direct=super::direct_shipment_policy::enabled(&state["orders"][oi]);
+    let direct=super::sales_channel_decision::legacy_direct_payment(state,&state["orders"][oi]);
     let next=if direct && step>=2 {5}else if needs_notice && step>=2 {3} else {step+1};
     let issues=if next<=4 {stage_issues(state,group_id,next)?} else {Vec::new()};
     let mut result=json!({"step":step,"nextStep":next,"issues":issues,
@@ -777,7 +780,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let step=group_step(&state,id)?;
             let first=&state["workflow"]["shipments"][ships[0]];
             let (_,direct_oi,_)=shipment_indices(&state,str_field(first,"id"))?;
-            let direct=super::direct_shipment_policy::enabled(&state["orders"][direct_oi]);
+            let direct=super::sales_channel_decision::legacy_direct_payment(&state,&state["orders"][direct_oi]);
             let notice=super::workflow_issues::notice_pending(&state,id)?;
             if (step>=4 || (direct && step>=2)) && !notice {return Err("처리완료 버튼으로 이관하세요.".into());}
             let next=if notice && step>=2 {3} else {step+1};
@@ -788,7 +791,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if !blocking.is_empty(){return Err(blocking.join("\n"));}
             let first=&state["workflow"]["shipments"][ships[0]];
             let (_,oi,_)=shipment_indices(&state,str_field(first,"id"))?;
-            if str_field(&state["orders"][oi],"orderType")=="RETAIL" && !direct {
+            if str_field(&state["orders"][oi],"orderType")=="RETAIL" && !direct &&
+                !super::sales_channel_decision::is_current_order(&state,&state["orders"][oi]) {
                 return Err("이전 방식의 소매 주문은 전용 작성 화면에서 접수하세요.".into());
             }
             let now=required_str(payload,"now")?.to_string();
@@ -797,6 +801,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             } else {str_field(payload,"actor").to_string()};
             let mut client=party(&state,&state["orders"][oi])
                 .ok_or_else(||"거래처 정보를 확인하세요.".to_string())?.clone();
+            let payment=super::sales_channel_decision::payment_method(&state,&state["orders"][oi],&client)?.to_owned();
             let mut notices:Option<Value>=None;
             if next==3 && notice{
                 super::reconciliation::invalidate_notice_approvals(&mut state,payload,&ships)?;
@@ -837,6 +842,17 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                         set(&mut selected_order,"clientSnapshot",client.clone())?;
                     }
                 }
+                let channel_terms=super::sales_channel_decision::current_reception_policy(&state,&selected_order,&client)?
+                    .map(|p|p.to_value()).transpose()?.map(|p|json!({
+                        "transactionType":p["transactionType"],"fulfillmentMethod":p["fulfillmentMethod"],
+                        "freight":p["freight"]
+                    }));
+                if channel_terms.is_some(){
+                    set(&mut client,"payment",json!(payment))?;
+                    if payment=="PREPAID"&&channel_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C"){
+                        set(&mut client,"shippingFeeExcluded",json!(false))?;
+                    }
+                }
                 state["orders"][oi]=selected_order;
                 let sender=super::reconciliation::sender_for_confirmation(
                     &state,&state["orders"][oi]);
@@ -868,6 +884,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 data.as_object_mut().ok_or("주문 JSON 형식 오류")?.remove("confirmationSnapshot");
                 let mut snapshot=json!({"at":now,"raw":field(order,"raw"),"client":client,
                     "recipients":field(order,"recipients"),"data":data});
+                if let Some(terms)=channel_terms{snapshot["salesChannelTerms"]=terms;}
                 if let Some(baseline)=baseline.filter(|v|
                     v["schemaVersion"]==1 && v["initialAnalysis"]["recipients"].is_array()
                     && v["initialAnalysis"]["candidates"].is_array()){
@@ -949,7 +966,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
             }
             let label=match next {1=>"주문 확인 완료",2=>"운임 적용",
-                3=>"계좌 안내 완료",4=>if str_field(&client,"payment")=="POSTPAID" {"후불 출고 승인"}
+                3=>"계좌 안내 완료",4=>if payment=="POSTPAID" {"후불 출고 승인"}
                     else {"입금 확인 완료"}, _=>return Err("잘못된 진행 단계".into())};
             append_event(&mut state,payload,label,&ship_ids,json!(step),json!(next),id)?;
             if next==2 && !direct{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
@@ -1207,7 +1224,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let first=&state["workflow"]["shipments"][ships[0]];
             let (_,oi,_)=shipment_indices(&state,str_field(first,"id"))?;
-            let direct=super::direct_shipment_policy::enabled(&state["orders"][oi]);
+            let direct=super::sales_channel_decision::legacy_direct_payment(&state,&state["orders"][oi]);
             let required_step=if direct{2}else{4};
             if ships.iter().any(|i|field(&state["workflow"]["shipments"][*i],"step").as_i64()!=Some(required_step))
                 || super::workflow_issues::notice_pending(&state,group_id)? {
@@ -1251,7 +1268,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // The original processGroup persists RETAIL queue snapshots
                 // even when their outside-payment accounting fields are null.
                 // Other order types still require confirmed numeric totals.
-                if str_field(&order,"orderType")!="RETAIL" || direct {
+                if str_field(&order,"orderType")!="RETAIL" || direct ||
+                    super::sales_channel_decision::is_current_order(&state,&order) {
                     for key in ["total","subtotal","shipping","vat"] {
                         if safe(field(&totals,key)).is_none() {
                             return Err("청구액 미확정".into());
@@ -1360,12 +1378,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let (gi,ships)=group_indices(&state,group_id)?;
             let first_id=str_field(&state["workflow"]["shipments"][ships[0]],"id");
             let (_si,oi,_ri)=shipment_indices(&state,first_id)?;
-            if super::direct_shipment_policy::enabled(&state["orders"][oi]){
+            if super::sales_channel_decision::legacy_direct_payment(&state,&state["orders"][oi]){
                 return Err("직접발송에는 입금 확인 단계가 없습니다.".into());
             }
             let client=party(&state,&state["orders"][oi])
                 .ok_or("거래처 정보를 확인하세요.")?.clone();
-            if str_field(&client,"payment")=="POSTPAID" {
+            if super::sales_channel_decision::payment_method(&state,&state["orders"][oi],&client)?=="POSTPAID" {
                 let mut request=payload.clone();
                 set(&mut request,"action",json!("advance_group"))?;
                 return apply(&request);
@@ -1908,7 +1926,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let origin=str_field(bundle,"origin");
                 let amount=safe(field(actual,origin))
                     .ok_or("출고지별 택배 운임을 확인하세요.")?;
-                let exempt=party(&state,&order).is_some_and(|client|flag(client,"shippingFeeExcluded")) && !flag(&recipient,"quickDelivery");
+                let client=party(&state,&order).unwrap_or(&Value::Null);
+                let exempt=(if super::sales_channel_decision::is_current_order(&state,&order){
+                    super::shipping::reception_client_exempt(&order,&state,client)?
+                }else{flag(client,"shippingFeeExcluded")}) && !flag(&recipient,"quickDelivery");
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(&ship,"charges"),origin)),&recipient,&ship,&order);
                 let (charged,_)=super::shipping::billing_charge(applied,exempt,
@@ -1927,7 +1948,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     .ok_or("운임 조합 ID 누락")?.to_string();
                 let delivery_id=delivery_ids[index].as_str().filter(|v|!v.is_empty())
                     .ok_or("배송 증빙 ID 누락")?.to_string();
-                let learn=super::shipping::parcel_combination_allowed(&order,&recipient);
+                let learn=if let Some((_,method,freight))=super::sales_channel_decision::current_order_terms(&state,&order,client)?{
+                    method=="PARCEL"&&matches!(freight,Some(super::sales_channel_policy::FreightPolicy::DeliveryGroup))
+                        &&!flag(&recipient,"quickDelivery")
+                }else{super::shipping::parcel_combination_allowed(&order,&recipient)};
                 if (learn && find_by_id(field(field(&state,"shipping"),"combinations"),&combo_id).is_some())
                     || find_by_id(field(field(&state,"workflow"),"deliveries"),&delivery_id).is_some() {
                     return Err("운임 및 배송 증빙 ID가 중복됩니다.".into());

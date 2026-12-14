@@ -386,11 +386,15 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let shipping = if has_value(field(state,"shipping")) { field(state,"shipping") }
         else { fallback = initial_shipping(); &fallback };
     let epoch = field(shipping,"epoch").as_i64().unwrap_or(1);
-    let current=super::sales_channel_decision::current_reception_policy(state,order,&Value::Null)?;
+    let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
     use super::sales_channel_policy::FreightPolicy;
-    let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|p|p.freight.as_ref()){
-        let tariff=super::amount_freight::selectable_amount_tariff(shipping,id)?
-            .ok_or("사용 중인 금액별 운임 정책을 확인하세요.")?;
+    let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|(_,_,freight)|freight.as_ref()){
+        // First approval uses the current version of the frozen selected
+        // tariff. The existing shipment approval owns the applied version.
+        let tariff=if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+            super::amount_freight::registered_amount_tariff(shipping,id)?
+        }else{super::amount_freight::selectable_amount_tariff(shipping,id)?}
+            .ok_or("선택한 금액별 운임 정책을 확인하세요.")?;
         let record=find_by_id(field(shipping,"amountTariffs"),id).ok_or("금액별 운임 정책 누락")?;
         let version=str_field(&record["current"],"version");
         if version.trim().is_empty(){return Err("금액별 운임 정책 버전 누락".into());}
@@ -415,8 +419,8 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
             // Retail and non-parcel transport never consult the parcel tariff ledger.
-            let group_allowed=if let Some(policy)=current.as_ref(){
-                policy.fulfillment_method=="PARCEL"&&matches!(policy.freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
+            let group_allowed=if let Some((_,method,freight))=current.as_ref(){
+                method=="PARCEL"&&matches!(freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
@@ -642,9 +646,9 @@ pub(super) fn billing_charge(applied:Option<i64>,exempt:bool,code:&str)->(Option
 }
 
 pub(super) fn reception_client_exempt(order:&Value,state:&Value,client:&Value)->Result<bool,String>{
-    let current=super::sales_channel_decision::current_reception_policy(state,order,client)?;
-    let dealer=if let Some(policy)=current{
-        policy.transaction_type==super::sales_channel_policy::TransactionType::B2B
+    let current=super::sales_channel_decision::current_order_terms(state,order,client)?;
+    let dealer=if let Some((transaction,_,_))=current{
+        transaction==super::sales_channel_policy::TransactionType::B2B
     }else{!super::direct_shipment_policy::enabled(order)};
     Ok(dealer&&flag(client,"shippingFeeExcluded"))
 }
@@ -659,7 +663,7 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
             .is_some_and(|r|flag(r,"quickDelivery"));
         let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt&&!quick,str_field(bundle,"freightCode"));
         let reason=if (bundle["source"]=="AMOUNT_TARIFF" ||
-            (super::sales_channel_decision::selected_current_channel(state,order).is_none()&&super::direct_shipment_policy::enabled(order)))
+            (super::sales_channel_decision::legacy_direct_payment(state,order)))
             && !quick && reason=="CHARGED" && amount==Some(0){
             "DIRECT_EXEMPT"
         }else{reason};
@@ -1547,4 +1551,31 @@ fn new_basis_preserves_nonregistered_product_and_deleted_group_tariffs(){
     assert_eq!(next["groups"][1],old["groups"][1]);
     assert!(shipping_action(&json!({"action":"change_basis","state":state,"shipping":old,
         "groupId":"retired","now":"2026-12-01","groupVersions":{"retired":"not-allowed"}})).is_err());
+}
+
+#[cfg(test)]
+mod frozen_channel_freight_tests{
+    use super::*;
+    #[test]
+    fn first_freight_uses_current_version_of_frozen_tariff_not_changed_channel(){
+        let mut state=json!({"settings":{"salesChannels":[{"id":"c","active":false,
+            "policy":{"version":2,"freight":{"kind":"REGISTERED_TARIFF","tariffId":"other"}}}]},
+            "products":[{"id":"p","origin":"STORE","variants":[{"id":"v"}]}],
+            "shipping":{"epoch":1,"groups":[],"amountTariffs":[
+                {"id":"t","current":{"version":"v1","freeThreshold":80000,"baseFee":3000}},
+                {"id":"other","current":{"version":"other","freeThreshold":80000,"baseFee":9999}}]}});
+        let order=json!({"orderType":"RETAIL","directShipmentVersion":1,"salesChannelId":"c",
+            "confirmedAt":"2026-12-14","pricesLocked":true,
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+                "transactionType":"B2C","fulfillmentMethod":"PARCEL","freight":{"kind":"REGISTERED_TARIFF","tariffId":"t"}}},
+            "recipients":[{"id":"r","items":[{"productId":"p","variantId":"v","origin":"STORE","unitPrice":40000,"quantity":1}]}]});
+        let first=recommend(&order,&state).unwrap();
+        assert_eq!(first["total"],3000);
+        state["shipping"]["amountTariffs"][0]["current"]=json!({"version":"v2","freeThreshold":80000,"baseFee":4200});
+        let second=recommend(&order,&state).unwrap();
+        assert_eq!(second["total"],4200);
+        assert!(second["version"].as_str().unwrap().contains("v2"));
+        assert!(!second["version"].as_str().unwrap().contains("other"));
+        assert_eq!(first["total"],3000);
+    }
 }
