@@ -82,6 +82,7 @@ struct AccountTransfer{
 struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
+// The inline status fixture remains for fixed-form geometry coverage; apply failures use floating_notice.
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String,
     amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool}
 fn channel_uses_parcel_policy(row:&Value)->bool{
@@ -1604,7 +1605,7 @@ impl SettingsView{
                                     let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
                                         LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
                                     settings_layout::form_selection_controls(ui,"기존 업무 경로",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut modal.legacy_template,choices);
-                                    if before!=modal.legacy_template{modal.error=None;}
+                                    if before!=modal.legacy_template{modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
                                 }
                             });
                             if channel_uses_parcel_policy(&modal.row){
@@ -1641,7 +1642,7 @@ impl SettingsView{
                                     detail_action=permissions.draw(ui,blocked.then_some("편집 내용을 적용하거나 취소한 후 실행하세요."));
                                 });
                             }
-                            if before!=modal.row{modal.error=None;}
+                            if before!=modal.row{modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
                             let validation=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row);
                             let status=validation.or(modal.error.as_deref());
                             (status,theme::message_ink(theme::MessageInkRole::Danger))
@@ -1650,14 +1651,17 @@ impl SettingsView{
                         if crate::button::action(left,"취소",ButtonRole::Standard,true).clicked(){cancel=true;}
                     },|right|{
                         let valid=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row).is_none();
-                        apply=crate::button::action(right,"적용",ButtonRole::Primary,valid).clicked();
+                        let action=crate::button::action(right,"적용",ButtonRole::Primary,valid);
+                        crate::floating_notice::clicked(ctx,"settings.channel.apply",&action);
+                        apply=action.clicked();
                     });
                 });
                 cancel|=close;
-        if cancel{self.sender_management=None;return;}
-        if self.sender_management.is_some()||modal.amount_management_open{self.channel_modal=Some(modal);return;}
+        if cancel{self.sender_management=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");return;}
+        if self.sender_management.is_some()||modal.amount_management_open{crate::floating_notice::clear_source(ctx,"settings.channel.apply");self.channel_modal=Some(modal);return;}
         if let (Some(action),Some(original))=(detail_action,original.as_ref()){
             if !manage_blocked&&original==&modal.row&&self.apply_directory_detail(settings_registry::Role::Channel,original,action){
+                crate::floating_notice::clear_source(ctx,"settings.channel.apply");
                 return;
             }
         }
@@ -1667,7 +1671,7 @@ impl SettingsView{
             if !modal.legacy_template.is_empty(){
                 match bando_data_access::native_rules::sales_channel_policy::stage_legacy_channel(&row,&modal.legacy_template){
                     Ok(staged)=>{row=staged;if id.is_empty(){row["active"]=json!(false);}}
-                    Err(error)=>{modal.error=Some(error);self.channel_modal=Some(modal);return;}
+                    Err(error)=>{crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error);self.channel_modal=Some(modal);return;}
                 }
             }
             if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
@@ -1675,8 +1679,8 @@ impl SettingsView{
             if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
             let mut draft=self.draft.clone();draft["salesChannels"]=json!(next);
             match bando_data_access::validate_business_directory(&draft){
-                Ok(())=>{self.draft=draft;self.error=None;return;}
-                Err(error)=>modal.error=Some(error),
+                Ok(())=>{self.draft=draft;self.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");return;}
+                Err(error)=>crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error),
             }
         }
         self.channel_modal=Some(modal);

@@ -2012,3 +2012,7 @@
 - 기존 UI 소유권에 공통 상세관리의 운임 소비자 등록, fixed form 최대 콘텐츠 높이 및 시각 원장 갱신. SC-04 승인 범위 코드 반영 / NOT_VERIFIED / OPEN. 전체 실제 SQLite 왕복, 별도 preview와 운영 저장소의 원자성, 모든 간접 참조, Windows 실화면 및 자동 CI 결과 미입증. v2 신규 판매 경로 생성·활성 실행 연결은 후속 SC-06~09. Work/새 브랜치/수동 CI 없음.
 
 - 315차 SC-04 CI 중간 회수: e5368dff Native CI FAIL(49232805020), 자체 신규 목록 body_region 고정 레이아웃 위반 확인 후 공통 toolbar_list_region으로 수정. 별도 현재 UI 검사 address detail mutation anchor ui_layout.rs 및 ui_regressions.rs fixed_status_slot 미사용, 기존 출력 회귀 실패는 별개 범위로 보존. 3e3aafdb 당시 egui cargo check production/tests 컴파일 종료 0, unused 검사 기존 진단 실패. 최종 통합 소스/회귀/Windows 미검증. 기준 81198272141bea936dc10610b32a630f1eacfde5, SC-04 PATCH/NOT_VERIFIED/OPEN.
+
+#### 319차 SC-05-R02 판매 경로 적용 오류 공통 토스트 / PATCH (2026-12-14 KST)
+- 사용자 Q1 승인(ㅂ1). 기준 MAIN 80a745488f0421f9024d13454a31efaa0c424582. 315차 후속 작업. 사업자 관리와 같은 floating_notice::clicked/publish/clear_source 재사용, 적용 버튼 anchor에 기존 stage_legacy_channel 및 validate_business_directory 오류를 Validation으로 1회 전달. 실패 시 상위 draft 및 모달 입력 보존, 성공/취소/상세관리 종료/중첩 관리 진입 및 입력 변경 시 해당 source만 정리. 기존 실시간 폼 검증 상태와 geometry fixture는 유지, 적용 실패를 별도 인라인 오류에 중복 저장하지 않음. 적용 적격성, 업무 검증, 정책 구조, 운임·송하인·계좌 및 데이터 변경 없음.
+- 기존 공통 UI 검사에 클릭/두 오류 분기/정리/구 오류 저장 우회 금지 계약을 추가, 시각 원장 NOT_VERIFIED 유지. 실제 Rust/Node/Windows 미실행; 기존 자동 CI checkpoint 결과 회수 필요. SC-05-R02 PATCH/NOT_VERIFIED, SC-05-R01 및 SC-06~11 OPEN. Work/신규 브랜치/수동 CI/운영 DB 직접 변경 없음.

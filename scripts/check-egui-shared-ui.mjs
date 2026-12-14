@@ -4241,6 +4241,10 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   }
   check("settings_view.rs","show_channel_modal",[
     ['settings_layout::readonly_row(ui,"기존 업무 경로","등록 완료")',1],
+    ['crate::floating_notice::clicked(ctx,"settings.channel.apply",&action)',1],
+    ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',2],
+    ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',6],
+    ["modal.error=Some(error)",0],
     ["settings_layout::form_selection_controls(",3],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
