@@ -1645,7 +1645,6 @@ impl ProductManager {
                 "egui-product-price-grid",theme::PRODUCT_TABLE_ROW_HEIGHT,ordered.len(),
                 self.catalog.is_some()&&!self.result.pending()&&self.next_query.is_none(),Some(&scroll_keys),
                 |table,visible_rows|{
-                    crate::table::management_table_row_body(table,table_width);
                     theme::apply_table_row_colors(table);
                     let first=visible_rows.start;
                     let origin=table.max_rect().min;

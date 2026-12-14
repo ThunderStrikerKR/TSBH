@@ -143,8 +143,8 @@ struct TableGeometry{
 impl TableGeometry{
     fn new(layout:ManagementTableHeader,body:TableBody)->Self{
         let header=layout.header_rect;
-        let frame=Rect::from_min_max(header.min,egui::pos2(header.right(),
-            body.paint_bottom.unwrap_or(body.outer_bottom).max(header.bottom())));
+        let frame=outline_bounds(header,Rect::from_min_max(header.min,egui::pos2(header.right(),
+            body.paint_bottom.unwrap_or(body.outer_bottom))));
         let data_bottom=body.paint_bottom.unwrap_or(body.inner_rect.bottom());
         let x=layout.header_content_rect.right();
         let half=theme::FRAME_STROKE_WIDTH*0.5;
@@ -219,10 +219,15 @@ pub(crate) fn management_table_container_style(ui:&mut Ui)->f32{
 pub(crate) fn management_table_cells<const N:usize>(
     origin:egui::Pos2,widths:&[f32;N],height:f32,gap:f32
 )->[Rect;N]{
+    let mut cells=column_rects(origin,widths,height,gap);
+    std::array::from_fn(|_|cells.next().expect("fixed table column count"))
+}
+/// Dynamic and fixed columns use the exact same cumulative edges.
+fn column_rects<'a>(origin:egui::Pos2,widths:&'a [f32],height:f32,gap:f32)->impl Iterator<Item=Rect>+'a{
     let mut x=origin.x;
-    std::array::from_fn(|index|{
-        let rect=Rect::from_min_size(egui::pos2(x,origin.y),Vec2::new(widths[index],height));
-        x+=widths[index]+gap;
+    widths.iter().map(move |&width|{
+        let rect=Rect::from_min_size(egui::pos2(x,origin.y),Vec2::new(width,height));
+        x+=width+gap;
         rect
     })
 }
@@ -465,6 +470,7 @@ fn registry_table_inner<const N:usize>(
     let gap=theme::SPACE_8;
     let columns=columns.into();
     let minimum=columns.minimum_width(gap);
+    let original_scroll=ui.spacing().scroll.clone();
     let spacing=crate::table::management_table_container_style(ui);
     // With no placeholder rows, the physical viewport and painted table
     // have different extents until the real rows fill the reserved budget.
@@ -525,6 +531,7 @@ fn registry_table_inner<const N:usize>(
         // Return the actual reserved viewport for stable card/footer allocation.
         (frame_body,output.inner_rect)
     });
+    ui.spacing_mut().scroll=original_scroll;
     ui.spacing_mut().item_spacing.y=spacing;
     inner
 }
@@ -922,7 +929,7 @@ pub(crate) fn virtual_fixed_rows<R>(
                 .id_salt("virtual-fixed-rows")
                 .aligned_max_rect(visible_rect),
             |visible|{
-                visible.spacing_mut().item_spacing.y=0.0;
+                management_table_row_body(visible,content_width);
                 visible.restrict_shared_clip(clip);
                 visible.skip_ahead_auto_ids(first);
                 add_visible(visible,first..last)
@@ -1130,12 +1137,7 @@ pub(crate) fn management_readonly_table(
                 row_scope(body,index,row_rect,|row|{
                     row.shared_allocate_exact_size(row_rect.size(),Sense::hover());
                     paint_management_table_row_background(row.painter(),row_rect,index);
-                    let mut x=row_rect.left();
-                    let columns=widths.iter().map(|width|{
-                        let cell=Rect::from_min_size(egui::pos2(x,row_rect.top()),Vec2::new(*width,row_height));
-                        x+=*width+theme::SPACE_8;
-                        cell
-                    }).collect::<Vec<_>>();
+                    let columns=column_rects(row_rect.min,&widths,row_height,theme::SPACE_8).collect::<Vec<_>>();
                     for (column,(value,cell)) in values.iter().zip(&columns).enumerate(){
                         paint_management_text_cell(row,cell.shrink2(Vec2::new(theme::SPACE_8,0.0)),
                             value,value,typography::ManagementTableCellRole::Text,
@@ -1150,13 +1152,9 @@ pub(crate) fn management_readonly_table(
             }
         }
     );
-    let mut x=row_left.unwrap_or(layout.header_rect.left()-output.state.offset.x);
-    let columns=widths.iter().map(|width|{
-        let cell=Rect::from_min_size(egui::pos2(x,layout.header_rect.top()),
-            Vec2::new(*width,layout.header_rect.height()-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT));
-        x+=*width+theme::SPACE_8;
-        cell
-    }).collect::<Vec<_>>();
+    let x=row_left.unwrap_or(layout.header_rect.left()-output.state.offset.x);
+    let columns=column_rects(egui::pos2(x,layout.header_rect.top()),&widths,
+        layout.header_rect.height()-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT,theme::SPACE_8).collect::<Vec<_>>();
     crate::table::header_columns(ui,layout.header_rect,layout.header_content_rect,&columns,theme::SPACE_8,|ui,area|{
         for (index,(heading,cell)) in headings.iter().zip(&columns).enumerate(){
             let alignment=if right_aligned.contains(&index){

@@ -242,7 +242,6 @@ fn report_table<const N:usize>(
                 body,crate::table::Viewport{width:width,height:scroll_max_height},
                 id,ROW_HEIGHT,indices.len(),ready,Some(scroll_keys),
                 |list,visible_rows|{
-            crate::table::management_table_row_body(list,width);
             let first=visible_rows.start;
             let origin=list.max_rect().min;
             for index in visible_rows{

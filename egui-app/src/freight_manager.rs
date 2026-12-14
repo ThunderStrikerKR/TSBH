@@ -1580,7 +1580,6 @@ impl FreightManager {
                 section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "freight-assignment-rows",theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,filtered.len(),
                 |table,visible_rows|{
-                    crate::table::management_table_row_body(table,table_width);
                     theme::apply_table_row_colors(table);
                     // Rows outside the viewport keep their selections and
                     // pending assignments, but create no widget this frame.
@@ -1944,7 +1943,6 @@ impl FreightManager {
                 section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "freight-group-rates-rows",theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,ordered.len(),
                 |table,visible_rows|{
-                    crate::table::management_table_row_body(table,table_width);
                     let origin=table.max_rect().min;
                     let first_index=visible_rows.start;
                     for index in visible_rows {
@@ -2495,7 +2493,6 @@ fn freight_history_table<const N:usize>(
                 ui,crate::table::Viewport{width:width,height:scroll_max_height},
                 id,theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,total_rows,
                 |table,visible_rows|{
-            crate::table::management_table_row_body(table,width);
             let first=visible_rows.start;
             let origin=table.max_rect().min;
             for index in visible_rows {

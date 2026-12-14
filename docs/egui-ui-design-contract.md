@@ -915,3 +915,10 @@
 - 307차는 기존 레이아웃을 공통 역할로 이전했을 뿐 상세 확인 단계의 시각 위계와 너비 정책은 유지했던 결함. 선택 주소는 16pt 기본 값, 우편번호/건물명은 13pt 보조 값으로 분리. 우편번호와 일시적 확인 상태를 별도 표현하고 기본 주소 바로 뒤에 기존 native 상세 입력을 유지.
 - 공통 상세 입력 선호 상한 260pt, inline 최소 220pt, 긴 주소/좁은 화면에서 줄바꿈 후 입력 상한 유지. 건물명 간격 4pt. 검색 결과 창 최대 880pt 유지, 상세 확인만 공통 660pt 선호 너비와 기존 가용 영역 제한 적용. 검색/주소 선택/IME/저장 로직 및 타 차수 표/팝업 불변.
 - 기존 공통 UI gate에 실제 owner의 위계/폭/분기 및 변조 검증 추가. native paint/입력 geometry 회귀 3폭/4배율 추가. PATCHED / NOT_VERIFIED: Rust 컴파일, CI, Windows 실화면 검증 필요. Work/신규 브랜치/수동 CI 없음.
+
+### 310차 TUI-A01~07 — 1차 소유권 정리 (Q1 승인)
+
+- 기준 MAIN 9fbcc50ea2979d57edc0fd05307e74ebf9fad29e. A01 최신 reserved registry를 공통 진입점 집합에서 분류, A02 저수준 행 paint/row body 외부 직접 호출 및 native Grid 직접 생성 제한(기존 calendar와 지정 composite 소비만 유지). 기존 검사기의 실제 selfTest 실행 PASS, 이전 308차 paint/frame/row_scope positive 및 mutation fixture의 불일치도 정합화. 이름 alias를 통한 모든 우회까지 증명하지 않음.
+- A03 고정 virtual visible scope에서 기존 width/zero gap 보장, 7개 화면 콜백의 재설정 및 거래처 2개 중복 clip 제거. chooser의 기존 notice clip 유지. native faint_bg_color 변경은 하위 위젯 영향 확인 전 유지. A04 fixed 배열 및 readonly 동적 열의 누적 좌표 계산을 column_rects로 통일. history/client의 업무별 chrome/선택 상태는 유지; 전체 행 paint lifecycle 통합은 잔여.
+- A05 공통 outline_bounds를 native frame 생성에서도 재사용. 최종 perimeter 및 overflow row edge 중복은 실제 native 증거 기반 추가 조치 필요. A06 registry의 누락된 scroll style 복원 추가(기존 readonly와 동일); 기타 master 호출자의 복원 토큰 통합은 잔여. A07 기존 7 count/4 DPI/2 width 회귀에서 실제 shape clip이 native viewport 내에 있는지 확인 추가. handle/drag/wheel/교차 paint 검증 잔여.
+- 기존 10행/420pt, 표 너비, 색상, 업무 클릭/ID 및 스크롤 규격 변경 없음. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.

@@ -116,9 +116,10 @@ const tableOwnerContracts = {
   "table/mod.rs:paint":{paint_frame:1,paint_rail_separator:1},
   "table/mod.rs:paint_rail_separator":{".rect_filled":1},
   "table/mod.rs:row_scope":{".restrict_shared_clip":1},
-  "table/mod.rs:paint_frame":{".rect_stroke":1,".with_shared_clip":1},
+  "table/mod.rs:paint_frame":{paint_frame_with_painter:1},
+  "table/mod.rs:paint_frame_with_painter":{".rect_stroke":1,".with_shared_clip":1},
   "table/mod.rs:strict_viewport_clip":{".intersect":1},
-  "table/mod.rs:virtual_fixed_rows":{strict_viewport_clip:1,".restrict_shared_clip":1},
+  "table/mod.rs:virtual_fixed_rows":{strict_viewport_clip:1,".restrict_shared_clip":1,management_table_row_body:2},
   "table/mod.rs:header_begin":{".rect_filled":1},
   "table/mod.rs:header_finish":{".rect_filled":1},
   "table/mod.rs:master_header_begin":{header_begin:1},
@@ -139,12 +140,19 @@ const tableOwnerContracts = {
   "table/mod.rs:variable_rows_snapshot":{viewport_scroll:1,management_table_row_body:1,strict_viewport_clip:1,".restrict_shared_clip":1,"ScrollCapture::begin":1,".finish":1,"TableScrollOutput::measured":1},
   "table/mod.rs:viewport_scroll":{management_fixed_table_scroll_area:1},
 };
-const tableOnlyCalls = new Set(["show","fixed_rows","fixed_rows_snapshot","fixed_row","fixed_row_rect",
-  "variable_rows_snapshot","history_row","header_columns","heading","sort_clicked","row_scope",
-  "registry_table","registry_table_min_rows","registry_cell","registry_actions","registry_row_hit","master_header_begin","header_finish"]);
-const tableMarkers = new Set(["management_table_cells","management_table_column_rules",
-  "management_row","management_readonly_table","shipment_detail_cells",
-  "fixed_rows","fixed_rows_snapshot","variable_rows","variable_rows_snapshot","fixed_row","history_row","header_columns","registry_table","registry_table_min_rows"]);
+// List entry points are classified once for both ownership checks.
+const managedTableEntries = ["fixed_rows","fixed_rows_snapshot","variable_rows","variable_rows_snapshot",
+  "fixed_row","history_row","header_columns","registry_table","registry_table_min_rows","registry_table_reserved_rows","management_readonly_table"];
+const tableOnlyCalls = new Set([...managedTableEntries,"show","fixed_row_rect","heading","sort_clicked","row_scope",
+  "registry_cell","registry_actions","registry_row_hit","master_header_begin","header_finish"]);
+const tableMarkers = new Set([...managedTableEntries,"management_table_cells","management_table_column_rules",
+  "management_row","shipment_detail_cells"]);
+const restrictedRowPaint = new Map([
+  ["paint_management_table_row_background",new Set()],
+  ["paint_management_interactive_row_background",new Set(["composite_client.rs:management_row_with_tags"])],
+  ["paint_management_table_row_rule",new Set(["composite_client.rs:management_row_with_tags","composite_reception.rs:reception_item_row","ui_layout.rs:search_result_row"])],
+  ["management_table_row_body",new Set()],
+]);
 const componentContractCalls = new Set(Object.entries(tableContracts)
   .filter(([scope])=>scope.startsWith("composite_workflow.rs:"))
   .flatMap(([,entries])=>Object.keys(entries)));
@@ -971,6 +979,12 @@ export function audit(source,file,checkTableContracts=false,review=null){
     for(const pattern of overlayNative)
       if(file!=="overlay.rs"&&is(i,pattern))flag(i,"raw overlay outside shared manager: "+pattern);
     if(retiredTable.has(v[i]))flag(i,"retired table entry: "+v[i]);
+    if(is(i,"Grid :: new (")&&!(file==="navigation.rs"&&fn==="date_calendar"))
+      flag(i,"native Grid outside calendar owner; use shared table rendering");
+    const rowOwners=restrictedRowPaint.get(v[i]);
+    if(rowOwners&&file!=="table/mod.rs"&&v[i+1]==="("&&v[i-1]!=="fn"&&
+       !rowOwners.has(file+":"+fn))
+      flag(i,"low-level table row owner bypass: "+v[i]);
     if(!base&&is(i,"components ::")&&["management_fixed_table_scroll_area","management_register_list_scroll_area","virtual_fixed_rows","management_master_header_begin"].includes(v[i+2]))
       flag(i,"retired screen table assembly: "+v[i+2]);
     for(const [pattern,owners] of extractedControlOwners)
@@ -1702,6 +1716,16 @@ function selfTest(){
       assert.equal(auditDividerContracts(productionTokens(source),file).length,count,source);
     }else assert.equal(audit(source,file).length,count,source);
   }
+  const reserved="fn show(){table::registry_table_reserved_rows(ui,id,l,c,10,n,None,t,d);}";
+  assert.equal(audit(reserved,"future_screen.rs").length,0);
+  assert.ok(audit(reserved.replace(";}", ";ui.painter().rect_filled(rect,0.0,fill);}"),"future_screen.rs").some(h=>h.rule.includes("raw table painter")));
+  for(const name of restrictedRowPaint.keys()){
+    assert.ok(audit("fn show(){table::"+name+"(ui,rect,0);}","future_screen.rs").some(h=>h.rule.includes("row owner bypass")));
+    assert.ok(audit("fn show(){"+name+"(ui,rect,0);}","future_screen.rs").some(h=>h.rule.includes("row owner bypass")));
+  }
+  assert.ok(audit("fn show(){egui::Grid::new(id).striped(true);}","future_screen.rs").some(h=>h.rule.includes("native Grid")));
+  assert.equal(audit("fn date_calendar(){egui::Grid::new(id);}","navigation.rs").length,0);
+  assert.ok(audit("fn unrelated(){egui::Grid::new(id);}","navigation.rs").some(h=>h.rule.includes("native Grid")));
   // This synthetic file omits both the list and the detail renderer.
   const registry="fn show_editor(){table::registry_table();table::registry_cell();table::registry_actions();}";
   assert.equal(audit(registry,"model_group_manager.rs",true).filter(hit=>hit.rule.includes("show_editor requires")).length,0);
@@ -1746,13 +1770,16 @@ function selfTest(){
   assert.equal(missing("fn finish(){paint_frame(ui,outline_bounds(h,b));}","table/mod.rs","table/mod.rs:finish").length,0);
   assert.equal(missing("fn finish(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:finish").length,1);
   assert.equal(missing("fn new(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:new").length,0);
-  assert.equal(missing("fn paint(){painter.rect_filled(r,x,c);paint_frame(ui,r);}","table/mod.rs","table/mod.rs:paint").length,0);
+  assert.equal(missing("fn paint(){paint_rail_separator(p,r,f,b);paint_frame(ui,r);}","table/mod.rs","table/mod.rs:paint").length,0);
   assert.equal(missing("fn paint(){paint_frame(ui,r);}","table/mod.rs","table/mod.rs:paint").length,1);
-  assert.equal(missing("fn paint_frame(){painter.with_shared_clip(r).rect_stroke(r,x,s,k);}","table/mod.rs","table/mod.rs:paint_frame").length,0);
-  assert.equal(missing("fn paint_frame(){painter.with_shared_clip(r);}","table/mod.rs","table/mod.rs:paint_frame").length,1);
-  assert.equal(missing("fn virtual_fixed_rows(){strict_viewport_clip(b,v);row.restrict_shared_clip(r);}","table/mod.rs","table/mod.rs:virtual_fixed_rows").length,0);
-  assert.equal(missing("fn virtual_fixed_rows(){row.restrict_shared_clip(r);}","table/mod.rs","table/mod.rs:virtual_fixed_rows").length,1);
-  assert.equal(missing(fixed.replace("row.restrict_shared_clip(r);",""),"table/mod.rs",tableScope).length,1);
+  assert.equal(missing("fn paint_frame(){paint_frame_with_painter(p,r);}","table/mod.rs","table/mod.rs:paint_frame").length,0);
+  assert.equal(missing("fn paint_frame(){}","table/mod.rs","table/mod.rs:paint_frame").length,1);
+  assert.equal(missing("fn paint_frame_with_painter(){painter.with_shared_clip(r).rect_stroke(r,x,s,k);}","table/mod.rs","table/mod.rs:paint_frame_with_painter").length,0);
+  assert.equal(missing("fn paint_frame_with_painter(){painter.with_shared_clip(r);}","table/mod.rs","table/mod.rs:paint_frame_with_painter").length,1);
+  assert.equal(missing("fn virtual_fixed_rows(){management_table_row_body(b,w);strict_viewport_clip(b,v);management_table_row_body(row,w);row.restrict_shared_clip(r);}","table/mod.rs","table/mod.rs:virtual_fixed_rows").length,0);
+  assert.equal(missing("fn virtual_fixed_rows(){management_table_row_body(b,w);management_table_row_body(row,w);row.restrict_shared_clip(r);}","table/mod.rs","table/mod.rs:virtual_fixed_rows").length,1);
+  assert.equal(missing(fixed.replace("row_scope();",""),"table/mod.rs",tableScope).length,1);
+  assert.equal(missing("fn row_scope(){}","table/mod.rs","table/mod.rs:row_scope").length,1);
   assert.equal(missing("fn show_catalog_surface(){components::show();}","product_manager.rs","product_manager.rs:show_catalog_surface").length,8);
   assert.deepEqual([...sharedDependencies("use crate::{theme, typography}; fn a(){crate::overlay::x();}","button")],["theme","typography","overlay"]);
   assert.equal(sharedDependencies("// crate::components::x();\nfn a(){let s=\"components::x()\";}","button").size,0);
@@ -3244,7 +3271,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     for(const screen of ["product_manager.rs","freight_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
       forbidden(source(screen),["paint_management_interactive_row_background("]);
     }
-    required(tableSource,["row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
+    required(tableSource,["management_table_row_body(visible,content_width);","let mut cells=column_rects(origin,widths,height,gap);","let columns=column_rects(row_rect.min,&widths,row_height,theme::SPACE_8).collect::<Vec<_>>();","ui.spacing_mut().scroll=original_scroll;","row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
     required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);

@@ -3,7 +3,6 @@
 //! list, text entry and selection. Neither operational DB nor order history
 //! is modified by searching.
 
-use crate::ui_layout::geometry::SharedUiClipExt as _;
 use std::{collections::HashMap,sync::Arc};
 use eframe::egui::{self, Context};
 use serde_json::{json,Value};
@@ -268,7 +267,6 @@ impl ClientChooser {
                 results_panel,crate::table::Viewport{width:table_width,height:height},
                 "egui-all-clients-scroll",theme::MANAGEMENT_CLIENT_ROW_HEIGHT,clients.len(),
                 |table,visible_rows|{
-                                    crate::table::management_table_row_body(table,table_width);
                                     let first=visible_rows.start;
                                     let origin=table.max_rect().min;
                                     let clip=table.clip_rect();
@@ -276,7 +274,6 @@ impl ClientChooser {
                                         let rect=crate::table::fixed_row_rect(origin,index,first,table_width,theme::MANAGEMENT_CLIENT_ROW_HEIGHT);
                                         first_row_left.get_or_insert(rect.left());
                                         crate::table::row_scope(table,("client-chooser-row",index),rect,|row_ui|{
-                                                row_ui.restrict_shared_clip(clip);
                                                 if let Some(client)=clients.get(index){
                                                     let client_id=text(client,"id");
                                                     let data=crate::composite_client::ClientDisplaySummary::from_client(client);

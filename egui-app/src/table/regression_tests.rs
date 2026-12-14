@@ -813,7 +813,18 @@ mod shared_table_rendered_geometry_tests{
                             assert!(segment.bottom()<=header.bottom()-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT+0.5||
                                 segment.top()>=header.bottom()-0.5);
                         }
-                        let mut painted=Vec::new();for s in &output.shapes{collect(&s.shape,&mut painted);}
+                        let mut painted=Vec::new();for s in &output.shapes{
+                            let mut local=Vec::new();collect(&s.shape,&mut local);
+                            for (rect,color) in &local{
+                                if (*color==egui::Color32::from_gray(24)||*color==egui::Color32::from_gray(32))&&
+                                    rows.iter().any(|(_,row)|(row.min-rect.min).length()<=0.5&&(row.max-rect.max).length()<=0.5){
+                                    let visible=rect.intersect(s.clip_rect);
+                                    assert!(!visible.is_positive()||viewport.expand(0.5).contains_rect(visible),
+                                        "actual stripe paint escapes the native viewport: {visible:?} vs {viewport:?}");
+                                }
+                            }
+                            painted.extend(local);
+                        }
                         if width==640.0{
                             assert_geometry_value("reserved table","viewport height",viewport.height(),420.0,0.5);
                             let bottom=header.bottom()+count.min(10) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
