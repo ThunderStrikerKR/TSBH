@@ -3202,7 +3202,8 @@ function contractRange(values,start,end){
 }
 const migratedContractFiles=Object.freeze({
   B:["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs"],
-  C:["freight_manager.rs","product_manager.rs","settings_view.rs","settings_layout.rs","settings_registry.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs"],
+  C:["freight_manager.rs","product_manager.rs","settings_view.rs","settings_layout.rs","settings_registry.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs",
+    "table/mod.rs","client_chooser.rs","client_manager.rs","daily_settlement_manager.rs","excel_manager.rs","order_history_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"],
   D:["manual_workspace.rs","main.rs","composite_reception.rs"]
 });
 const contractScopes=new Map([
@@ -3213,6 +3214,14 @@ const contractScopes=new Map([
 ]);
 function requiredContractFiles(ids){
   return new Set(ids.flatMap(id=>migratedContractFiles[id]??[]));
+}
+// Every source read by a selected contract must be registered in its own
+// manifest even when another selected contract happens to include that file.
+function migratedManifestSelfTest(){
+  const required=requiredContractFiles(["C"]);
+  for(const file of ["table/mod.rs","client_chooser.rs","client_manager.rs","daily_settlement_manager.rs","excel_manager.rs","order_history_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
+    assert.ok(required.has(file),"missing CT-04-C mandatory source "+file);
+  }
 }
 function selectedContracts(args){
   if(args.length===0)return null;
@@ -3979,6 +3988,7 @@ function main(){
   managedLayoutSelfTest();
   dependencyBoundarySelfTest();
   selfTest();
+  migratedManifestSelfTest();
   sectionTitleSelfTest();
   navigationStripSelfTest();
   designTokenSelfTest();
