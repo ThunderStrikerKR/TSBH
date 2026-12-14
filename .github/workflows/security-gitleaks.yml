@@ -60,6 +60,8 @@ jobs:
       - name: Fetch complete reachable branch and tag history
         working-directory: ${{ runner.temp }}
         shell: bash
+        env:
+          AUDIT_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           umask 077
@@ -67,15 +69,27 @@ jobs:
           repo="$root/history.git"
           [[ "$AUDIT_SHA" =~ ^[0-9a-f]{40}$ ]]
           git init --bare -q "$repo"
-          # Public repository; no checkout, credentials, hooks or project code execution.
-          git -C "$repo" -c core.hooksPath=/dev/null fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
+          # Read-only token, scoped to fetch; no checkout, persisted credentials or project code execution.
+          test -n "$AUDIT_TOKEN"
+          auth="$(printf 'x-access-token:%s' "$AUDIT_TOKEN" | base64 -w 0)"
+          echo "::add-mask::$auth"
+          unset AUDIT_TOKEN
+          fetch_history() {
+            GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="Authorization: Basic $auth" \
+              git -C "$repo" -c core.hooksPath=/dev/null fetch "$@"
+          }
+          fetch_history --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'
           if ! git -C "$repo" cat-file -e "$AUDIT_SHA^{commit}"; then
             if [[ "$AUDIT_PR" =~ ^[0-9]+$ ]]; then
-              git -C "$repo" fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$AUDIT_PR/head"
+              fetch_history --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/pull/$AUDIT_PR/head"
             else
-              git -C "$repo" fetch --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$AUDIT_SHA"
+              fetch_history --quiet --no-tags "https://github.com/$GITHUB_REPOSITORY.git" "$AUDIT_SHA"
             fi
           fi
+          unset auth
+          test -z "$(git -C "$repo" config --local --get http.https://github.com/.extraheader || true)"
           git -C "$repo" cat-file -e "$AUDIT_SHA^{commit}"
           git -C "$repo" update-ref refs/audit/selected "$AUDIT_SHA"
           test "$(git -C "$repo" rev-parse --is-shallow-repository)" = false
