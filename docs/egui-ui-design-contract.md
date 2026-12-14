@@ -892,3 +892,5 @@
 - 기준 MAIN 0c18a10650351b6938e24a80ac0846131a534d32. 49198798232 실제 layout job 151351149786 enforcementPolicySelfTest 사업자 fixture 1건, unused Windows 151351150108 AlternateRow 1건, placement 151351149967 input/mod.rs:1112 owner pane clip replacement 1건 확인. 307/309차 후속 변경 유지.
 - F01: 생산 소비자가 없는 기존 SurfaceRole::AlternateRow 및 매치/fixture/API inventory만 제거. 표 전용 management_table_row_fill #202020 계약을 기존 palette 검사에서 확인. 기존 #1E1E1E reception/modal 사용은 유지. F02: 기존 수취인 overlay는 동일 Ui/ID/geometry에서 공통 with_restricted_shared_clip으로 제한/원본 clip 복귀. 원래 cell/interact_rect 교차 및 부모 clip 보존. 별도 pane replacement 권한을 수취인에 부여하지 않음. placement 검사에 정확한 scoped helper 본문/복귀 호출만 허용하고 위조 복귀 mutation을 거부. 기존 native overlay parent clip 검사 유지. F03: 307차 business_lookup_controls 의무 호출을 기존 positive fixture에 반영 및 제거 mutation 검증; 생산 검사 완화 없음.
 - 표 10행/420pt, 너비/색상/스크롤/하이라이트 및 업무 로직 변경 없음. PATCHED / NOT_VERIFIED. 실제 Windows/native CI 및 제품 화면 증거 필요. 별도 output 업무 실패, 다른 차수의 검사 장애는 범위 외. Work/신규 브랜치/수동 CI 없음.
+
+- 병행 307차 SET-GRID-05에서 송하인 이전을 6개 peer 구획으로 바꾼 최대 높이 명세를 보존하여 MAX-FORM 정적 계약에 반영. 실제 저장소 소스와 토크나이저를 이용한 신규 계약 positive baseline 및 변조 self-test를 실행해 통과 확인. 전체 CI는 별도.
