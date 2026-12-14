@@ -1150,3 +1150,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 317차 IHC-E02 입력 행 표현 소유권 후속 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 317차 절. 설정/거래처 일반 텍스트, 기존 전화 widget, 선택 및 읽기 전용 행 공통 owner 이동. 기존 업무 데이터/폭 역할/저장/연결 정책 보존. 기존 검사 확장, 전체 실행 및 Windows 미검증. E02 PATCHED/PARTIAL; E03~06 OPEN; P2/P3 PARTIAL, P4 NOT_VERIFIED, visual FAIL/NOT_APPROVED 유지.
+
+### 317차 IHC-E03 팝업 및 알림 조합 1차 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E03 절. 4개 bounded window 및 알림 header/status/action, toolbar 목록 높이 표현 소유권 통합. 기존 업무/데이터/폭 역할 유지. E03 PATCHED/PARTIAL, E04~06 OPEN. 전체 CI/실화면 미검증.

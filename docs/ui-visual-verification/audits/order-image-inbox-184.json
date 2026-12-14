@@ -11,9 +11,13 @@
     "egui-app/src/native_order_change.rs",
     "egui-app/src/source_autosave.rs",
     "egui-app/src/workflow_board_ui.rs",
-    "egui-app/src/notification_center.rs"
+    "egui-app/src/notification_center.rs",
+    "egui-app/src/popup/mod.rs",
+    "egui-app/src/model_group_manager.rs",
+    "egui-app/src/brand_manager.rs",
+    "egui-app/src/alias_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "새 주문 기반 5초 폴더 확인, OCR 취소 및 단일 재인식 실제 Windows 동작 확인 전",
+  "reason": "새 주문 기반 5초 폴더 확인, OCR 취소 및 단일 재인식 실제 Windows 동작 확인 전 317차 bounded popup width와 알림 toolbar/status/list budget 공통화. 실제 Windows viewport 및 상태별 동작 미검증.",
   "releaseDecision": "NOT_APPROVED"
 }

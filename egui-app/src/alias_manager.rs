@@ -265,10 +265,7 @@ impl AliasManager {
         let mut close=false;let mut save=false;
         let nested=self.pending.is_some()||self.confirm_delete;
         crate::popup::modal_backdrop(ctx,"alias-editor-dim",false);
-        crate::popup::modal_window(ctx,title,"alias-editor",work_area)
-            .default_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
-            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
-            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
+        crate::popup::bounded_modal_window(ctx,title,"alias-editor",work_area,theme::MODAL_DEFAULT_MAX_WIDTH)
             .show(ctx,|modal|{
                 crate::popup::modal_flow_workspace(modal,|workspace|{
                     close=workspace.header(title,"닫기",!busy&&!nested);

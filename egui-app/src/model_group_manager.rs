@@ -287,10 +287,7 @@ impl ModelGroupManager {
         let mut close=false;
         let title=if self.selected.is_empty()&&!self.dirty(){"모델군 추가"}else{"모델군 편집"};
         crate::popup::modal_backdrop(ctx,"model-group-editor-dim",false);
-        crate::popup::modal_window(ctx,title,"model-group-editor",rect)
-            .default_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
-            .min_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
-            .max_width(crate::popup::modal_bounded_content_width(rect.width(),theme::MODAL_DEFAULT_MAX_WIDTH))
+        crate::popup::bounded_modal_window(ctx,title,"model-group-editor",rect,theme::MODAL_DEFAULT_MAX_WIDTH)
             .show(ctx,|modal|{
                 let body_height=crate::popup::modal_editor_body_max_height(rect.height());
                 crate::popup::modal_flow_workspace(modal,|workspace|{
@@ -540,7 +537,7 @@ mod responsiveness_tests{
         assert!(list.contains(".redistribute_to([0.7,0.8,1.0,1.0],3)"));
         assert!(list.contains("if response.clicked()&&!busy&&!self.editor_open"));
         assert!(list.contains("crate::table::registry_cell(row,cells[3],\"\",Role::Text"));
-        assert!(body.contains("crate::popup::modal_window("));
+        assert!(body.contains("crate::popup::bounded_modal_window("));
         assert!(body.contains("crate::popup::modal_flow_workspace("));
     }
     #[test]

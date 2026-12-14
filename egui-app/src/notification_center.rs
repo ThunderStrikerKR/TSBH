@@ -115,26 +115,19 @@ impl Center{
         let busy=self.pending.is_some();let mut close=false;let mut action=None;let mut close_review=false;
         let writable=crate::business_state::ui_business_write_available();
         crate::popup::modal_backdrop(ctx,"notification-center-backdrop",false);
-        crate::popup::modal_window(ctx,"알림","notification-center",area)
-            .default_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH))
-            .min_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH))
-            .max_width(crate::popup::modal_bounded_content_width(area.width(),theme::MODAL_DECISION_MAX_WIDTH)).show(ctx,|ui|{
+        crate::popup::bounded_modal_window(ctx,"알림","notification-center",area,theme::MODAL_DECISION_MAX_WIDTH).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
-                    let (closed,())=workspace.header_with_toolbar("알림","닫기",true,|toolbar|{
-                        toolbar.with_layout(egui::Layout::right_to_left(egui::Align::Center),|bar|{
-                            if crate::button::action(bar,"전체 삭제",theme::ButtonRole::Standard,!busy&&writable&&self.items.iter().any(|n|n["archivePending"]!=true)).clicked(){action=Some(Action::Dismiss(None));}
-                            if crate::button::action(bar,"모두 읽음",theme::ButtonRole::Standard,!busy&&writable&&!self.items.is_empty()).clicked(){action=Some(Action::Read(None));}
-                            // One stable status slot; native elision is the only tooltip owner.
-                            let error=self.error.as_deref().unwrap_or("");
-                            bar.add(crate::ui_primitives::truncated_label(typography::caption(
-                                if error.is_empty(){" "}else{error}
-                            )));
-                        });
-                    });
+                    let (closed,chosen)=workspace.header_with_status_actions("알림","닫기",true,self.error.as_deref(),&[
+                        ("전체 삭제",!busy&&writable&&self.items.iter().any(|n|n["archivePending"]!=true)),
+                        ("모두 읽음",!busy&&writable&&!self.items.is_empty()),
+                    ]);
+                    match chosen{
+                        Some(0)=>action=Some(Action::Dismiss(None)),
+                        Some(1)=>action=Some(Action::Read(None)),
+                        _=>{},
+                    }
                     close=closed;
-                    let height=crate::popup::modal_body_height_budget(
-                        area.height()-(crate::popup::modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
-                    workspace.body_region(|ui|crate::ui_layout::fixed_result_viewport(ui,"notification-center-list",height,|ui|{
+                    workspace.toolbar_list_region("notification-center-list",area.height(),|ui|{
                         if let Some(review)=&self.reply_review{
                             crate::ui_primitives::section_title(ui,"회신 배송 건 검토");
                             let origin=review["origin"].as_str().unwrap_or("");
@@ -219,7 +212,7 @@ impl Center{
                                 });
                             }
                         });
-                    }));
+                    });
                 });
             });
         if close{self.open=false;}

@@ -170,6 +170,14 @@ pub(crate) fn modal_window(
         .frame(crate::popup::modal_frame())
 }
 
+/// Bounded flowing windows apply the same width to all native size constraints.
+pub(crate) fn bounded_modal_window(
+    ctx:&egui::Context,title:&str,id:&'static str,area:Rect,preferred:f32,
+)->egui::Window<'static>{
+    let width=modal_bounded_content_width(area.width(),preferred);
+    modal_window(ctx,title,id,area).default_width(width).min_width(width).max_width(width)
+}
+
 /// Runtime-measured rects for the common editable modal stack.
 /// These are actual egui allocation results, not inferred pixel offsets.
 #[derive(Clone,Debug,Default)]
@@ -270,6 +278,36 @@ impl ModalEditorWorkspace<'_> {
         modal_master_header_with_toolbar_in_rect(
             self.ui,header,title,close_label,enabled,toolbar
         )
+    }
+
+    /// Persistent status and trailing actions share the master toolbar.
+    /// Consumers supply ordered captions and eligibility, not layout or style.
+    pub(crate) fn header_with_status_actions(
+        &mut self,title:&str,close_label:&str,enabled:bool,status:Option<&str>,
+        actions:&[(&str,bool)],
+    )->(bool,Option<usize>){
+        self.header_with_toolbar(title,close_label,enabled,|toolbar|{
+            toolbar.with_layout(Layout::right_to_left(Align::Center),|bar|{
+                let mut selected=None;
+                for (index,(caption,enabled)) in actions.iter().enumerate(){
+                    if crate::button::action(bar,caption,theme::ButtonRole::Standard,*enabled).clicked(){
+                        selected=Some(index);
+                    }
+                }
+                bar.add(crate::ui_primitives::truncated_label(typography::caption(
+                    status.filter(|value|!value.is_empty()).unwrap_or(" ")
+                )));
+                selected
+            }).inner
+        })
+    }
+
+    /// Fixed list viewport after a master toolbar; the owner reserves the
+    /// additional header height once, independently of the number of rows.
+    pub(crate) fn toolbar_list_region<R>(&mut self,id:&str,area_height:f32,contents:impl FnOnce(&mut Ui)->R)->R{
+        let height=modal_body_height_budget(
+            area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
+        self.body_region(|host|crate::ui_layout::fixed_result_viewport(host,id,height,contents))
     }
 
     pub(crate) fn disable(&mut self){self.ui.disable();}
