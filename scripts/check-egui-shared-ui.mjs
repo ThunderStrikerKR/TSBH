@@ -2575,6 +2575,8 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"detail_action_min(ui).max(InputAction::AddressSearch.button_width(ui)).max(InputAction::BusinessLookup.button_width(ui))");
     expect(code,'input_action_controls(ui,"사업자등록번호",FieldRow::Editor,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,InputAction::BusinessLookup,input).1');
     expect(code,"let height=transfer_body_height(area,width,role);");
+    expect(code,"TransferRole::Sender=>((1,tabs),sender_field_sections(body_width))");
+    expect(code,"[(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]");
     expect(code,"modal_editor_body_max_height(",0);
     expect(code,"let (field,button)=input_action_controls(ui,label,row,preferred_input,InputAction::AddressSearch,input);");
     expect(code,"let stacked=line.available_width()<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width;");
@@ -2659,7 +2661,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     ["sender_fields",{role:null,titles:["기본 정보","주소 정보","연락처 정보"],sender:0}],
     ["show_sender_modal",{role:"sender",titles:["기본 송하인으로 사용할 출고지","상세 관리"],sender:2}]
   ]);
-  const seen=new Map([...expected].map(([name])=>[name,{roots:[],titles:[],sender:0,nested:0}]));
+  const seen=new Map([...expected].map(([name])=>[name,{roots:[],titles:[],sender:0,transferRoots:[]}]));
   const isCall=i=>v[i+1]==="("&&pairs.has(i+1)&&v[i-1]!=="fn";
   const roots=[],sectionBodies=[];
   for(let i=0;i<v.length;i++){
@@ -2685,12 +2687,15 @@ function auditSettingsSectionContracts(source,file,partial=false){
     if(["show_business_modal","show_channel_modal","show_dispatch_modal","show_sender_modal","show_account_transfer","sender_fields"].includes(scope)
        &&["modal_labeled_row","modal_labeled_row_with_width","MODAL_FORM_LABEL_WIDTH","MODAL_FORM_WIDE_LABEL_WIDTH","CompactPage","WidePage"].includes(v[i]))
       flag(i,"editor/transfer may not select a local label width");
-    if(v[i]==="modal_section_stack"&&isCall(i)){
-      const end=pairs.get(i+1);
-      const direct=contractValues("crate::popup::modal_section_stack(ui,None,|sections|self.sender_fields(sections,&mut modal.row))");
-      if(scope!=="show_sender_modal"||code.slice(i-4,end+1).join(" ")!==direct.join(" "))
-        flag(i,"only the reviewed sender transfer may nest a section stack");
-      else record.nested++;
+    if(v[i]==="modal_section_stack"&&isCall(i))
+      flag(i,"settings screen must never create a nested section stack");
+    if(scope==="show_sender_modal"&&v[i]==="transfer_form"&&isCall(i)){
+      const root=v.indexOf("{",i+1);
+      if(v.slice(i-2,i).join(" ")!=="settings_layout ::"||
+         code.slice(i+2,root).join(" ")!==contractValues("body,!busy,|form|").join(" ")||
+         pairs.get(root)>=pairs.get(i+1))
+        flag(i,"sender transfer must enter its reviewed outer stack");
+      else record.transferRoots.push(root);
     }
     if(!record)continue;
     if(v[i]==="section"&&isCall(i)){
@@ -2722,10 +2727,14 @@ function auditSettingsSectionContracts(source,file,partial=false){
     }
     if(v[i]==="sender_fields"&&isCall(i)){
       record.sender++;
-      const nested=v.slice(i-4,i).join(" ")==="sections | self .";
-      if(v[i-2]!=="self"||v[i-1]!=="."||v[i+2]!=="sections"||
-        (!nested&&(parents[i]!==record.roots[0]||!["{",";","}"].includes(v[i-3]))))
-        flag(i,"sender fields must directly consume the owning stack");
+      const parent=parents[i];
+      const transfer=scope==="show_sender_modal"&&v[i+2]==="form"&&
+        parents[parent]===record.transferRoots[0]&&
+        code.slice(parent-3,parent+1).join(" ")===contractValues("if *new_mode{").join(" ");
+      const editor=v[i+2]==="sections"&&parent===record.roots[0];
+      if(v[i-2]!=="self"||v[i-1]!=="."||!(transfer||editor)||
+        !["{",";","}"].includes(v[i-3]))
+        flag(i,"sender fields must directly consume the owning editor or transfer stack");
     }
   }
   // Follow local calls and local function aliases from the restricted form,
@@ -2766,7 +2775,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   for(const [name,rule] of expected){
     if(partial&&!scopes.includes(name))continue;
     const got=seen.get(name);
-    if(got.roots.length!==(rule.role?1:0)||got.sender!==rule.sender||got.nested!==(name==="show_sender_modal"?1:0)||
+    if(got.roots.length!==(rule.role?1:0)||got.sender!==rule.sender||got.transferRoots.length!==(name==="show_sender_modal"?1:0)||
        JSON.stringify(got.titles)!==JSON.stringify(rule.titles.map(title=>JSON.stringify(title))))
       flag(0,"missing/reordered/duplicate group composition in "+name);
   }
@@ -2796,6 +2805,7 @@ function settingsSectionSelfTest(){
   assert.ok(audit(valid.replace("(None,ink)","body.label(title);(None,ink)")).length>0);
   assert.ok(audit('fn unrelated(){card_section(ui,title,body);}').length>0);
   assert.ok(audit('fn show_sender_modal(){self.sender_fields(ui,row);}').length>0);
+  assert.ok(audit('fn show_sender_modal(){crate::popup::modal_section_stack(ui,None,|sections|self.sender_fields(sections,&mut modal.row));}').some(hit=>hit.rule.includes("nested section stack")));
   assert.ok(auditSettingsSectionContracts("impl Deref for ModalSectionStack<'_>{}","other.rs").length>0);
   for(const call of ["self::extra_gap(ui);","(extra_gap)(ui);"]){
     assert.ok(audit(valid.replace("|ui|{}","|ui|{"+call+"}")+

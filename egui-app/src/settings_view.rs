@@ -1763,7 +1763,8 @@ impl SettingsView{
         if let SenderModalKind::Transfer{source,counts,selected,new_mode,choice}=&mut modal.kind{
             let role=settings_layout::TransferRole::Sender;
             let (closed,chosen)=settings_layout::transfer_dialog(ctx,area,role,busy,|body|{
-                settings_layout::transfer_form(body,!busy,|form|{
+                let mut transfer_notice=None;
+                let result=settings_layout::transfer_form(body,!busy,|form|{
                     let original=rows.iter().find(|r|r["id"].as_str()==Some(source.as_str())).unwrap_or(&Value::Null);
                     settings_layout::transfer_summary(form,role,&sender_address(original),&sender_caption(original));
                     settings_layout::transfer_choices(form,role,*counts,selected,["사업자","판매 경로","출고지"]);
@@ -1790,10 +1791,14 @@ impl SettingsView{
                             if options.is_empty(){
                                 settings_layout::transfer_status(ui,"이전 가능한 등록 송하인이 없습니다.",theme::TextState::Normal);
                             }
-                            return existing;
-                        }
+                            existing
+                        }else{None}
+                    });
+                    // The target group owns the choice of registration mode.
+                    // New sender fields continue on the same outer section stack.
+                    let target=if *new_mode{
                         let old=modal.row.clone();
-                        crate::popup::modal_section_stack(ui,None,|sections|self.sender_fields(sections,&mut modal.row));
+                        self.sender_fields(form,&mut modal.row);
                         if old!=modal.row{modal.notice.clear();}
                         let identity=sender_identity(&modal.row);
                         let id=field(&modal.row,"id");
@@ -1810,11 +1815,15 @@ impl SettingsView{
                         }else{
                             (None,"동일한 송하인이 여러 개이거나 사용 중지 상태입니다. 등록된 송하인을 직접 선택하세요.".into(),theme::TextState::ActionRequired)
                         };
-                        if !status.is_empty(){settings_layout::transfer_status(ui,&status,state);}
+                        if !status.is_empty(){transfer_notice=Some((status,state));}
                         target
-                    });
+                    }else{target};
                     target.filter(|_|selected.iter().any(|s|*s))
-                })
+                });
+                if let Some((status,state))=transfer_notice{
+                    settings_layout::transfer_status(body,&status,state);
+                }
+                result
             });
             cancel=closed;apply=chosen.is_some();target=chosen;
         }else{

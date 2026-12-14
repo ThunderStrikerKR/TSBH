@@ -228,7 +228,7 @@ pub(super) fn channel_editor_body_height(area:egui::Rect,width:f32,editing:bool)
     ])
 }
 
-// Shared maximum layout of the seven sender fields, also nested in transfer.
+// Shared maximum layout of the seven sender fields in edit and transfer.
 fn sender_field_sections(body_width:f32)->[(usize,f32);3]{
     [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(body_width)),field_rows(2)]
 }
@@ -328,7 +328,7 @@ impl TransferRole{
 // Reserve the maximum target branch (including duplicate selection and
 // status), independently of the currently selected registration tab.
 fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
-    let error_height=if matches!(role,TransferRole::Sender){0.0}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT};
+    let error_height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
     crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{
         let field=theme::INPUT_HEIGHT;
         let gap=theme::SPACING;
@@ -340,17 +340,15 @@ fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
         let choice_rows=if matches!(role,TransferRole::Dispatch){5}
             else if body_width-2.0*theme::SPACE_12>=2.0*214.0+theme::SPACE_24{2}else{3};
         let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status;
-        let target=match role{
-            TransferRole::Dispatch=>field_rows(1),
-            TransferRole::Account=>(6,tabs+4.0*field+status),
-            TransferRole::Sender=>{
-                let nested=sender_field_sections(body_width).iter().map(|(rows,height)|
-                    theme::MODAL_SECTION_TITLE_HEIGHT+*height+*rows as f32*gap
-                ).sum::<f32>()+2.0*theme::SECTION_DIVIDER_HEIGHT;
-                (3,tabs+nested+status)
-            }
+        let (target,[identity,address,contact])=match role{
+            TransferRole::Dispatch=>(field_rows(1),[(0,0.0);3]),
+            TransferRole::Account=>((6,tabs+4.0*field+status),[(0,0.0);3]),
+            // Reserve the largest branch: mode tabs followed by the same
+            // three peer sections as the sender editor. Status is reserved
+            // outside the stack, not as a nested or phantom section.
+            TransferRole::Sender=>((1,tabs),sender_field_sections(body_width)),
         };
-        [(1,2.0*field+gap),(3,choice_height),target]
+        [(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]
     })
 }
 

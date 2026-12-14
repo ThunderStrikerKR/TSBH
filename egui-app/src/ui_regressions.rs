@@ -1591,9 +1591,7 @@ pub(crate) mod general_screen_geometry_tests {
                     assert_eq!(accents.len(),expected,"one accent per native section");
                     assert_eq!(titles.len(),expected,"one title per native section");
                     for (accent,title) in accents.iter().zip(&titles){
-                        // In a new-sender transfer, the target group contains
-                        // its own three shared sections. Match actual title
-                        // geometry, not the post-order group trace index.
+                        // All titles belong to peer groups on the same stack.
                         let group=groups.iter().find(|g|g.rect.expand(0.5).contains_rect(accent.rect)
                             &&(g.rect.top()-accent.rect.top()).abs()<=1.0)
                             .expect("native title must begin its owning group");
@@ -1605,9 +1603,17 @@ pub(crate) mod general_screen_geometry_tests {
                             &&group.rect.expand(0.5).contains_rect(title.rect),
                             "section title geometry {kind}/{width}/{scale}: {:?} {:?}",accent.rect,title.rect);
                     }
-                    let expected_stacks=if kind==6{2}else if expected>0{1}else{0};
+                    let expected_stacks=if expected>0{1}else{0};
                     assert_eq!(rules.len(),expected.saturating_sub(expected_stacks),"settings form {kind}: section boundaries");
                     assert_eq!(stacks.len(),expected_stacks,"settings form {kind}: section owner");
+                    if kind==6{
+                        assert_eq!(groups.len(),6,"sender transfer uses six peer sections");
+                        assert_eq!(rules.len(),5,"sender transfer uses one boundary between each peer");
+                        for pair in groups.windows(2){
+                            assert!(pair[0].rect.bottom()<=pair[1].rect.top()+0.5,
+                                "sender transfer section groups must never contain each other");
+                        }
+                    }
                     if reached_rules.is_empty(){reached_rules=vec![false;rules.len()];}
                     if let Some(stack)=stacks.last(){
                         let near=|a:f32,b:f32|(a-b).abs()<=1.0;
