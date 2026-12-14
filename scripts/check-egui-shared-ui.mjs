@@ -4008,7 +4008,40 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['flexible_text_field_with_required(ui,value,width,"",required)',1]
   ]);
   check("settings_view.rs","edit_identity",[
-    ["crate::input::flexible_text_field_with_required(",1],["crate::input::fixed_hyphen_field(",1]
+    ["settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required)",1],
+    ["crate::input::flexible_text_field_with_required(",0],["crate::input::fixed_hyphen_field(",0]
+  ]);
+  check("settings_view.rs","edit_input_width",[
+    ["settings_layout::form_text_controls(ui,label,row_role,role,&mut current,false)",1],
+    ["crate::input::phone_field(",0],["crate::input::flexible_text_field(",0]
+  ]);
+  check("settings_layout.rs","form_text_controls",[
+    ["row.render(ui,label,60.0,",1],["let width=preferred.min(line.available_width());",1],
+    ["FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required)",1],
+    ["FormTextRole::ContactPhone|FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None)",1],
+    ['crate::input::flexible_text_field_with_required(line,value,width,"",required)',1]
+  ]);
+  check("settings_layout.rs","form_selection_controls",[
+    ["row.render(ui,label,60.0,",1],
+    ["FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)",1],
+    ["crate::dropdown::management_dropdown(line,caption,width,true,",1],
+    ["crate::dropdown::management_dropdown_option(menu,selected,id,&label).clicked()",1]
+  ]);
+  check("settings_view.rs","directory_picker",[
+    ["settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices)",1],
+    ["crate::dropdown::management_dropdown(",0]
+  ]);
+  check("client_manager.rs","label_edit",[
+    ["settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)",1],
+    ["FormTextRole::FullPhone",1],["crate::input::phone_field(",0],["crate::input::flexible_text_field(",0]
+  ]);
+  for(const fn of ["client_reference_picker","client_tier_edit","client_payment_edit"]){
+    check("client_manager.rs",fn,[["settings_layout::form_selection_controls(",1],["crate::dropdown::management_dropdown(",0]]);
+  }
+  check("settings_view.rs","show_channel_modal",[
+    ['settings_layout::readonly_row(ui,"기존 업무 경로","등록 완료")',1],
+    ["settings_layout::form_selection_controls(",3],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
   check("settings_view.rs","address_search_field_with_required",[["settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required)",1],["crate::input::flexible_text_field_with_required(",0],["crate::button::action_with_min_width(",0]]);
   check("settings_view.rs","postcode_search_field",[["settings_layout::postcode_search_controls(ui,row_role,&mut code)",1],["crate::input::flexible_text_field(",0],["crate::button::action_with_min_width(",0]]);
@@ -4081,6 +4114,11 @@ function auditRegistryInputContracts(sources,onlyFile=null){
 function registryInputMutationSelfTest(sources){
   const adapter="crate::highlight_native::fixed_text_edit_geometry(\n        &mut placed,|placed|edit.show(placed))";
   const mutations=[
+    ["form text width override","settings_layout.rs","form_text_controls","let width=preferred.min(line.available_width());","let width=preferred;"],
+    ["form date widget bypass","settings_layout.rs","form_text_controls","FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required)","FormTextRole::Date=>crate::input::flexible_text_field(line,value,width,\"\")"],
+    ["form directory width override","settings_layout.rs","form_selection_controls","FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)","FormSelectionRole::Directory=>line.available_width()"],
+    ["form identity required lost","settings_view.rs","edit_identity","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required)","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,false)"],
+    ["client form phone bypass","client_manager.rs","label_edit","settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)","crate::input::phone_field(ui,&mut input,200.0,None)"],
     ["shared width budget bypass","settings_layout.rs","input_action_controls","preferred_input.min(input_width.max(1.0))","preferred_input"],
     ["address required state lost","settings_layout.rs","address_search_controls","slot,value,width,\"\",required","slot,value,width,\"\",false"],
     ["postcode width overridden","settings_layout.rs","postcode_search_controls","flexible_text_field(slot,value,width,\"\")","flexible_text_field(slot,value,500.0,\"\")"],

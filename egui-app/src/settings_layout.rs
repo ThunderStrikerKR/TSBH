@@ -77,7 +77,7 @@ pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option
 /// Modal rows must consume the owner grid. Non-modal pages retain their
 /// existing compact/wide field roles.
 #[derive(Clone,Copy)]
-pub(super) enum FieldRow{Editor,CompactPage,WidePage}
+pub(crate) enum FieldRow{Editor,CompactPage,WidePage}
 impl FieldRow{
     pub(super) fn render<R>(self,ui:&mut Ui,label:&str,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
         match self{
@@ -92,6 +92,57 @@ impl FieldRow{
             }
         }
     }
+}
+
+/// Text roles own the native control, hint and existing width policy.
+#[derive(Clone,Copy)]
+pub(crate) enum FormTextRole{Full,Identity,Date,Operator,SenderName,ContactText,ContactPhone,FullPhone,SubBusinessNumber,ChannelName}
+pub(crate) fn form_text_controls(ui:&mut Ui,label:&str,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
+    row.render(ui,label,60.0,|line|{
+        let preferred=match role{
+            FormTextRole::Full|FormTextRole::FullPhone|FormTextRole::ChannelName=>f32::INFINITY,
+            FormTextRole::Identity|FormTextRole::Date|FormTextRole::SubBusinessNumber=>theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
+            FormTextRole::Operator=>theme::SETTINGS_OPERATOR_FIELD_WIDTH,
+            FormTextRole::SenderName=>theme::SETTINGS_SENDER_NAME_WIDTH,
+            FormTextRole::ContactText|FormTextRole::ContactPhone=>theme::RECIPIENT_MOBILE_INPUT_WIDTH,
+        };
+        let width=preferred.min(line.available_width());
+        match role{
+            FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required),
+            FormTextRole::ContactPhone|FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None),
+            FormTextRole::SubBusinessNumber=>crate::input::flexible_text_field_with_required(line,value,width,"해당 시 입력",required),
+            FormTextRole::ChannelName=>crate::input::flexible_text_field_with_required(line,value,width,"내부 사용자의 업무용 식별 명칭",required),
+            _=>crate::input::flexible_text_field_with_required(line,value,width,"",required),
+        }
+    })
+}
+
+#[derive(Clone,Copy)]
+pub(crate) enum FormSelectionRole{Full,Directory}
+/// Consumers supply option data, never a replacement renderer.
+pub(crate) fn form_selection_controls<'a>(ui:&mut Ui,label:&str,row:FieldRow,role:FormSelectionRole,
+    caption:impl Into<crate::dropdown::DropdownCaption<'a>>,selected:&mut String,
+    options:impl IntoIterator<Item=(String,String)>)->bool{
+    row.render(ui,label,60.0,|line|{
+        let width=match role{
+            FormSelectionRole::Full=>line.available_width(),
+            FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH),
+        };
+        let mut chosen=false;
+        crate::dropdown::management_dropdown(line,caption,width,true,|menu|{
+            for (id,label) in options{
+                chosen|=crate::dropdown::management_dropdown_option(menu,selected,id,&label).clicked();
+            }
+        });
+        chosen
+    })
+}
+
+pub(super) fn readonly_row(ui:&mut Ui,label:&str,value:&str){
+    crate::popup::modal_grid_row(ui,label,|line|{
+        let text=if value.is_empty(){typography::caption("미확인")}else{typography::body(value)};
+        line.add(crate::ui_primitives::truncated_label(text));
+    });
 }
 
 #[derive(Clone,Copy)]

@@ -55,16 +55,10 @@ fn client_reference_picker(ui:&mut Ui,label:&str,selected:&str,choices:&[(String
     let mut next=selected.to_owned();
     let caption=choices.iter().find(|(id,_)|id==selected)
         .map(|(_,label)|label.as_str()).unwrap_or("등록 정보 확인 필요");
-    client_form_row(ui,label,|value|{
-        let width=value.available_width();
-        crate::dropdown::management_dropdown(value,
-            crate::dropdown::DropdownCaption::new(caption,selected.is_empty()||
-                !choices.iter().any(|(id,_)|id==selected)),width,true,|menu|{
-                for (id,label) in choices{
-                    crate::dropdown::management_dropdown_option(menu,&mut next,id.clone(),label);
-                }
-            });
-    });
+    use crate::settings_view::settings_layout::{self,FieldRow,FormSelectionRole};
+    let caption=crate::dropdown::DropdownCaption::new(caption,selected.is_empty()||
+        !choices.iter().any(|(id,_)|id==selected));
+    settings_layout::form_selection_controls(ui,label,FieldRow::WidePage,FormSelectionRole::Full,caption,&mut next,choices.iter().cloned());
     next
 }
 
@@ -73,38 +67,27 @@ fn client_form_pair(ui:&mut Ui,draft:&mut Value,left:impl FnOnce(&mut Ui,&mut Va
 }
 fn label_edit(ui:&mut Ui,draft:&mut Value,key:&str,label:&str) {
     let mut input=field(draft,key).to_owned();
-    let response=client_form_row(ui,label,|value|{
-        let width=value.available_width();
-        if matches!(key,"phone"|"mobile"){
-            crate::input::phone_field(value,&mut input,width,None)
-        }else{crate::input::flexible_text_field(value,&mut input,width,"")}
-    });
+    use crate::settings_view::settings_layout::{self,FieldRow,FormTextRole};
+    let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else{FormTextRole::Full};
+    let response=settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false);
     if response.changed(){draft[key]=json!(input);}
 }
 fn client_tier_edit(ui:&mut Ui,draft:&mut Value,settings:&Value){
-    client_form_row(ui,"가격 등급",|value|{
-        let mut tier=field(draft,"tier").to_owned();
-        let width=value.available_width();
-        crate::dropdown::management_dropdown(
-            value,crate::composite_client::client_tier_label(settings,&tier),width,true,|menu|{
-                for (key,label) in bando_data_access::price_tiers::registered(settings).into_iter().chain([("special","특수")]){
-                    crate::dropdown::management_dropdown_option(menu,&mut tier,key.to_owned(),label);
-                }
-            });
-        draft["tier"]=json!(tier);
-    });
+    use crate::settings_view::settings_layout::{self,FieldRow,FormSelectionRole};
+    let mut tier=field(draft,"tier").to_owned();
+    let caption=crate::composite_client::client_tier_label(settings,&tier);
+    let choices=bando_data_access::price_tiers::registered(settings).into_iter().chain([("special","특수")])
+        .map(|(key,label)|(key.to_owned(),label.to_owned()));
+    settings_layout::form_selection_controls(ui,"가격 등급",FieldRow::WidePage,FormSelectionRole::Full,caption,&mut tier,choices);
+    draft["tier"]=json!(tier);
 }
 fn client_payment_edit(ui:&mut Ui,draft:&mut Value){
-    client_form_row(ui,"결제 방식",|value|{
-        let mut payment=field(draft,"payment").to_owned();
-        let width=value.available_width();
-        crate::dropdown::management_dropdown(
-            value,if payment=="POSTPAID"{"후불"}else{"선입금"},width,true,|menu|{
-                crate::dropdown::management_dropdown_option(menu,&mut payment,"PREPAID".into(),"선입금");
-                crate::dropdown::management_dropdown_option(menu,&mut payment,"POSTPAID".into(),"후불");
-            });
-        draft["payment"]=json!(payment);
-    });
+    use crate::settings_view::settings_layout::{self,FieldRow,FormSelectionRole};
+    let mut payment=field(draft,"payment").to_owned();
+    let caption=if payment=="POSTPAID"{"후불"}else{"선입금"};
+    let choices=[("PREPAID","선입금"),("POSTPAID","후불")].into_iter().map(|(id,label)|(id.to_owned(),label.to_owned()));
+    settings_layout::form_selection_controls(ui,"결제 방식",FieldRow::WidePage,FormSelectionRole::Full,caption,&mut payment,choices);
+    draft["payment"]=json!(payment);
 }
 fn bool_edit(ui:&mut Ui,draft:&mut Value,key:&str,title:&str) {
     let mut selected=draft.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -643,18 +626,12 @@ impl ClientManager {
             .map(|(_,label)|label.as_str())
             .unwrap_or(CLIENT_ACCOUNT_EMPTY_LABEL);
         let mut next_selected=selected.clone();
-        client_form_row(ui,"주 사용 입금계좌",|value|{
-            let width=value.available_width();
-            crate::dropdown::management_dropdown(
-                value,crate::dropdown::DropdownCaption::new(selected_label,
-                    selected.is_empty()||!choices.iter().any(|(id,_)|id==&selected)),width,true,|menu|{
-                    for (id,label) in &choices {
-                        crate::dropdown::management_dropdown_option(
-                            menu,&mut next_selected,id.clone(),label
-                        );
-                    }
-                });
-        });
+        {
+            use crate::settings_view::settings_layout::{self,FieldRow,FormSelectionRole};
+            let caption=crate::dropdown::DropdownCaption::new(selected_label,
+                selected.is_empty()||!choices.iter().any(|(id,_)|id==&selected));
+            settings_layout::form_selection_controls(ui,"주 사용 입금계좌",FieldRow::WidePage,FormSelectionRole::Full,caption,&mut next_selected,choices.iter().cloned());
+        }
         // Persist only an explicit selection. A stale legacy reference stays
         // visible as unassigned until the user deliberately chooses an option.
         if next_selected!=selected {

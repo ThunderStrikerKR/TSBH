@@ -1146,3 +1146,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 314차 IHC-E02 입력 행 표현 소유권 통합 1차 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md의 314차 IHC-E02 절. G03의 거래처 독립 주소 버튼/입력 폭 산식을 제거하고 기존 설정 measured input/action owner 재사용. 주소/우편번호/사업자조회 native field/폭/버튼/필수/잠금 표현 소유, 업무 값/무효화/조회/저장 유지. 일반 입력 행의 역할별 통합과 실제 거래처/설정 렌더 검증 잔여. 기존 313차 변경 보존, 변조5/5 및 IHC23/23 직접 검사, 변경 범위 신규 위반0; 기존 설정 label 위반 유지. 전체 Node/Python/Rust/자동 CI/Windows 미검증. E02 PATCHED/PARTIAL, E03~06 OPEN, P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 317차 IHC-E02 입력 행 표현 소유권 후속 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 317차 절. 설정/거래처 일반 텍스트, 기존 전화 widget, 선택 및 읽기 전용 행 공통 owner 이동. 기존 업무 데이터/폭 역할/저장/연결 정책 보존. 기존 검사 확장, 전체 실행 및 Windows 미검증. E02 PATCHED/PARTIAL; E03~06 OPEN; P2/P3 PARTIAL, P4 NOT_VERIFIED, visual FAIL/NOT_APPROVED 유지.
