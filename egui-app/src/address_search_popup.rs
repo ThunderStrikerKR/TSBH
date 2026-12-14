@@ -253,11 +253,7 @@ impl AddressSearchPopup{
         let required=self.detail_pending&&self.detail_address.trim().is_empty();
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
         let (back,response)=ui_layout::search_detail_form(ui,postcode,base,item.building.as_str(),
-            !editable,editable&&!ime_guard,button_width,|row,width|{
-            row.add_enabled_ui(editable,|row|
-                input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
-                    detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
-        });
+            &mut self.detail_address,detail_id,editable,ime_guard,required,button_width);
         if editable&&self.focus_detail{
             response.request_focus();
             response.scroll_to_me(None);

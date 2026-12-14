@@ -4133,7 +4133,7 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_detail_form",
-    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , checking , enabled , button_width ) ; let response = search_detail_field ( form , base , building , input ) ; ( back , response ) } ) . inner }"
+    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , ! editable , editable && ! ime_guard , button_width ) ; let response = search_detail_field ( form , base , building , | row , width | { row . add_enabled_ui ( editable , | row | crate :: input :: suggestion_text_field_with_hint ( row , detail , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; ( back , response ) } ) . inner }"
   ],
   [
     "ui_layout.rs",
@@ -4158,7 +4158,7 @@ const addressDetailOwners=[
   [
     "address_search_popup.rs",
     "detail_controls",
-    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , ! editable , editable && ! ime_guard , button_width , | row , width | { row . add_enabled_ui ( editable , | row | input :: suggestion_text_field_with_hint ( row , & mut self . detail_address , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
+    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , & mut self . detail_address , detail_id , editable , ime_guard , required , button_width ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
   ],
   [
     "typography.rs",
@@ -4226,6 +4226,10 @@ const addressDetailShowCalls=[
   "ui_layout::fixed_result_viewport(body,\"address-results\",list_height,"
 ];
 const addressDetailMutations=[
+  ["ui_layout.rs","row.add_enabled_ui(editable,|row|","row.add_enabled_ui(true,|row|"],
+  ["ui_layout.rs","detail,width,detail_id,ime_guard,","detail,width+500.0,detail_id,ime_guard,"],
+  ["ui_layout.rs","!editable,editable&&!ime_guard,button_width","!editable,true,button_width"],
+  ["address_search_popup.rs","&mut self.detail_address,detail_id,editable,ime_guard,required,button_width","&mut self.detail_address,detail_id,editable,ime_guard,false,button_width"],
   [
     "ui_layout.rs",
     "input(row,input_width)",

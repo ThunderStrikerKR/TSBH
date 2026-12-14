@@ -356,13 +356,19 @@ fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
     response
 }
 
-/// One confirmation form owns vertical rhythm, regardless of parent spacing.
+/// The confirmation role owns native input, semantic text and space budget.
+/// Callers provide data, focus identity, interaction state and measured action budget.
 pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&str,
-    checking:bool,enabled:bool,button_width:f32,input:impl FnOnce(&mut Ui,f32)->egui::Response)->(bool,egui::Response){
+    detail:&mut String,detail_id:egui::Id,editable:bool,ime_guard:bool,required:bool,
+    button_width:f32)->(bool,egui::Response){
     ui.scope(|form|{
         form.spacing_mut().item_spacing.y=0.0;
-        let back=search_detail_header(form,postcode,checking,enabled,button_width);
-        let response=search_detail_field(form,base,building,input);
+        let back=search_detail_header(form,postcode,!editable,editable&&!ime_guard,button_width);
+        let response=search_detail_field(form,base,building,|row,width|{
+            row.add_enabled_ui(editable,|row|
+                crate::input::suggestion_text_field_with_hint(row,detail,width,detail_id,ime_guard,
+                    "상세주소를 입력하세요.",required)).inner
+        });
         (back,response)
     }).inner
 }
@@ -869,11 +875,8 @@ mod address_detail_hierarchy_tests{
                                 let (_,measured)=crate::popup::modal_flow_workspace_measured(ui,|master|{
                                     master.header("주소 검색","닫기",true);
                                     master.fixed_form_region("address detail regression",budget,|form|{
-                                        let (_,response)=search_detail_form(form,"11652",base,building,checking,!checking,button_width,|row,w|{
-                                            row.add_enabled_ui(!checking,|row|
-                                                crate::input::suggestion_text_field_with_hint(row,&mut value,w,
-                                                    egui::Id::new("address detail regression"),false,"",false)).inner
-                                        });
+                                        let (_,response)=search_detail_form(form,"11652",base,building,&mut value,
+                                            egui::Id::new("address detail regression"),!checking,false,false,button_width);
                                         editor=response.rect;
                                     });
                                     master.footer(|ui|{crate::button::action(ui,"취소",theme::ButtonRole::Standard,true);},
