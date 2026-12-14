@@ -537,6 +537,15 @@ fn canonical(key:&str,value:Option<&Value>)->Value{
         _=>json!(value.and_then(Value::as_str).unwrap_or("")),
     }
 }
+/// Reception consumes the persisted registry order. Moving a row only
+/// permutes existing values; identity, visibility and policy stay intact.
+fn move_channel_row(rows:&mut [Value],id:&str,delta:isize)->bool{
+    if !matches!(delta,-1|1){return false;}
+    let Some(index)=rows.iter().position(|r|r["id"].as_str()==Some(id))else{return false;};
+    let Some(target)=index.checked_add_signed(delta).filter(|i|*i<rows.len())else{return false;};
+    rows.swap(index,target);
+    true
+}
 const EDIT_KEYS:[&str;18]=[
     "uiScale","operatorName","senderName","senderAddress","senderPostcode",
     "senderPhone","senderMobile","senderOfficialAddress","accounts",
@@ -1564,24 +1573,39 @@ impl SettingsView{
                 if added{
                     open=Some(ChannelModal::new());
                 }
-            settings_registry::detail_rows(form,settings_registry::Role::Channel,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지"],
-                crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
+            let mut move_request=None;
+            let [name_width,platform_width,business_width,origin_width]=theme::SETTINGS_CHANNEL_COLUMNS;
+            let action_width=settings_registry::channel_order_action_width(form);
+            settings_registry::detail_rows(form,settings_registry::Role::Channel,"channel-registry",
+                ["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지","접수창","표시 순서"],
+                crate::table::RegistryColumns::balanced_text([name_width,platform_width,business_width,origin_width,84.0,0.0],4)
+                    .left_text_headings().with_registry_action_minimum(action_width,2),
                 rows.len(),editable,None,|ui,cells,i,clicked|{
                     let row=&rows[i];let id=field(row,"id");let active=row["active"]!=false;
                     let business=businesses.iter().find(|r|r["id"]==row["businessId"]).map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
                     let origin=locations.as_array().into_iter().flatten().find(|r|r["id"]==row["defaultDispatchLocationId"])
                         .map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
                     let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
-                    let values=[name,field(row,"platform"),business,origin];
+                    let visibility=if row["showInReception"]==true{"표시"}else if row["showInReception"]==false{"숨김"}else{"기존 방식"};
+                    let values=[name,field(row,"platform"),business,origin,visibility.to_owned()];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(ui,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
+                    }
+                    if let Some(delta)=settings_registry::channel_order_actions(ui,cells[5],action_width,
+                        editable&&i>0,editable&&i+1<rows.len()){
+                        move_request=Some((id.clone(),delta));
                     }
                     if clicked{
                         let current=self.directory_detail(settings_registry::Role::Channel,row).current;
                         open=Some(ChannelModal::from_row(row.clone(),current));
                     }
                 });
+            if let Some((id,delta))=move_request{
+                if let Some(rows)=self.draft["salesChannels"].as_array_mut(){
+                    move_channel_row(rows,&id,delta);
+                }
+            }
             if let Some(modal)=open{self.channel_modal=Some(modal);}
             Some(self.save_enabled())
         })
@@ -2898,4 +2922,19 @@ impl SettingsView {
         })
     }
     pub(crate) fn geometry_read_failed(&self)->bool{self.error.is_some()}
+}
+
+#[cfg(test)]
+#[test]
+fn sales_channel_move_changes_only_registry_order(){
+    let a=json!({"id":"a","active":true,"showInReception":true,"policy":{"version":2}});
+    let b=json!({"id":"b","active":false,"showInReception":false});
+    let c=json!({"id":"c","active":true,"showInReception":true});
+    let mut rows=vec![a.clone(),b.clone(),c.clone()];
+    assert!(!move_channel_row(&mut rows,"a",-1));
+    assert!(move_channel_row(&mut rows,"c",-1));
+    assert_eq!(rows,vec![a.clone(),c.clone(),b.clone()]);
+    assert!(move_channel_row(&mut rows,"a",1));
+    assert_eq!(rows,vec![c,a,b]);
+    assert!(!move_channel_row(&mut rows,"missing",1));
 }
