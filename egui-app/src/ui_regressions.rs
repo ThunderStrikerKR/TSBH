@@ -9,7 +9,7 @@ use crate::status_notice::{management_body_state_overlay,body_error_overlay};
 
 use crate::composite_reception::{reception_item_row,reception_freight_row_controls,reception_item_origin_action_editable};
 
-use crate::ui_layout::{fixed_row,fixed_result_viewport,fixed_status_slot,management_top_content,reception_goods_viewport,reception_docked_goods_scroll};
+use crate::ui_layout::{fixed_row,fixed_result_viewport,management_top_content,reception_goods_viewport,reception_docked_goods_scroll};
 
 
 use crate::ui_test_support::{test_context,production_source_for_contract,assert_layout_rects_invariant};

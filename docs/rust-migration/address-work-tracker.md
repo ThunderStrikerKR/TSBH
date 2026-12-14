@@ -1166,3 +1166,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 317차 IHC-E06 접수/업무 흐름 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E06 절. 배송 카드 상세/선택색/실제 행 hit 공통 소유권 이전 및 접수 item/freight 결과 소비 계약. E06 PATCHED/PARTIAL, E01~06 구현 단계 반영, 전체 통합 및 CI/Windows 검증 잔여.
+
+### 318차 IHC-F01~02 통합 검사 복구 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 318차 IHC-F01~02 절. 기존 주소 30개 변조의 실제 production owner scope 및 raw token delta 확인, 범위 중복/누락 대조 3개 추가. 테스트 미사용 import 제거. 기존 tokenizer/검사 직접 V8 30/30+3/3, 운영 UI 변경 없음. 전체 CI/Windows 미확인. F01~02 PATCHED/SCOPED_STATIC_VERIFIED; P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.

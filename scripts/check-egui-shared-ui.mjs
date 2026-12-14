@@ -4537,117 +4537,117 @@ const addressDetailShowCalls=[
   "ui_layout::fixed_result_viewport(body,\"address-results\",list_height,"
 ];
 const addressDetailMutations=[
-  ["ui_layout.rs","after_edit(state,response.changed());","after_edit(state,false);"],
-  ["ui_layout.rs","slot.add_enabled_ui(editable,|slot|","slot.add_enabled_ui(true,|slot|"],
-  ["ui_layout.rs","let ink=if has_error{","let ink=if false{"],
-  ["address_search_popup.rs","|state|&mut state.query,|state,changed|","|state|&mut state.query,|state,_changed|"],
-  ["address_search_popup.rs","self.error.is_some(),more,button_width","false,more,button_width"],
-  ["ui_layout.rs","row.add_enabled_ui(editable,|row|","row.add_enabled_ui(true,|row|"],
-  ["ui_layout.rs","detail,width,detail_id,ime_guard,","detail,width+500.0,detail_id,ime_guard,"],
-  ["ui_layout.rs","!editable,editable&&!ime_guard,button_width","!editable,true,button_width"],
-  ["address_search_popup.rs","&mut self.detail_address,detail_id,editable,ime_guard,required,button_width","&mut self.detail_address,detail_id,editable,ime_guard,false,button_width"],
+  ["ui_layout.rs","search_input_row","after_edit(state,response.changed());","after_edit(state,false);"],
+  ["ui_layout.rs","search_input_row","slot.add_enabled_ui(editable,|slot|","slot.add_enabled_ui(true,|slot|"],
+  ["ui_layout.rs","search_status_row","let ink=if has_error{","let ink=if false{"],
+  ["address_search_popup.rs","show","|state|&mut state.query,|state,changed|","|state|&mut state.query,|state,_changed|"],
+  ["address_search_popup.rs","show","self.error.is_some(),more,button_width","false,more,button_width"],
+  ["ui_layout.rs","search_detail_form","row.add_enabled_ui(editable,|row|","row.add_enabled_ui(true,|row|"],
+  ["ui_layout.rs","search_detail_form","detail,width,detail_id,ime_guard,","detail,width+500.0,detail_id,ime_guard,"],
+  ["ui_layout.rs","search_detail_form","!editable,editable&&!ime_guard,button_width","!editable,true,button_width"],
+  ["address_search_popup.rs","detail_controls","&mut self.detail_address,detail_id,editable,ime_guard,required,button_width","&mut self.detail_address,detail_id,editable,ime_guard,false,button_width"],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_field",
     "input(row,input_width)",
     "input(row,input_width.max(500.0))"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_field",
     "input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))",
     "{let _=input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH));unreachable!()}"
   ],
   [
-    "typography.rs",
+    "typography.rs","",
     "const FONT_SECTION_HEADING: f32 = 16.0;",
     "const FONT_SECTION_HEADING: f32 = 14.0;"
   ],
   [
-    "typography.rs",
+    "typography.rs","address_detail_primary_galley",
     "color:text_ink(TextRole::Value,TextState::Normal),\n        line_height:Some(address_detail_line_heights().0),",
     "color:text_ink(TextRole::Metadata,TextState::Normal),\n        line_height:Some(address_detail_line_heights().0),"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_field",
     "ui.add_space(theme::SPACE_4);\n        ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());",
     "ui.add_space(48.0);\n        ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_field",
     "let response=if base_galley.rows.len()==1",
     "let response=if false&&base_galley.rows.len()==1"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "let editor_id=Id::new((WINDOW,\"query\"));",
     "let width=popup::modal_wide_content_width(work_area.width());\n        let editor_id=Id::new((WINDOW,\"query\"));"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_action_stacked",
     "width<button_width+theme::SPACE_8+120.0",
     "false"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","fixed_status_slot",
     "let label=typography::status(text,color);",
     "let label=typography::caption(text);"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_geometry",
     "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +3.0*primary_line",
     "0.0+theme::SPACE_8\n        +3.0*primary_line"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_form",
     "form.spacing_mut().item_spacing.y=0.0;",
     "form.spacing_mut().item_spacing.y=12.0;"
   ],
   [
-    "theme.rs",
+    "theme.rs","",
     "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;",
     "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 880.0;"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "let editor_id=Id::new((WINDOW,\"query\"));",
     "let editor_id=Id::new((WINDOW,\"query\")); let height=600.0;"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "search_input_row(body,self,button_width,",
     "search_input_row(body,self,500.0,"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "fixed_result_viewport(body,\"address-results\",list_height,",
     "fixed_result_viewport(body,\"address-results\",list_height+100.0,"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_input_row",
     "slot,query(state),leading,editor_id,ime_guard,",
     "slot,query(state),leading+500.0,editor_id,ime_guard,"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "search_status_row(body,&status,self.error.is_some(),more,button_width)",
     "search_status_row(body,&status,self.error.is_some(),more,500.0)"
   ],
   [
-    "address_search_popup.rs",
+    "address_search_popup.rs","show",
     "self.detail_controls(form,detail_id,guard,detail_button_width)",
     "self.detail_controls(form,detail_id,guard,500.0)"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_body",
     "contents(body,list_height,button_width)).1",
     "contents(body,list_height+100.0,button_width)).1"
   ],
   [
-    "ui_layout.rs",
+    "ui_layout.rs","search_detail_geometry",
     "let stacked=search_action_stacked(content_width,button_width);",
     "let stacked=true;"
   ],
   [
-    "typography.rs",
+    "typography.rs","address_detail_primary_galley",
     "line_height:Some(address_detail_line_heights().0),",
     "line_height:Some(60.0),"
   ]
@@ -4669,19 +4669,56 @@ function auditAddressDetailHierarchy(source,file){
   }
   return hits;
 }
+// Locate a mutation in its actual production owner, not by file-wide text
+// uniqueness. Check the raw edit against the exact scoped token delta so a
+// matching comment, test item or unrelated function cannot substitute for it.
+function addressDetailMutation(source,file,owner,before,after){
+  const code=contractValues(source),scopes=functionScopes(code,delimiterPairs(code));
+  const want=contractValues(before),changed=contractValues(after),positions=[];
+  const label=file+":"+(owner||"<module>")+" "+before;
+  assert.ok(want.length>0,"empty address detail mutation anchor "+label);
+  for(let i=0;i+want.length<=code.length;i++){
+    if(want.every((token,j)=>code[i+j]===token&&scopes[i+j]===owner))positions.push(i);
+  }
+  assert.equal(positions.length,1,"address detail scoped mutation anchor "+label);
+  const at=positions[0],expected=[...code.slice(0,at),...changed,...code.slice(at+want.length)];
+  const candidates=[];
+  for(let i=source.indexOf(before);i!==-1;i=source.indexOf(before,i+before.length)){
+    const candidate=source.slice(0,i)+after+source.slice(i+before.length);
+    const actual=contractValues(candidate);
+    if(actual.length===expected.length&&actual.every((token,j)=>token===expected[j]))candidates.push(candidate);
+  }
+  assert.equal(candidates.length,1,"address detail raw mutation anchor "+label);
+  return candidates[0];
+}
 function addressDetailHierarchySelfTest(root){
   const files=new Set([...addressDetailOwners,...addressDetailConstants].map(([file])=>file));
+  const sources=new Map();
   for(const file of files){
-    const source=readFileSync(resolve(root,"egui-app/src",file),"utf8");
+    const source=readFileSync(resolve(root,"egui-app/src",file),"utf8").replace(/\r\n/g,"\n");
+    sources.set(file,source);
     assert.equal(auditAddressDetailHierarchy(source,file).length,0,"address detail positive "+file);
   }
-  for(const [file,before,after] of addressDetailMutations){
-    const source=readFileSync(resolve(root,"egui-app/src",file),"utf8").replace(/\r\n/g,"\n");
-    assert.equal(source.split(before).length,2,"address detail mutation anchor "+file+" "+before);
-    assert.ok(auditAddressDetailHierarchy(source.replace(before,after),file).length>0,
-      "address detail mutation escaped "+file+" "+before);
+  for(const [file,owner,before,after] of addressDetailMutations){
+    const source=sources.get(file);
+    const candidate=addressDetailMutation(source,file,owner,before,after);
+    const hits=auditAddressDetailHierarchy(candidate,file);
+    assert.ok(hits.some(hit=>owner==="show"
+      ? /address detail hierarchy: (popup geometry prelude changed|geometry consumption requires )/.test(hit.rule)
+      : owner ? hit.rule==="address detail hierarchy: "+owner+" owner changed"
+      : hit.rule.startsWith("address detail hierarchy: requires ")),
+      "address detail mutation escaped its owner "+file+":"+owner+" "+before);
   }
+  const sample="fn other(){let ink=if has_error{1}else{0};} fn target(){let ink=if has_error{1}else{0};}";
+  const anchor="let ink=if has_error{",edit="let ink=if false{";
+  const decoys="// "+anchor+"\n#[cfg(test)] mod probes{fn target(){"+anchor+"1}else{0};}}\n";
+  assert.equal(addressDetailMutation(decoys+sample,"sample.rs","target",anchor,edit),
+    decoys+sample.replace("fn target(){"+anchor,"fn target(){"+edit));
+  assert.throws(()=>addressDetailMutation(sample.replace("fn target(){","fn target(){"+anchor+"1}else{0};"),
+    "sample.rs","target",anchor,edit),/scoped mutation anchor/);
+  assert.throws(()=>addressDetailMutation(sample,"sample.rs","missing",anchor,edit),/scoped mutation anchor/);
   console.log("ADDRESS_DETAIL_HIERARCHY_SELFTEST",addressDetailMutations.length);
+  console.log("ADDRESS_DETAIL_SCOPED_ANCHOR_SELFTEST",3);
 }
 
 
