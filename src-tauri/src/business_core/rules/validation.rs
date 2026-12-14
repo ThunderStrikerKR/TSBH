@@ -52,7 +52,7 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
         (!flag(recipient,"quickDelivery") || !flag(s,"transferred")){
         return Err("처리 완료된 퀵 배송 건에만 기사 전화번호를 저장할 수 있습니다.".into());
     }
-    if let Some(snapshot)=s.get("fulfillmentSnapshot"){
+    if let Some(snapshot)=s.get("fulfillmentSnapshot").filter(|_|!flag(s,"legacyArchived")){
         let method=str_field(snapshot,"method");
         let terms=super::sales_channel_decision::current_order_terms(state,order,
             super::workflow::party(state,order).unwrap_or(&Value::Null))?;

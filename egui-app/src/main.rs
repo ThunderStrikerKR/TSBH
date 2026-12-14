@@ -10395,6 +10395,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.workflow_last_fetch=None;
                 self.workflow_error=None;
                 self.workflow_read_error=None;
+                let handover_transfer=action=="process_group"&&saved["workflow"]["shipments"].as_array().is_some_and(|ships|
+                    ships.iter().any(|s|s["groupId"].as_str()==Some(group_id.as_str())&&s["fulfillmentSnapshot"].is_object()));
                 if saved["revision"].as_u64().is_some() && saved["workflow"].is_object(){
                     let gateway=Arc::clone(&self.gateway);
                     self.workflow_last_fetch=Some(Instant::now());
@@ -10424,7 +10426,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         "confirm_reception"=>"주문 확인을 완료하고 정식 주문으로 확정했습니다.",
                         "confirm_group_payment"=>"입금 확인 단계를 완료했습니다.",
                         "undo_group"=>"이전 단계로 변경했습니다.",
-                        "process_group"=>"처리 완료 후 상품 인도 업무로 이관했습니다.",
+                        "process_group" if handover_transfer=>"상품 인도 대기 상태로 변경했습니다.",
+                        "process_group"=>"Excel 관리 대기열로 이관했습니다.",
                         "delete_group"=>"주문 묶음을 삭제했습니다. 업무 이력은 보존됩니다.",
                         "detach_shipment"=>"선택한 배송 건을 분리했습니다.",
                         "regroup_shipment"=>"선택한 배송 건을 다시 묶었습니다.",

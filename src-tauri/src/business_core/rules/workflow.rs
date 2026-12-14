@@ -84,7 +84,7 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
         }
         for origin in origins {
             let value=field(ship,"actualFreight").get(origin).cloned()
-                .unwrap_or_else(||if matches!(origin,"FACTORY"|"STORE"){field(recipient,"actualFreight").clone()}else{Value::Null});
+                .unwrap_or_else(||if !field(ship,"fulfillmentSnapshot").is_object()&&matches!(origin,"FACTORY"|"STORE"){field(recipient,"actualFreight").clone()}else{Value::Null});
             freight.insert(origin.to_string(),value);
         }
         Some(json!({
@@ -113,6 +113,7 @@ pub(super) fn validate_current_transfer(state:&Value,order:&Value,row:&Value)->R
     if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(state,order,client)?{
         let origins=row_origins(row);
         if origins.is_empty()||origins.iter().any(|origin|
+            !super::shipping::active_dispatch_location(state,origin) ||
             !super::shipping::fulfillment_location_supported(state,origin,&method)){
             return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
         }
@@ -727,7 +728,15 @@ fn compare_returned_order_amount(state:&mut Value,payload:&Value,group_id:&str,s
 fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<bool,String>{
     let ship_id=required_str(payload,"shipmentId")?;
     let origin=required_str(payload,"origin")?;
-    if !super::shipping::registered_dispatch_location(state,origin) &&
+    let (si,oi,ri)=shipment_indices(state,ship_id)?;
+    let ship=&state["workflow"]["shipments"][si];
+    let handover=field(ship,"fulfillmentSnapshot").is_object();
+    let frozen_origin=matches!(str_field(field(field(ship,"fulfillmentSnapshot"),"dispatchModes"),origin),"DIRECT"|"REQUEST");
+    if handover && (!flag(ship,"transferred")||flag(ship,"legacyArchived")||
+        has_value(field(&state["orders"][oi],"deletedAt"))||!frozen_origin){
+        return Err("실제 인도 건과 출고지를 확인하세요.".into());
+    }
+    if !frozen_origin && !super::shipping::registered_dispatch_location(state,origin) &&
         !rows(field(&state["workflow"],"queue")).iter().any(|q|
             str_field(q,"shipmentId")==ship_id&&str_field(q,"origin")==origin&&
             str_field(q,"status")=="STORE_SENT"&&super::shipping::queue_dispatch_mode(q)==Some("DIRECT")){
@@ -737,7 +746,6 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     if !value.is_null() && safe(value).is_none() {
         return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
     }
-    let (si,oi,ri)=shipment_indices(state,ship_id)?;
     if !row_origins(&state["orders"][oi]["recipients"][ri]).contains(&origin) {
         return Err("출고지와 배송 건을 확인하세요.".into());
     }
@@ -748,7 +756,7 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     } else if matches!(origin,"FACTORY"|"STORE") {
         field(&state["orders"][oi]["recipients"][ri],"actualFreight").clone()
     } else {Value::Null};
-    if before==*value && (!explicit || ship.get("actualFreight").and_then(|v|v.get(origin)).is_some()){return Ok(false);}
+    if before==*value && (!(explicit||handover) || ship.get("actualFreight").and_then(|v|v.get(origin)).is_some()){return Ok(false);}
     if !state["workflow"]["shipments"][si]["actualFreight"].is_object() {
         set(&mut state["workflow"]["shipments"][si],"actualFreight",json!({}))?;
     }

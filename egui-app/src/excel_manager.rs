@@ -620,7 +620,10 @@ impl ExcelManager{
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
                         "record_direct_dispatch"=>"운송장번호와 출고 운임을 저장했습니다.",
-                        "complete_delivery"=>"상품 인도 완료 기록을 저장했습니다.",
+                        "complete_delivery" if find(&result["state"]["workflow"]["shipments"],text(&result,"shipmentId"))
+                            .is_some_and(|s|s["fulfillmentSnapshot"].is_object())=>"상품 인도 완료 기록을 저장했습니다.",
+                        "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
+                        "record_actual_freight"=>"실제 출고 운임을 저장했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
                     self.queue_cache.invalidate();self.history_cache.invalidate();
