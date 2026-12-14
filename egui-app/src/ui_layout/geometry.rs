@@ -1,6 +1,11 @@
 //! Low-level UI geometry. Depends on egui only, not screen or component modules.
 use eframe::egui::{self,Layout,Rect,Sense,Ui,UiBuilder,Vec2};
 
+/// Shared two-pane fit predicate for native rendering and reserved form geometry.
+pub(crate) fn pair_fits(width:f32,minimum_pane_width:f32,gap:f32)->bool{
+    width>=2.0*minimum_pane_width+gap
+}
+
 /// Align logical UI boundaries to egui's own layout lattice. Round the
 /// absolute edges, not individual sizes: neighboring rectangles retain a
 /// common edge and accumulated section widths/heights do not drift.

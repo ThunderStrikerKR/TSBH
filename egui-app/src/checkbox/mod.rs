@@ -104,7 +104,7 @@ fn compact_choice_column_width(ctx:&egui::Context,style:&egui::Style,labels:&[&s
 pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
     available:f32,labels:&[&str])->(usize,f32,f32){
     let column=compact_choice_column_width(ctx,style,labels);
-    let columns=if labels.len()>1&&crate::popup::modal_pair_fits(
+    let columns=if labels.len()>1&&crate::ui_layout::geometry::pair_fits(
         available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};
     let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};
     let rows=labels.len().div_ceil(columns);

@@ -1561,17 +1561,12 @@ pub(crate) fn modal_body_pair<S>(
     modal_body_pair_with_gap(ui,state,minimum_pane_width,theme::MODAL_MASTER_WORKSPACE_GAP,left,right);
 }
 
-/// The same threshold drives actual paired layout and maximum form budgets.
-pub(crate) fn modal_pair_fits(width:f32,minimum_pane_width:f32,gap:f32)->bool{
-    width>=2.0*minimum_pane_width+gap
-}
-
 /// Same responsive modal pair, with an explicit shared spacing token for the gap.
 pub(crate) fn modal_body_pair_with_gap<S>(
     ui:&mut Ui,state:&mut S,minimum_pane_width:f32,gap:f32,
     left:impl FnOnce(&mut Ui,&mut S),right:impl FnOnce(&mut Ui,&mut S),
 ){
-    if modal_pair_fits(ui.available_width(),minimum_pane_width,gap){
+    if crate::ui_layout::geometry::pair_fits(ui.available_width(),minimum_pane_width,gap){
         ui.scope(|pair|{
             pair.spacing_mut().item_spacing.x=gap;
             pair.columns(2,|cols|{

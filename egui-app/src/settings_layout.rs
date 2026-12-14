@@ -347,7 +347,7 @@ fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole
         // The framed three-option group uses two columns only when both
         // panes keep their approved minimum width. Five options are vertical.
         let choice_rows=if matches!(role,TransferRole::Dispatch){5}
-            else if crate::popup::modal_pair_fits(body_width-2.0*theme::SPACE_12,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24){2}else{3};
+            else if crate::ui_layout::geometry::pair_fits(body_width-2.0*theme::SPACE_12,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24){2}else{3};
         let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status;
         let (target,[identity,address,contact])=match role{
             TransferRole::Dispatch=>(field_rows(1),[(0,0.0);3]),
@@ -534,8 +534,8 @@ mod maximum_settings_form_height_tests{
                 }
             }
             let threshold=2.0*TRANSFER_CHOICE_MIN_PANE_WIDTH+theme::SPACE_24;
-            assert!(!crate::popup::modal_pair_fits(threshold-0.5,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
-            assert!(crate::popup::modal_pair_fits(threshold,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
+            assert!(!crate::ui_layout::geometry::pair_fits(threshold-0.5,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
+            assert!(crate::ui_layout::geometry::pair_fits(threshold,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
         });
     }
     #[test]
