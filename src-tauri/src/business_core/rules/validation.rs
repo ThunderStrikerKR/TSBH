@@ -574,7 +574,9 @@ pub(super) fn company_sender_missing(state:&Value)->Vec<String>{
 // dispatch/freight/product/quantity per recipient, company sender and sale
 // state. Deduplicate titles, preserving the original first occurrence order.
 pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
-    let mut issues=super::issues::order_issues(order).into_iter()
+    let mut applicable=super::issues::order_issues(order);
+    super::issues::retain_applicable_delivery_issues(state,order,&mut applicable);
+    let mut issues=applicable.into_iter()
         .filter(|i|str_field(i,"severity")=="ACTION")
         .map(|i|str_field(&i,"title").to_string()).collect::<Vec<_>>();
     for row in rows(field(order,"recipients")){
@@ -876,4 +878,21 @@ fn quick_workflow_integrity_does_not_require_dispatch_timestamp(){
     assert!(validate(&state,Some(&state)).is_ok());
     state["workflow"]["queue"][0]["status"]=serde_json::json!("CANCELLED");
     assert!(validate(&state,Some(&before)).is_ok());
+}
+
+#[cfg(test)]
+#[test]
+fn b2c_pickup_persistence_review_does_not_reintroduce_delivery_address_gate(){
+    let state=serde_json::json!({});
+    let mut order=serde_json::json!({"id":"o","orderType":"RETAIL","salesChannelId":"c",
+        "directShipmentVersion":1,"confirmedAt":"2026-12-14","pricesLocked":true,
+        "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+            "transactionType":"B2C","fulfillmentMethod":"PICKUP","freight":null}},
+        "recipients":[{"id":"r","name":"검증","dispatchOrigin":"STORE","items":[]}]});
+    let pickup=retail_issues(&order,&state);
+    assert!(!pickup.iter().any(|s|s.contains("상세 배송주소")));
+    assert!(pickup.iter().any(|s|s.contains("연락처")));
+    order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=serde_json::json!("PARCEL");
+    order["confirmationSnapshot"]["salesChannelTerms"]["freight"]=serde_json::json!("DELIVERY_GROUP");
+    assert!(retail_issues(&order,&state).iter().any(|s|s.contains("상세 배송주소")));
 }

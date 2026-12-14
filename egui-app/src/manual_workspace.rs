@@ -2367,7 +2367,11 @@ impl ManualWorkspace {
                     }else if self.busy() || modal_pending {
                         workspace.disable();
                     }
-                    let Some((busy,has_pending_quantity))=workspace.body_region(|ui|{
+                    let (_,Some((busy,has_pending_quantity)))=workspace.body_region(|ui|
+                        crate::ui_layout::fixed_row(ui,egui::vec2(ui.available_width(),
+                            (ui.available_height().min(work_area.height())-crate::popup::modal_workspace_footer_reserve())
+                                .max(1.0).min(manual_workspace_columns_height())),
+                            egui::Layout::top_down(egui::Align::Min),|ui|{
                         let Some(data)=render_data.as_ref() else {return None};
                         let model=&data.model;
                         let quote_index=self.view_quote.as_ref().map(crate::indexed_quote);
@@ -2395,11 +2399,9 @@ impl ManualWorkspace {
                         // Keep the worksheet at its natural one-recipient / one-item
                         // height. More items remain reachable through the existing
                         // nested vertical scroll area; the footer stays in the modal.
-                        let footer_clearance=crate::popup::modal_workspace_footer_reserve();
-                        let available_content_height=(ui.available_height().min(work_area.height())
-                            -footer_clearance).max(1.0);
-                        let content_height=available_content_height
-                            .min(manual_workspace_columns_height()).max(1.0);
+                        // The shared fixed body already owns the footer
+                        // clearance; do not subtract it again in the child.
+                        let content_height=ui.available_height().max(1.0);
                         let mut draw_columns=|outer:&mut egui::Ui|{
                             outer.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,content_width);
                             outer.horizontal(|ui|{
@@ -2481,14 +2483,8 @@ impl ManualWorkspace {
                                         // The count control now lives in the fixed
                                         // toolbar; only the recipient/item cards scroll.
                                         let body_height=panel.available_height().max(1.0);
-                                        crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                            .id_salt("manual-reception-style-cards")
-                                            .scroll_bar_visibility(
-                                                egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-                                            )
-                                            .auto_shrink([false,false])
-                                            .max_height(body_height)
-                                            .show(panel,|sheet|{
+                                        crate::ui_layout::fixed_result_viewport(
+                                            panel,"manual-reception-style-cards",body_height,|sheet|{
                                                 // The shared stack gap is allocated explicitly below;
                                                 // do not add egui's implicit item spacing too.
                                                 crate::ui_layout::apply_spacing_role(sheet,crate::ui_layout::SpacingRole::DocumentBody);
@@ -2878,7 +2874,7 @@ impl ManualWorkspace {
                                 |outer|draw_columns(outer));
                         }
                         Some((busy,has_pending_quantity))
-                    }) else{return;};
+                    })) else{return;};
                     let input_settled=self.edit_text==self.current_value();
                     workspace.footer(|left|{
                             // Reset is a destructive worksheet operation with its
@@ -3998,7 +3994,8 @@ mod manual_workspace_modal_routing_tests {
             .split("let input_settled=").next().unwrap();
         assert!(layout.contains("manual-reception-style-cards"),
             "all cards must be in the right independent scroll area");
-        assert!(layout.contains("ScrollBarVisibility::VisibleWhenNeeded"));
+        assert!(layout.contains("crate::ui_layout::fixed_result_viewport("),
+            "the shared fixed viewport owns the right card scroll and body height");
         assert!(layout.contains("reception_freight_row_controls("),
             "freight controls must use the Reception component in the scroll");
         assert!(layout.contains("reception_origin_and_quick("),
