@@ -814,3 +814,8 @@
 - 7개 관리 페이지 운영 경로 확인: 상품/운임/거래처/엑셀/설정은 제목+탭, 주문내역/일일결산은 제목 단독, 모두 `management_page_header` 사용. 헤더 내부 명시 gap 8pt/12pt는 공통. 설정은 헤더 다음 본문 카드, 다른 6개는 요약/필터 및 `align_management_primary_card` 보정 등으로 실제 카드 시작점이 다름. 이 차이는 승인된 마스터 정렬 구조와 관련되므로 강제 동일화하지 않음. 기존 reference offset 수식은 현재 고정 34pt 제목과 explicit vertical spacing 경로와 별도의 과거 가정(heading line, SPACING*3)을 보유; 실제 측정 후 정합화 필요. footer 8pt는 기존 간격 조건부 보완으로 실제 모든 상태의 8pt 보장으로 오인 금지.
 - `MANAGEMENT_TITLE_TOP_INSET=SPACE_12`, `MANAGEMENT_TITLE_TAB_GAP=SPACE_8`, `MANAGEMENT_HEADER_CONTENT_GAP=SPACE_12`, `MANAGEMENT_AUXILIARY_BODY_GAP=SPACE_12`, `SETTINGS_CARD_STACK_GAP=SPACE_12`, `SETTINGS_FOOTER_GAP=SPACE_8`. 기존 SECTION_PADDING/SECTION_DIVIDER_GAP 유지. 실제 수치 및 기존 정렬 수식 값 불변. 기존 회귀에 7개 페이지의 실제 제목/탭/헤더 반환 cursor 간격을 100/125/150%에서 검사하도록 추가, 기존 정적 계약의 토큰 및 호출 검사 동기화.
 - C안 CI 49189221887에서 state-layout self-test (settingsSectionSelfTest 7 != 0), popup/regression_tests.rs:658 E0282, settings_view.rs 미사용 UiWidthPolicyExt 발견. 이번 범위에서 사용처가 없는 import만 제거. 나머지 CI 실패는 기존 팝업/공통 계약 원인 추가 귀속 필요; 실제 네이티브 좌표 결과 미회수. 이미지 생성/Work/새 브랜치/수동 CI 없음. PATCHED / NOT_VERIFIED.
+
+### 308차 공통 헤더-콘텐츠 여백 24pt 적용 (사용자 Q1 승인)
+
+- 기존 `MANAGEMENT_HEADER_CONTENT_GAP=SPACE_12` 계약을 이번 승인으로 `SPACE_24`로 변경. 공통 `management_page_header` 및 `management_primary_card_top_offset`에서 동일 토큰을 이미 사용하므로 화면별 추가 여백이나 별도 보정은 도입하지 않음. 제목 단독 페이지도 공통 헤더 종료 간격 24pt 적용. 요약/필터가 있는 페이지에서는 헤더와 첫 콘텐츠 사이가 변경되며, 기존 보정 로직에 따른 최종 카드 위치는 실제 측정 대상.
+- 기존 정적 토큰 계약을 24pt로 갱신. 기존 네이티브 헤더 간격 검증은 같은 토큰 참조를 유지. 설정 10행 예약(420pt), 너비/열 배분, 카드 내부 및 카드 사이 12pt, 제목-탭 8pt, 구분선 12pt, 요약-본문 12pt, 저장 위치 정책, 제목 및 수량 표시는 변경하지 않음. 실제 Windows 렌더링/자동 CI 미검증. Work/새 브랜치/수동 CI/이미지 생성 없음. PATCHED / NOT_VERIFIED.

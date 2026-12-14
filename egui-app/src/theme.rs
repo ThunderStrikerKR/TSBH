@@ -293,7 +293,7 @@ pub const HEADER_DRAG_STRIP: f32 = 8.0;
 // Semantic spacing contracts; existing values are deliberately unchanged.
 pub const MANAGEMENT_TITLE_TOP_INSET: f32 = SPACE_12;
 pub const MANAGEMENT_TITLE_TAB_GAP: f32 = SPACE_8;
-pub const MANAGEMENT_HEADER_CONTENT_GAP: f32 = SPACE_12;
+pub const MANAGEMENT_HEADER_CONTENT_GAP: f32 = SPACE_24;
 pub const MANAGEMENT_AUXILIARY_BODY_GAP: f32 = SPACE_12;
 pub const SETTINGS_CARD_STACK_GAP: f32 = SPACE_12;
 pub const SETTINGS_FOOTER_GAP: f32 = SPACE_8;
