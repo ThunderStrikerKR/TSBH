@@ -1772,8 +1772,7 @@ impl SettingsView{
                     settings_layout::transfer_summary(form,role,&sender_address(original),&sender_caption(original));
                     settings_layout::transfer_choices(form,role,*counts,selected,["사업자","판매 경로","출고지"]);
                     let target=settings_layout::transfer_target(form,role,|ui|{
-                        if let Some(tab)=crate::button::management_tabs(ui,&[
-                            ("등록된 송하인 선택",!*new_mode,true),("신규 송하인 등록",*new_mode,true)]){
+                        if let Some(tab)=settings_layout::transfer_mode_tabs(ui,role,*new_mode){
                             if *new_mode!=(tab==1){*new_mode=tab==1;choice.clear();modal.row=json!({});modal.notice.clear();}
                         }
                         if !*new_mode{
@@ -2197,9 +2196,7 @@ impl SettingsView{
                 let mut existing=None;
                 settings_layout::transfer_target(form,role,|content|{
                     let mut focus_new_bank=false;
-                    if let Some(tab)=crate::button::management_tabs(content,&[
-                        ("등록된 계좌 선택",!transfer.new_mode,true),("신규 계좌 등록",transfer.new_mode,true)
-                    ]){
+                    if let Some(tab)=settings_layout::transfer_mode_tabs(content,role,transfer.new_mode){
                         if transfer.new_mode!=(tab==1){
                             transfer.new_mode=tab==1;
                             focus_new_bank=transfer.new_mode;

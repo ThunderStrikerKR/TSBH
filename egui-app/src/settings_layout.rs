@@ -339,8 +339,15 @@ impl TransferRole{
     fn dialog(self)->(&'static str,&'static str,&'static str,&'static str,&'static str){
         match self{
             Self::Account=>("계좌 이전","account-transfer-backdrop","account-transfer","account-transfer-body","이전 적용"),
-            Self::Dispatch=>("입출고지 이전","dispatch-editor-backdrop","dispatch-editor","dispatch-editor-body","이전 적용"),
-            Self::Sender=>("송하인 이전","sender-editor-backdrop","sender-editor","sender-editor-body","이전 적용"),
+            Self::Dispatch=>("입출고지 이전","dispatch-transfer-backdrop","dispatch-transfer","dispatch-transfer-body","이전 적용"),
+            Self::Sender=>("송하인 이전","sender-transfer-backdrop","sender-transfer","sender-transfer-body","이전 적용"),
+        }
+    }
+    fn mode_labels(self)->Option<[&'static str;2]>{
+        match self{
+            Self::Account=>Some(["등록된 계좌 선택","신규 계좌 등록"]),
+            Self::Sender=>Some(["등록된 송하인 선택","신규 송하인 등록"]),
+            Self::Dispatch=>None,
         }
     }
     fn sections(self)->(&'static str,&'static str,&'static str,&'static str,&'static str){
@@ -361,7 +368,7 @@ fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole
         let field=theme::INPUT_HEIGHT;
         let gap=theme::SPACING;
         let status=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-        let tabs=crate::button::management_tabs_height();
+        let tabs=transfer_mode_tabs_height(ctx,body_width,role);
         // The framed three-option group uses two columns only when both
         // panes keep their approved minimum width. Five options are vertical.
         let choice_rows=if matches!(role,TransferRole::Dispatch){5}
@@ -377,6 +384,16 @@ fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole
         };
         [(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]
     })
+}
+
+fn transfer_mode_tabs_height(ctx:&Context,width:f32,role:TransferRole)->f32{
+    role.mode_labels().map_or(0.0,|labels|
+        crate::button::management_pair_tabs_height_at(ctx,&ctx.style(),width,labels))
+}
+
+pub(super) fn transfer_mode_tabs(ui:&mut Ui,role:TransferRole,new_mode:bool)->Option<usize>{
+    let [existing,new]=role.mode_labels().expect("transfer role has registration modes");
+    crate::button::management_subtabs(ui,&[(existing,!new_mode,true),(new,new_mode,true)])
 }
 
 pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,busy:bool,

@@ -64,15 +64,19 @@ const NAVIGATION_PADDING_X: f32 = 12.0;
 
 /// Reserve the larger native caption width for both selection states.
 fn navigation_intrinsic_width(ui:&Ui,label:&str,role:ButtonRole)->f32{
+    navigation_intrinsic_width_at(ui.ctx(),ui.style(),label,role)
+}
+
+fn navigation_intrinsic_width_at(ctx:&egui::Context,style:&egui::Style,label:&str,role:ButtonRole)->f32{
     [false,true].into_iter().map(|active|{
         let text=egui::WidgetText::from(typography::action_label(
             label,action_font_size(role),active,
             theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
         ));
-        let galley=text.into_galley(ui,Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,egui::TextStyle::Button);
-        let padding=if ui.visuals().button_frame{2.0*action_padding_x(role)}else{0.0};
-        (galley.size().x+padding+2.0*ui.spacing().icon_spacing).ceil()
+        let galley=text.into_galley_impl(ctx,style,egui::text::TextWrapping::no_max_width(),
+            egui::TextStyle::Button.into(),egui::Align::Center);
+        let padding=if style.visuals.button_frame{2.0*action_padding_x(role)}else{0.0};
+        (galley.size().x+padding+2.0*style.spacing.icon_spacing).ceil()
     }).fold(0.0,f32::max)
 }
 
@@ -805,6 +809,19 @@ pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Optio
 
 pub(crate) fn management_tabs_height()->f32{
     action_style(ButtonRole::ManagementTab,true,false).0+2.0*f32::from(theme::NAVIGATION_STRIP_INSET)
+}
+
+/// Measure the same native captions used by the wrapping management strip.
+pub(crate) fn management_pair_tabs_height_at(ctx:&egui::Context,style:&egui::Style,width:f32,labels:[&str;2])->f32{
+    let margin=theme::navigation_strip_frame().inner_margin;
+    let required=labels.into_iter().map(|label|
+        navigation_intrinsic_width_at(ctx,style,label,ButtonRole::ManagementTab)
+            .max(navigation_intrinsic_width_at(ctx,style,label,ButtonRole::ActiveManagementTab)))
+        .sum::<f32>()+f32::from(margin.left)+f32::from(margin.right);
+    let single=management_tabs_height();
+    if width<required{
+        single+action_style(ButtonRole::ManagementTab,true,false).0+theme::SPACING
+    }else{single}
 }
 
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {

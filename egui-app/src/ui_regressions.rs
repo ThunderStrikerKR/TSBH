@@ -1557,7 +1557,7 @@ pub(crate) mod general_screen_geometry_tests {
                             ||s.form.is_some()&&matches!(s.role,"input"|"dropdown"|"button"|"checkbox")){
                             assert!(form.inner.expand(0.5).contains_rect(sample.rect)
                                 &&sample.clip.expand(0.5).contains_rect(sample.rect),
-                                "form {kind}/{width}/{expanded}: clipped maximum content {} {:?}",sample.role,sample.rect);
+                                "form {kind}/{width}/{scale}/{expanded}: clipped maximum content {} {:?}; inner={:?}, clip={:?}",sample.role,sample.rect,form.inner,sample.clip);
                         }
                     }
                 }
@@ -2008,8 +2008,11 @@ pub(crate) mod general_screen_geometry_tests {
         click(&mut page,"연결 정보 이전");
         assert!(page.geometry_dispatch_detail_state().2,"transfer must enter its existing editor");
         assert_eq!(page.geometry_dispatch_detail_state().0,&original);
+        // The transfer has its own native window and scroll identity. Let
+        // its initial sizing pass resolve before locating a visible action.
+        for _ in 0..3{let _=draw(&mut page,vec![]);}
         click(&mut page,"취소");
-        assert!(!page.has_dispatch_modal());
+        assert!(!page.has_dispatch_modal(),"transfer cancellation must close the native modal");
         assert_eq!(page.geometry_dispatch_detail_state().0,&original);
         open_detail(&mut page,3); // protected STORE
         click(&mut page,"일시 중지");click(&mut page,"삭제");

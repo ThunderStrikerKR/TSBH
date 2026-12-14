@@ -3080,6 +3080,8 @@ function auditMaximumFormHeight(source,file){
       expect(body,"editor_sections",1);
     }
     for(const role of roles)expect(code,role+"_editor_body_height",1);
+    expect(scope("show_sender_modal"),"settings_layout::transfer_mode_tabs(ui,role,*new_mode)");
+    expect(scope("show_account_transfer"),"settings_layout::transfer_mode_tabs(content,role,transfer.new_mode)");
     expect(code,"maximum_fixed_form_body_height",0);
     expect(code,"modal_editor_body_max_height",0);
     expect(code,'theme::MANAGEMENT_COMPACT_ROW_HEIGHT*settings_layout::SENDER_LOCATION_ROWS as f32,|list|{');
@@ -3127,7 +3129,11 @@ function auditMaximumFormHeight(source,file){
     exact("channel_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | _ | [ field_rows ( 3 ) , field_rows ( 4 ) , detail_rows ( editing , 2 ) , ] ) }");
     exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
-    exact("transfer_body_height","{ let error_height = if matches ! ( role , TransferRole :: Sender ) { theme :: MANAGEMENT_COMPACT_ROW_HEIGHT } else { FORM_STATUS_LINE_HEIGHT } ; crate :: popup :: maximum_fixed_form_body_height ( area , width , error_height , | body_width | { let field = theme :: INPUT_HEIGHT ; let gap = theme :: SPACING ; let status = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let tabs = crate :: button :: management_tabs_height ( ) ; let choice_rows = if matches ! ( role , TransferRole :: Dispatch ) { 5 } else if crate :: ui_layout :: geometry :: pair_fits ( body_width - 2.0 * theme :: SPACE_12 , TRANSFER_CHOICE_MIN_PANE_WIDTH , theme :: SPACE_24 ) { 2 } else { 3 } ; let choice_height = field + choice_rows as f32 * field + 2.0 * theme :: SPACE_12 + status ; let ( target , [ identity , address , contact ] ) = match role { TransferRole :: Dispatch => ( field_rows ( 1 ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Account => ( ( 6 , tabs + 4.0 * field + status ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Sender => ( ( 1 , tabs ) , sender_field_sections ( ctx , body_width ) ) , } ; [ ( 1 , 2.0 * field + gap ) , ( 3 , choice_height ) , target , identity , address , contact ] } ) }");
+    exact("mode_labels","{ match self { Self::Account=>Some([\"등록된 계좌 선택\",\"신규 계좌 등록\"]), Self::Sender=>Some([\"등록된 송하인 선택\",\"신규 송하인 등록\"]), Self::Dispatch=>None, } }");
+    exact("transfer_mode_tabs_height","{ role.mode_labels().map_or(0.0,|labels|crate::button::management_pair_tabs_height_at(ctx,&ctx.style(),width,labels)) }");
+    exact("transfer_mode_tabs","{ let [existing,new]=role.mode_labels().expect(\"transfer role has registration modes\"); crate::button::management_subtabs(ui,&[(existing,!new_mode,true),(new,new_mode,true)]) }");
+    exact("dialog","{ match self{ Self::Account=>(\"계좌 이전\",\"account-transfer-backdrop\",\"account-transfer\",\"account-transfer-body\",\"이전 적용\"), Self::Dispatch=>(\"입출고지 이전\",\"dispatch-transfer-backdrop\",\"dispatch-transfer\",\"dispatch-transfer-body\",\"이전 적용\"), Self::Sender=>(\"송하인 이전\",\"sender-transfer-backdrop\",\"sender-transfer\",\"sender-transfer-body\",\"이전 적용\"), } }");
+    exact("transfer_body_height","{ let error_height = if matches ! ( role , TransferRole :: Sender ) { theme :: MANAGEMENT_COMPACT_ROW_HEIGHT } else { FORM_STATUS_LINE_HEIGHT } ; crate :: popup :: maximum_fixed_form_body_height ( area , width , error_height , | body_width | { let field = theme :: INPUT_HEIGHT ; let gap = theme :: SPACING ; let status = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let tabs = transfer_mode_tabs_height ( ctx , body_width , role ) ; let choice_rows = if matches ! ( role , TransferRole :: Dispatch ) { 5 } else if crate :: ui_layout :: geometry :: pair_fits ( body_width - 2.0 * theme :: SPACE_12 , TRANSFER_CHOICE_MIN_PANE_WIDTH , theme :: SPACE_24 ) { 2 } else { 3 } ; let choice_height = field + choice_rows as f32 * field + 2.0 * theme :: SPACE_12 + status ; let ( target , [ identity , address , contact ] ) = match role { TransferRole :: Dispatch => ( field_rows ( 1 ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Account => ( ( 6 , tabs + 4.0 * field + status ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Sender => ( ( 1 , tabs ) , sender_field_sections ( ctx , body_width ) ) , } ; [ ( 1 , 2.0 * field + gap ) , ( 3 , choice_height ) , target , identity , address , contact ] } ) }");
   }
   if(file==="ui_layout/geometry.rs"){
     exact("pair_fits","{ width >= 2.0 * minimum_pane_width + gap }");
@@ -3193,6 +3199,10 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_42;"],
     ["settings_layout.rs","fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,","fixed_status_slot(body,width,42.0,message,message,"],
     ["settings_layout.rs","TransferRole::Account=>((6,tabs+4.0*field+status),[(0,0.0);3])","TransferRole::Account=>((5,tabs+3.0*field+status),[(0,0.0);3])"],
+    ["settings_layout.rs","let tabs=transfer_mode_tabs_height(ctx,body_width,role);","let tabs=crate::button::management_tabs_height();"],
+    ["settings_layout.rs","crate::button::management_subtabs(ui,&[(existing,!new_mode,true),(new,new_mode,true)])","crate::button::management_tabs(ui,&[(existing,!new_mode,true),(new,new_mode,true)])"],
+    ["settings_layout.rs","\"dispatch-transfer-backdrop\",\"dispatch-transfer\",\"dispatch-transfer-body\"","\"dispatch-editor-backdrop\",\"dispatch-editor\",\"dispatch-editor-body\""],
+    ["settings_view.rs","settings_layout::transfer_mode_tabs(ui,role,*new_mode)","crate::button::management_tabs(ui,&[])"],
     ["popup/mod.rs","required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))","required.ceil().max(1.0).min(460.0).min(modal_available_body_height(area.height(),true))"],
     ["popup/mod.rs","combined_height+rows as f32*theme::SPACING","combined_height"],
     ["popup/mod.rs","if started&&status_height>0.0{required+=theme::SPACING;}",""],
