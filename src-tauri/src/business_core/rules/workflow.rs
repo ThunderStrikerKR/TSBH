@@ -103,6 +103,37 @@ fn row_origins(row: &Value) -> Vec<&str> {
     }
     origins
 }
+/// The transfer preview and writer must reject the same current-policy
+/// fulfillment mismatch. Legacy orders retain their established route.
+pub(super) fn validate_current_transfer(state:&Value,order:&Value,row:&Value)->Result<(),String>{
+    let client=party(state,order).unwrap_or(&Value::Null);
+    if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(state,order,client)?{
+        let origins=row_origins(row);
+        if origins.is_empty()||origins.iter().any(|origin|
+            !super::shipping::fulfillment_location_supported(state,origin,&method)){
+            return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
+        }
+        if !matches!(method.as_str(),"PARCEL"|"QUICK"){
+            return Err("선택한 인도 방식의 출고 처리가 아직 연결되지 않았습니다.".into());
+        }
+        if (method=="QUICK")!=flag(row,"quickDelivery"){
+            return Err("판매 경로의 인도 방식과 배송 건을 확인하세요.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Existing parcel and quick completion writers must not reinterpret an
+/// order's frozen fulfillment choice, even through a direct native request.
+fn validate_current_completion(state:&Value,order:&Value,expected:&str)->Result<(),String>{
+    let client=party(state,order).unwrap_or(&Value::Null);
+    if super::sales_channel_decision::current_order_terms(state,order,client)?
+        .is_some_and(|(_,method,_)|method!=expected){
+        return Err("판매 경로에 지정된 상품 인도 방식과 완료 처리가 일치하지 않습니다.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn shipment_freight_code<'a>(order: &'a Value, row: &'a Value) -> &'a str {
     if has_value(field(row,"freightCode")) {str_field(row,"freightCode")}
     else {str_field(order,"freightCode")}
@@ -1248,22 +1279,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 let order=state["orders"][oi].clone();
                 let row=order["recipients"][ri].clone();
-                // Never route an unconnected non-parcel fulfillment through
-                // the old parcel queue. Keep the existing activation lock.
-                let client=party(&state,&order).unwrap_or(&Value::Null);
-                if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(&state,&order,client)?{
-                    let origins=row_origins(&row);
-                    if origins.is_empty()||origins.iter().any(|origin|
-                        !super::shipping::fulfillment_location_supported(&state,origin,&method)){
-                        return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
-                    }
-                    if method!="PARCEL" && !(method=="QUICK"&&flag(&row,"quickDelivery")){
-                        return Err("선택한 인도 방식의 출고 처리가 아직 연결되지 않았습니다.".into());
-                    }
-                    if method=="PARCEL"&&flag(&row,"quickDelivery"){
-                        return Err("판매 경로의 인도 방식과 배송 건을 확인하세요.".into());
-                    }
-                }
+                validate_current_transfer(&state,&order,&row)?;
                 let mut modes=std::collections::BTreeMap::new();
                 for origin in row_origins(&row){
                     let mode=super::shipping::dispatch_mode(&state,origin)
@@ -1366,6 +1382,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 !flag(ship,"transferred") || !flag(row,"quickDelivery"){
                 return Err("처리 완료된 퀵 배송 건을 선택하세요.".into());
             }
+            validate_current_completion(&state,order,"QUICK")?;
             if str_field(ship,"quickDriverPhone")==phone{return Ok(json!({"state":state,"unchanged":true}));}
             if str_field(ship,"quickDriverPhone").is_empty(){
                 let frozen=field(ship,"quickSnapshot");
@@ -1834,6 +1851,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 has_value(field(&state["orders"][oi],"deletedAt"))||has_value(field(ship,"delivery")){
                 return Err("발송 확인된 미완료 직접 출고 건만 입력하세요.".into());
             }
+            validate_current_completion(&state,&state["orders"][oi],"PARCEL")?;
             let value=req(payload,"value")?;
             let tracking=required_str(value,"tracking")?.chars().filter(|c|*c!='-'&&!c.is_whitespace()).collect::<String>();
             if !super::factory_reply::valid_tracking(&tracking)||safe(field(value,"actual")).is_none(){
@@ -1873,6 +1891,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let order=state["orders"][oi].clone();
             let recipient=state["orders"][oi]["recipients"][ri].clone();
             if flag(&recipient,"quickDelivery"){return Err("퀵 배송은 기사 전화번호로 발송을 확인하세요.".into());}
+            validate_current_completion(&state,&order,"PARCEL")?;
             let ship=state["workflow"]["shipments"][si].clone();
             let origins=row_origins(&recipient);
             for q in rows(field(&state["workflow"],"queue"))
@@ -2248,6 +2267,43 @@ mod undo_approval_history_tests{
 #[cfg(test)]
 mod quick_delivery_workflow_tests{
     use super::*;
+
+    fn frozen_fulfillment(method:&str)->Value{
+        json!({"id":"o","clientId":"c","orderType":"AGENCY","confirmedAt":"2026-12-14",
+            "salesChannelId":"channel","confirmationSnapshot":{"data":{"salesChannelId":"channel"},
+                "salesChannelTerms":{"transactionType":"B2B","fulfillmentMethod":method,
+                    "freight":if method=="PARCEL"{json!({"kind":"DELIVERY_GROUP"})}else{Value::Null}}}})
+    }
+
+    #[test]
+    fn current_transfer_and_completion_do_not_reinterpret_frozen_fulfillment(){
+        let state=json!({"settings":{"dispatchLocations":[{"id":"STORE","mode":"DIRECT","active":true,
+            "fulfillmentMethods":["PARCEL","QUICK","CARGO","SELF_DELIVERY","PICKUP","OTHER"]}]}});
+        let mut row=json!({"items":[{"origin":"STORE"}],"quickDelivery":false});
+        let parcel=frozen_fulfillment("PARCEL");
+        let quick=frozen_fulfillment("QUICK");
+        assert!(validate_current_transfer(&state,&parcel,&row).is_ok());
+        assert!(validate_current_transfer(&state,&quick,&row).is_err());
+        assert!(validate_current_completion(&state,&parcel,"PARCEL").is_ok());
+        assert!(validate_current_completion(&state,&quick,"PARCEL").is_err());
+        row["quickDelivery"]=json!(true);
+        assert!(validate_current_transfer(&state,&quick,&row).is_ok());
+        assert!(validate_current_transfer(&state,&parcel,&row).is_err());
+        assert!(validate_current_completion(&state,&quick,"QUICK").is_ok());
+        row["quickDelivery"]=json!(false);
+        for method in ["CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
+            let order=frozen_fulfillment(method);
+            assert!(validate_current_transfer(&state,&order,&row).unwrap_err().contains("아직 연결되지"));
+            assert!(validate_current_completion(&state,&order,"PARCEL").is_err());
+            assert!(validate_current_completion(&state,&order,"QUICK").is_err());
+        }
+        row["items"][0]["origin"]=json!("missing");
+        assert!(validate_current_transfer(&state,&parcel,&row).is_err());
+        // The historical path has no frozen v2 policy requirement.
+        assert!(validate_current_transfer(&state,&json!({"orderType":"AGENCY"}),&row).is_ok());
+        assert!(validate_current_completion(&state,&json!({"orderType":"AGENCY"}),"PARCEL").is_ok());
+    }
+
     #[test]
     fn quick_frozen_snapshot_preserves_bill_without_excel_queue(){
         let ship=json!({"id":"s","transferred":true,"quickSnapshot":{"total":75000,"shipping":25000}});

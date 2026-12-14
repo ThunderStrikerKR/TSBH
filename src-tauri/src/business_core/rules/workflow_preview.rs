@@ -83,6 +83,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             .and_then(|party| workflow::account_for(state, group, &group_order, party))
             .map(account_key);
 
+        let mut transfer_blockers=Vec::new();
         let mut totals = Vec::with_capacity(ships.len());
         let mut shipment_projections = Vec::with_capacity(ships.len());
         let mut all_vat = true;
@@ -92,6 +93,11 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 .ok_or("배송 건의 발주서 / 수취인 / 거래처 연결을 확인하세요.")?;
             let recipient = find_by_id(field(order, "recipients"), str_field(ship, "recipientId"))
                 .ok_or("배송 건의 발주서 / 수취인 / 거래처 연결을 확인하세요.")?;
+            if !flag(ship,"transferred"){
+                if let Err(reason)=workflow::validate_current_transfer(state,order,recipient){
+                    if !transfer_blockers.contains(&reason){transfer_blockers.push(reason);}
+                }
+            }
             let vat = super::pricing::vat_applies(order, recipient);
             let freight_code = workflow::shipment_freight_code(order, recipient);
             let client=workflow::party(state,order).unwrap_or(&Value::Null);
@@ -162,7 +168,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             else if needs_notice && step >= 2 { 3 } else { step + 1 };
         let blockers = if next_step <= 4 {
             workflow_issues::stage_issues(state, group_id, next_step)?
-        } else { Vec::new() };
+        } else { transfer_blockers };
         let mut issues = workflow_issues::workflow_issues(state, group_id)?;
         // The original TS ValidationIssue omits an unknown updatedAt
         // (JSON.stringify(undefined)), while Rust serde_json null would
