@@ -431,11 +431,15 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
+                // Pickup has no automatic delivery charge. An explicit
+                // customer charge remains a manual override, never a cost.
+                let pickup=current.as_ref().is_some_and(|(_,method,_)|method=="PICKUP");
+                let default=if pickup{Some(0_i64)}else{None};
                 bundles.push(json!({
                     "key":key,"recipientId":field(recipient,"id"),"origin":origin,
                     "items":items,"versions":{},"description":"",
-                    "recommendation":null,"baseRecommendation":null,
-                    "reason":"직접 운임 확인 필요","source":"MANUAL"
+                    "recommendation":default,"baseRecommendation":default,
+                    "reason":if pickup{"방문 수령 기본 운임 없음"}else{"직접 운임 확인 필요"},"source":"MANUAL"
                 }));
                 continue;
             }
@@ -685,6 +689,8 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
 }
 
 pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,String>{
+    let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
+    let nonparcel=current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
     let mut quote=recommend(order,state)?;
     let bundles=quote["bundles"].as_array_mut().ok_or("배송 운임 목록 오류")?;
     let mut billed=Vec::new();
@@ -694,7 +700,8 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
         let recipient=rows(field(order,"recipients")).iter().find(|r|
             str_field(r,"id")==recipient_id
         ).ok_or("계산할 수취인을 찾을 수 없습니다.")?;
-        let manual=super::applied_manual_freight(recipient,&origin)?;
+        let manual=if nonparcel{super::manual_freight(recipient,&origin)?}
+            else{super::applied_manual_freight(recipient,&origin)?};
         let from_staff=manual.is_some();
         let applied=manual.or_else(||safe(field(bundle,"recommendation")));
         bundle["appliedCharge"]=json!(applied);
@@ -1600,4 +1607,23 @@ fn current_fulfillment_checks_exact_location_capability(){
     assert!(!fulfillment_location_supported(&state,"STORE","QUICK"));
     assert!(!fulfillment_location_supported(&state,"FACTORY","PARCEL"));
     assert!(!fulfillment_location_supported(&state,"missing","PICKUP"));
+}
+
+#[cfg(test)]
+#[test]
+fn pickup_quote_defaults_to_no_customer_freight_and_preserves_manual_charge(){
+    let state=json!({"products":[{"id":"p","origin":"STORE","variants":[{"id":"v"}]}]});
+    let mut order=json!({"salesChannelId":"c","confirmedAt":"2026-12-14",
+        "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+            "transactionType":"B2B","fulfillmentMethod":"PICKUP","freight":null}},
+        "recipients":[{"id":"r","address":"제주특별자치도 제주시 연동 1","freightCode":"010",
+            "items":[{"productId":"p","variantId":"v","origin":"STORE","quantity":1}]}]});
+    let first=reception_recommend(&order,&state).unwrap();
+    assert_eq!(first["total"],0);
+    assert_eq!(base_recommendation(&first,"STORE"),0);
+    order["recipients"][0]["shippingCharges"]=json!({"STORE":3000});
+    assert_eq!(reception_recommend(&order,&state).unwrap()["total"],3000);
+    order["recipients"][0].as_object_mut().unwrap().remove("shippingCharges");
+    order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("CARGO");
+    assert!(reception_recommend(&order,&state).unwrap()["total"].is_null());
 }

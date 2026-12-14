@@ -443,6 +443,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
         .map(|mut issue|{
             let _=set(&mut issue,"groupId",json!(group_id));issue
         }).collect::<Vec<_>>();
+    super::issues::retain_applicable_delivery_issues(state,order,&mut issues);
     // Historical reference validation still covers every original recipient.
     issues.extend(sale_issues(state,order,group_id));
     if let Some(issue)=reception_directory_issue(state,order,group_id){issues.push(issue);}

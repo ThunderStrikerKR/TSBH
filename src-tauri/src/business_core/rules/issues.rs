@@ -526,6 +526,16 @@ pub(super) fn address_review_editable(order:&Value)->bool{
     field(order,"confirmedAt").is_null()&&field(order,"deletedAt").is_null()&&
         field(order,"pricesLocked")!=&Value::Bool(true)&&str_field(order,"status")!="EXPORTED"
 }
+/// Address-only delivery requirements do not apply to a customer pickup.
+/// Preserve all original evidence and the legacy state-free issue oracle.
+pub(super) fn retain_applicable_delivery_issues(state:&Value,order:&Value,issues:&mut Vec<Value>){
+    let client=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    if super::sales_channel_decision::current_order_terms(state,order,client)
+        .is_ok_and(|terms|terms.is_some_and(|(_,method,_)|method=="PICKUP")){
+        issues.retain(|issue|!matches!(str_field(issue,"kind"),"ADDRESS"|"ADDRESS_REVIEW"|"CANDIDATE_address"));
+    }
+}
+
 pub(super) fn order_issues(o:&Value)->Vec<Value>{
     let mut issues=super::document_review::issues(o);
     // The review is action-oriented: neither manual selection nor a missing
@@ -1259,4 +1269,25 @@ mod current_information_approval_tests {
             "issueId":issue["issueId"],"recipientId":"r","approvalBasis":issue["approvalBasis"],
             "actor":"사용자","now":"2026-11-27T00:00:00Z"})).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pickup_ignores_only_delivery_address_requirements(){
+    let state=json!({});
+    let mut order=json!({"id":"o","salesChannelId":"c","confirmedAt":"2026-12-14",
+        "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+            "transactionType":"B2B","fulfillmentMethod":"PICKUP","freight":null}},
+        "recipients":[{"id":"r","name":"검증","items":[]}]});
+    let before=order_issues(&order);
+    assert!(before.iter().any(|i|i["kind"]=="ADDRESS"));
+    let mut pickup=before.clone();
+    retain_applicable_delivery_issues(&state,&order,&mut pickup);
+    assert!(!pickup.iter().any(|i|i["kind"]=="ADDRESS"));
+    assert!(pickup.iter().any(|i|i["kind"]=="CONTACT"));
+    assert!(pickup.iter().any(|i|i["kind"]=="ITEM"));
+    order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("CARGO");
+    let mut cargo=before.clone();
+    retain_applicable_delivery_issues(&state,&order,&mut cargo);
+    assert_eq!(cargo,before);
 }

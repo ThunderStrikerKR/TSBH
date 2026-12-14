@@ -359,6 +359,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
             let order=req(&payload,"order")?;
             let mut result=issues::order_issues_with_actions(order);
             if let Some(state)=payload.get("state"){
+                issues::retain_applicable_delivery_issues(state,order,&mut result);
                 result.extend(workflow_issues::sale_issues(state,order,""));
                 // A recognition-only catalog has no authoritative channel
                 // directory. Existing model/option review takes priority.

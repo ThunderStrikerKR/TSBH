@@ -153,7 +153,14 @@ pub(super) fn billable_fee_total(state:&Value,ship:&Value,row:&Value,order:&Valu
     let exempt=if super::sales_channel_decision::is_current_order(state,order){
         super::shipping::reception_client_exempt(order,state,client).ok()?
     }else{flag(client,"shippingFeeExcluded")};
-    super::shipping::billing_charge(fee_total(ship,row,order),
+    let nonparcel=super::sales_channel_decision::current_order_terms(state,order,client).ok()?
+        .is_some_and(|(_,method,_)|method!="PARCEL");
+    let fee=if nonparcel{
+        let origins=row_origins(row);
+        if origins.is_empty(){None}else{origins.iter().map(|origin|
+            safe(field(field(ship,"charges"),origin))).collect::<Option<Vec<_>>>().and_then(checked_sum)}
+    }else{fee_total(ship,row,order)};
+    super::shipping::billing_charge(fee,
         exempt&&!flag(row,"quickDelivery"),shipment_freight_code(order,row)).0
 }
 fn frozen_snapshot<'a>(state: &'a Value, ship: &'a Value) -> Option<&'a Value> {
@@ -734,7 +741,7 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     let frozen_origin=matches!(str_field(field(field(ship,"fulfillmentSnapshot"),"dispatchModes"),origin),"DIRECT"|"REQUEST");
     if handover && (!flag(ship,"transferred")||flag(ship,"legacyArchived")||
         has_value(field(&state["orders"][oi],"deletedAt"))||!frozen_origin){
-        return Err("실제 인도 건과 출고지를 확인하세요.".into());
+        return Err("인도 대상과 출고지를 확인하세요.".into());
     }
     if !frozen_origin && !super::shipping::registered_dispatch_location(state,origin) &&
         !rows(field(&state["workflow"],"queue")).iter().any(|q|
@@ -1939,7 +1946,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
                 validate_current_completion(&state,&order,method)?;
                 if !flag(field(payload,"value"),"handoverConfirmed"){
-                    return Err("실제로 상품을 인도했는지 확인하세요.".into());
+                    return Err("상품 인도 여부를 확인하세요.".into());
                 }
                 let origins=row_origins(&recipient);
                 let modes=field(snapshot,"dispatchModes");
@@ -1960,7 +1967,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     "actor":if actor.is_empty(){super::terminology::UNASSIGNED_ACTOR}else{actor},
                     "fulfillmentMethod":method,"actual":actual,"versions":{},"recordIds":[]});
                 set(&mut state["workflow"]["shipments"][si],"delivery",delivery.clone())?;
-                append_event(&mut state,payload,"실제 상품 인도 완료",&[shipment_id.to_string()],
+                append_event(&mut state,payload,"상품 인도 완료",&[shipment_id.to_string()],
                     Value::Null,delivery,&group_id)?;
                 return Ok(json!({"state":state,"completed":true}));
             }
