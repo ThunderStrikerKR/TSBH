@@ -1170,3 +1170,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 318차 IHC-F01~02 통합 검사 복구 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 318차 IHC-F01~02 절. 기존 주소 30개 변조의 실제 production owner scope 및 raw token delta 확인, 범위 중복/누락 대조 3개 추가. 테스트 미사용 import 제거. 기존 tokenizer/검사 직접 V8 30/30+3/3, 운영 UI 변경 없음. 전체 CI/Windows 미확인. F01~02 PATCHED/SCOPED_STATIC_VERIFIED; P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 318차 A04 E01~06 중복 및 과잉설계 감사 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 318차 A04 절. 7개 구현 커밋 및 현행 주요 34개 Rust 경로 정적 대조. D01 기존 bounded_modal_window 미사용 동일 3개 경로, D02 315차 표 registry와 toolbar_list_region 이중 스크롤 경계 구조 중복(실화면 미검증). 기타 역할별 소유권 및 기존 어댑터 보존, 일괄 통폐합 금지. F01 주소 30/3 및 F02 Win/Linux unused 0 실제 자동 CI 증거 회수, 별도 MAX-FORM anchor 실패로 전체 CI FAIL. A04 SCOPED_STATIC_AUDIT_COMPLETE, D01 승인 대기/D02 연계, A05~08 OPEN. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. 문서만 [skip ci]; Work/새 브랜치/추가 빌드/수동 CI 없음.
