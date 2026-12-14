@@ -2051,3 +2051,8 @@
 #### 320차 SC-06 거래처 변경·재계산 인식 입력 동등성 / PATCH (2026-12-14 KST)
 - 319차 인계 및 최신 MAIN b991ad4a7416fb07d311346fd0db7fe1b4269588. 318차 별도 변경 보존. 319차 실질 변경 2d372f7b의 Native CI 49242569563 진행 중, history/dependency audit 성공 조회. 기존 319차 최초 분석 및 authoritative receipt는 명시 선택일 때 explicitSalesSelection을 전달하지만 native_order_change::prepare의 거래처 변경/재계산 재인식은 동일 플래그가 누락되어 구 거래처 기본 사업자 기반 인식 선호가 재유입될 수 있음을 정적 확인.
 - WorkingReception의 기존 명시 ID와 quote AUTO 투영 구분을 사용해 최초 분석과 거래처 변경 재인식의 동일 predicate를 공유. 실제 명시 선택만 true 전달, 기존 AUTO/미지정 입력 및 동결 최초 분석/수동 분류/가격·저장 엔진 유지. 기존 native_order_change mock 회귀에 명시 선택 재인식 요청 증거를 추가. 신규 정책 활성화/접수 UI/기존 업무 구조 폐기 및 삭제 없음. SC-06 PATCH/PARTIAL/OPEN; SC-07~11 OPEN. 실제 Rust/SQLite/Windows 및 신규 SHA CI 미검증. Work/새 브랜치/수동 CI/운영 DB 직접 변경 없음.
+
+#### 320차 SC-06 명시 선택 오류 보호 및 SC-07 단가 연결 / PATCH (2026-12-14 KST)
+- 사용자 Q1 승인. 기준 MAIN 6511c3490b852de5576fee8c57bd2a48a92cc5bf. 기존 SC-06 명시 v2 identity 검증을 단가 계산에 재사용. 잘못된 v2 AUTO 선택을 기존 resolve에서 지워 legacy 자동 선택/단가 계산으로 넘어가지 않도록 ID 및 오류를 보존. 실제 신규 v2 활성화 및 접수 UI 변경 없음.
+- 기존 reprice_order의 수동 단가/동결 보호 유지. 명시 v2 CLIENT_TIER는 기존 특수/거래처 단가, RETAIL_PRICE 및 REGISTERED_TIER retail은 같은 기존 소매 단가, 기타 활성 등록 tier는 해당 기존 variant 가격 사용. 미등록 tier/비활성·불일치 경로 오류, 미등록 상품/옵션/가격은 미확정(null), 임의 0원·legacy 기본값 대체 금지. v1/기존 접수는 원래 계산 유지. 소매 가격 선택 중복은 계산 동등성 코드 및 테스트 추가까지만 수행, UI 선택 제거/기존 정책 삭제 없음.
+- 기존 egui pricing_basis에 v2의 실제 정책/선택 tier 의존을 반영, 기존 full quote 경계 재사용(새 v2만 recipient cache의 과도기 full quote, SC-07 운임/VAT 연결 후 정확한 cache 계약 검증 필요). 합성 명시 선택/단가/수동 0원/미등록 가격/비활성/잘못된 AUTO/동결 테스트 추가. 320차 직전 자동 CI 49244135294 대기, secret audit 성공, dependency audit 진행 중 조회. 실제 Rust/SQLite/Windows/통합 검증 미회수. SC-06/07 PATCH/PARTIAL/OPEN, 운임·VAT·인도·송하인·결제 및 확정 실행은 후속 연결. Work/새 브랜치/수동 CI/운영 DB 변경 없음.

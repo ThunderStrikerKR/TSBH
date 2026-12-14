@@ -11,6 +11,29 @@ fn rows(value:&Value)->&[Value]{value.as_array().map(Vec::as_slice).unwrap_or(&[
 fn flag(value:&Value,key:&str)->bool{field(value,key).as_bool()==Some(true)}
 fn has_value(value:&Value)->bool{!value.is_null()}
 
+/// A stored v2 row is never a legacy AUTO candidate, even when inactive.
+pub(super) fn selected_current_channel<'a>(state:&'a Value,order:&Value)->Option<&'a Value>{
+    let id=str_field(order,"salesChannelId");
+    rows(&state["settings"]["salesChannels"]).iter().find(|c|
+        !id.is_empty()&&str_field(c,"id")==id&&
+        c["policy"]["version"].as_u64()==Some(super::sales_channel_policy::CURRENT_VERSION))
+}
+
+/// Resolve only the selected v2 draft policy. The existing attribution
+/// decision owns identity validation; failed selections must not reprice
+/// under unrelated legacy defaults.
+pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
+    ->Result<Option<super::sales_channel_policy::CurrentSalesChannelPolicy>,String>{
+    let Some(channel)=selected_current_channel(state,order)else{return Ok(None);};
+    if reception_sales_channel_decision(state,order,client)["status"]!="MANUAL"{
+        return Err("사용 중인 판매 경로와 연결 사업자를 확인하세요.".into());
+    }
+    match super::sales_channel_policy::read_channel_policy(channel)?{
+        Some(super::sales_channel_policy::ChannelPolicy::Current(policy))=>Ok(Some(policy)),
+        _=>Err("판매 경로 정책을 확인하세요.".into()),
+    }
+}
+
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
 pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{
@@ -34,8 +57,7 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
     // eligibility rule. Never let a staged or invalid v2 row enter the
     // old platform/membership fallback. Activation remains blocked by
     // the authoritative settings transition until SC-09 is connected.
-    if let Some(channel)=channels.iter().find(|c|!selected_id.is_empty()&&
-        str_field(c,"id")==selected_id&&is_current(c)){
+    if let Some(channel)=selected_current_channel(state,order){
         let business=str_field(channel,"businessId");
         let valid=!auto&&channel["active"]==true&&!business.is_empty()&&businesses.contains(business)&&
             (explicit_business.is_empty()||explicit_business==business)&&

@@ -151,6 +151,10 @@ pub fn resolve_reception_sales_channel(state:&Value,order:&mut Value,client:&Val
     let decision=reception_sales_channel_decision(state,order,client);
     if (!super::direct_shipment_policy::enabled(order)&&!matches!(str_field(order,"orderType"),"AGENCY"|"DEALER"))||has_value(field(order,"confirmedAt"))
         ||flag(order,"pricesLocked"){return Ok(decision);}
+    // Do not erase an invalid explicit v2 identity and then accidentally
+    // admit the draft through the legacy AUTO/repricing path.
+    if super::sales_channel_decision::selected_current_channel(state,order).is_some()
+        &&str_field(&decision,"status")!="MANUAL"{return Ok(decision);}
     if str_field(order,"salesChannelSelection")=="AUTO"{
         let fields=order.as_object_mut().ok_or("주문 형식 오류")?;
         for key in ["salesChannelId","businessId","businessName","salesChannelSelection"]{fields.remove(key);}

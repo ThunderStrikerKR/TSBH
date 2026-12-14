@@ -57,7 +57,16 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     let decision=crate::gateway::rules::resolve_reception_sales_channel(state,&mut resolved,client)
         .unwrap_or(Value::Null);
     let order=&resolved;
-    let tier=text(client,"tier");
+    // Track the exact selected policy and catalog slot for v2 price
+    // dependencies, without calculating money in the UI.
+    let current=list(value(state,"settings"),"salesChannels").iter().find(|channel|
+        !text(order,"salesChannelId").is_empty()&&text(channel,"id")==text(order,"salesChannelId")&&
+        channel["policy"]["version"].as_u64()==Some(crate::gateway::rules::sales_channel_policy::CURRENT_VERSION));
+    let policy=current.map(|c|&c["policy"]);
+    let pricing=policy.map(|p|&p["pricing"]).unwrap_or(&Value::Null);
+    let tier=if pricing=="RETAIL_PRICE"{"retail"}
+        else if pricing["kind"]=="REGISTERED_TIER"{text(pricing,"tierId")}
+        else{text(client,"tier")};
     let products=list(state,"products");
     let shipping=value(state,"shipping");
     let mut used=BTreeMap::<String,BTreeSet<String>>::new();
@@ -175,6 +184,12 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
         "combinations":combinations
     });
     if !decision.is_null(){basis["salesChannelDecision"]=decision;}
+    if let Some(policy)=policy{
+        basis["salesChannelPolicy"]=policy.clone();
+        basis["salesChannelPriceTierActive"]=json!(if pricing["kind"]=="REGISTERED_TIER"{
+            bando_data_access::price_tiers::active(&state["settings"],tier)
+        }else{true});
+    }
     basis
 }
 

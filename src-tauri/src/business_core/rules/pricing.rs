@@ -183,6 +183,14 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
             .map(|ship|str_field(ship,"recipientId").to_string()).collect()
     };
     let direct=super::direct_shipment_policy::enabled(&order);
+    let state=field(payload,"state");
+    let current=super::sales_channel_decision::current_reception_policy(state,&order,client)?;
+    if let Some(super::sales_channel_policy::PricingPolicy::RegisteredTier(id))=
+        current.as_ref().map(|p|&p.pricing){
+        if !bando_data_access::price_tiers::active(&state["settings"],id){
+            return Err("등록된 가격 단계를 선택하세요.".into());
+        }
+    }
     let recipients = order.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or_else(|| "수취인 목록을 확인하세요.".to_string())?;
     for recipient in recipients {
@@ -193,11 +201,28 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
             if apply_manual_unit_price(item)? {continue;}
             let pid = str_field(item, "productId").to_string();
             let vid = str_field(item, "variantId").to_string();
-            if vid.is_empty() { continue; }
+            if vid.is_empty() {
+                if current.is_some(){set(item,"unitPrice",Value::Null)?;}
+                continue;
+            }
             if let Some(product) = find_by_id(products, &pid) {
-                let unit_price = if direct {
-                    super::direct_shipment_policy::catalog_price(product,&vid)
-                }else{resolve_unit_price(product, &vid, client)?};
+                use super::sales_channel_policy::PricingPolicy;
+                let unit_price = match current.as_ref().map(|p|&p.pricing){
+                    Some(PricingPolicy::ClientTier)=>resolve_unit_price(product,&vid,client)?,
+                    Some(PricingPolicy::RetailPrice)=>super::direct_shipment_policy::catalog_price(product,&vid),
+                    Some(PricingPolicy::RegisteredTier(id)) if id=="retail"=>
+                        super::direct_shipment_policy::catalog_price(product,&vid),
+                    Some(PricingPolicy::RegisteredTier(id))=>{
+                        // The registered catalog slot is authoritative, not
+                        // the dealer's tier or special override.
+                        rows(field(product,"variants")).iter()
+                            .find(|v|str_field(v,"id")==vid)
+                            .and_then(|v|safe(field(v,id)))
+                            .filter(|n|*n>0).map_or(Value::Null,|n|json!(n))
+                    },
+                    None if direct=>super::direct_shipment_policy::catalog_price(product,&vid),
+                    None=>resolve_unit_price(product,&vid,client)?,
+                };
                 set(item, "unitPrice", unit_price)?;
                 if flag(field(item, "modelProposal"), "required") {
                     if let Some(variant) = rows(field(product, "variants"))
@@ -207,6 +232,10 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
                         }
                     }
                 }
+            }else if current.is_some(){
+                // A stale recognized price must not survive a missing master
+                // when the selected policy owns the price.
+                set(item,"unitPrice",Value::Null)?;
             }
         }
     }
@@ -373,6 +402,12 @@ impl ReceptionEditQuoteCache{
         let mut resolved=original.clone();
         super::workflow::resolve_reception_sales_channel(state,&mut resolved,client)?;
         let original=&resolved;
+        // v2 price and downstream freight/VAT dependencies are being
+        // connected in SC-07. Use the existing full authoritative quote
+        // until its recipient-cache version contract is connected as well.
+        if super::sales_channel_decision::selected_current_channel(state,original).is_some(){
+            return reception_quote(payload);
+        }
         let recipients=rows(field(original,"recipients"));
         let mut ids=std::collections::HashSet::new();
         if recipients.is_empty() || recipients.len()>100 ||
@@ -760,5 +795,70 @@ mod migration_tests {
         assert_eq!(next["order"]["recipients"][0]["items"][0]["unitPrice"],8000);
         assert_eq!(next["order"]["recipients"][1]["items"][0]["unitPrice"],9000);
         assert_eq!(next["order"]["recipients"][2]["items"][0]["unitPrice"],12000);
+    }
+}
+
+#[cfg(test)]
+mod current_channel_pricing_tests{
+    use super::*;
+    fn state()->Value{
+        json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"chosen","businessId":"b","platform":"오프라인","active":true,
+                "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
+                    "pricing":"CLIENT_TIER","sender":null,"freight":null,
+                    "vat":{"enabled":false,"rateBps":1000}}}]},
+            "products":[{"id":"p","variants":[{"id":"v","retail":35000,"wholesale":10000,"semi":20000}]}]})
+    }
+    fn order()->Value{
+        json!({"id":"o","orderType":"AGENCY","salesChannelId":"chosen",
+            "recipients":[{"id":"r","items":[{"productId":"p","variantId":"v","unitPrice":1},
+                {"productId":"p","variantId":"v","manualUnitPrice":0,"unitPrice":1},
+                {"productId":"missing","variantId":"v","unitPrice":1}]}]})
+    }
+    fn quote(state:&Value,order:&Value,client:&Value)->Result<Value,String>{
+        reprice_order(&json!({"state":state,"order":order,"client":client,"explicitEdit":true}))
+    }
+    #[test]
+    fn selected_v2_prices_reuse_catalog_and_preserve_manual_amounts(){
+        let mut state=state();
+        let mut order=order();
+        let client=json!({"id":"c","tier":"special","overrides":{"v":12345}});
+        for (pricing,expected) in [(json!("CLIENT_TIER"),12345),
+            (json!("RETAIL_PRICE"),35000),(json!({"kind":"REGISTERED_TIER","tierId":"retail"}),35000),
+            (json!({"kind":"REGISTERED_TIER","tierId":"semi"}),20000)]{
+            state["settings"]["salesChannels"][0]["policy"]["pricing"]=pricing;
+            let result=quote(&state,&order,&client).unwrap();
+            let items=&result["order"]["recipients"][0]["items"];
+            assert_eq!(items[0]["unitPrice"],expected);
+            assert_eq!(items[1]["unitPrice"],0);
+            assert!(items[2]["unitPrice"].is_null());
+        }
+        // The old direct-retail shell cannot overwrite a v2 registered tier.
+        order["orderType"]=json!("RETAIL");
+        order["directShipmentVersion"]=json!(1);
+        state["settings"]["salesChannels"][0]["policy"]["transactionType"]=json!("B2C");
+        assert_eq!(quote(&state,&order,&Value::Null).unwrap()["order"]["recipients"][0]["items"][0]["unitPrice"],20000);
+        state["settings"]["salesChannels"][0]["policy"]["pricing"]=json!({"kind":"REGISTERED_TIER","tierId":"price4"});
+        assert!(quote(&state,&order,&client).is_err());
+        state["settings"]["priceTiers"]=json!([{"id":"price4","active":true}]);
+        assert!(quote(&state,&order,&client).unwrap()["order"]["recipients"][0]["items"][0]["unitPrice"].is_null());
+    }
+    #[test]
+    fn invalid_current_identity_does_not_fall_back_and_frozen_order_is_unchanged(){
+        let mut state=state();
+        let mut order=order();
+        let client=json!({"id":"c","tier":"wholesale"});
+        state["settings"]["salesChannels"][0]["active"]=json!(false);
+        assert!(quote(&state,&order,&client).is_err());
+        state["settings"]["salesChannels"][0]["active"]=json!(true);
+        order["salesChannelSelection"]=json!("AUTO");
+        let decision=super::super::workflow::resolve_reception_sales_channel(&state,&mut order,&client).unwrap();
+        assert_eq!(decision["status"],"INVALID_SELECTION");
+        assert_eq!(order["salesChannelId"],"chosen");
+        assert!(quote(&state,&order,&client).is_err());
+        order["pricesLocked"]=json!(true);
+        let result=quote(&state,&order,&client).unwrap();
+        assert_eq!(result["order"],order);
+        assert_eq!(result["refreshed"],false);
     }
 }
