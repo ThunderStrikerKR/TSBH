@@ -886,3 +886,9 @@
 ### 309차 — MAX-FORM 우회 방지 계약 강화
 - 최대 높이 계산 owner와 4종 편집/3종 이전 역할별 명세를 정적 계약으로 묶고 창 및 본문에 동일한 불변 높이만 전달하도록 검증. 중간 min/max, shadow, 다른 높이 전달, 조건부 최대 행 누락, 5행 내부 목록 축소, 공유 예산 상한 추가 등의 변조 시험을 추가. 기존 목록형/검색형/확인창 계약은 변경하지 않음.
 - 실제 egui 7종 폼의 최대/축소/복귀 상태와 충분한 가용 작업 영역에서 외부 rail 부재, header/body/footer 고정, 콘텐츠 clip을 검사하는 회귀 추가. 합성 fixture만 사용. 신규 CI 및 Windows 확인 전 PATCHED / NOT_VERIFIED.
+
+### 310차 TUI-F01~03 — CI 차단 원인 2차 정정 (Q1 승인)
+
+- 기준 MAIN 0c18a10650351b6938e24a80ac0846131a534d32. 49198798232 실제 layout job 151351149786 enforcementPolicySelfTest 사업자 fixture 1건, unused Windows 151351150108 AlternateRow 1건, placement 151351149967 input/mod.rs:1112 owner pane clip replacement 1건 확인. 307/309차 후속 변경 유지.
+- F01: 생산 소비자가 없는 기존 SurfaceRole::AlternateRow 및 매치/fixture/API inventory만 제거. 표 전용 management_table_row_fill #202020 계약을 기존 palette 검사에서 확인. 기존 #1E1E1E reception/modal 사용은 유지. F02: 기존 수취인 overlay는 동일 Ui/ID/geometry에서 공통 with_restricted_shared_clip으로 제한/원본 clip 복귀. 원래 cell/interact_rect 교차 및 부모 clip 보존. 별도 pane replacement 권한을 수취인에 부여하지 않음. placement 검사에 정확한 scoped helper 본문/복귀 호출만 허용하고 위조 복귀 mutation을 거부. 기존 native overlay parent clip 검사 유지. F03: 307차 business_lookup_controls 의무 호출을 기존 positive fixture에 반영 및 제거 mutation 검증; 생산 검사 완화 없음.
+- 표 10행/420pt, 너비/색상/스크롤/하이라이트 및 업무 로직 변경 없음. PATCHED / NOT_VERIFIED. 실제 Windows/native CI 및 제품 화면 증거 필요. 별도 output 업무 실패, 다른 차수의 검사 장애는 범위 외. Work/신규 브랜치/수동 CI 없음.

@@ -77,6 +77,8 @@ impl SharedAllocationExt for Ui{
 pub(crate) trait SharedUiClipExt{
     /// Ordinary children cannot extend their inherited visible region.
     fn restrict_shared_clip(&mut self,requested:Rect);
+    /// Temporarily narrow the same Ui; restore only its own captured clip.
+    fn with_restricted_shared_clip<R>(&mut self,requested:Rect,draw:impl FnOnce(&mut Ui)->R)->R;
     /// A separate foreground Area borrows the explicit clip of its owner
     /// pane, rather than the independent Area's inherited clip.
     fn use_owner_pane_clip(&mut self,owner_pane:Rect);
@@ -84,6 +86,13 @@ pub(crate) trait SharedUiClipExt{
 impl SharedUiClipExt for Ui{
     fn restrict_shared_clip(&mut self,requested:Rect){
         self.set_clip_rect(self.clip_rect().intersect(requested));
+    }
+    fn with_restricted_shared_clip<R>(&mut self,requested:Rect,draw:impl FnOnce(&mut Ui)->R)->R{
+        let parent_clip=self.clip_rect();
+        self.restrict_shared_clip(requested);
+        let result=draw(self);
+        self.set_clip_rect(parent_clip);
+        result
     }
     fn use_owner_pane_clip(&mut self,owner_pane:Rect){
         self.set_clip_rect(owner_pane);

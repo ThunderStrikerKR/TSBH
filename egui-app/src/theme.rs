@@ -872,7 +872,7 @@ pub(crate) const fn scroll_rail_geometry(role:ScrollRailRole)->ScrollRailGeometr
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum SurfaceRole{
     Workspace,Header,Panel,Section,Summary,Input,Inset,Modal,ModalSection,
-    AlternateRow,Button,WorkflowCard,FieldAction,NavigationSegment,TableHeader,RaisedInset,Notice,
+    Button,WorkflowCard,FieldAction,NavigationSegment,TableHeader,RaisedInset,Notice,
     WorkflowSignalBlock,WorkflowDetailRow,ReceptionClientSummary,
 }
 
@@ -882,7 +882,7 @@ pub(crate) struct SurfacePalette{pub fill:Color32,pub border:Color32}
 pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->SurfacePalette{
     use SurfaceRole::{
         Workspace, Header, Panel, Section, Summary, Modal, Input, FieldAction, Inset,
-        ModalSection, AlternateRow, Button, TableHeader, RaisedInset, Notice, WorkflowCard,
+        ModalSection, Button, TableHeader, RaisedInset, Notice, WorkflowCard,
         NavigationSegment, WorkflowSignalBlock, WorkflowDetailRow, ReceptionClientSummary,
     };
     let (fill,border)=match role{
@@ -894,7 +894,6 @@ pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->Surface
         Input|FieldAction=>(INPUT,BORDER),
         Inset=>(INPUT,DIVIDER),
         ModalSection=>(MODAL_SECTION_BG,DIVIDER),
-        AlternateRow=>(TABLE_ROW_ALT_BG,Color32::TRANSPARENT),
         Button|TableHeader=>(RAISED,BORDER),
         RaisedInset=>(RAISED,DIVIDER),
         Notice=>(FLOATING_NOTICE_BG,BORDER),
@@ -1035,6 +1034,9 @@ mod shared_visual_role_contract_tests{
 
     #[test]
     fn base_surfaces_preserve_approved_colors_and_borders(){
+        assert_eq!(management_table_row_fill(0),PANEL);
+        assert_eq!(management_table_row_fill(1),Color32::from_rgb(32,32,32));
+        assert_eq!(management_table_row_fill(2),PANEL);
         for (role,fill,border) in [
             (SurfaceRole::Workspace,CANVAS,Color32::TRANSPARENT),
             (SurfaceRole::Section,PANEL,CARD_BORDER),
@@ -1043,7 +1045,6 @@ mod shared_visual_role_contract_tests{
             (SurfaceRole::Inset,INPUT,DIVIDER),
             (SurfaceRole::Modal,PANEL,BORDER),
             (SurfaceRole::ModalSection,MODAL_SECTION_BG,DIVIDER),
-            (SurfaceRole::AlternateRow,TABLE_ROW_ALT_BG,Color32::TRANSPARENT),
             (SurfaceRole::TableHeader,RAISED,BORDER),
             (SurfaceRole::RaisedInset,RAISED,DIVIDER),
             (SurfaceRole::Notice,FLOATING_NOTICE_BG,BORDER),

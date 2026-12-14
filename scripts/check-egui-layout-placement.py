@@ -242,6 +242,7 @@ API_CONTRACT = {
         }"""),
         ("module", """pub(crate) trait SharedUiClipExt {
             fn restrict_shared_clip(&mut self,requested:Rect);
+            fn with_restricted_shared_clip<R>(&mut self,requested:Rect,draw:impl FnOnce(&mut Ui)->R)->R;
             fn use_owner_pane_clip(&mut self,owner_pane:Rect);
         }"""),
         ("module", "pub(crate) trait SharedPainterClipExt { fn with_shared_clip(&self,requested:Rect)->egui::Painter; }"),
@@ -644,6 +645,8 @@ def violations(name, source):
     findings += retired_color_alias_violations(name, code)
     findings += public_color_violations(name, code)
     owner_calls = 0
+    # Only the complete scoped helper may restore its captured parent clip.
+    scoped_restore = list(re.finditer(r"fn\s+with_restricted_shared_clip\s*<R>\s*\(\s*&mut\s+self\s*,\s*requested\s*:\s*Rect\s*,\s*draw\s*:\s*impl\s+FnOnce\s*\(\s*&mut\s+Ui\s*\)\s*->\s*R\s*\)\s*->\s*R\s*\{\s*let\s+parent_clip\s*=\s*self\.clip_rect\(\);\s*self\.restrict_shared_clip\(requested\);\s*let\s+result\s*=\s*draw\(self\);\s*self(?P<restore>\.set_clip_rect\(parent_clip\));\s*result\s*\}", code)) if name == OWNER else []
     if name == OWNER:
         for match in re.finditer(r"\b(?:crate|super)\s*::", code):
             findings.append((code.count("\n", 0, match.start()) + 1,
@@ -680,6 +683,8 @@ def violations(name, source):
                 if prefix.endswith("self") and re.match(r"\.\s*(?:allocate_exact_size|allocate_space|allocate_ui_with_layout|add_sized|allocate_response)\s*\(\s*aligned_allocation_size\s*\(", tail):
                     continue
             if rule == "raw clip API" and name == OWNER:
+                if len(scoped_restore) == 1 and match.start() == scoped_restore[0].start("restore"):
+                    continue
                 prefix = code[max(0, match.start()-5):match.start()]
                 tail = code[match.start():]
                 if prefix.endswith("self") and re.match(r"\.\s*(?:set_clip_rect\s*\(\s*(?:self\.clip_rect\(\)\.intersect\(requested\)|owner_pane)\s*\)|with_clip_rect\s*\(\s*requested\s*\))", tail):
@@ -722,6 +727,12 @@ def self_test():
     assert violations("workflow_board_ui.rs", "ui.use_owner_pane_clip(other_clip);")
     assert not violations(OWNER, "self.max_rect(aligned_rect(rect)); self.set_clip_rect(self.clip_rect().intersect(requested)); self.set_clip_rect(owner_pane); self.with_clip_rect(requested);")
     assert violations(OWNER, "self.max_rect(aligned_rect(rect)); self.set_clip_rect(rect);")
+    scoped = "fn with_restricted_shared_clip<R>(&mut self,requested:Rect,draw:impl FnOnce(&mut Ui)->R)->R{let parent_clip=self.clip_rect();self.restrict_shared_clip(requested);let result=draw(self);self.set_clip_rect(parent_clip);result}"
+    assert not violations(OWNER, scoped)
+    assert violations(OWNER, scoped.replace("self.clip_rect()", "requested"))
+    assert violations(OWNER, scoped.replace("self.restrict_shared_clip(requested);", ""))
+    assert violations(OWNER, scoped + " fn bypass(){self.set_clip_rect(parent_clip);}")
+    assert violations("screen.rs", scoped)
     assert not violations("screen.rs", "ui.shared_allocate_exact_size(size, sense);")
     for api in ("allocate_exact_size", "allocate_space", "allocate_ui_with_layout",
                 "allocate_at_least", "add_sized", "allocate_response", "allocate_painter", "allocate_ui"):

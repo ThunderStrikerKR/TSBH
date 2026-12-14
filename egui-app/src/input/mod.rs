@@ -1094,23 +1094,22 @@ pub(crate) fn reception_recipient_inline_cell_editor(
 )->Response{
     // The read response belongs to the original scroll child. The overlay
     // is rendered by its parent; retain its clip and full cell geometry.
-    let parent_clip=ui.clip_rect();
-    ui.restrict_shared_clip(visible.intersect(cell));
-    let RecipientEditorState(states)=active.into();
-    let role=states.resolve();
-    if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}
-    let before=phone_number.then(||value.clone());
-    let before_cursor=if phone_number{separator_cursor_before_edit(ui)}else{None};
-    let edit=reception_recipient_text_edit(value,cell.width(),false,phone_number);
-    let edit=if let Some(role)=role{
-        let ink=crate::highlight::palette(role).ink.unwrap_or(theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-        edit.frame(false).text_color(ink)
-    }else{edit};
-    let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
-    if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
-    if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}
-    ui.use_owner_pane_clip(parent_clip);
-    response
+    ui.with_restricted_shared_clip(visible.intersect(cell),|ui|{
+        let RecipientEditorState(states)=active.into();
+        let role=states.resolve();
+        if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}
+        let before=phone_number.then(||value.clone());
+        let before_cursor=if phone_number{separator_cursor_before_edit(ui)}else{None};
+        let edit=reception_recipient_text_edit(value,cell.width(),false,phone_number);
+        let edit=if let Some(role)=role{
+            let ink=crate::highlight::palette(role).ink.unwrap_or(theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+            edit.frame(false).text_color(ink)
+        }else{edit};
+        let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
+        if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
+        if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}
+        response
+    })
 }
 
 /// Actual editor rendered IN the already allocated input cell; no dialog,

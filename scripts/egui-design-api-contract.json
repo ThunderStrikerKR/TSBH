@@ -29,7 +29,7 @@
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum SaleStatusRole { Selling , SoldOut , Preparing , Stopped }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ScrollRailRole { Standard , Table }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum SourceBlockRole { Recognized , Context , ManualUnassigned , ManualClassified }",
-    "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum SurfaceRole { Workspace , Header , Panel , Section , Summary , Input , Inset , Modal , ModalSection , AlternateRow , Button , WorkflowCard , FieldAction , NavigationSegment , TableHeader , RaisedInset , Notice , WorkflowSignalBlock , WorkflowDetailRow , ReceptionClientSummary , }",
+    "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum SurfaceRole { Workspace , Header , Panel , Section , Summary , Input , Inset , Modal , ModalSection , Button , WorkflowCard , FieldAction , NavigationSegment , TableHeader , RaisedInset , Notice , WorkflowSignalBlock , WorkflowDetailRow , ReceptionClientSummary , }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum VisualState { Normal , Disabled , Hovered , Focused , Selected }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum WorkflowSignalRole { Empty , Done , Current , Pending }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum WorkflowTextRole { SelectedRow , Vat }",

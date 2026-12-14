@@ -1947,7 +1947,7 @@ export function auditManagedLayout(source,file){
   // The approved role callbacks may render controls and handle events,
   // but not replace their owner's geometry. Retain the old form/menu
   // checks above, and exclude the owning implementation itself.
-  const roleForbidden=new Set([...forbidden,"apply_shared_width","restrict_shared_clip",
+  const roleForbidden=new Set([...forbidden,"apply_shared_width","restrict_shared_clip","with_restricted_shared_clip",
     "use_owner_pane_clip","scope_builder","new_child","with_layout","horizontal","vertical",
     "set_fixed_height","reserve_min_height","reserve_min_size","apply_spacing_role"]);
   if(!testOnlyUiFile(file)){
@@ -2741,7 +2741,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   // not identically named variables or unrelated UI roles.
   const forbidden=new Set(["card","card_section","section_heading","heading","card_heading","section_divider","section_divider_symmetric",
     "section_divider_with_top_gap","soft_divider","modal_master_body_section","modal_form_stack","compact_group",
-    "painter","label","add_space","spacing_mut","set_clip_rect","restrict_shared_clip","new_child","scope_builder",
+    "painter","label","add_space","spacing_mut","set_clip_rect","restrict_shared_clip","with_restricted_shared_clip","new_child","scope_builder",
     "with_layout","allocate_ui","allocate_ui_at_rect","fixed_form_region","body_region"]);
   const pending=[],visited=new Set();
   const inspect=i=>{
@@ -3084,9 +3084,10 @@ function sectionTitleSelfTest(){
 
 function enforcementPolicySelfTest(){
   const review=[];
-  const form="fn show_business_modal(){popup::fixed_form_editor_window(ctx,title,id,area,width,height,true,|workspace|{settings_layout::editor_sections(workspace,id,height,true,true,state,render);permissions.draw(ui,blocked);});}";
+  const form="fn show_business_modal(){popup::fixed_form_editor_window(ctx,title,id,area,width,height,true,|workspace|{settings_layout::editor_sections(workspace,id,height,true,true,state,render);settings_layout::business_lookup_controls(ui,number,lookup);permissions.draw(ui,blocked);});}";
   const formHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_modal"));
   assert.equal(formHits(form).length,0);
+  assert.ok(formHits(form.replace("settings_layout::business_lookup_controls(ui,number,lookup);","")).length>0);
   assert.ok(formHits(form.replace("fixed_form_editor_window","modal_editor_workspace")).length>0);
   assert.ok(formHits(form.replace("editor_sections","scroll_region")).length>0);
   assert.ok(formHits(form.replace("settings_layout::","other::")).length>0);
@@ -3509,9 +3510,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["self.states(index,review).resolve()",1]
   ]);
   check("input/mod.rs","reception_recipient_inline_cell_editor",[
-    ["let parent_clip=ui.clip_rect();",1],
-    ["ui.restrict_shared_clip(visible.intersect(cell));",1],
-    ["ui.use_owner_pane_clip(parent_clip);",1],
+    ["ui.with_restricted_shared_clip(visible.intersect(cell),|ui|{",1],
+    ["ui.use_owner_pane_clip(",0],
+    ["ui.set_clip_rect(",0],
     ["let role=states.resolve();",1],
     ["if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}",1],
     ["edit.frame(false).text_color(ink)",1],
@@ -3557,7 +3558,7 @@ function registryInputMutationSelfTest(sources){
   const adapter="crate::highlight_native::fixed_text_edit_geometry(\n        &mut placed,|placed|edit.show(placed))";
   const mutations=[
     ["recipient parent clip bypass","input/mod.rs","reception_recipient_inline_cell_editor",
-      "ui.restrict_shared_clip(visible.intersect(cell));","ui.use_owner_pane_clip(parent_clip);"],
+      "ui.with_restricted_shared_clip(visible.intersect(cell),|ui|{","ui.with_restricted_shared_clip(cell,|ui|{"],
     ["recipient read clip dropped","main.rs","details_and_freight",
       "contents,response.rect,response.interact_rect,&mut editor.cell.text","contents,response.rect,response.rect,&mut editor.cell.text"],
     ["hidden recipient drop","manual_workspace.rs","show",
