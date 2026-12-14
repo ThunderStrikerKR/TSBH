@@ -2124,3 +2124,48 @@ fn queued_order_deletion_removes_only_linked_payment_and_sales(){
     let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),committed);
 }
+
+// Isolated persisted historical-policy fixture: this tests the existing
+// relational save/read and completion boundary, NOT activation or new receipt.
+#[test]
+fn nonparcel_handover_snapshot_and_completion_survive_sqlite_reopen(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let mut initial=stage_three(&get_snapshot(&conn).unwrap(),"POSTPAID");
+    // The v2 directory activation gate remains closed. Seed an already-frozen
+    // historical fixture rather than modifying the production settings gate.
+    let order=&mut initial["orders"][0];
+    order.as_object_mut().unwrap().remove("receptionVersion");
+    order["confirmationSnapshot"]["salesChannelTerms"]=json!({
+        "transactionType":"B2B","fulfillmentMethod":"PICKUP","freight":null});
+    let ship=&mut initial["workflow"]["shipments"][0];
+    ship["step"]=json!(4);
+    ship["completedAt"]["4"]=json!("2026-11-13T12:00:00+09:00");
+    ship["transferred"]=json!(true);
+    ship["fulfillmentSnapshot"]=json!({"method":"PICKUP","dispatchModes":{"FACTORY":"REQUEST"},
+        "subtotal":30000,"shipping":0,"vat":3000,"total":33000});
+    let mut saved=write_snapshot(&mut conn,initial,0,true).expect("historical handover fixture");
+    let call=|s:&Value,action:&str,id:&str,value:Value|json!({
+        "state":s,"action":action,"groupId":"group:synthetic","shipmentId":"shipment:synthetic",
+        "origin":"FACTORY","eventId":id,"now":"2026-11-26T09:00:00+09:00",
+        "actor":"검증 담당자","value":value});
+    assert!(rust("apply_workflow_action",call(&saved,"complete_delivery","reject",Value::Null)).is_err());
+    assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    let before=saved.clone();
+    let result=rust("apply_workflow_action",call(&saved,"complete_delivery","handover",json!({"handoverConfirmed":true}))).unwrap();
+    rust("validate_workflow",json!({"state":result["state"],"before":saved})).unwrap();
+    saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    assert_eq!(saved["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],"PICKUP");
+    assert!(saved["workflow"]["shipments"][0]["actualFreight"].is_null());
+    assert_eq!(saved["workflow"]["queue"],json!([]));
+    assert_eq!(saved["orders"][0]["confirmationSnapshot"],before["orders"][0]["confirmationSnapshot"]);
+    assert!(write_snapshot(&mut conn,before.clone(),before["revision"].as_u64().unwrap(),true).is_err());
+    assert!(rust("apply_workflow_action",call(&saved,"restore_shipment","restore",Value::Null)).is_err());
+    let result=rust("apply_workflow_action",call(&saved,"record_actual_freight","cost",json!(0))).unwrap();
+    rust("validate_workflow",json!({"state":result["state"],"before":saved})).unwrap();
+    saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
+    assert_eq!(saved["workflow"]["shipments"][0]["actualFreight"]["FACTORY"],0);
+    assert!(saved["workflow"]["shipments"][0]["delivery"]["actual"]["FACTORY"].is_null());
+    drop(conn);
+    let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+}

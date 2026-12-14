@@ -385,6 +385,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             // Preserve the actual effective VAT choice in the presentation
             // projection even for legacy rows inheriting order.applyVat.
             display_recipient["vatOverride"]=field(native_ship,"vatIncluded").clone();
+            if let Some(method)=native_ship.get("fulfillmentMethod"){
+                display_recipient["_fulfillmentMethod"]=method.clone();
+            }
             if crate::gateway::rules::legacy_direct_payment(state,order){
                 display_recipient["_directShipment"]=json!(true);
             }

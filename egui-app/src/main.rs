@@ -8736,7 +8736,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // amount is the Rust-applied value (including the
                                         // locality multiplier), never the saved base charge.
                                         let origins=confirmed_freight_origins(ship);
-                                        let remote_origin=if origins.iter().any(|origin|origin.as_str()=="FACTORY"){
+                                        let current_method=ship.recipient["_fulfillmentMethod"].as_str();
+                                        let remote_origin=if current_method.is_some_and(|method|method!="PARCEL"){None}
+                                        else if origins.iter().any(|origin|origin.as_str()=="FACTORY"){
                                             Some("FACTORY".to_owned())
                                         }else{origins.first().cloned()};
                                         let remote_checked=ship.remote.as_ref()
@@ -8836,7 +8838,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             .and_then(serde_json::Value::as_str);
                                         let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
                                             contents,origin,origin_editable,
-                                            Some((ship.recipient["quickDelivery"]==true,controls_editable))
+                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&current_method.is_none()))
                                         );
                                         workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
                                         if let (Some(checked),Some(origin))=(quick,origins.first()){

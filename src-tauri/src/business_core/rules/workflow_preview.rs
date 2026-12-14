@@ -153,6 +153,9 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 "freightEditingBlocked": (freight_code == "020" || excluded) && !flag(recipient,"quickDelivery"),
                 "vatIncluded": vat
             });
+            if let Some((_,method,_))=current.as_ref(){
+                shipment_projection["fulfillmentMethod"]=json!(method);
+            }
             // Omit the optional locality projection for ordinary orders to
             // avoid changing unrelated legacy snapshot contracts.
             if !nonparcel && (matches!(str_field(&remote,"status"),"auto"|"review") ||

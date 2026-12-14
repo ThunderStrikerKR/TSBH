@@ -1120,11 +1120,15 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let prior_freight=freight_effect(&state["workflow"]["shipments"][si],
                 &state["orders"][oi]["recipients"][ri],&state["orders"][oi]);
             let mut recipient=state["orders"][oi]["recipients"][ri].clone();
+            let order=&state["orders"][oi];
+            let client=party(&state,order).unwrap_or(&Value::Null);
+            let terms=super::sales_channel_decision::current_order_terms(&state,order,client)?;
+            let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
+            if nonparcel&&requested_remote.is_some(){
+                return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
+            }
             if let Some(quick)=requested_quick{
-                let order=&state["orders"][oi];
-                let client=party(&state,order).unwrap_or(&Value::Null);
-                if super::sales_channel_decision::current_order_terms(&state,order,client)?
-                    .is_some_and(|(_,method,_)|(method=="QUICK")!=quick){
+                if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=quick){
                     return Err("판매 경로에 지정된 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
                 }
             }
@@ -1160,10 +1164,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                         return Err("착불 운임은 직접 수정할 수 없습니다.".into());
                     }
                     let order=state["orders"][oi].clone();
-                    let normalized=super::remote_delivery::normalize_applied_input(&json!({
-                        "recipient":recipient,"shipment":shipment,"order":order,
-                        "appliedCharge":payload["appliedCharge"]
-                    }))?;
+                    let normalized=if nonparcel{json!({"baseCharge":payload["appliedCharge"]})}
+                        else{super::remote_delivery::normalize_applied_input(&json!({
+                            "recipient":recipient,"shipment":shipment,"order":order,
+                            "appliedCharge":payload["appliedCharge"]
+                        }))?};
                     field(&normalized,"baseCharge").clone()
                 }else{
                     field(payload,"value").clone()

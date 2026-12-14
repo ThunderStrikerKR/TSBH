@@ -315,6 +315,18 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         let rid=required_str(cell,"recipientId")?;
         let option=required_str(cell,"field")?;
         let value=payload.get("value").ok_or("운임 수정값이 없습니다.")?;
+        let order=field(payload,"order");
+        let state=field(payload,"state");
+        let client=super::workflow::party(state,order).unwrap_or(&Value::Null);
+        let terms=super::sales_channel_decision::current_order_terms(state,order,client)?;
+        let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
+        if option=="remoteDelivery"&&nonparcel{
+            return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
+        }
+        if option=="quickDelivery"&&terms.as_ref().is_some_and(|(_,method,_)|
+            value.as_bool()!=Some(method=="QUICK")){
+            return Err("판매 경로의 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
+        }
         let recipient=model["rows"].as_array_mut()
             .ok_or("배송 행을 선택하세요.")?
             .iter_mut().find(|r|str_field(r,"id")==rid)
@@ -393,7 +405,7 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
                     return Err("출고지 정보를 확인하세요.".into());
                 }
-                if super::remote_delivery::multiply(amount,recipient).is_none()
+                if !nonparcel&&super::remote_delivery::multiply(amount,recipient).is_none()
                     && amount.is_some() {
                     return Err("도서/산간 적용 운임이 허용 범위를 초과했습니다.".into());
                 }
@@ -410,12 +422,13 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 if !super::shipping::registered_dispatch_location(field(payload,"state"),&origin){
                     return Err("운임을 변경할 출고지가 잘못되었습니다.".into());
                 }
-                let applied=super::remote_delivery::normalize_applied_input(&json!({
-                    "recipient":recipient.clone(),
-                    "shipment":{},
-                    "order":payload.get("order").cloned().unwrap_or(Value::Null),
-                    "appliedCharge":value
-                }))?;
+                let applied=if nonparcel{json!({"baseCharge":value})}
+                    else{super::remote_delivery::normalize_applied_input(&json!({
+                        "recipient":recipient.clone(),
+                        "shipment":{},
+                        "order":payload.get("order").cloned().unwrap_or(Value::Null),
+                        "appliedCharge":value
+                    }))?};
                 let mut charges=recipient.get("shippingCharges")
                     .and_then(Value::as_object).cloned().unwrap_or_default();
                 charges.insert(origin,applied["baseCharge"].clone());
@@ -633,4 +646,21 @@ mod tests {
         assert_eq!(result["order"]["manualClassification"]["assignments"],
             p["model"]["assignments"]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn nonparcel_manual_editor_preserves_entered_charge_and_rejects_parcel_controls(){
+    let order=json!({"salesChannelId":"c","confirmedAt":"2026-12-14",
+        "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+            "transactionType":"B2B","fulfillmentMethod":"CARGO","freight":null}}});
+    let state=json!({});
+    let model=json!({"rows":[{"id":"r","dispatchOrigin":"FACTORY",
+        "address":"제주특별자치도 제주시 연동 1"}]});
+    let request=|field:&str,value:Value|json!({"action":"set_manual_delivery_option",
+        "state":state,"order":order,"model":model,"cell":{"recipientId":"r","field":field},"value":value});
+    let result=apply(&request("shippingCharge",json!(3001))).unwrap();
+    assert_eq!(result["model"]["rows"][0]["shippingCharges"]["FACTORY"],3001);
+    assert!(apply(&request("remoteDelivery",json!(true))).is_err());
+    assert!(apply(&request("quickDelivery",json!(true))).is_err());
 }
