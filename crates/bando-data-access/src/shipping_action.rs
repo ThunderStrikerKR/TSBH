@@ -93,6 +93,13 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             payload["assignments"]=Value::Object(assignments.clone());
             payload["versionIds"]=Value::Object(versions);
         }
+        "save_amount_tariff" => {
+            if let Some(rule)=data.get("rule"){
+                crate::rules::amount_freight::AmountTariff::parse(rule)?;
+                payload["rule"]=rule.clone();
+            }
+            payload["versionId"]=json!(unique("amount-rate",0)?);
+        }
         "save_group_rule" => {
             payload["groupId"]=json!(required(data,"groupId")?);
             let rule=data.get("rule").filter(|v|v.is_object())

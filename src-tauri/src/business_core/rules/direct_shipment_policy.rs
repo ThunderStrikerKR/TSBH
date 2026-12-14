@@ -27,7 +27,7 @@ pub(super) fn default_vat(order:&mut Value)->Result<(),String>{
 pub(super) fn automatic_fee(recipient:&Value)->Option<i64>{
     if super::flag(recipient,"quickDelivery"){return None;}
     super::pricing::item_subtotal(rows(field(recipient,"items")).iter())
-        .map(|total|if total>=80_000{0}else{3_000})
+        .map(|total|super::amount_freight::LEGACY_DIRECT_TARIFF.fee(total))
 }
 
 /// A single automatic customer charge per recipient, even if a shipment

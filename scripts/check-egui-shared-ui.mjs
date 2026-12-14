@@ -2896,7 +2896,7 @@ function auditMaximumFormHeight(source,file){
   };
   const roles=["dispatch","business","channel","sender"];
   const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
-  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs"].includes(file)){
+  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs","freight_manager.rs"].includes(file)){
     if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP","COMPACT_CHOICE_COLUMN_MIN_WIDTH","COMPACT_CHOICE_COLUMN_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
     return hits;
   }
@@ -2916,6 +2916,17 @@ function auditMaximumFormHeight(source,file){
     expect(code,"maximum_fixed_form_body_height",0);
     expect(code,"modal_editor_body_max_height",0);
     expect(code,'theme::MANAGEMENT_COMPACT_ROW_HEIGHT*settings_layout::SENDER_LOCATION_ROWS as f32,|list|{');
+  }
+  if(file==="freight_manager.rs"){
+    const body=scope("show_amount_tariff_editor");
+    expect(code,"maximum_fixed_form_body_height",1);
+    expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),420.0);");
+    expect(body,"let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(2,2.0*theme::INPUT_HEIGHT)]);");
+    expect(body,'crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{');
+    expect(body,'crate::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,');
+    expect(body,"modal_grid_row",2);
+    expect(body,"height",3);
+    for(const name of ownerNames)if(name!=="maximum_fixed_form_body_height")expect(code,name,0);
   }
   if(file==="settings_layout.rs"){
     for(const role of roles)expect(code,role+"_editor_body_height",1);
@@ -2945,7 +2956,7 @@ function auditMaximumFormHeight(source,file){
     exact("input_action_extra_height","{ if input_action_is_stacked ( value_width , button_width ) { theme :: ACTION_STANDARD_HEIGHT + theme :: SPACING } else { 0.0 } }");
     exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let labels = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . map ( | ( _ , label ) | label ) ; let checkbox_height = crate :: checkbox :: compact_choice_layout ( ctx , & ctx . style ( ) , value_width , & labels ) . 2 . max ( theme :: INPUT_HEIGHT ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
     exact("fulfillment_choices","{ let labels = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . map ( | ( _ , label ) | label ) ; crate :: popup :: modal_grid_row ( ui , \"상품 인도 방식\" , | line | { crate :: checkbox :: compact_choice_group ( line , selected , & labels , true ) ; } ) ; }");
-    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 6 , 6.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
+    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 6 , 6.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 3 ) , detail_rows ( editing , 2 ) , ] } ) }");
     exact("channel_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | _ | [ field_rows ( 3 ) , field_rows ( 3 ) , detail_rows ( editing , 2 ) , ] ) }");
     exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
@@ -2985,7 +2996,7 @@ function auditMaximumFormHeight(source,file){
 }
 
 function maximumFormHeightSelfTest(root){
-  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs"];
+  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs","freight_manager.rs"];
   const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8")]));
   for(const [file,source] of sources)assert.deepEqual(auditMaximumFormHeight(source,file),[],file);
   const mutations=[
@@ -2996,6 +3007,8 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","let height=transfer_body_height(ctx,area,width,role);","let height=transfer_body_height(ctx,area,width,role).min(670.0);"],
     ["settings_layout.rs","workspace.fixed_form_region(body,height,render)","workspace.fixed_form_region(body,height+16.0,render)"],
     ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
+    ["settings_layout.rs","field_rows(3), // account, default sender and potentially visible legacy catalog","field_rows(2), // account, default sender and potentially visible legacy catalog"],
+    ["freight_manager.rs","|_|[(2,2.0*theme::INPUT_HEIGHT)]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
     ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
     ["settings_layout.rs","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_42;"],
     ["settings_layout.rs","fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,","fixed_status_slot(body,width,42.0,message,message,"],

@@ -706,6 +706,12 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             }
             Ok(json!({"shipping":shipping}))
         }
+        "save_amount_tariff" => {
+            let shipping=req(payload,"shipping")?;
+            let next=super::amount_freight::save_legacy_amount_tariff(shipping,field(payload,"rule"),
+                required_str(payload,"versionId")?,required_str(payload,"now")?)?;
+            Ok(json!({"shipping":next}))
+        }
         "save_group_rule" => {
             // Port of ShippingManager::saveEditedRule. Preserve the old
             // current rate as immutable history, and leave other groups

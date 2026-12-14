@@ -628,6 +628,9 @@ fn write_validated(tx:&Transaction<'_>,current:&Value,mut state:Value,
     // A category topology change can invalidate unchanged product rows.
     crate::validate_category_transition(current,&state)?;
     crate::price_tiers::validate_transition(current,&state)?;
+    // Amount tariffs are stored in the existing freight envelope. Protect
+    // their append-only versions at the authoritative SQLite write boundary.
+    crate::rules::amount_freight::validate_amount_tariff_transition(&current["shipping"],&state["shipping"])?;
     let products_changed = current["products"] != state["products"];
     if products_changed{crate::price_tiers::validate_extra_prices(current,&state)?;}
     let clients_changed = current["clients"] != state["clients"];
