@@ -126,6 +126,21 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
     });
 }
 
+/// Both the grid owner and command renderer reserve the same native caption floor.
+fn detail_action_min(ui:&Ui)->f32{
+    [
+        ("연결 정보 이전",theme::ButtonRole::Standard),
+        ("일시 중지",theme::ButtonRole::Standard),
+        ("사용 재개",theme::ButtonRole::Standard),
+        ("삭제",theme::ButtonRole::Danger),
+    ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
+        .fold(0.0,f32::max)
+}
+fn editor_control_min(ui:&Ui)->f32{
+    detail_action_min(ui).max(crate::button::registry_action_width(ui,"주소 검색",
+        theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH))
+}
+
 /// Closed detail commands; the caller supplies permission reasons only.
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum DetailAction{Transfer,Toggle,Delete}
@@ -133,14 +148,8 @@ pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Optio
     toggle_reason:Option<&str>,delete_reason:Option<&str>)->Option<DetailAction>{
     // Measure both state captions so pausing or resuming cannot shift any
     // label or button. All commands share the same preferred width and floor.
-    let action_min=[
-        ("연결 정보 이전",theme::ButtonRole::Standard),
-        ("일시 중지",theme::ButtonRole::Standard),
-        ("사용 재개",theme::ButtonRole::Standard),
-        ("삭제",theme::ButtonRole::Danger),
-    ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
-        .fold(0.0,f32::max);
-    let label_width=action_label_width(ui,theme::MODAL_FORM_LABEL_WIDTH,action_min);
+    let action_min=detail_action_min(ui);
+    let label_width=action_label_width(ui,theme::MODAL_FORM_WIDE_LABEL_WIDTH,action_min);
     let mut selected=None;
     for (action,label,caption,role,reason) in [
         (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason.flatten()),
@@ -168,7 +177,8 @@ pub(super) fn editor_sections<'a,S>(
     workspace.fixed_form_region(id,height,|body|{
         let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
-            crate::popup::modal_section_stack(form,|sections|draw(sections,state))
+            let minimum=editor_control_min(form);
+            crate::popup::modal_section_stack(form,Some(minimum),|sections|draw(sections,state))
         }).inner;
         let paint_status=|slot:&mut Ui|{
             let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
@@ -223,7 +233,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
 pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>)->R
 )->R{
-    body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner
+    body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,None,draw)).inner
 }
 
 pub(super) fn transfer_summary(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,identity:&str,number:&str){

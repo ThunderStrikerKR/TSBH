@@ -854,3 +854,7 @@
 
 - 기존 2pt Inside, 직각/파란색, 전체 grid cell 및 native editor hit/ID/입력 방식 유지. 소스상 정렬된 cell rect와 원래 column clip을 별도로 사용하던 경로를 통일. 지연 outline은 provisional child clip뿐 아니라 실제 ScrollArea 반환 viewport와 교차하고, 양의 면적 및 최종 포인터 포함 여부를 검사. 잘린 셀 자체를 축소해 새 테두리를 그리지 않음. 스크롤 레일/헤더/인접 행으로 outline이 나가는 위험 및 stale hover 제거. 실제 오류 재현은 CI 후 확인 필요.
 - 기존 실제 account paint 검사에서 expected clip을 다시 교차하여 초과 paint를 은폐할 수 있던 검증 제거. 실제 reserved registry viewport를 별도 근거로 사용, outline paint clip 포함 관계 검증. 기존 2행/4 DPI/두 셀 동시 focus-hover/장문 편집/비활성 검사 유지. 11/100행, 100/125/150/200%, 좁은 작업공간, native wheel 및 일부 보이는 셀 hover/focus, read-only 검증을 기존 UI 회귀 모듈에 추가. 정적 계약 및 mutation case 갱신. 실제 CI 미회수, R07 전체 검증 잔여. Work/신규 브랜치/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.
+
+### 307차 — 설정 편집 팝업 공통 라벨 그리드 (Q1 승인)
+- 기준 MAIN 6d7aec33c270366ab5a6e7249c76b8c75c4c6bdc. 상세 관리 80pt와 정보 구획 128pt의 차이로 컨트롤 시작점이 48pt 어긋남. 설정 editor_sections에서 공통 section stack 진입 시 native 상세 명령/주소 검색 버튼 최소 폭 중 큰 값으로 폼 전체 label budget을 1회 계산. 기본 128pt, 좁은 화면은 전체 폼 동일 축소, 간격 12pt. egui 0.33.3 UiStack 조상 태그로 하위 폼에 전달(전역 상태 없음). 기존 modal_labeled_row_with_width의 호출자 선호 폭은 이 범위에서 무시되며 독립 팝업·이전 폼은 기존 동작 유지. 상세 명령 버튼 176pt 선호 폭 및 업무 권한/데이터/저장 불변.
+- 기존 실제 설정 폼 회귀에서 4개 역할의 모든 label 경계, 정상 폭 128pt, 컨트롤 시작점 및 입출고지 상세 버튼과 첫 입력의 동일 시작점 검사. 기존 구조 계약에 grid owner와 소비 경로 반영. PATCHED / NOT_VERIFIED. 기존 자동 CI 및 Windows 화면 검증 필요. 신규 브랜치/Work/수동 CI 없음.

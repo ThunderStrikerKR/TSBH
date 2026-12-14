@@ -1795,7 +1795,7 @@ impl SettingsView{
                             return existing;
                         }
                         let old=modal.row.clone();
-                        crate::popup::modal_section_stack(ui,|sections|self.sender_fields(sections,&mut modal.row));
+                        crate::popup::modal_section_stack(ui,None,|sections|self.sender_fields(sections,&mut modal.row));
                         if old!=modal.row{modal.notice.clear();}
                         let identity=sender_identity(&modal.row);
                         let id=field(&modal.row,"id");

@@ -1539,6 +1539,26 @@ pub(crate) mod general_screen_geometry_tests {
                     // its geometry can cause a secondary section-rule failure.
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
+                    if matches!(kind,0|1|2|3|7){
+                        let labels=samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").collect::<Vec<_>>();
+                        assert!(!labels.is_empty(),"editor must render grid-owned labels");
+                        let first=labels[0].rect;
+                        for label in &labels{
+                            assert!((label.rect.left()-first.left()).abs()<=0.5
+                                &&(label.rect.right()-first.right()).abs()<=0.5,
+                                "settings editor {kind}: all sections must share one native label column: {:?} {:?}",first,label.rect);
+                        }
+                        if width>=620.0{
+                            assert!((first.width()-128.0).abs()<=0.5,
+                                "normal editor grid must reserve the approved 128pt label column");
+                        }
+                        for input in samples.iter().filter(|s|s.form.is_some()&&matches!(s.role,"input"|"dropdown")){
+                            // Adjacent controls may follow the leading field; no control may
+                            // start to the left of the shared value column.
+                            assert!(input.rect.left()>=first.right()+12.0-0.5,
+                                "native editor control precedes shared value column");
+                        }
+                    }
                     if kind==1{
                         assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),7,
                             "dispatch information and detail labels must use the traced common form owner");
@@ -1683,8 +1703,9 @@ pub(crate) mod general_screen_geometry_tests {
                         let buttons=controls.iter().filter(|s|s.role=="button").collect::<Vec<_>>();
                         assert_eq!(buttons.len(),4,"one search and three detail commands");
                         let detail=&buttons[1..];
+                        let value_left=controls.iter().find(|s|s.role=="input").expect("dispatch name input").rect.left();
                         for command in detail{
-                            assert!((command.rect.left()-detail[0].rect.left()).abs()<=0.5
+                            assert!((command.rect.left()-value_left).abs()<=0.5
                                 &&(command.rect.width()-detail[0].rect.width()).abs()<=0.5,
                                 "native detail commands must share the same width and label column");
                         }

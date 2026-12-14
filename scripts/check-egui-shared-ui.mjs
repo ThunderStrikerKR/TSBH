@@ -1204,7 +1204,7 @@ const compositeContracts = {
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
-  "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
+  "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
   "settings_view.rs:show_channel_modal":{".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
@@ -1227,7 +1227,9 @@ const compositeContracts = {
   "settings_layout.rs:card_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_row_hit":1},
-  "settings_layout.rs:detail_actions":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
+  "settings_layout.rs:detail_actions":{"detail_action_min":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
+  "settings_layout.rs:detail_action_min":{"button::registry_action_width":1},
+  "settings_layout.rs:editor_control_min":{"detail_action_min":1,"button::registry_action_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
   "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
   "settings_registry.rs:action":{"button::action_with_min_width":1},
@@ -2541,6 +2543,15 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(code,"let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};");
       expect(code,"line.spacing_mut().item_spacing.x=theme::SPACE_12;line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;");
       expect(code,"form_field_label_sized(line,label,width);line.spacing_mut().item_spacing.x=theme::SPACE_8;control(line)");
+      if(!partial){
+      expect(code,'const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";');
+      expect(code,"ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())");
+      expect(entry,"let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::SPACE_12-minimum).max(1.0));");
+      expect(entry,"builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))");
+      expect(entry,"ui.scope_builder(builder,|form|{");
+      expect(code,"let owner_width=modal_label_grid_width(ui);");
+      expect(code,"let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));");
+      }
     }catch(error){flag(0,error.message);}
     return hits;
   }
@@ -2548,19 +2559,14 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"ModalSectionStack",5);expect(code,"modal_section_stack",2);
     expect(code,"fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{preferred.min((ui.available_width()-theme::SPACE_12-action_min).max(1.0))}");
     expect(code,"let label_width=action_label_width(ui,label_width,button_width);");
+    expect(code,'detail_action_min(ui).max(crate::button::registry_action_width(ui,"주소 검색",theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH))');
     // The closed command owner alone chooses labels, order and semantic roles.
     try{
       const owner=contractRange(code,"pub(super) fn detail_actions","pub(super) fn editor_sections");
       const start=owner.indexOf("{"),end=delimiterPairs(owner).get(start);
       const expected=contractValues(`{
-        let action_min=[
-          ("연결 정보 이전",theme::ButtonRole::Standard),
-          ("일시 중지",theme::ButtonRole::Standard),
-          ("사용 재개",theme::ButtonRole::Standard),
-          ("삭제",theme::ButtonRole::Danger),
-        ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
-          .fold(0.0,f32::max);
-        let label_width=action_label_width(ui,theme::MODAL_FORM_LABEL_WIDTH,action_min);
+        let action_min=detail_action_min(ui);
+        let label_width=action_label_width(ui,theme::MODAL_FORM_WIDE_LABEL_WIDTH,action_min);
         let mut selected=None;
         for (action,label,caption,role,reason) in [
           (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason.flatten()),
@@ -2590,7 +2596,8 @@ function auditSettingsSectionContracts(source,file,partial=false){
     workspace.fixed_form_region(id,height,|body|{
         let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
-            crate::popup::modal_section_stack(form,|sections|draw(sections,state))
+            let minimum=editor_control_min(form);
+            crate::popup::modal_section_stack(form,Some(minimum),|sections|draw(sections,state))
         }).inner;
         let paint_status=|slot:&mut Ui|{
             let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
@@ -2652,7 +2659,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     }
     if(v[i]==="modal_section_stack"&&isCall(i)){
       const end=pairs.get(i+1);
-      const direct=contractValues("crate::popup::modal_section_stack(ui,|sections|self.sender_fields(sections,&mut modal.row))");
+      const direct=contractValues("crate::popup::modal_section_stack(ui,None,|sections|self.sender_fields(sections,&mut modal.row))");
       if(scope!=="show_sender_modal"||code.slice(i-4,end+1).join(" ")!==direct.join(" "))
         flag(i,"only the reviewed sender transfer may nest a section stack");
       else record.nested++;
@@ -2780,8 +2787,17 @@ function settingsSectionSelfTest(){
       self.started=true;self.form.compact_group(|group|{
         group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
         crate::ui_primitives::section_title(group,title);contents(group)})}}
-    pub(crate) fn modal_section_stack<R>(ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
-      ui.scope(|form|{modal_master_controlled_spacing(form);
+    const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";
+    fn modal_label_grid_width(ui:&Ui)->Option<f32>{
+      ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())
+    }
+    pub(crate) fn modal_section_stack<R>(ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
+      let builder=egui::UiBuilder::new();
+      let builder=if let Some(minimum)=minimum_control_width{
+        let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::SPACE_12-minimum).max(1.0));
+        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))
+      }else{builder};
+      ui.scope_builder(builder,|form|{modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
         let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});result}).inner}
     pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}`;
@@ -2840,7 +2856,7 @@ function auditSectionTitle(source,file){
   }
   if(file==="settings_layout.rs"){
     const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("transfer stack requires "+pattern);};
-    expect("body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner");
+    expect("body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,None,draw)).inner");
     expect("form.section(role.sections().0,|content|{");
     expect("form.section(title,|content|{");
     expect("form.section(role.sections().4,draw)");

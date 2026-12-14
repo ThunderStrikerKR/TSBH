@@ -896,10 +896,25 @@ impl ModalSectionStack<'_>{
 }
 
 /// The caller supplies sections, never the underlying parent Ui.
+const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";
+
+/// Resolve a grid from the ancestor Ui, never from persistent context data.
+/// Nested children (including disabled groups and collapsing sections)
+/// inherit the same width. Independent windows and transfer forms do not.
+fn modal_label_grid_width(ui:&Ui)->Option<f32>{
+    ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())
+}
+
 pub(crate) fn modal_section_stack<R>(
-    ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
+    ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
 )->R{
-    ui.scope(|form|{
+    let builder=egui::UiBuilder::new();
+    let builder=if let Some(minimum)=minimum_control_width{
+        let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min(
+            (ui.available_width()-theme::SPACE_12-minimum).max(1.0));
+        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))
+    }else{builder};
+    ui.scope_builder(builder,|form|{
         modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();
         let content_width=bounds.width();
@@ -1415,12 +1430,13 @@ pub(crate) fn modal_labeled_row<R>(
 pub(crate) fn modal_labeled_row_with_width<R>(
     ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R {
+    let owner_width=modal_label_grid_width(ui);
     ui.horizontal(|line|{
         line.spacing_mut().item_spacing.x=theme::SPACE_12;
         line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
-        // Leave room for the control on narrow windows; never turn the
-        // label into a separate vertical row.
-        let width=label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0));
+        // In a grid-owned editor the caller's requested width is ignored.
+        // Only independent legacy forms may use a local width preference.
+        let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));
         form_field_label_sized(line,label,width);
         // The 12pt gap belongs only to the label/value pair.
         line.spacing_mut().item_spacing.x=theme::SPACE_8;
