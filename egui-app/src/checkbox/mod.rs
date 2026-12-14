@@ -93,14 +93,31 @@ pub(crate) fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
 const COMPACT_CHOICE_COLUMN_MIN_WIDTH:f32=112.0;
 const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;
 
-fn compact_choice_column_width(ctx:&egui::Context,style:&egui::Style,labels:&[&str])->f32{
+// Match egui 0.33 native checkbox typography (default font) and keep the
+// approved conservative column footprint. Multi-line choices use one column.
+fn compact_choice_column_metrics(ctx:&egui::Context,style:&egui::Style,labels:&[&str])->(f32,bool){
     let spacing=&style.spacing;
-    labels.iter().map(|label|{
+    let mut column=COMPACT_CHOICE_COLUMN_MIN_WIDTH;
+    let mut single_line=spacing.icon_width<=COMPACT_CHOICE_ROW_HEIGHT;
+    for label in labels{
         let galley=egui::WidgetText::from(*label).into_galley_impl(ctx,style,
-            egui::text::TextWrapping::no_max_width(),egui::TextStyle::Button.into(),Align::Min);
-        (galley.size().x+spacing.icon_width+spacing.icon_spacing+2.0*spacing.button_padding.x)
-            .max(spacing.interact_size.x).ceil()
-    }).fold(COMPACT_CHOICE_COLUMN_MIN_WIDTH,f32::max)
+            egui::text::TextWrapping::no_max_width(),egui::FontSelection::default(),Align::Min);
+        column=column.max((galley.size().x+spacing.icon_width+spacing.icon_spacing
+            +2.0*spacing.button_padding.x).max(spacing.interact_size.x).ceil());
+        single_line&=galley.rows.len()<=1&&galley.size().y<=COMPACT_CHOICE_ROW_HEIGHT;
+    }
+    (column,single_line)
+}
+
+// Native Checkbox is an unframed AtomLayout: the icon and icon gap, not
+// button padding, are subtracted from the actual available text width.
+fn compact_choice_wrapped_row_height(ctx:&egui::Context,style:&egui::Style,width:f32,label:&str)->f32{
+    let spacing=&style.spacing;
+    let text_width=(width-spacing.icon_width-spacing.icon_spacing).max(0.0);
+    let galley=egui::WidgetText::from(label).into_galley_impl(ctx,style,
+        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap,text_width),
+        egui::FontSelection::default(),Align::Min);
+    galley.size().y.max(COMPACT_CHOICE_ROW_HEIGHT).max(spacing.icon_width)
 }
 
 /// Return columns, occupied width and row height budget. The native
@@ -108,12 +125,16 @@ fn compact_choice_column_width(ctx:&egui::Context,style:&egui::Style,labels:&[&s
 pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
     available:f32,labels:&[&str])->(usize,f32,f32){
     if labels.is_empty(){return (1,0.0,0.0);}
-    let column=compact_choice_column_width(ctx,style,labels);
-    let columns=if labels.len()>1&&crate::ui_layout::geometry::pair_fits(
+    let (column,single_line)=compact_choice_column_metrics(ctx,style,labels);
+    let columns=if single_line&&labels.len()>1&&crate::ui_layout::geometry::pair_fits(
         available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};
     let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};
     let rows=labels.len().div_ceil(columns);
-    let height=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;
+    let base=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;
+    let height=if columns==1&&(!single_line||width<column){
+        base+labels.iter().map(|label|compact_choice_wrapped_row_height(ctx,style,width,label)
+            -COMPACT_CHOICE_ROW_HEIGHT).sum::<f32>()
+    }else{base};
     (columns,width,height)
 }
 
@@ -126,6 +147,7 @@ pub(crate) fn compact_choice_group(ui:&mut Ui,selected:&mut [bool],labels:&[&str
     compact_group(ui,|group|{
         group.apply_shared_width(CardWidthPolicy::Fixed,width);
         group.spacing_mut().item_spacing.x=COMPACT_CHOICE_COLUMN_GAP;
+        group.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);
         let draw=|pane:&mut Ui,selected:&mut [bool],start:usize,step:usize|{
             for index in (start..labels.len()).step_by(step){
                 pane.push_id(index,|cell|checkbox(cell,&mut selected[index],labels[index],enabled));

@@ -236,6 +236,57 @@ mod shared_checkbox_rendered_geometry_tests{
     }
 
     #[test]
+    fn compact_choices_wrap_long_captions_without_underreserving_rows(){
+        use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,1600.0));
+        let labels=["택배","긴 상품 인도 방식 설명을 모두 확인합니다","두 줄\n선택 항목"];
+        for width in [64.0,96.0,160.0,500.0]{
+            let mut baseline:Option<Vec<Rect>>=None;
+            for (checked,enabled) in [(false,true),(true,true),(true,false)]{
+                let mut selected=[checked;3];
+                let mut budget=(0,0.0,0.0);
+                let mut bounds=Rect::NOTHING;
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.scope(|form|{
+                            form.apply_shared_width(CardWidthPolicy::Fixed,width);
+                            form.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
+                            bounds=form.available_rect_before_wrap();
+                            budget=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels);
+                            checkbox::compact_choice_group(form,&mut selected,&labels,enabled);
+                            assert_eq!(form.style().wrap_mode,Some(egui::TextWrapMode::Extend));
+                        });
+                    });
+                });
+                assert_eq!(budget.0,1,"multi-line captions require a single column");
+                assert!(budget.1<=width&&budget.2>80.0);
+                let samples=finish_component_geometry(screen);
+                let hits=samples.iter().filter(|s|s.role=="checkbox").map(|s|s.rect).collect::<Vec<_>>();
+                assert_eq!(hits.len(),3);
+                for (hit,label) in hits.iter().zip(labels){
+                    assert!(bounds.expand(0.5).contains_rect(*hit),"choice escaped available width: {hit:?}");
+                    let ink=painted_text_rects(&output,label);
+                    assert!(ink.iter().any(|(ink,clip)|hit.expand(0.5).contains_rect(*ink)
+                        &&clip.expand(0.5).contains_rect(*ink)),"full caption must be visible: {label}");
+                }
+                assert!(hits[2].height()>24.0);
+                for pair in hits.windows(2){
+                    assert_geometry_value("wrapped checkbox","gap",pair[1].top()-pair[0].bottom(),4.0,0.5);
+                }
+                assert_geometry_value("wrapped checkbox","reserved height",hits[2].bottom()-hits[0].top(),budget.2,1.0);
+                if let Some(previous)=&baseline{
+                    for (old,now) in previous.iter().zip(&hits){assert_rect_geometry("wrapped choice state",*now,*old,0.5);}
+                }
+                baseline=Some(hits);
+                assert_eq!(selected,[checked;3]);
+            }
+        }
+    }
+
+    #[test]
     fn checked_table_checkbox_paints_neutral_fill_without_leaking_style(){
         fn has_fill(shape:&egui::Shape,hit:Rect,fill:egui::Color32)->bool{
             match shape{
