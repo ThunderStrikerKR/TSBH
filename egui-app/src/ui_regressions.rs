@@ -1596,6 +1596,76 @@ pub(crate) mod general_screen_geometry_tests {
     }
 
     #[test]
+    fn actual_current_channel_tabs_preserve_draft_and_close_only_on_valid_apply(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,assert_rect_geometry};
+        for (width,scale) in [(1000.0,1.0),(620.0,1.25)]{
+            let ctx=test_context();
+            let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+            let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),4,2,false);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,950.0));
+            let area=screen.shrink(12.0);
+            let draw=|page:&mut crate::settings_view::SettingsView,events:Vec<egui::Event>|{
+                let mut raw=egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),predicted_dt:0.05,events,..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+                let output=ctx.run(raw,|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|_|{});
+                    page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+                });
+                (output,finish_component_geometry(screen))
+            };
+            let click=|page:&mut crate::settings_view::SettingsView,label:&str|{
+                let (output,_)=draw(page,vec![]);
+                let pos=painted_text_rects(&output,label).into_iter()
+                    .find(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect))
+                    .unwrap_or_else(||panic!("unreachable channel control: {label}")).0.center();
+                let _=draw(page,vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true,false]{
+                    let _=draw(page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+                }
+            };
+            let original=page.geometry_current_channel_state().0.clone();
+            page.geometry_open_current_channel(false);
+            for _ in 0..4{let _=draw(&mut page,vec![]);}
+            click(&mut page,"적용");
+            assert!(page.geometry_current_channel_state().1.is_some(),"incomplete policy cannot apply");
+            assert_eq!(page.geometry_current_channel_state().0,&original);
+            click(&mut page,"취소");
+            assert!(page.geometry_current_channel_state().1.is_none());
+            page.geometry_open_current_channel(true);
+            for _ in 0..4{let _=draw(&mut page,vec![]);}
+            let draft=page.geometry_current_channel_state().1.unwrap().1.clone();
+            let (_,samples)=draw(&mut page,vec![]);
+            let initial=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
+            for (tab,label) in [(1,"판매 설정"),(2,"배송 설정"),(0,"기본 정보")]{
+                click(&mut page,label);
+                let (output,samples)=draw(&mut page,vec![]);
+                let (active,row)=page.geometry_current_channel_state().1.expect("channel draft");
+                assert_eq!(active,tab);
+                assert_eq!(row,&draft,"tab navigation may not mutate policy");
+                assert_eq!(page.geometry_current_channel_state().0,&original);
+                let viewport=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
+                assert_rect_geometry("channel tab viewport",viewport,initial,0.5);
+                let expected=match tab{0=>"판매 경로 명칭",1=>"거래 유형",_=>"상품 인도 방식"};
+                assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
+                if tab==2{
+                    assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
+                    assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
+                }
+            }
+            click(&mut page,"적용");
+            let (rows,modal)=page.geometry_current_channel_state();
+            assert!(modal.is_none(),"valid staged policy must apply");
+            let row=rows.as_array().unwrap().last().unwrap();
+            assert_eq!(row["active"],false);
+            assert_eq!(row["showInReception"],false);
+            assert_eq!(row["policy"],draft["policy"]);
+            assert_eq!(rows.as_array().unwrap().len(),original.as_array().unwrap().len()+1);
+            assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
+        }
+    }
+
+    #[test]
     fn actual_settings_scroll_forms_reserve_rail_space(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{

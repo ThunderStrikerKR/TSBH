@@ -886,7 +886,9 @@ const rejectedUiCopy=[
 ];
 const approvedUiCopy=new Map([
   // 298차 사용자 요청: only this empty input's hint, not a permanent label.
-  ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1]
+  ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1],
+  // 317차 transferred the already approved empty-field hint to its shared owner.
+  ['settings_layout.rs:form_text_controls:flexible_text_field_with_required:"해당 시 입력"',1]
 ]);
 function directUiCopy(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v);
@@ -1159,7 +1161,13 @@ function compositionIndex(file,parsed){
     last=fn;
     if(tokens[i].kind==="literal")continue;
     if((v[i]==="if"||v[i]==="while")&&v[i+1]==="false"&&v[i+2]==="{"&&pairs.has(i+2))dead.push([i+2,pairs.get(i+2)]);
-    if((v[i]==="mod"||v[i]==="as")&&["popup","ui_layout","checkbox","table","settings_layout"].includes(v[i+1]))shadow.add(v[i+1]);
+    if((v[i]==="mod"||v[i]==="as")&&["popup","ui_layout","checkbox","table","settings_layout"].includes(v[i+1])){
+      // settings_view owns the real external settings_layout module. Admit
+      // only its existing module-level declaration, never aliases or inline modules.
+      const realSettingsOwner=file==="settings_view.rs"&&!fn&&
+        v.slice(i-4,i+3).join(" ")==="pub ( crate ) mod settings_layout ;";
+      if(!realSettingsOwner)shadow.add(v[i+1]);
+    }
     if(v[i-1]==="."&&compositionEntryRaw.has(v[i])&&callOpen(v,pairs,i+1)>=0&&fn)raw.set(fn,tokens[i].line);
     if(v[i-1]==="fn")continue;
     const name=v[i],root=compositionRootNames.get(name),qualified=v[i-1]==="::"?v[i-2]+"::"+name:null;
@@ -1229,7 +1237,12 @@ function compositionAdmissionSelfTest(){
   const compact="fn options(){checkbox::compact_choice_group(ui,values,draw);}";
   const list="fn show(){popup::bounded_modal_window(ctx);popup::modal_flow_workspace(ui,|master|{master.toolbar_list_region(id,height,draw);});}";
   const listRules={[file+":show"]:reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".toolbar_list_region":1},"modal")};
+  const settingsFile="settings_view.rs",settingsSource="pub(crate) mod settings_layout; fn show(){popup::fixed_form_editor_window(ctx,|workspace|{settings_layout::editor_sections(workspace);});}";
+  const settingsRules={[settingsFile+":show"]:reviewedComposition({"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},"modal")};
   const cases=[
+    ["real settings owner declaration",check(settingsSource,"",settingsRules,settingsFile),false],
+    ["inline settings owner shadow",check(settingsSource.replace("mod settings_layout;","mod settings_layout {}"),"",settingsRules,settingsFile),true],
+    ["aliased settings owner shadow",check(settingsSource.replace("pub(crate) mod settings_layout;","use fake as settings_layout;"),"",settingsRules,settingsFile),true],
     ["bounded list normal",check(list,"",listRules),false],
     ["bounded list wrong receiver",check(list.replace("master.toolbar_list_region","other.toolbar_list_region"),"",listRules),true],
     ["bounded list old window",check(list.replace("bounded_modal_window","modal_window"),"",listRules),true],
@@ -1267,7 +1280,7 @@ const compositeContracts = {
   "scrollbar/mod.rs:fixed_form_viewport":{"fixed_native_viewport":1,"apply_management_scroll_role":1,"fixed_form_content_width":1,".apply_shared_width":1},
   "popup/mod.rs:fixed_form_region":{".body_region":1,"scrollbar::fixed_form_viewport":1},
   "popup/mod.rs:bounded_modal_window":{"modal_bounded_content_width":1,"modal_window":1,".default_width":1,".min_width":1,".max_width":1},
-  "popup/mod.rs:toolbar_list_region":{"modal_body_height_budget":1,"modal_master_header_with_toolbar_height":1,".body_region":1,"ui_layout::fixed_result_viewport":1},
+  "popup/mod.rs:toolbar_list_region":{"modal_body_height_budget":1,"modal_master_header_with_toolbar_height":1,".body_region":1,"scrollbar::fixed_result_viewport":1},
   "popup/mod.rs:header_with_status_actions":{".header_with_toolbar":1,"button::action":1,"ui_primitives::truncated_label":1,"typography::caption":1},
   "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
   "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
@@ -1553,7 +1566,10 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     // A new settings editor must declare its reviewed body role rather than
     // silently reusing the old generic viewport. Existing list/viewer roles
     // outside settings are not reclassified by this rule.
-    if(file==="settings_view.rs"&&!fixedFormScopes.has(scope)
+    const reviewedSenderList=scope==="settings_view.rs:show_sender_registry_dialog"&&
+      match(i,"popup::modal_flow_workspace")&&
+      compositeContracts[scope]?.[compositionStrict]==="modal"&&compositeContracts[scope][".toolbar_list_region"]===1;
+    if(file==="settings_view.rs"&&!fixedFormScopes.has(scope)&&!reviewedSenderList
       &&["fixed_form_editor_window","modal_editor_workspace","modal_flow_workspace","modal_flow_workspace_measured"].some(name=>match(i,"popup::"+name)))
       flag(i,"new settings modal requires an explicit reviewed body role: "+scope);
     if(v[i]==="fixed_form_viewport"&&!["scrollbar/mod.rs","popup/mod.rs"].includes(file)&&!testOnlyUiFile(file))
@@ -1673,7 +1689,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     ],
     "popup/mod.rs:toolbar_list_region":[
       ["let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);",1],
-      ["self.body_region(|host|crate::ui_layout::fixed_result_viewport(host,id,height,contents))",1]
+      ["self.body_region(|host|crate::scrollbar::fixed_result_viewport(host,id,height,contents))",1]
     ],
     "popup/mod.rs:header_with_status_actions":[
       ["self.header_with_toolbar(title,close_label,enabled,|toolbar|",1],
@@ -1853,7 +1869,7 @@ function compositeSelfTest(){
   assert.equal(bandHits(bandSource.replace("top,id","top.shrink2(inset),id")).length,1);
   assert.equal(bandHits(bandSource.replace("bottom,id","top,id")).length,1);
   const popupSample='fn bounded_modal_window(){let width=modal_bounded_content_width(area.width(),preferred);modal_window(ctx,title,id,area).default_width(width).min_width(width).max_width(width)}';
-  const listSample='fn toolbar_list_region(){let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);self.body_region(|host|crate::ui_layout::fixed_result_viewport(host,id,height,contents))}';
+  const listSample='fn toolbar_list_region(){let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);self.body_region(|host|crate::scrollbar::fixed_result_viewport(host,id,height,contents))}';
   const boundedHits=source=>auditComposite(source,"popup/mod.rs").filter(hit=>hit.rule.startsWith("bounded popup composition")&&(hit.rule.includes(":bounded_modal_window ")||hit.rule.includes(":toolbar_list_region ")));
   assert.equal(boundedHits(popupSample+listSample).length,0);
   assert.ok(boundedHits(popupSample.replace("max_width(width)","max_width(500.0)")+listSample).length>0);
@@ -3595,7 +3611,7 @@ function auditNavigationStrip(source,file){
       flag("header gap belongs to shared management header");
     if(v.includes("management_page_title_top_gap")||v.includes("freight_top_content")||v.includes("page_heading"))
       flag("page-specific title geometry is forbidden");
-    if(v.filter(x=>x==="management_tabs").length!==(file==="settings_view.rs"?2:0))
+    if(v.includes("management_tabs"))
       flag("page-specific tab viewport is forbidden");
   }
   if(file==="ui_layout.rs"){

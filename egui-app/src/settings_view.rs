@@ -2802,6 +2802,22 @@ impl SettingsView {
             _=>unreachable!(),
         }
     }
+    pub(crate) fn geometry_open_current_channel(&mut self,ready:bool){
+        let mut modal=ChannelModal::new();
+        if ready{
+            modal.row["name"]=json!("합성 신규 경로");
+            modal.row["platform"]=json!("offline");
+            modal.row["businessId"]=json!("business-0");
+            channel_set_transaction(&mut modal.row,"B2C");
+            modal.row["policy"]["pricing"]=json!("RETAIL_PRICE");
+            channel_set_fulfillment(&mut modal.row,"PICKUP");
+        }
+        self.draft["dispatchLocations"]=canonical("dispatchLocations",None);
+        self.channel_modal=Some(modal);
+    }
+    pub(crate) fn geometry_current_channel_state(&self)->(&Value,Option<(usize,&Value)>){
+        (&self.draft["salesChannels"],self.channel_modal.as_ref().map(|modal|(modal.tab,&modal.row)))
+    }
     pub(crate) fn geometry_open_scroll_form(&mut self,kind:usize){
         match kind{
             0|7=>{

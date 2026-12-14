@@ -662,7 +662,13 @@ mod maximum_settings_form_height_tests{
         assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,24.0,|_|[(1,36.0)]),99.0);
         assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,0.0,|_|[(1,36.0)]),67.0);
         assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,24.0,|_|[(0,0.0)]),24.0);
-        for height in [dispatch_editor_body_height,business_editor_body_height,channel_editor_body_height,sender_editor_body_height]{
+        // Exercise both legacy and current channel geometry without dropping the
+        // existing edit/create, short-height and narrow-width expectations.
+        let legacy_channel=|ctx:&Context,area:egui::Rect,width:f32,editing:bool|channel_editor_body_height(ctx,area,width,editing,false);
+        let current_channel=|ctx:&Context,area:egui::Rect,width:f32,editing:bool|channel_editor_body_height(ctx,area,width,editing,true);
+        let heights:[fn(&Context,egui::Rect,f32,bool)->f32;5]=[
+            dispatch_editor_body_height,business_editor_body_height,legacy_channel,current_channel,sender_editor_body_height];
+        for height in heights{
             let create=height(ctx,tall,560.0,false);
             let edit=height(ctx,tall,560.0,true);
             assert!(edit>create);
