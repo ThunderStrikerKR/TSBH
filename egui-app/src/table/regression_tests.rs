@@ -820,10 +820,10 @@ mod shared_table_rendered_geometry_tests{
                         let mut painted=Vec::new();for s in &output.shapes{
                             let mut local=Vec::new();collect(&s.shape,&mut local);
                             for (rect,color) in &local{
-                                if *color==egui::Color32::from_gray(54){
+                                if *color==egui::Color32::from_gray(54)||*color==egui::Color32::from_gray(57){
                                     let visible=rect.intersect(s.clip_rect);
                                     assert!(!visible.is_positive()||frame.shrink(theme::FRAME_STROKE_WIDTH).expand(0.05).contains_rect(visible),
-                                        "row rule overlaps the perimeter: {visible:?} vs {frame:?}");
+                                        "grid rule overlaps the perimeter: {visible:?} vs {frame:?}");
                                 }
                                 if (*color==egui::Color32::from_gray(24)||*color==egui::Color32::from_gray(32))&&
                                     rows.iter().any(|(_,row)|(row.min-rect.min).length()<=0.5&&(row.max-rect.max).length()<=0.5){
@@ -860,6 +860,79 @@ mod shared_table_rendered_geometry_tests{
                             "a cell/action list must not show whole-row hover");
                     }
                 }
+            }
+        }
+    }
+    #[test]
+    fn reserved_registry_native_wheel_and_handle_drag_keep_grid_inside_frame(){
+        fn inspect(shape:&egui::Shape,clip:Rect,rail:Rect,interior:Rect,handles:&mut Vec<Rect>){
+            match shape{
+                egui::Shape::Vec(shapes)=>for shape in shapes{inspect(shape,clip,rail,interior,handles);},
+                egui::Shape::Rect(shape)=>{
+                    let visible=shape.rect.intersect(clip);
+                    if !visible.is_positive(){return;}
+                    if shape.fill==egui::Color32::from_gray(54)||shape.fill==egui::Color32::from_gray(57){
+                        // Actual emitted grid paint, not only logical trace positions.
+                        assert!(interior.expand(0.5).contains_rect(visible),"scrolled grid escaped frame");
+                    }
+                    if shape.fill.a()>0&&rail.expand(1.0).contains_rect(visible)&&
+                        visible.width()>=4.0&&visible.width()<=12.0&&
+                        visible.height()>=20.0&&visible.height()<rail.height()-2.0{
+                        handles.push(visible);
+                    }
+                },
+                _=>{}
+            }
+        }
+        for scale in [1.0,1.25,1.5,2.0]{
+            for width in [640.0,280.0]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1000.0,800.0));
+                let draw=|events:Vec<egui::Event>|{
+                    let mut viewport=Rect::NOTHING;
+                    let mut rows=Vec::new();
+                    TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            ui.allocate_ui_with_layout(Vec2::new(width,600.0),Layout::top_down(Align::Min),|slot|{
+                                slot.set_width(width);slot.set_max_width(width);
+                                viewport=crate::table::registry_table_reserved_rows(slot,"native-grid-drag",
+                                    ["name","action"],[240.0,100.0],10,100,None,
+                                    |_|crate::table::RowTone::Alternating,|_,_,index,rect|rows.push((index,rect)));
+                            });
+                        });
+                    });
+                    let trace=TRACE.with(|trace|trace.borrow_mut().take()).unwrap();
+                    let frame=trace.iter().find(|(name,_)|*name=="table perimeter").unwrap().1;
+                    let first=rows.iter().filter(|(_,rect)|rect.intersect(viewport).height()>1.0)
+                        .map(|(index,_)|*index).min().expect("visible real row");
+                    let rail=Rect::from_min_max(egui::pos2(viewport.right(),viewport.top()),
+                        egui::pos2(frame.right(),viewport.bottom()));
+                    let mut handles=Vec::new();
+                    for shape in &output.shapes{inspect(&shape.shape,shape.clip_rect,rail,frame.shrink(theme::FRAME_STROKE_WIDTH),&mut handles);}
+                    (first,viewport,rail,handles)
+                };
+                for _ in 0..3{let _=draw(vec![]);}
+                let (initial,viewport,_,_)=draw(vec![]);
+                let pointer=viewport.center();
+                for _ in 0..3{let _=draw(vec![egui::Event::PointerMoved(pointer),egui::Event::MouseWheel{
+                    unit:egui::MouseWheelUnit::Point,delta:egui::vec2(0.0,-720.0),modifiers:egui::Modifiers::NONE}]);}
+                for _ in 0..20{let _=draw(vec![]);}
+                let (scrolled,_,rail,handles)=draw(vec![]);
+                assert!(scrolled>initial,"native wheel did not advance visible rows");
+                assert_geometry_value("registry native rail","width",rail.width(),10.0,0.5);
+                let handle=handles.into_iter().min_by(|a,b|a.height().total_cmp(&b.height()))
+                    .expect("native painted scrollbar handle");
+                let start=handle.center();
+                let target=egui::pos2(start.x,rail.top()+handle.height()*0.5+2.0);
+                assert!(target.y<start.y-1.0,"wheel must move the actual handle before drag");
+                let _=draw(vec![egui::Event::PointerMoved(start)]);
+                let _=draw(vec![egui::Event::PointerButton{pos:start,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}]);
+                let _=draw(vec![egui::Event::PointerMoved(target)]);
+                let _=draw(vec![egui::Event::PointerButton{pos:target,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}]);
+                for _ in 0..8{let _=draw(vec![]);}
+                let (dragged,_,_,_)=draw(vec![]);
+                assert!(dragged<scrolled,"dragging actual native handle did not move visible rows back");
             }
         }
     }

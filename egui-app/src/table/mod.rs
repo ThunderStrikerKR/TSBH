@@ -251,59 +251,63 @@ pub(crate) fn paint_management_row_surface(painter:&egui::Painter,rect:Rect,inde
 
 /// All table rows use the same filled 1pt rule inside the bottom edge.
 /// Do not center a stroke on the boundary: clipping would halve its width.
-pub(crate) fn paint_management_table_row_rule(painter:&egui::Painter,rect:Rect){
+fn row_rule_rect(rect:Rect)->Rect{
     let top=(rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top());
-    theme::paint_management_table_rule(painter,Rect::from_min_max(
-        egui::pos2(rect.left(),top),rect.right_bottom()
-    ),theme::TableRule::Row);
+    Rect::from_min_max(egui::pos2(rect.left(),top),rect.right_bottom())
+}
+pub(crate) fn paint_management_table_row_rule(painter:&egui::Painter,rect:Rect){
+    theme::paint_management_table_rule(painter,row_rule_rect(rect),theme::TableRule::Row);
 }
 
-/// Ordinary management row rules are reserved on their original paint layer
-/// and finalized only when egui has returned the actual native table frame.
-/// Inline lists and standalone row tests retain their direct renderer.
+/// Structural grid rules retain their original native paint layer and order.
+/// A measured frame owns the outermost point, not an estimated row index.
+/// Inline lists mask the parent capture and keep their own direct renderer.
 #[derive(Clone)]
-struct DeferredRowEdge{painter:egui::Painter,slot:egui::layers::ShapeIdx,rect:Rect}
-type RowEdgeStack=Vec<Vec<DeferredRowEdge>>;
-fn row_edge_stack_id()->egui::Id{egui::Id::new("shared-table-row-edge-stack")}
-struct RowEdgeCapture{ctx:egui::Context,active:bool}
-impl RowEdgeCapture{
-    fn begin(ui:&Ui)->Self{
-        ui.ctx().data_mut(|data|data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).push(Vec::new()));
+struct DeferredGridEdge{painter:egui::Painter,slot:egui::layers::ShapeIdx,rect:Rect,rule:theme::TableRule}
+type GridEdgeStack=Vec<Option<Vec<DeferredGridEdge>>>;
+fn grid_edge_stack_id()->egui::Id{egui::Id::new("shared-table-grid-edge-stack")}
+struct GridEdgeCapture{ctx:egui::Context,active:bool}
+impl GridEdgeCapture{
+    fn begin(ui:&Ui)->Self{Self::push(ui,Some(Vec::new()))}
+    fn direct(ui:&Ui)->Self{Self::push(ui,None)}
+    fn push(ui:&Ui,edges:Option<Vec<DeferredGridEdge>>)->Self{
+        ui.ctx().data_mut(|data|data.get_temp_mut_or_default::<GridEdgeStack>(grid_edge_stack_id()).push(edges));
         Self{ctx:ui.ctx().clone(),active:true}
     }
-    fn take(&mut self)->Vec<DeferredRowEdge>{
+    fn take(&mut self)->Vec<DeferredGridEdge>{
         self.active=false;
-        self.ctx.data_mut(|data|data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).pop().unwrap_or_default())
+        self.ctx.data_mut(|data|data.get_temp_mut_or_default::<GridEdgeStack>(grid_edge_stack_id()).pop().flatten().unwrap_or_default())
     }
     fn finish(mut self,frame:Rect){
         let interior=frame.shrink(theme::FRAME_STROKE_WIDTH);
         for edge in self.take(){
             let rect=edge.rect.intersect(interior);
             if rect.is_positive(){
-                edge.painter.set(edge.slot,theme::management_table_rule_shape(rect,theme::TableRule::Row));
+                edge.painter.set(edge.slot,theme::management_table_rule_shape(rect,edge.rule));
             }
         }
     }
 }
-impl Drop for RowEdgeCapture{
+impl Drop for GridEdgeCapture{
     fn drop(&mut self){if self.active{let _=self.take();}}
+}
+fn paint_grid_rule(ui:&Ui,painter:&egui::Painter,rect:Rect,rule:theme::TableRule){
+    let active=ui.ctx().data_mut(|data|data.get_temp_mut_or_default::<GridEdgeStack>(grid_edge_stack_id()).last().is_some_and(Option::is_some));
+    if !active{theme::paint_management_table_rule(painter,rect,rule);return;}
+    let slot=painter.add(egui::Shape::Noop);
+    let painter=painter.clone();
+    ui.ctx().data_mut(|data|{
+        if let Some(Some(edges))=data.get_temp_mut_or_default::<GridEdgeStack>(grid_edge_stack_id()).last_mut(){
+            edges.push(DeferredGridEdge{painter,slot,rect,rule});
+        }
+    });
 }
 pub(crate) fn paint_management_row_edge(ui:&Ui,rect:Rect,outline:Option<crate::highlight::Role>){
     if let Some(role)=outline{
         crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,role);
         return;
     }
-    let active=ui.ctx().data_mut(|data|!data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).is_empty());
-    if !active{paint_management_table_row_rule(ui.painter(),rect);return;}
-    let top=(rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top());
-    let rule=Rect::from_min_max(egui::pos2(rect.left(),top),rect.right_bottom());
-    let painter=ui.painter().clone();
-    let slot=painter.add(egui::Shape::Noop);
-    ui.ctx().data_mut(|data|{
-        if let Some(edges)=data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).last_mut(){
-            edges.push(DeferredRowEdge{painter,slot,rect:rule});
-        }
-    });
+    paint_grid_rule(ui,ui.painter(),row_rule_rect(rect),theme::TableRule::Row);
 }
 
 /// Fixed and variable row viewports share the minimum-width and zero-gap
@@ -346,7 +350,7 @@ pub(crate) fn management_master_column_rules(
             Rect::from_min_max(egui::pos2(x-0.5,region.top()),egui::pos2(x+0.5,region.bottom())),clip,None);
         if x>clip.left() && x<clip.right() {
             let half=theme::SOFT_DIVIDER_WIDTH/2.0;
-            theme::paint_management_table_rule(&painter,Rect::from_min_max(
+            paint_grid_rule(ui,&painter,Rect::from_min_max(
                 egui::pos2(x-half,region.top()),egui::pos2(x+half,region.bottom())
             ),theme::TableRule::Column);
         }
@@ -391,7 +395,7 @@ pub(crate) fn show<R>(
     };
     // Draw directly on the existing UI; do not allocate a scope or alter
     // persistent widget IDs, the scroll salt, or keyboard focus.
-    let edges=RowEdgeCapture::begin(ui);
+    let edges=GridEdgeCapture::begin(ui);
     let (body,result)=draw(ui,layout);
     #[cfg(test)]
     {
@@ -702,6 +706,7 @@ pub(crate) enum InlineHeader<'a>{
 pub(crate) fn inline<R>(
     ui:&mut Ui,header:InlineHeader<'_>,draw:impl FnOnce(&mut Ui)->R
 )->R{
+    let _direct_edges=GridEdgeCapture::direct(ui);
     let (rect,rail)=match header{
         InlineHeader::Reception{editable}=>(reception_items_header(ui,editable),None),
         InlineHeader::ReceptionDocked{editable,rail}=>(reception_items_header(ui,editable),Some(rail)),
