@@ -84,10 +84,10 @@ const tableContracts = {
   },
   "client_manager.rs:show_page":{show:1,fixed_rows_snapshot:1,row_scope:1,management_row_with_tags:1,management_client_header_with_tags:1},
   "client_chooser.rs:show":{show:1,fixed_rows:1,row_scope:1,management_row:1,management_client_header:1},
-  "alias_manager.rs:show_page":{registry_table:1,registry_cell:1,registry_row_hit:1},
-  "brand_manager.rs:show_page":{registry_table:1,registry_cell:1,registry_row_hit:1},
-  "model_group_manager.rs:show_page":{registry_table:1,registry_cell:1,registry_row_hit:1},
-  "model_group_manager.rs:show_editor":{registry_table:1,registry_cell:1,registry_actions:1},
+  "alias_manager.rs:show_page":{registry_table:1,registry_cell:4,registry_row_hit:1},
+  "brand_manager.rs:show_page":{registry_table:1,registry_cell:2,registry_row_hit:1},
+  "model_group_manager.rs:show_page":{registry_table:1,registry_cell:4,registry_row_hit:1},
+  "model_group_manager.rs:show_editor":{registry_table:1,registry_cell:3,registry_actions:1},
   "product_manager.rs:show_detail":{management_readonly_table:1},
   "product_excel_ui.rs:show_review":{management_readonly_table:1},
   "freight_manager.rs:group_rate_dialog":{registry_table_min_rows:1,registry_cell:1},
@@ -114,7 +114,7 @@ const tableOwnerContracts = {
   "table/mod.rs:finish_inline":{finish:1},
   "table/mod.rs:finish":{outline_bounds:1,paint_frame:1},
   "table/mod.rs:new":{outline_bounds:1},
-  "table/mod.rs:paint":{paint_frame:1,paint_rail_separator:1},
+  "table/mod.rs:paint":{paint_frame:1,paint_rail_separator:2},
   "table/mod.rs:paint_rail_separator":{".rect_filled":1},
   "table/mod.rs:row_scope":{".restrict_shared_clip":1},
   "table/mod.rs:paint_frame":{paint_frame_with_painter:1},
@@ -1145,7 +1145,7 @@ export function audit(source,file,checkTableContracts=false,review=null){
       if(!scope.startsWith(file+":"))continue;
       for(const [entry,min] of Object.entries(required)){
         const count=sharedCalls.get(scope+":"+entry)||0;
-        if(count<min)hits.push({line:1,rule:"missing shared table contract: "+scope+
+        if(count!==min)hits.push({line:1,rule:"missing shared table contract: "+scope+
           " requires "+entry+" ("+count+"/"+min+")"});
       }
     }
@@ -1743,7 +1743,7 @@ function selfTest(){
   assert.equal(audit("fn date_calendar(){egui::Grid::new(id);}","navigation.rs").length,0);
   assert.ok(audit("fn unrelated(){egui::Grid::new(id);}","navigation.rs").some(h=>h.rule.includes("native Grid")));
   // This synthetic file omits both the list and the detail renderer.
-  const registry="fn show_editor(){table::registry_table();table::registry_cell();table::registry_actions();}";
+  const registry="fn show_editor(){table::registry_table();table::registry_cell();table::registry_cell();table::registry_cell();table::registry_actions();}";
   assert.equal(audit(registry,"model_group_manager.rs",true).filter(hit=>hit.rule.includes("show_editor requires")).length,0);
   assert.equal(audit(registry.replace("table::registry_cell();",""),"model_group_manager.rs",true).filter(hit=>hit.rule.includes("show_editor requires")).length,1);
   assert.equal(audit(registry.replace("table::registry_cell();","fake::registry_cell();"),"model_group_manager.rs",true).filter(hit=>hit.rule.includes("show_editor requires")).length,1);
@@ -1787,7 +1787,7 @@ function selfTest(){
   assert.equal(missing("fn finish(){paint_frame(ui,outline_bounds(h,b));}","table/mod.rs","table/mod.rs:finish").length,0);
   assert.equal(missing("fn finish(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:finish").length,1);
   assert.equal(missing("fn new(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:new").length,0);
-  assert.equal(missing("fn paint(){paint_rail_separator(p,r,f,b);paint_frame(ui,r);}","table/mod.rs","table/mod.rs:paint").length,0);
+  assert.equal(missing("fn paint(){paint_rail_separator(p,r,f,b);paint_frame(ui,r);} fn paint(){paint_rail_separator(p,r,f,b);}","table/mod.rs","table/mod.rs:paint").length,0);
   assert.equal(missing("fn paint(){paint_frame(ui,r);}","table/mod.rs","table/mod.rs:paint").length,1);
   assert.equal(missing("fn paint_frame(){paint_frame_with_painter(p,r);}","table/mod.rs","table/mod.rs:paint_frame").length,0);
   assert.equal(missing("fn paint_frame(){}","table/mod.rs","table/mod.rs:paint_frame").length,1);
@@ -3248,6 +3248,264 @@ function contractRange(values,start,end){
   if(last<0)throw Error("Missing contract end: "+end);
   return values.slice(first+a.length,last);
 }
+
+/* TUI-G01~07: full and selected CT-04-C runs require actual table calls.
+ * Derive the required source set from the contracts, not a parallel list. */
+function requiredTableContractFiles(){
+  return new Set([...Object.keys(tableContracts),...Object.keys(tableOwnerContracts)].map(scope=>scope.split(":")[0]));
+}
+// Reviewed geometry and paint owner bodies. Token comparison ignores comments
+// and formatting, but locks arguments, control flow and call ordering.
+// Legitimate owner changes require explicit contract review.
+// Same-name methods are checked together in source order.
+const tableGeometryBodies=Object.freeze({
+  "strict_viewport_clip": [
+    "{ viewport . translate ( body . max_rect ( ) . min . to_vec2 ( ) ) . intersect ( body . clip_rect ( ) ) }"
+  ].join(" "),
+  "row_scope": [
+    "{ ui . scope_builder ( egui :: UiBuilder :: new ( ) . id_salt ( id ) . aligned_max_rect ( crate :: ui_layout :: geometry :: aligned_rect ( rect ) ) .",
+    "layout ( egui :: Layout :: top_down ( egui :: Align :: Min ) ) , | row | { row . restrict_shared_clip ( rect ) ; draw ( row ) }",
+    ") }"
+  ].join(" "),
+  "paint_management_row_surface": [
+    "{ if selected { crate :: highlight :: paint_fill ( painter , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Selected ) ; }",
+    "else if hovered { crate :: highlight :: paint_fill ( painter , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: RowHover ) ; }",
+    "else { paint_management_table_row_background ( painter , rect , index ) ; } }"
+  ].join(" "),
+  "fixed_row": [
+    "{ row_scope ( ui , id , rect , | row | { row . shared_allocate_exact_size ( rect . size ( ) , egui :: Sense :: hover ( ) ) ;",
+    "# [ cfg ( test ) ] crate :: ui_test_support :: record_highlight_target ( \"table row\" , rect , row . clip_rect ( ) ) ; let selected = matches ! ( tone ,",
+    "RowTone :: SelectedIf ( true ) ) ; let hovered = matches ! ( tone , RowTone :: SelectedIf ( false ) | RowTone :: Interactive ( true ) ) && row",
+    ". is_enabled ( ) && row . rect_contains_pointer ( rect ) ; paint_management_row_surface ( row . painter ( ) , rect , index , selected , hovered ) ; let cells =",
+    "management_table_cells ( rect . min , widths , rect . height ( ) , gap ) ; draw ( row , cells ) ; let grid = body_column_region ( rect ) ;",
+    "management_table_column_rules ( row , grid , & cells , gap ) ; paint_management_row_edge ( row , rect , selected . then_some ( crate :: highlight :: Role :: Selected ) ) ;",
+    "} ) ; }"
+  ].join(" "),
+  "history_row": [
+    "{ row_scope ( ui , id , rect , | row | { row . shared_allocate_exact_size ( rect . size ( ) , egui :: Sense :: hover ( ) ) ;",
+    "# [ cfg ( test ) ] crate :: ui_test_support :: record_highlight_target ( \"history row\" , rect , row . clip_rect ( ) ) ; if let Some ( block ) = detail",
+    "{ row . painter ( ) . rect_filled ( rect , 0.0 , theme :: surface_palette ( theme :: SurfaceRole :: Workspace , theme :: VisualState :: Normal ) . fill )",
+    "; crate :: card :: paint_shipment_detail_surface ( row , block , theme :: surface_palette ( theme :: SurfaceRole :: Panel , theme :: VisualState :: Normal ) . fill , false )",
+    "; } else { paint_management_row_surface ( row . painter ( ) , rect , index , false , false ) ; paint_management_row_edge ( row , rect , None ) ; } draw",
+    "( row ) ; if detail . is_none ( ) { let cells = management_table_cells ( rect . min , widths , rect . height ( ) , gap ) ; management_table_column_rules",
+    "( row , body_column_region ( rect ) , & cells , gap ) ; } overlay ( row ) ; } ) ; }"
+  ].join(" "),
+  "management_readonly_table": [
+    "{ assert ! ( ! headings . is_empty ( ) , \"a management table needs at least one column\" ) ; let original_spacing = management_table_container_style ( ui ) ; let viewport_width = ui . available_rect_before_wrap ( ) . intersect",
+    "( ui . clip_rect ( ) ) . width ( ) . max ( 1.0 ) ; let available_data_width = ( viewport_width - ui . spacing ( ) . scroll . allocated_width",
+    "( ) ) . max ( 1.0 ) ; let widths = widths_for_available ( available_data_width ) ; assert_eq ! ( headings . len ( ) , widths . len ( ) ,",
+    "\"management table heading and width counts must match\" ) ; assert ! ( widths . iter ( ) . all ( | width | width . is_finite ( ) && * width > 0.0 ) , \"management table column widths must be finite and positive\" ) ;",
+    "let minimum_width = column_span ( & widths , theme :: SPACE_8 ) ; crate :: table :: show ( ui , crate :: table :: Header :: List ( minimum_width ) ,",
+    "| ui , layout | { let row_height = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let mut row_left = None ; let output = crate :: table :: fixed_rows ( ui , crate ::",
+    "table :: Viewport { width : layout . table_width , height : max_height } , id , row_height , rows . len ( ) , | body , range | { let",
+    "origin = body . max_rect ( ) . min ; let first = range . start ; for index in range { let values = & rows [ index ] ; debug_assert_eq",
+    "! ( values . len ( ) , widths . len ( ) , \"management table row must match its column count\" ) ; let row_rect = fixed_row_rect ( origin , index , first , layout . table_width ,",
+    "row_height ) ; row_left . get_or_insert ( row_rect . left ( ) ) ; row_scope ( body , index , row_rect , | row | { row . shared_allocate_exact_size ( row_rect .",
+    "size ( ) , Sense :: hover ( ) ) ; paint_management_row_surface ( row . painter ( ) , row_rect , index , false , false ) ; let columns = column_rects",
+    "( row_rect . min , & widths , row_height , theme :: SPACE_8 ) . collect :: < Vec < _ > > ( ) ; for ( column , ( value",
+    ", cell ) ) in values . iter ( ) . zip ( & columns ) . enumerate ( ) { paint_management_text_cell ( row , cell . shrink2 ( Vec2 :: new",
+    "( theme :: SPACE_8 , 0.0 ) ) , value , value , typography :: ManagementTableCellRole :: Text , if right_aligned . contains ( & column ) { egui :: Align2 ::",
+    "RIGHT_CENTER } else { egui :: Align2 :: LEFT_CENTER } , ( index , column ) , false ) ; } management_table_column_rules ( row , body_column_region ( row_rect ) , & columns",
+    ", theme :: SPACE_8 ) ; paint_management_row_edge ( row , row_rect , None ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record ( \"readonly data row\" , row_rect )",
+    "; } ) ; } } ) ; let x = row_left . unwrap_or ( layout . header_rect . left ( ) - output . state . offset . x ) ;",
+    "let columns = column_rects ( egui :: pos2 ( x , layout . header_rect . top ( ) ) , & widths , layout . header_rect . height ( ) - theme",
+    ":: MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT , theme :: SPACE_8 ) . collect :: < Vec < _ > > ( ) ; crate :: table :: header_columns ( ui , layout . header_rect , layout",
+    ". header_content_rect , & columns , theme :: SPACE_8 , | ui , area | { for ( index , ( heading , cell ) ) in headings . iter ( )",
+    ". zip ( & columns ) . enumerate ( ) { let alignment = if right_aligned . contains ( & index ) { crate :: table :: HeadingAlign :: Right { inset",
+    ": theme :: SPACE_8 , min_left : None } } else { crate :: table :: HeadingAlign :: Left ( theme :: SPACE_8 ) } ; let label = typography :: management_table_header_galley",
+    "( ui , heading ) ; crate :: table :: heading ( ui , * cell , area , cell . intersect ( area ) , alignment , label , None )",
+    "; } } ) ; ( output . geometry , ( ) ) } ) ; restore_management_table_style ( ui , original_spacing ) ; }"
+  ].join(" "),
+  "registry_table_inner": [
+    "{ let gap = theme :: SPACE_8 ; let columns = columns . into ( ) ; let minimum = columns . minimum_width ( gap ) ; let spacing = crate ::",
+    "table :: management_table_container_style ( ui ) ; let content_height = display_count as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let viewport_width = ui . available_rect_before_wrap ( ) . intersect ( ui . clip_rect",
+    "( ) ) . width ( ) . max ( 1.0 ) ; let horizontal = minimum > ( viewport_width - ui . spacing ( ) . scroll . allocated_width ( )",
+    ") . max ( 1.0 ) + 0.01 ; let fitting = real_rows_only && ! horizontal && content_height <= height ; let short_content = fitting && content_height < height ; let inner",
+    "= crate :: table :: show ( ui , crate :: table :: Header :: List ( minimum ) , | ui , layout | { let widths = columns . widths",
+    "( layout . table_width , gap ) ; let mut row_left = None ; let viewport_height = if reserve_rows { height . max ( 1.0 ) } else { height . min",
+    "( ui . available_height ( ) ) . max ( 1.0 ) } ; let viewport = crate :: table :: Viewport { width : layout . table_width , height : viewport_height",
+    "} ; let output = fixed_rows_with_minimum_height ( ui , viewport , id , theme :: MANAGEMENT_COMPACT_ROW_HEIGHT , display_count , true , None , if reserve_rows { viewport_height } else { theme ::",
+    "MANAGEMENT_COMPACT_ROW_HEIGHT } , reveal , | body , visible | { let origin = body . max_rect ( ) . min ; let first = visible . start ; for index in",
+    "visible { let rect = crate :: table :: fixed_row_rect ( origin , index , first , layout . table_width , theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) ; row_left . get_or_insert ( rect .",
+    "left ( ) ) ; let real = index < count ; let presentation = if real { tone ( index ) } else { RowTone :: Alternating } ; crate ::",
+    "table :: fixed_row ( body , index , rect , index , & widths , gap , presentation , | row , cells | { if real { # [ cfg (",
+    "test ) ] crate :: ui_test_support :: record_component_geometry ( \"registry grid row\" , rect , row . clip_rect ( ) , None ) ; draw ( row , cells , index , rect )",
+    "; } } ) ; } } ) ; let cells = crate :: table :: management_table_cells ( egui :: pos2 ( row_left . unwrap_or ( layout . header_rect . left (",
+    ") - output . state . offset . x ) , layout . header_rect . top ( ) ) , & widths , layout . header_rect . height ( ) , gap",
+    ") ; crate :: table :: header_columns ( ui , layout . header_rect , layout . header_content_rect , & cells , gap , | ui , area | { for ( i",
+    ", cell ) in cells . iter ( ) . enumerate ( ) { crate :: table :: heading ( ui , * cell , area , cell . intersect ( area",
+    ") , if i == 0 || ( columns . left_text_headings && i < columns . stretch ) { crate :: table :: HeadingAlign :: Left ( theme :: SPACE_8 ) }",
+    "else { crate :: table :: HeadingAlign :: Center { min_left : None } } , typography :: management_table_header_galley ( ui , labels [ i ] ) , None ) ; }",
+    "} ) ; let frame_body = if short_content { let bottom = if display_count == 0 { layout . header_rect . bottom ( ) } else { output . inner_rect . top",
+    "( ) + content_height } ; output . geometry . shorten ( bottom ) } else { output . geometry } ; ( frame_body , output . inner_rect ) } ) ;",
+    "restore_management_table_style ( ui , spacing ) ; inner }"
+  ].join(" "),
+  "registry_table_reserved_rows": [
+    "{ let height = reserved_rows as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let viewport = registry_table_inner ( ui , id , labels , columns , height , true , true , count",
+    ", count , reveal , tone , draw ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"reserved registry viewport\" , viewport , ui . clip_rect ( )",
+    ", None ) ; viewport }"
+  ].join(" "),
+  "virtual_fixed_rows": [
+    "{ debug_assert ! ( row_height > 0.0 && row_height . is_finite ( ) ) ; let output = scroll . show_viewport ( ui , move | body , viewport | { management_table_row_body",
+    "( body , content_width ) ; crate :: ui_layout :: geometry :: reserve_min_height ( body , row_height * total_rows as f32 ) ; let first = ( ( viewport . top (",
+    ") / row_height ) . floor ( ) . max ( 0.0 ) as usize ) . saturating_sub ( 1 ) . min ( total_rows ) ; let last = ( (",
+    "viewport . bottom ( ) / row_height ) . ceil ( ) . max ( 0.0 ) as usize ) . saturating_add ( 1 ) . min ( total_rows ) ; let",
+    "top = body . max_rect ( ) . top ( ) + first as f32 * row_height ; let visible_rect = egui :: Rect :: from_min_size ( egui :: pos2 ( body",
+    ". max_rect ( ) . left ( ) , top ) , egui :: vec2 ( content_width , ( last - first ) as f32 * row_height ) , ) ; let",
+    "visible_rect = crate :: ui_layout :: geometry :: aligned_rect ( visible_rect ) ; let clip = strict_viewport_clip ( body , viewport ) ; body . scope_builder ( egui :: UiBuilder :: new",
+    "( ) . id_salt ( \"virtual-fixed-rows\" ) . aligned_max_rect ( visible_rect ) , | visible | { management_table_row_body ( visible , content_width ) ; visible . restrict_shared_clip ( clip ) ; visible",
+    ". skip_ahead_auto_ids ( first ) ; add_visible ( visible , first . . last ) } ) . inner } ) ; # [ cfg ( test ) ] { crate ::",
+    "ui_test_support :: record ( \"row viewport\" , output . inner_rect ) ; crate :: ui_test_support :: record ( \"row content extent\" , Rect :: from_min_size ( output . inner_rect . min , output . content_size",
+    ") ) ; } output }"
+  ].join(" "),
+  "variable_rows_snapshot": [
+    "{ debug_assert ! ( ! offsets . is_empty ( ) ) ; let count = offsets . len ( ) . saturating_sub ( 1 ) ; let rows = keys . map",
+    "( | keys | crate :: scrollbar :: ScrollRows { count , key : keys , geometry : crate :: scrollbar :: RowGeometry :: Variable ( offsets ) } ) ; let",
+    "scroll = viewport_scroll ( ui , viewport , & id ) ; let ( scroll , capture ) = crate :: scrollbar :: ScrollCapture :: begin ( ui , & id ,",
+    "scroll , ready , rows ) ; let output = scroll . show_viewport ( ui , | body , visible | { management_table_row_body ( body , viewport . width ) ; crate",
+    ":: ui_layout :: geometry :: reserve_min_height ( body , * offsets . last ( ) . unwrap_or ( & 0.0 ) ) ; let first = offsets . partition_point ( | value",
+    "| * value <= visible . top ( ) ) . saturating_sub ( 1 ) . min ( count ) ; let last = offsets . partition_point ( | value | *",
+    "value <= visible . bottom ( ) ) . saturating_add ( 1 ) . min ( count ) ; let origin = body . max_rect ( ) . min ; let visible_rect",
+    "= Rect :: from_min_size ( egui :: pos2 ( origin . x , origin . y + offsets [ first ] ) , Vec2 :: new ( viewport . width , (",
+    "offsets [ last ] - offsets [ first ] ) . max ( 0.0 ) ) ) ; let visible_rect = crate :: ui_layout :: geometry :: aligned_rect ( visible_rect ) ;",
+    "let clip = strict_viewport_clip ( body , visible ) ; body . scope_builder ( egui :: UiBuilder :: new ( ) . id_salt ( rows_id ) . aligned_max_rect ( visible_rect ) ,",
+    "| visible | { visible . spacing_mut ( ) . item_spacing . y = 0.0 ; visible . restrict_shared_clip ( clip ) ; visible . skip_ahead_auto_ids ( first ) ; draw (",
+    "visible , origin , first . . last ) } ) . inner } ) ; let output = TableScrollOutput :: measured ( ui , output ) ; capture . finish (",
+    "ui , & output . native , rows ) ; output }"
+  ].join(" "),
+  "paint_management_row_edge": [
+    "{ if let Some ( role ) = outline { crate :: highlight :: paint_outline ( ui . painter ( ) , rect , crate :: highlight :: Geometry :: TableRow ,",
+    "role ) ; return ; } paint_grid_rule ( ui , ui . painter ( ) , row_rule_rect ( rect ) , theme :: TableRule :: Row ) ; }"
+  ].join(" "),
+  "paint_grid_rule": [
+    "{ let active = ui . ctx ( ) . data_mut ( | data | data . get_temp_mut_or_default :: < GridEdgeStack > ( grid_edge_stack_id ( ) ) . last ( ) .",
+    "is_some_and ( Option :: is_some ) ) ; if ! active { theme :: paint_management_table_rule ( painter , rect , rule ) ; return ; } let slot = painter . add",
+    "( egui :: Shape :: Noop ) ; let painter = painter . clone ( ) ; ui . ctx ( ) . data_mut ( | data | { if let Some",
+    "( Some ( edges ) ) = data . get_temp_mut_or_default :: < GridEdgeStack > ( grid_edge_stack_id ( ) ) . last_mut ( ) { edges . push ( DeferredGridEdge { painter ,",
+    "slot , rect , rule } ) ; } } ) ; }"
+  ].join(" "),
+  "paint_rail_separator": [
+    "{ let segments = [ Rect :: from_min_max ( rect . min , egui :: pos2 ( rect . right ( ) , rect . bottom ( ) . min ( header_bottom",
+    "- theme :: MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT ) ) ) , Rect :: from_min_max ( egui :: pos2 ( rect . left ( ) , rect . top ( ) . max ( header_bottom )",
+    ") , egui :: pos2 ( rect . right ( ) , rect . bottom ( ) . min ( frame . bottom ( ) - theme :: FRAME_STROKE_WIDTH ) ) )",
+    ", ] ; for segment in segments . into_iter ( ) . filter ( | r | r . is_positive ( ) ) { painter . rect_filled ( segment , 0.0 ,",
+    "theme :: border_ink ( theme :: BorderRole :: Standard ) ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record ( \"table rail separator paint\" , segment ) ; } }"
+  ].join(" "),
+  "show": [
+    "{ let layout = match header { Header :: Sticky ( width ) => management_sticky_table_header ( ui , width ) , Header :: List ( width ) => management_list_table_header ( ui ,",
+    "width ) , Header :: WithoutToolbar ( width ) => management_sticky_table_header_without_toolbar ( ui , width ) , Header :: AvailableWidth ( width ) => { let viewport = ui . available_width (",
+    ") . max ( 1.0 ) ; allocate_management_table_header ( ui , viewport , width ) } , } ; let edges = GridEdgeCapture :: begin ( ui ) ; let ( body",
+    ", result ) = draw ( ui , layout ) ; # [ cfg ( test ) ] { crate :: ui_test_support :: record ( \"scroll rail\" , Rect :: from_min_max ( body",
+    ". inner_rect . min , egui :: pos2 ( layout . header_rect . right ( ) , body . inner_rect . bottom ( ) ) ) ) ; crate :: ui_test_support ::",
+    "record ( \"table native outer\" , Rect :: from_min_max ( body . inner_rect . min , egui :: pos2 ( layout . header_rect . right ( ) , body . outer_bottom ) ) )",
+    "; } let geometry = TableGeometry :: new ( layout , body ) ; edges . finish ( geometry . frame ) ; geometry . paint ( ui ) ; result }"
+  ].join(" "),
+  "measured": [
+    "{ let outer_bottom = ( ui . cursor ( ) . top ( ) - ui . spacing ( ) . item_spacing . y ) . max ( inner_rect . bottom (",
+    ") ) ; Self { inner_rect , outer_bottom , paint_bottom : None } } { let geometry = TableBody :: measured ( ui , native . inner_rect ) ; Self { native",
+    ", geometry } }"
+  ].join(" "),
+  "shorten": [
+    "{ self . paint_bottom = Some ( bottom . min ( self . inner_rect . bottom ( ) ) ) ; self }"
+  ].join(" "),
+  "paint": [
+    "{ if let Some ( rect ) = self . separator { let clip = self . frame . intersect ( ui . clip_rect ( ) ) ; paint_rail_separator ( & ui",
+    ". painter ( ) . with_shared_clip ( clip ) , rect , self . frame , self . header_bottom ) ; # [ cfg ( test ) ] crate :: ui_test_support ::",
+    "record ( \"table scrollbar separator\" , rect ) ; } paint_frame ( ui , self . frame ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record ( \"table perimeter\" ,",
+    "self . frame ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"table\" , self . frame , ui . clip_rect ( ) , None )",
+    "; } { let right = self . viewport . right ( ) ; let left = ( right - self . width ) . max ( self . viewport . left",
+    "( ) ) ; let clip = Rect :: from_min_max ( egui :: pos2 ( self . viewport . left ( ) , ui . clip_rect ( ) . top ( )",
+    ") , egui :: pos2 ( right , ui . clip_rect ( ) . bottom ( ) ) ) . intersect ( self . viewport ) ; let painter = self .",
+    "painter . with_shared_clip ( clip ) ; let frame = Rect :: from_min_max ( egui :: pos2 ( self . viewport . left ( ) , header . top ( ) )",
+    ", egui :: pos2 ( right , bottom . max ( header . bottom ( ) ) ) ) ; let blank_header = Rect :: from_min_max ( egui :: pos2 ( left",
+    ", header . top ( ) ) , egui :: pos2 ( right , header . bottom ( ) ) ) ; painter . rect_filled ( blank_header , 0.0 , theme ::",
+    "surface_palette ( theme :: SurfaceRole :: TableHeader , theme :: VisualState :: Normal ) . fill ) ; painter . rect_filled ( Rect :: from_min_max ( egui :: pos2 ( left ,",
+    "header . bottom ( ) - theme :: MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT ) , blank_header . max ) , 0.0 , theme :: border_ink ( theme :: BorderRole :: TableHeader ) ) ; let half",
+    "= theme :: FRAME_STROKE_WIDTH * 0.5 ; let separator = Rect :: from_min_max ( egui :: pos2 ( left - half , frame . top ( ) + theme :: FRAME_STROKE_WIDTH )",
+    ", egui :: pos2 ( left + half , frame . bottom ( ) ) ) ; if self . width > 0.0 && left > frame . left ( ) {",
+    "paint_rail_separator ( & painter , separator , frame , header . bottom ( ) ) ; } paint_frame_with_painter ( & painter , frame ) ; # [ cfg ( test ) ]",
+    "{ crate :: ui_test_support :: record ( \"reception rail header\" , blank_header ) ; crate :: ui_test_support :: record ( \"reception rail separator\" , separator ) ; crate :: ui_test_support :: record ( \"reception table perimeter\" , frame",
+    ") ; } }"
+  ].join(" "),
+  "finish": [
+    "{ paint_frame ( ui , outline_bounds ( header , body ) ) ; } { let interior = frame . shrink ( theme :: FRAME_STROKE_WIDTH ) ; for edge in self .",
+    "take ( ) { let rect = edge . rect . intersect ( interior ) ; if rect . is_positive ( ) { edge . painter . set ( edge . slot",
+    ", theme :: management_table_rule_shape ( rect , edge . rule ) ) ; } } }"
+  ].join(" ")
+});
+function auditTableGeometryOwners(source){
+  const values=contractValues(source),scopes=functionScopes(values,delimiterPairs(values));
+  const hits=[];
+  for(const [name,expected] of Object.entries(tableGeometryBodies)){
+    const actual=values.filter((_,i)=>scopes[i]===name).join(" ");
+    if(actual!==expected)hits.push("table geometry owner changed: table/mod.rs:"+name);
+  }
+  return hits;
+}
+// Also catch obvious dead branches in screen call obligations. This is a
+// lexical guard, not a Rust semantic or general reachability proof.
+function auditLiteralDeadTableCalls(source,file){
+  const v=contractValues(source),pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  const hits=[],all={...tableContracts,...tableOwnerContracts};
+  for(let i=0;i<v.length;i++){
+    if(!["if","while"].includes(v[i])||!["true","false"].includes(v[i+1])||v[i+2]!=="{"||!pairs.has(i+2))continue;
+    const end=pairs.get(i+2);
+    let first=-1,last=-1;
+    if(v[i+1]==="false"){first=i+3;last=end;}
+    else if(v[i]==="if"&&v[end+1]==="else"&&v[end+2]==="{"&&pairs.has(end+2)){first=end+3;last=pairs.get(end+2);}
+    if(first<0)continue;
+    const name=scopes[i],required=all[file+":"+name]||{},body=v.slice(first,last);
+    for(const entry of Object.keys(required)){
+      if(contractCount(body,entry+"(")>0)hits.push("dead shared table call: "+file+":"+name+" "+entry);
+    }
+  }
+  return hits;
+}
+function auditTableContractFile(file,source){
+  if(typeof source!=="string"||!contractValues(source).length)return ["missing table contract source: "+file];
+  const v=contractValues(source);
+  if(v.slice(0,8).join(" ")==="# ! [ cfg ( test ) ]")return ["test-only table contract source: "+file];
+  const hits=audit(source,file,true).filter(hit=>hit.rule.startsWith("missing shared table contract:")).map(hit=>hit.rule);
+  hits.push(...auditLiteralDeadTableCalls(source,file));
+  if(file==="table/mod.rs")hits.push(...auditTableGeometryOwners(source));
+  return hits;
+}
+function auditRequiredTableContracts(sources){
+  const hits=[];
+  for(const file of requiredTableContractFiles())hits.push(...auditTableContractFile(file,sources.get(file)));
+  return hits;
+}
+// Use actual production source in memory. Each mutation must be rejected by
+// its own affected owner, not by an unrelated existing failure.
+function tableOwnershipMutationSelfTest(sources){
+  const table="table/mod.rs",screen="alias_manager.rs";
+  const row="paint_management_row_surface(row.painter(),rect,index,selected,hovered);";
+  const cell='crate::table::registry_cell(row,cells[0],field(item,"text"),Role::Text,false,(id,0));';
+  const mutations=[
+    [table,"outer extent","let outer_bottom=(ui.cursor().top()-ui.spacing().item_spacing.y).max(inner_rect.bottom());","let outer_bottom=inner_rect.bottom();","measured"],
+    [table,"parent viewport clip","viewport.translate(body.max_rect().min.to_vec2()).intersect(body.clip_rect())","viewport.translate(body.max_rect().min.to_vec2()).intersect(egui::Rect::EVERYTHING)","strict_viewport_clip"],
+    [table,"row clip","row.restrict_shared_clip(rect);","row.restrict_shared_clip(egui::Rect::EVERYTHING);","row_scope"],
+    [table,"duplicate row surface",row,row+row,"fixed_row"],
+    [table,"perimeter ownership","let interior=frame.shrink(theme::FRAME_STROKE_WIDTH);","let interior=frame;","finish"],
+    [table,"measured body bypass","let geometry=TableBody::measured(ui,native.inner_rect);","let geometry=TableBody{inner_rect:native.inner_rect,outer_bottom:native.inner_rect.bottom(),paint_bottom:None};","measured"],
+    [table,"dead row paint",row,"if false {"+row+"}","fixed_row"],
+    [table,"read-only row surface","paint_management_row_surface(row.painter(),row_rect,index,false,false);","","management_readonly_table"],
+    [table,"short painted frame","output.geometry.shorten(bottom)","output.geometry.shorten(layout.header_rect.bottom())","registry_table_inner"],
+    [screen,"screen cell removed",cell,"","show_page"],
+    [screen,"screen cell duplicated",cell,cell+cell,"show_page"],
+    [screen,"screen call dead",cell,"if false {"+cell+"}","show_page"],
+    [screen,"screen comment substitute",cell,"/*"+cell+"*/","show_page"],
+  ];
+  for(const [file,label,before,after,owner] of mutations){
+    const source=sources.get(file).replace(/\r\n/g,"\n");
+    assert.equal(source.split(before).length,2,"ambiguous TUI mutation anchor "+label);
+    const hits=auditTableContractFile(file,source.replace(before,after));
+    assert.ok(hits.some(hit=>hit.includes(file+":"+owner)),"TUI mutation escaped its owner: "+label);
+  }
+  assert.ok(auditTableContractFile("composite_workflow.rs",undefined).some(hit=>hit.includes("missing table contract source")));
+  console.log("TUI_TABLE_OWNERSHIP_MUTATION_SELFTEST",JSON.stringify({rejected:mutations.length+1,files:requiredTableContractFiles().size,ownerBodies:Object.keys(tableGeometryBodies).length}));
+}
+
 const migratedContractFiles=Object.freeze({
   B:["order_history_manager.rs","table/mod.rs","daily_settlement_manager.rs"],
   C:["freight_manager.rs","product_manager.rs","settings_view.rs","settings_layout.rs","settings_registry.rs","ui_layout.rs","automatic_message_manager.rs","product_excel_ui.rs",
@@ -3261,13 +3519,13 @@ const contractScopes=new Map([
   ["targeted-typography",["B"]]
 ]);
 function requiredContractFiles(ids){
-  return new Set(ids.flatMap(id=>migratedContractFiles[id]??[]));
+  return new Set(ids.flatMap(id=>id==="C"?[...migratedContractFiles.C,...requiredTableContractFiles()]:migratedContractFiles[id]??[]));
 }
 // Every source read by a selected contract must be registered in its own
 // manifest even when another selected contract happens to include that file.
 function migratedManifestSelfTest(){
   const required=requiredContractFiles(["C"]);
-  for(const file of ["table/mod.rs","client_chooser.rs","client_manager.rs","daily_settlement_manager.rs","excel_manager.rs","order_history_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
+  for(const file of requiredTableContractFiles()){
     assert.ok(required.has(file),"missing CT-04-C mandatory source "+file);
   }
 }
@@ -3399,6 +3657,14 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     required(header,["reception_recipient_navigator_with_feedback(","navigation_feedback","rows.len(),can_switch"]);
     forbidden(header,["self.direct_input"]);forbidden(navigator,["add_enabled_ui("]);
   });
+  if(ids.includes("C")){
+    const tableFailures=auditRequiredTableContracts(sources);
+    failures.push(...tableFailures);
+    if(tableFailures.length===0){
+      try{tableOwnershipMutationSelfTest(sources);}
+      catch(error){failures.push("TUI table mutation self-test: "+error.message);}
+    }
+  }
   if(executed.length!==ids.length||ids.some(id=>!executed.includes(id)))
     throw Error("Incomplete migrated source contract selection");
   return {failures,executed};
@@ -4077,6 +4343,7 @@ function main(){
       else{failures++;console.error(file+": "+rule);}
     }
     const review=[];
+    // Exact table call contracts run through CT-04-C below, including selected runs.
     for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
