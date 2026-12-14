@@ -978,3 +978,10 @@
 ### 309차 FORM-GRID-V01 구현 (Q1, 309차 직접 담당)
 - 최신 main 기준 공통 root grid/section/row owner 확장. 128pt 선호 라벨/우측 정렬, 24pt gap, 1pt #363636 수직선(11pt/12pt 배치). 비그리드 독립 폼 12pt 유지. 실제 field row geometry 수집 후 인접 run 단위로 section에서 paint, 별도 hit/공간 할당 없음. 7종 설정 편집/이전 경로에 공유 적용. 311차 주소 및 310차 표/rail 소스 미변경.
 - 최대 콘텐츠 높이 예산의 좁은 폭 계산도 같은 24pt 토큰으로 동기화. 기존 보수적인 128pt 선호 라벨 폭 예산은 유지하므로 실제 좁은 화면에서 예약 여유가 남을 수 있음. 기존 24pt status, 5/10행, rail 유격 및 업무 로직 유지. 기존 static gate와 mutation/실제 geometry 회귀 확장, 4 DPI 구성. 실제 컴파일/Windows 화면 확인 필요. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI 없음.
+
+### 310차 TUI-CLEAN-01 — 통합 후 잔여 함수 및 공개 API 정리 (Q1 승인)
+
+- 재감사 기준 cddb1d0ae2b23ee9af8ae5d389b85f04187a588f. egui-app/src 120개 Rust 파일(생산 108/테스트 전용 12)에서 표/스타일 관련 21개 식별자의 참조를 재조회. 반영 기준 MAIN 79f9bf87693f36ead606d42c6ddd583539d23ddf의 병행 309/311 변경 보존.
+- 구 egui Grid stripe 전용 theme::apply_table_row_colors 함수와 freight/product의 2개 소비 제거. 실제 관리 행은 공통 paint_management_row_surface/idle fill로 렌더링하며 native Grid 생산 소비는 기존 날짜 달력만 확인. 하위 native 위젯의 faint_bg_color는 이제 공통 theme 기본값을 상속하므로 실제 화면 회귀 확인 필요. 전역 색, 교차 행 토큰 변경 없음.
+- registry fixed 배열/readonly Vec의 동일한 열 span 계산을 column_span으로 통합(기존 base_width 메서드 및 readonly 전용 width helper 제거). 상수만 반환하던 readonly row advance wrapper 제거; 42pt 계약과 실제 3행 연속 geometry 회귀 유지. 0/1/다열 및 0/8/12pt gap 계산 검증. 단일 내부 소비였던 idle row fill, row body, bare list header의 crate 공개 경로 제거 및 API inventory 반영. 공통 하이라이트/rail/row clip의 의미 있는 owner 경계는 유지.
+- 검사기에서 제거한 세 API 재도입 금지 및 공통 column_span 위임 요구. 기존 업무별 의미 있는 wrapper, inline/docked rail, test-only 헤더 소비와 별개 gap-only 복원 경로는 불필요한 중복으로 간주하지 않음. 10행/420pt, 36pt 헤더, 42pt row, 10pt rail, 업무 클릭/ID 및 폭 정책 변경 없음. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.

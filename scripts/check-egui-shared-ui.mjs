@@ -27,7 +27,8 @@ const retiredTable = new Set(["ManagementRowRule","management_row_striped",
   "management_row_impl","management_readonly_table_aligned",
   "paint_management_table_column_rule","paint_column_dividers",
   "manual_table_cell","manual_table_heading","manual_linked_table_editor",
-  "management_sticky_table_header_after_inset","management_table_outline_rect","management_master_header_finish"]);
+  "management_sticky_table_header_after_inset","management_table_outline_rect","management_master_header_finish",
+  "apply_table_row_colors","management_readonly_table_row_advance","management_readonly_table_content_width"]);
 const tablePaintMethods = new Set(["rect_filled","rect_stroke","rect",
   "line_segment","hline","vline"]);
 const paintExceptions = [
@@ -132,6 +133,9 @@ const tableOwnerContracts = {
   "table/mod.rs:header_columns":{master_header_begin:1,management_table_column_rules:1,header_finish:1},
   "table/mod.rs:management_table_column_rules":{management_master_column_rules:1},
   "table/mod.rs:paint_management_table_row_background":{"theme::management_table_row_fill":1,".rect_filled":1},
+  "table/mod.rs:minimum_width":{column_span:1},
+  "table/mod.rs:widths":{column_span:1},
+  "table/mod.rs:management_readonly_table":{column_span:1},
   "table/mod.rs:paint_management_table_row_rule":{"theme::paint_management_table_rule":1},
   "table/mod.rs:management_master_column_rules":{paint_grid_rule:1},
   "table/mod.rs:paint_management_row_edge":{paint_grid_rule:1},
@@ -1718,6 +1722,9 @@ function selfTest(){
       assert.equal(review.filter(hit=>hit.rule.includes("compact divider")).length,0,source);
       assert.equal(auditDividerContracts(productionTokens(source),file).length,count,source);
     }else assert.equal(audit(source,file).length,count,source);
+  }
+  for(const retired of ["apply_table_row_colors","management_readonly_table_row_advance","management_readonly_table_content_width"]){
+    assert.ok(audit("fn render(){theme::"+retired+"(ui);}","future_screen.rs").some(h=>h.rule.includes("retired table entry")));
   }
   const reserved="fn show(){table::registry_table_reserved_rows(ui,id,l,c,10,n,None,t,d);}";
   assert.equal(audit(reserved,"future_screen.rs").length,0);

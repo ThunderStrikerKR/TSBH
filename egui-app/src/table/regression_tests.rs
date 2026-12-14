@@ -26,7 +26,7 @@ use crate::input::{reception_recipient_text_edit,reception_freight_money_readonl
 
 // Shared table primitives used by reception and other composite widgets.
 use crate::table::{management_client_column_widths,management_client_column_edges,reception_item_columns,reception_item_text_clip,reception_item_value_origin,management_table_container_style,management_table_row_body};
-use crate::table::{management_readonly_table_content_width,management_readonly_table_row_advance};
+use crate::table::column_span;
 use crate::table::{management_table_data_width};
 use crate::table::{virtual_fixed_rows,management_fixed_table_scroll_area,management_remaining_predivider_gap};
 
@@ -203,25 +203,20 @@ mod management_readonly_table_contract_tests {
     use super::*;
 
     #[test]
-    fn read_only_table_width_includes_only_inter_column_gaps(){
+    fn shared_column_span_includes_only_inter_column_gaps(){
         assert_eq!(
-            management_readonly_table_content_width(&[86.0,52.0,200.0,70.0,300.0]),
+            column_span(&[86.0,52.0,200.0,70.0,300.0],theme::SPACE_8),
             740.0
         );
-        assert_eq!(management_readonly_table_content_width(&[120.0]),120.0);
-        assert_eq!(management_readonly_table_content_width(&[]),0.0);
-    }
-
-    #[test]
-    fn read_only_table_row_advance_includes_divider_inside_compact_row(){
-        assert_eq!(
-            management_readonly_table_row_advance(),
-            theme::MANAGEMENT_COMPACT_ROW_HEIGHT
-        );
+        assert_eq!(column_span(&[120.0],theme::SPACE_8),120.0);
+        assert_eq!(column_span(&[],theme::SPACE_8),0.0);
+        assert_eq!(column_span(&[120.0,80.0],0.0),200.0);
+        assert_eq!(column_span(&[120.0,80.0],12.0),212.0);
     }
 
     #[test]
     fn read_only_table_rendered_rows_touch_at_shared_compact_height(){
+        assert_eq!(theme::MANAGEMENT_COMPACT_ROW_HEIGHT,42.0);
         let ctx=test_context();
         let rows=vec![vec!["first".to_owned()],vec!["second".to_owned()],vec!["third".to_owned()]];
         crate::ui_test_support::TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));

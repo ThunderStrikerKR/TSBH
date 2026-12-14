@@ -1580,7 +1580,6 @@ impl FreightManager {
                 section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "freight-assignment-rows",theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,filtered.len(),
                 |table,visible_rows|{
-                    theme::apply_table_row_colors(table);
                     // Rows outside the viewport keep their selections and
                     // pending assignments, but create no widget this frame.
                     // Absolute positioning is deliberate: nested egui

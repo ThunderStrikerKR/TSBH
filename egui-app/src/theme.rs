@@ -1077,13 +1077,6 @@ mod shared_visual_role_contract_tests{
     }
 }
 
-/// Apply the shared level-2.5 alternate-row surface to a table's local UI.
-/// Call inside its ScrollArea before egui::Grid::striped(true); do not
-/// globally change faint_bg_color because other egui widgets also use it.
-pub fn apply_table_row_colors(ui:&mut Ui) {
-    ui.style_mut().visuals.faint_bg_color = MANAGEMENT_TABLE_ALTERNATE_FILL;
-}
-
 pub fn install(ctx: &egui::Context) {
     let mut style = (*ctx.style()).clone();
     style.visuals.dark_mode = true;

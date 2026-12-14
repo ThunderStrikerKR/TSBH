@@ -237,7 +237,7 @@ fn column_rects<'a>(origin:egui::Pos2,widths:&'a [f32],height:f32,gap:f32)->impl
     })
 }
 
-pub(crate) fn paint_management_table_row_background(painter:&egui::Painter,rect:Rect,index:usize){
+fn paint_management_table_row_background(painter:&egui::Painter,rect:Rect,index:usize){
     painter.rect_filled(rect,0.0,theme::management_table_row_fill(index));
 }
 
@@ -312,7 +312,7 @@ pub(crate) fn paint_management_row_edge(ui:&Ui,rect:Rect,outline:Option<crate::h
 
 /// Fixed and variable row viewports share the minimum-width and zero-gap
 /// rules. Retain the caller's existing width and height calculations.
-pub(crate) fn management_table_row_body(ui:&mut Ui,width:f32){
+fn management_table_row_body(ui:&mut Ui,width:f32){
     ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
     ui.spacing_mut().item_spacing.y=0.0;
 }
@@ -453,11 +453,8 @@ impl<const N:usize> RegistryColumns<N>{
         self.base[N-1]=self.base[N-1].max(required);
         self
     }
-    fn base_width(&self,gap:f32)->f32{
-        self.base.iter().sum::<f32>()+N.saturating_sub(1) as f32*gap
-    }
     fn minimum_width(&self,gap:f32)->f32{
-        let base=self.base_width(gap);
+        let base=column_span(&self.base,gap);
         let Some((scales,target,min))=self.redistribution else{return base};
         let remainder=self.base[target]+self.base.iter().zip(scales)
             .map(|(width,scale)|width*(1.0-scale)).sum::<f32>();
@@ -470,7 +467,7 @@ impl<const N:usize> RegistryColumns<N>{
     }
     fn widths(&self,available:f32,gap:f32)->[f32;N]{
         let mut widths=self.base;
-        let minimum=self.base_width(gap);
+        let minimum=column_span(&self.base,gap);
         let extra=(available.max(self.minimum_width(gap))-minimum).max(0.0)/self.stretch as f32;
         for width in widths.iter_mut().take(self.stretch){*width+=extra;}
         if let Some((scales,target,_))=self.redistribution{
@@ -1058,7 +1055,7 @@ fn management_sticky_table_header_with_top_gap(
 
 /// Bare-header variant for nested or independent lists. The data body can
 /// exceed the viewport, but the header itself must remain inside its clip.
-pub(crate) fn management_list_table_header(
+fn management_list_table_header(
     ui:&mut Ui,min_table_width:f32
 )->ManagementTableHeader{
     let viewport_width=ui.available_rect_before_wrap()
@@ -1160,10 +1157,10 @@ pub(crate) fn management_readonly_table(
         "management table heading and width counts must match");
     assert!(widths.iter().all(|width|width.is_finite()&&*width>0.0),
         "management table column widths must be finite and positive");
-    let minimum_width=management_readonly_table_content_width(&widths);
+    let minimum_width=column_span(&widths,theme::SPACE_8);
     crate::table::show(ui,crate::table::Header::List(minimum_width),|ui,layout|{
 
-    let row_height=management_readonly_table_row_advance();
+    let row_height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
     let mut row_left=None;
     let output=crate::table::fixed_rows(
         ui,crate::table::Viewport{width:layout.table_width,height:max_height},
@@ -1214,13 +1211,9 @@ pub(crate) fn management_readonly_table(
     restore_management_table_style(ui,original_spacing);
 }
 
-fn management_readonly_table_content_width(widths:&[f32])->f32{
-    widths.iter().sum::<f32>()
-        +widths.len().saturating_sub(1) as f32*theme::SPACE_8
-}
-
-fn management_readonly_table_row_advance()->f32{
-    theme::MANAGEMENT_COMPACT_ROW_HEIGHT
+/// Minimum span excludes trailing space after the last column.
+fn column_span(widths:&[f32],gap:f32)->f32{
+    widths.iter().sum::<f32>()+widths.len().saturating_sub(1) as f32*gap
 }
 
 
