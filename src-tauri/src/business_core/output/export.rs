@@ -35,7 +35,8 @@ pub(super) fn sender_review(state: &Value, ids: &Value) -> Result<Value, String>
         let Some(entry) = find_by_id(queue, id) else { return false };
         let Some(ship) = find_by_id(shipments, text(entry, "shipmentId")) else { return false };
         let Some(order) = find_by_id(orders, text(ship, "orderId")) else { return false };
-        if !matches!(text(order, "orderType"), "DEALER" | "RETAIL") {
+        if !super::super::rules::sales_channel_decision::is_current_order(state,order)
+            && !matches!(text(order, "orderType"), "DEALER" | "RETAIL") {
             return false;
         }
         !sender_complete(&super::super::rules::sender_for_export(state,order,&entry["snapshot"]["sender"]))
@@ -188,7 +189,12 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
         Some(order) if text(order, "deletedAt").is_empty() => order,
         _ => return Err(if factory { "원본 주문을 찾을 수 없습니다." } else { "원본 주문을 찾지 못했습니다." }.into()),
     };
-    let required_step=if super::super::rules::is_direct_shipment(order){2}else{4};
+    let current=super::super::rules::sales_channel_decision::current_order_terms(
+        state,order,super::super::rules::workflow_party(state,order).unwrap_or(&Value::Null))?;
+    if current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL"){
+        return Err("택배 인도 방식의 배송 건만 택배 엑셀로 출력할 수 있습니다.".into());
+    }
+    let required_step=if super::super::rules::legacy_direct_payment(state,order){2}else{4};
     if ship.get("step").and_then(Value::as_i64)!=Some(required_step){
         return Err(format!("{} 이관이 완료된 배송 건인지 확인하세요.",label));
     }
@@ -208,7 +214,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
         return Err("수취인 성함, 주소, 연락처가 누락되었습니다.".into());
     }
     if !sender_complete(sender) {
-        return Err(if matches!(text(order,"orderType"),"DEALER"|"RETAIL"){
+        return Err(if current.is_some()||matches!(text(order,"orderType"),"DEALER"|"RETAIL"){
             "배송 건의 송하인 상호, 주소, 연락처를 확인하세요."
         }else{
             "대리발송 송하인의 상호, 주소, 연락처가 누락되었습니다."
@@ -351,6 +357,33 @@ mod sender_review_tests {
     }
 
     #[test]
+    fn current_parcel_export_uses_four_stages_and_frozen_fulfillment(){
+        let mut state=json!({
+            "orders":[{"id":"o","orderType":"RETAIL","directShipmentVersion":1,"confirmedAt":"2026-12-14",
+                "salesChannelId":"c","confirmationSnapshot":{"data":{"salesChannelId":"c"},
+                    "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PARCEL","freight":"DELIVERY_GROUP"}}}],
+            "products":[{"id":"p","name":"709","variants":[{"id":"v"}]}],
+            "workflow":{"shipments":[{"id":"s","orderId":"o","step":4,"transferred":true}],
+                "queue":[{"id":"q","shipmentId":"s","origin":"STORE","status":"QUEUED","snapshot":{
+                    "sender":{"name":"가상 송하인","address":"가상 주소","phone":"02-123-4567"},
+                    "freightCode":"010","recipient":{"name":"가상 수취인","address":"가상 주소","phone":"02-234-5678",
+                        "items":[{"origin":"STORE","name":"709","productId":"p","variantId":"v","quantity":1}]}}}]}
+        });
+        assert!(prepare(&state,&json!(["q"]),"STORE").is_ok());
+        state["workflow"]["shipments"][0]["step"]=json!(2);
+        assert!(prepare(&state,&json!(["q"]),"STORE").is_err());
+        state["workflow"]["shipments"][0]["step"]=json!(4);
+        for method in ["QUICK","CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
+            state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!(method);
+            state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["freight"]=serde_json::Value::Null;
+            assert!(prepare(&state,&json!(["q"]),"STORE").unwrap_err().contains("택배 인도 방식"));
+        }
+        state["orders"][0].as_object_mut().unwrap().remove("confirmationSnapshot");
+        assert!(prepare(&state,&json!(["q"]),"STORE").is_err());
+        state["workflow"]["shipments"][0]["step"]=json!(2);
+        assert!(prepare(&state,&json!(["q"]),"STORE").is_ok());
+    }
+    #[test]
     fn sender_hint_uses_native_export_sender_validation() {
         let mut state = json!({
             "orders": [{"id":"o1","orderType":"DEALER"}],
@@ -367,6 +400,10 @@ mod sender_review_tests {
         state["orders"][0]["orderType"]=json!("AGENCY");
         state["workflow"]["queue"][0]["snapshot"]["sender"]["name"]=json!("");
         assert_eq!(sender_review(&state,&json!(["q1"])).unwrap()["companyMissing"],false);
+        state["orders"][0]["salesChannelId"]=json!("channel");
+        state["orders"][0]["confirmationSnapshot"]=json!({"data":{"salesChannelId":"channel"},
+            "salesChannelTerms":{"transactionType":"B2B","fulfillmentMethod":"PARCEL","freight":"DELIVERY_GROUP"}});
+        assert_eq!(sender_review(&state,&json!(["q1"])).unwrap()["companyMissing"],true);
         assert_eq!(sender_review(&state,&json!([])).unwrap()["companyMissing"],false);
         assert!(sender_review(&state,&json!("bad")).is_err());
     }

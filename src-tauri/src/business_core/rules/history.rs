@@ -385,7 +385,9 @@ fn enrich_view(
         let order_id=str_field(order,"id").to_owned();
         let shipment_ids=rows(field(row,"shipmentIds")).iter()
             .filter_map(Value::as_str).collect::<HashSet<_>>();
-        let evidence_missing=str_field(order,"orderType")!="RETAIL" && flag(order,"paid") &&
+        let legacy_retail=str_field(order,"orderType")=="RETAIL"&&
+            !super::sales_channel_decision::is_current_order(state,order);
+        let evidence_missing=!legacy_retail && flag(order,"paid") &&
             !rows(field(field(state,"workflow"),"payments")).iter().any(|p|
                 rows(field(p,"allocations")).iter()
                     .any(|a|shipment_ids.contains(str_field(a,"shipmentId"))));
@@ -598,6 +600,16 @@ mod tests {
         assert_eq!(view[0]["display"]["references"][0]["link"]["via"],"HISTORICAL");
         assert_eq!(view[0]["display"]["references"][0]["link"]["name"],"현재 연결 상품");
         assert_eq!(state,before,"history view must never mutate saved state");
+        let mut retail=state.clone();
+        retail["orders"][0]["orderType"]=json!("RETAIL");
+        let view=list_view(&retail,"","",&keys).unwrap();
+        assert_eq!(view[0]["display"]["paymentEvidenceMissing"],false);
+        retail["orders"][0]["salesChannelId"]=json!("channel");
+        retail["orders"][0]["confirmedAt"]=json!("2026-11-13");
+        retail["orders"][0]["confirmationSnapshot"]=json!({"data":{"salesChannelId":"channel"},
+            "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PARCEL","freight":"DELIVERY_GROUP"}});
+        let view=list_view(&retail,"","",&keys).unwrap();
+        assert_eq!(view[0]["display"]["paymentEvidenceMissing"],true);
     }
 
     #[test]

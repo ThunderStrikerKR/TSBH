@@ -68,7 +68,7 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
     Ok(current_reception_policy(state,order,client)?.map(|p|(p.transaction_type,p.fulfillment_method,p.freight)))
 }
 
-pub(super) fn is_current_order(state:&Value,order:&Value)->bool{
+pub fn is_current_order(state:&Value,order:&Value)->bool{
     order.pointer("/confirmationSnapshot/salesChannelTerms").is_some()||selected_current_channel(state,order).is_some()
 }
 
