@@ -72,14 +72,18 @@ pub(crate) fn checkbox(
     response
 }
 
+// Single density owner for compact native rendering and form reservation.
+const COMPACT_CHOICE_ROW_HEIGHT:f32=theme::SPACE_24;
+const COMPACT_CHOICE_ROW_GAP:f32=theme::SPACE_4;
+
 /// Compact form choices are one semantic group, not separate 36pt inputs.
 /// Only the child inherits this density. Native checkbox painting, IDs and
 /// permissions remain owned by checkbox(); table and single-field roles
 /// keep their existing dimensions.
 pub(crate) fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
     ui.with_layout(Layout::top_down(Align::Min),|group|{
-        group.spacing_mut().interact_size.y=theme::SPACE_24;
-        group.spacing_mut().item_spacing.y=theme::SPACE_4;
+        group.spacing_mut().interact_size.y=COMPACT_CHOICE_ROW_HEIGHT;
+        group.spacing_mut().item_spacing.y=COMPACT_CHOICE_ROW_GAP;
         render(group)
     }).inner
 }
@@ -103,12 +107,13 @@ fn compact_choice_column_width(ctx:&egui::Context,style:&egui::Style,labels:&[&s
 /// renderer and the pre-window form reservation use this same calculation.
 pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
     available:f32,labels:&[&str])->(usize,f32,f32){
+    if labels.is_empty(){return (1,0.0,0.0);}
     let column=compact_choice_column_width(ctx,style,labels);
     let columns=if labels.len()>1&&crate::ui_layout::geometry::pair_fits(
         available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};
     let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};
     let rows=labels.len().div_ceil(columns);
-    let height=rows as f32*theme::SPACE_24+rows.saturating_sub(1) as f32*theme::SPACE_4;
+    let height=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;
     (columns,width,height)
 }
 

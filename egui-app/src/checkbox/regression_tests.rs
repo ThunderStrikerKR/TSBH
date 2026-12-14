@@ -167,6 +167,20 @@ mod shared_checkbox_rendered_geometry_tests{
         let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
         let ctx=test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
+        // Empty choices reserve no area, emit no control and leave the parent unchanged.
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+            begin_component_geometry();
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let before=ui.cursor();
+                let bounds=ui.min_rect();
+                let mut empty:[bool;0]=[];
+                assert_eq!(checkbox::compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),&[]),(1,0.0,0.0));
+                checkbox::compact_choice_group(ui,&mut empty,&[],true);
+                assert_eq!(ui.cursor(),before);
+                assert_eq!(ui.min_rect(),bounds);
+            });
+        });
+        assert!(!finish_component_geometry(screen).iter().any(|s|s.role=="checkbox"));
         let mut wide_pitch:Option<f32>=None;
         for width in [380.0,500.0,200.0]{
             let mut baseline:Option<Vec<Rect>>=None;
@@ -208,6 +222,8 @@ mod shared_checkbox_rendered_geometry_tests{
                         assert!(row[1].top()>row[0].top());
                     }
                 }
+                // Independent literal baseline: do not compare only two consumers of the same token.
+                assert_eq!(expected.2,if expected.0==2{80.0}else{164.0});
                 let bottom=ordered.iter().map(|r|r.bottom()).fold(f32::NEG_INFINITY,f32::max);
                 assert_geometry_value("compact choice","reserved height",bottom-ordered[0].top(),expected.2,1.0);
                 if let Some(previous)=&baseline{

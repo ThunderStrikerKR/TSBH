@@ -2897,7 +2897,7 @@ function auditMaximumFormHeight(source,file){
   const roles=["dispatch","business","channel","sender"];
   const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
   if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs","freight_manager.rs","ui_layout/geometry.rs"].includes(file)){
-    if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP","COMPACT_CHOICE_COLUMN_MIN_WIDTH","COMPACT_CHOICE_COLUMN_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
+    if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP","COMPACT_CHOICE_COLUMN_MIN_WIDTH","COMPACT_CHOICE_COLUMN_GAP","COMPACT_CHOICE_ROW_HEIGHT","COMPACT_CHOICE_ROW_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
     return hits;
   }
   if(file==="settings_view.rs"){
@@ -2970,12 +2970,14 @@ function auditMaximumFormHeight(source,file){
     exact("management_table_checkbox_rect","{debug_assert!(icon_width>=0.0&&icon_spacing>=0.0);egui::Rect::from_center_size(egui::pos2(cell.center().x,vertical_area.center().y),egui::vec2(icon_width+icon_spacing,vertical_area.height().min(theme::INPUT_HEIGHT)))}");
     exact("management_table_checkbox","{let rect=management_table_checkbox_rect(cell,vertical_area,ui.spacing().icon_width,ui.spacing().icon_spacing);let rect=crate::ui_layout::geometry::aligned_rect(rect);let clip=cell.intersect(vertical_area).intersect(ui.clip_rect());let mut builder=egui::UiBuilder::new().id_salt(id).aligned_max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center));if !enabled{builder=builder.disabled();}ui.scope_builder(builder,|control|{control.restrict_shared_clip(clip);checkbox(control,checked,\"\",true)}).inner}");
     exact("checkbox","{let original_style=ui.style().clone();if *checked&&enabled&&ui.is_enabled(){crate::highlight::checked_checkbox(ui);}let response=ui.add_enabled(enabled,egui::Checkbox::new(checked,label));ui.set_style(original_style);if response.changed(){ui.ctx().request_repaint();}#[cfg(test)]crate::ui_test_support::record_control_response(\"checkbox\",&response,ui.clip_rect(),None);crate::floating_notice::remember_response(ui.ctx(),&response);response}");
-    exact("compact_group","{ui.with_layout(Layout::top_down(Align::Min),|group|{group.spacing_mut().interact_size.y=theme::SPACE_24;group.spacing_mut().item_spacing.y=theme::SPACE_4;render(group)}).inner}");
+    exact("compact_group","{ui.with_layout(Layout::top_down(Align::Min),|group|{group.spacing_mut().interact_size.y=COMPACT_CHOICE_ROW_HEIGHT;group.spacing_mut().item_spacing.y=COMPACT_CHOICE_ROW_GAP;render(group)}).inner}");
     exact("checkbox_list_row","{ui.shared_allocate_ui_with_layout(Vec2::new(ui.available_width(),height),Layout::left_to_right(Align::Center),|row|{row.push_id(id,|cell|{checkbox(cell,checked,label,enabled)}).inner}).inner}");
+    expect(code,"const COMPACT_CHOICE_ROW_HEIGHT:f32=theme::SPACE_24;");
+    expect(code,"const COMPACT_CHOICE_ROW_GAP:f32=theme::SPACE_4;");
     expect(code,"const COMPACT_CHOICE_COLUMN_MIN_WIDTH:f32=112.0;");
     expect(code,"const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;");
     exact("compact_choice_column_width","{ let spacing = & style . spacing ; labels . iter ( ) . map ( | label | { let galley = egui :: WidgetText :: from ( * label ) . into_galley_impl ( ctx , style , egui :: text :: TextWrapping :: no_max_width ( ) , egui :: TextStyle :: Button . into ( ) , Align :: Min ) ; ( galley . size ( ) . x + spacing . icon_width + spacing . icon_spacing + 2.0 * spacing . button_padding . x ) . max ( spacing . interact_size . x ) . ceil ( ) } ) . fold ( COMPACT_CHOICE_COLUMN_MIN_WIDTH , f32 :: max ) }");
-    exact("compact_choice_layout","{ let column = compact_choice_column_width ( ctx , style , labels ) ; let columns = if labels . len ( ) > 1 && crate :: ui_layout :: geometry :: pair_fits ( available , column , COMPACT_CHOICE_COLUMN_GAP ) { 2 } else { 1 } ; let width = if columns == 2 { 2.0 * column + COMPACT_CHOICE_COLUMN_GAP } else { column . min ( available . max ( 0.0 ) ) } ; let rows = labels . len ( ) . div_ceil ( columns ) ; let height = rows as f32 * theme :: SPACE_24 + rows . saturating_sub ( 1 ) as f32 * theme :: SPACE_4 ; ( columns , width , height ) }");
+    exact("compact_choice_layout","{ if labels . is_empty ( ) { return ( 1 , 0.0 , 0.0 ) ; } let column = compact_choice_column_width ( ctx , style , labels ) ; let columns = if labels . len ( ) > 1 && crate :: ui_layout :: geometry :: pair_fits ( available , column , COMPACT_CHOICE_COLUMN_GAP ) { 2 } else { 1 } ; let width = if columns == 2 { 2.0 * column + COMPACT_CHOICE_COLUMN_GAP } else { column . min ( available . max ( 0.0 ) ) } ; let rows = labels . len ( ) . div_ceil ( columns ) ; let height = rows as f32 * COMPACT_CHOICE_ROW_HEIGHT + rows . saturating_sub ( 1 ) as f32 * COMPACT_CHOICE_ROW_GAP ; ( columns , width , height ) }");
     exact("compact_choice_group","{ assert_eq ! ( selected . len ( ) , labels . len ( ) ) ; if labels . is_empty ( ) { return ; } let ( columns , width , _ ) = compact_choice_layout ( ui . ctx ( ) , ui . style ( ) , ui . available_width ( ) , labels ) ; compact_group ( ui , | group | { group . apply_shared_width ( CardWidthPolicy :: Fixed , width ) ; group . spacing_mut ( ) . item_spacing . x = COMPACT_CHOICE_COLUMN_GAP ; let draw = | pane : & mut Ui , selected : & mut [ bool ] , start : usize , step : usize | { for index in ( start . . labels . len ( ) ) . step_by ( step ) { pane . push_id ( index , | cell | checkbox ( cell , & mut selected [ index ] , labels [ index ] , enabled ) ) ; } } ; if columns == 2 { group . columns ( 2 , | cols | { draw ( & mut cols [ 0 ] , selected , 0 , 2 ) ; draw ( & mut cols [ 1 ] , selected , 1 , 2 ) ; } ) ; } else { draw ( group , selected , 0 , 1 ) ; } } ) ; }");
   }
   if(file==="theme.rs"){
@@ -3050,8 +3052,13 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","modal_body_pair_with_gap(group,selected,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24,","modal_body_pair_with_gap(group,selected,100.0,theme::SPACE_24,"],
     ["ui_layout/geometry.rs","width>=2.0*minimum_pane_width+gap","width>=minimum_pane_width+gap"],
     ["checkbox/mod.rs","crate::ui_layout::geometry::pair_fits(","crate::popup::modal_pair_fits("],
-    ["checkbox/mod.rs","group.spacing_mut().interact_size.y=theme::SPACE_24;","group.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;"],
-    ["checkbox/mod.rs","group.spacing_mut().item_spacing.y=theme::SPACE_4;","group.spacing_mut().item_spacing.y=theme::SPACE_12;"],
+    ["checkbox/mod.rs","group.spacing_mut().interact_size.y=COMPACT_CHOICE_ROW_HEIGHT;","group.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;"],
+    ["checkbox/mod.rs","group.spacing_mut().item_spacing.y=COMPACT_CHOICE_ROW_GAP;","group.spacing_mut().item_spacing.y=theme::SPACE_12;"],
+    ["checkbox/mod.rs","const COMPACT_CHOICE_ROW_HEIGHT:f32=theme::SPACE_24;","const COMPACT_CHOICE_ROW_HEIGHT:f32=theme::INPUT_HEIGHT;"],
+    ["checkbox/mod.rs","const COMPACT_CHOICE_ROW_GAP:f32=theme::SPACE_4;","const COMPACT_CHOICE_ROW_GAP:f32=theme::SPACE_12;"],
+    ["checkbox/mod.rs","rows as f32*COMPACT_CHOICE_ROW_HEIGHT","rows as f32*theme::INPUT_HEIGHT"],
+    ["checkbox/mod.rs","rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP","rows.saturating_sub(1) as f32*theme::SPACE_12"],
+    ["checkbox/mod.rs","if labels.is_empty(){return (1,0.0,0.0);}",""],
     ["checkbox/mod.rs","if *checked&&enabled&&ui.is_enabled(){","if false&&*checked&&enabled&&ui.is_enabled(){"],
     ["checkbox/mod.rs","ui.add_enabled(enabled,egui::Checkbox::new(checked,label))","ui.add_enabled(true,egui::Checkbox::new(checked,label))"],
     ["checkbox/mod.rs","let clip=cell.intersect(vertical_area).intersect(ui.clip_rect());","let clip=ui.clip_rect();"],
