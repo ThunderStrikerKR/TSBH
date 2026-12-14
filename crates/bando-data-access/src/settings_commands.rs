@@ -98,6 +98,13 @@ pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String
     Ok(())
 }
 
+/// A declared location capability, not an inferred delivery mode.
+pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
+    DISPATCH_FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)&&
+        row["fulfillmentMethods"].as_array().is_some_and(|methods|
+            methods.iter().any(|value|value.as_str()==Some(method)))
+}
+
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 /// SC-05: a configured channel must resolve its selected master records.
@@ -143,7 +150,7 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
             let origin=dispatch_text(row,"defaultDispatchLocationId");
             if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
                 dispatch_text(r,"id")==origin&&r["active"]!=false&&
-                r["fulfillmentMethods"].as_array().is_some_and(|methods|methods.iter().any(|m|m.as_str()==Some(p.fulfillment_method.as_str())))){
+                dispatch_supports_fulfillment(r,&p.fulfillment_method)){
                 return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
             }
         }

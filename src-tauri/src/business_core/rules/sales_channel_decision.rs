@@ -1,4 +1,4 @@
-//! Pure B2B attribution shared by the workflow and receipt boundary.
+//! Reception attribution shared by the workflow and receipt boundary.
 use serde_json::{json,Value};
 use super::catalog_membership::registered_product;
 #[path="sales_channel_platform.rs"]
@@ -24,8 +24,32 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
     let businesses=rows(field(settings,"businessProfiles")).iter()
         .filter(|b|field(b,"active")!=false)
         .map(|b|str_field(b,"id")).collect::<BTreeSet<_>>();
-    let channels=rows(field(settings,"salesChannels")).iter()
+    let channels=rows(field(settings,"salesChannels"));
+    let is_current=|channel:&Value|channel["policy"]["version"].as_u64()==
+        Some(super::sales_channel_policy::CURRENT_VERSION);
+    let auto=str_field(order,"salesChannelSelection")=="AUTO";
+    let selected_id=str_field(order,"salesChannelId");
+    let explicit_business=if auto{""}else{str_field(order,"businessId")};
+    // The current contract is an explicit identity, not a product
+    // eligibility rule. Never let a staged or invalid v2 row enter the
+    // old platform/membership fallback. Activation remains blocked by
+    // the authoritative settings transition until SC-09 is connected.
+    if let Some(channel)=channels.iter().find(|c|!selected_id.is_empty()&&
+        str_field(c,"id")==selected_id&&is_current(c)){
+        let business=str_field(channel,"businessId");
+        let valid=!auto&&channel["active"]==true&&!business.is_empty()&&businesses.contains(business)&&
+            (explicit_business.is_empty()||explicit_business==business)&&
+            !sales_channel_platform_key(channel).is_empty()&&
+            matches!(super::sales_channel_policy::read_channel_policy(channel),
+                Ok(Some(super::sales_channel_policy::ChannelPolicy::Current(_))));
+        return if valid{
+            json!({"status":"MANUAL","salesChannelId":selected_id,"businessId":business,
+                "candidates":[{"salesChannelId":selected_id,"businessId":business}],"missingProductIds":[]})
+        }else{json!({"status":"INVALID_SELECTION","candidates":[],"missingProductIds":[]})};
+    }
+    let channels=channels.iter()
         .filter(|c|{
+            if is_current(c){return false;}
             let platform=sales_channel_platform_key(c);
             if retail{!platform.is_empty()&&platform!="b2b"}else{platform=="b2b"}
         })
@@ -35,9 +59,7 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
         &&businesses.contains(str_field(c,"businessId")))
         .map(|c|(str_field(c,"id"),str_field(c,"businessId")))
         .collect::<BTreeMap<_,_>>();
-    let auto=str_field(order,"salesChannelSelection")=="AUTO";
-    let explicit_channel=if auto{""}else{str_field(order,"salesChannelId")};
-    let explicit_business=if auto{""}else{str_field(order,"businessId")};
+    let explicit_channel=if auto{""}else{selected_id};
     if retail{
         // Retail attribution is independent of product channel membership.
         // A choice identifies both the channel and its registered business.
@@ -128,4 +150,39 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
         }
     }
     decision
+}
+
+#[cfg(test)]
+mod current_channel_tests{
+    use super::*;
+    #[test]
+    fn explicit_current_identity_is_independent_of_platform_and_product_membership(){
+        // Synthetic activation exercises identity only; settings still
+        // disallows actual v2 activation until the execution consumers exist.
+        let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"chosen","businessId":"b","platform":"오프라인","active":true,
+                "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
+                    "pricing":"CLIENT_TIER","sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}}]},
+            "products":[{"id":"p1","salesChannelIds":["other"]},{"id":"p2","salesChannelIds":[]}]});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"chosen","recipients":[{"items":[
+            {"productId":"p1"},{"productId":"p2"},{"name":"미등록 상품"}]}]});
+        let client=json!({"defaultBusinessId":"other"});
+        let decision=reception_sales_channel_decision(&state,&order,&client);
+        assert_eq!(decision["status"],"MANUAL");
+        assert_eq!(decision["salesChannelId"],"chosen");
+        assert_eq!(decision["businessId"],"b");
+        order["businessId"]=json!("other");
+        assert_eq!(reception_sales_channel_decision(&state,&order,&client)["status"],"INVALID_SELECTION");
+        order.as_object_mut().unwrap().remove("businessId");
+        order["salesChannelSelection"]=json!("AUTO");
+        assert_eq!(reception_sales_channel_decision(&state,&order,&client)["status"],"INVALID_SELECTION");
+        order.as_object_mut().unwrap().remove("salesChannelSelection");
+        state["settings"]["salesChannels"][0]["active"]=json!(false);
+        assert_eq!(reception_sales_channel_decision(&state,&order,&client)["status"],"INVALID_SELECTION");
+        state["settings"]["salesChannels"][0]["active"]=json!(true);
+        state["settings"]["salesChannels"][0]["policy"]["fulfillmentMethod"]=json!("UNKNOWN");
+        assert_eq!(reception_sales_channel_decision(&state,&order,&client)["status"],"INVALID_SELECTION");
+        order.as_object_mut().unwrap().remove("salesChannelId");
+        assert_ne!(reception_sales_channel_decision(&state,&order,&client)["status"],"AUTO");
+    }
 }

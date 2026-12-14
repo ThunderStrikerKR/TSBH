@@ -444,8 +444,7 @@ fn dispatch_mode_label(row:&Value)->&'static str{
 }
 fn dispatch_fulfillment_selection(row:&Value)->[bool;6]{
     bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|
-        row["fulfillmentMethods"].as_array().is_some_and(|methods|
-            methods.iter().any(|method|method.as_str()==Some(code))))
+        bando_data_access::dispatch_supports_fulfillment(row,code))
 }
 fn dispatch_fulfillment_label(row:&Value)->String{
     if row.get("fulfillmentMethods").is_none(){return "미설정".into();}
@@ -625,8 +624,13 @@ fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Valu
     let preview=options.iter().find(|item|field(item,"id")==selected)
         .map(display).unwrap_or_else(||"미지정".to_owned());
     let caption=crate::dropdown::DropdownCaption::new(&preview,selected.is_empty());
+    // Keep the stored caption visible even when a changed capability makes
+    // that choice invalid. Never silently clear the employee's draft.
+    let fulfillment=(key=="defaultDispatchLocationId"&&channel_current_policy(row))
+        .then(||field(&row["policy"],"fulfillmentMethod"));
     let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
-        options.iter().filter(|item|item["active"].as_bool()!=Some(false)&&(!account||account_complete(item)))
+        options.iter().filter(|item|item["active"].as_bool()!=Some(false)&&(!account||account_complete(item))&&
+            fulfillment.as_deref().is_none_or(|method|bando_data_access::dispatch_supports_fulfillment(item,method)))
             .map(|item|(field(item,"id"),display(item))));
     settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices);
     if field(row,key)!=selected{row[key]=json!(selected);}
@@ -1372,7 +1376,6 @@ impl SettingsView{
         let Some(mut modal)=self.business_modal.take()else{return;};
         let rows=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-        let senders=self.draft["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let original=self.draft["businessProfiles"].as_array().into_iter().flatten()
             .find(|row|!field(&modal.row,"id").is_empty()&&row["id"]==modal.row["id"]).cloned();
         let permissions=original.as_ref().map(|row|self.directory_detail(settings_registry::Role::Business,row));
@@ -1453,7 +1456,6 @@ impl SettingsView{
                                 });
                                 sections.section("기본 업무 설정",|ui|{
                                     directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true,FieldRow::Editor);
-                                    directory_picker(ui,&mut modal.row,"senderId","기본 송하인",senders,false,FieldRow::Editor);
                                     if !legacy_catalogs.is_empty(){
                                         ui.add_enabled_ui(!catalog_locked,|row|{
                                             directory_picker(row,&mut modal.row,"legacyCatalogKey","기존 상품군",&legacy_catalogs,false,FieldRow::Editor);
@@ -1832,8 +1834,6 @@ impl SettingsView{
         card(stack.next(),"기본 업무 설정",|form|{
             form.add_enabled_ui(editable&&!self.busy()&&!self.read_only(),|content|{
                 edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",FormTextRole::Operator,FieldRow::WidePage);
-                let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
-                directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false,FieldRow::WidePage);
             });
         });
     }

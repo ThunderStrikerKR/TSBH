@@ -130,8 +130,11 @@ fn frozen_input<'a>(entry:&'a Value,pattern:&Value,catalogs:&FrozenCatalogs<'a>)
         let at=date(recorded).ok_or("최초 분석 시각 오류")?;
         if date(&entry["analysisAt"]).as_ref()!=Some(&at){return Err("최초 분석 시각 불일치".into());}
     }
-    let client=first["recognitionContext"]["clientId"].as_str().map(|id|
-        json!({"id":id,"orderType":first["recognitionContext"]["orderType"]}));
+    let mut client=context["clientId"].as_str().map(|id|
+        json!({"id":id,"orderType":context["orderType"]}));
+    if context["explicitSalesSelection"]==true{
+        if let Some(client)=client.as_mut(){client["explicitSalesSelection"]=json!(true);}
+    }
     // Historical edits lack a timestamped frozen reconstruction. Existing
     // learning ledger remains intact; do not use later knowledge for fit.
     if source["postConfirmationEdits"].as_array().is_some_and(|v|!v.is_empty())
@@ -3219,6 +3222,22 @@ mod tests{
         catalog["clients"][0]["name"]=json!("변경");
         entry["frozenState"]=catalog;
         assert!(frozen_input(&entry,&pattern,&FrozenCatalogs::new()).is_err());
+    }
+    #[test]
+    fn frozen_recognition_replays_the_recorded_explicit_selection_guard(){
+        let pattern=json!({"version":3,"roles":[1,2]});
+        let mut entry=json!({"frozenState":{"revision":7},"sourceOrder":{"learningActive":true,
+            "confirmationSnapshot":{"raw":"원문","recognitionBaseline":{"initialAnalysis":{
+                "documentStructure":{"pattern":pattern},"recognitionContext":{
+                    "catalogRevision":7,"clientId":"c","orderType":"AGENCY"}
+            }}}}});
+        let catalogs=FrozenCatalogs::new();
+        assert_eq!(frozen_input(&entry,&pattern,&catalogs).unwrap().2,
+            Some(json!({"id":"c","orderType":"AGENCY"})));
+        entry["sourceOrder"]["confirmationSnapshot"]["recognitionBaseline"]["initialAnalysis"]
+            ["recognitionContext"]["explicitSalesSelection"]=json!(true);
+        assert_eq!(frozen_input(&entry,&pattern,&catalogs).unwrap().2,
+            Some(json!({"id":"c","orderType":"AGENCY","explicitSalesSelection":true})));
     }
     #[test]
     fn recorded_first_analysis_time_cannot_be_reassigned_to_another_cohort(){

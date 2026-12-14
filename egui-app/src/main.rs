@@ -1227,7 +1227,7 @@ struct BandoEgui {
     analysis_request: u64,
     analysis_pending: bool,
     analysis_due_at: Option<Instant>,
-    analysis_running_key: Option<(String,String,String)>,
+    analysis_running_key: Option<(String,String,String,Option<String>,Option<String>)>,
     analysis_receiver: Option<Receiver<(u64, Result<reception_service::ReceptionAnalysis, String>)>>,
     startup_backup_receiver: Option<business_state::StartupBackupResult>,
 }
@@ -4907,11 +4907,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
+    fn source_analysis_key(&self)->(String,String,String,Option<String>,Option<String>){
+        let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|draft|draft.id==id));
+        (self.active_id.clone().unwrap_or_default(),self.raw_source.clone(),self.order_type.as_str().to_owned(),
+            row.and_then(|draft|draft.business_id.clone()),row.and_then(|draft|draft.sales_channel_id.clone()))
+    }
+
     fn start_source_analysis(&mut self, context: egui::Context) {
-        let key=(
-            self.active_id.clone().unwrap_or_default(),
-            self.raw_source.clone(),self.order_type.as_str().to_owned()
-        );
+        let key=self.source_analysis_key();
         // Repeated same-source scheduling must not spawn another OCR/matcher
         // worker. A changed source is still allowed to supersede old evidence.
         if self.analysis_pending && self.analysis_running_key.as_ref()==Some(&key){
@@ -4926,6 +4929,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             context.request_repaint_after(Duration::from_millis(260));
             return;
         }
+        let explicit_sales_selection=key.3.as_deref().is_some_and(|id|!id.trim().is_empty())||
+            key.4.as_deref().is_some_and(|id|!id.trim().is_empty());
         self.analysis_running_key=Some(key);
         self.auto_client_change=None;
         self.analysis_request = self.analysis_request.wrapping_add(1);
@@ -4967,7 +4972,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             let result=(|| -> Result<reception_service::ReceptionAnalysis,String> {
                 let mut analysis=reception_service::analyze_raw_with_sender_review(
                     gateway.as_ref(), &source, windows, active_chat_handle, manual_client_id,
-                    &analysis_order_type,sender_review.as_ref(),frozen_address_evidence.as_ref()
+                    &analysis_order_type,sender_review.as_ref(),frozen_address_evidence.as_ref(),explicit_sales_selection
                 )?;
                 if let Some(row)=manual_receipt {
                     // Reapply employee-confirmed assignments through Rust,
@@ -5221,11 +5226,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if let Some(Ok((request, result))) = complete {
             self.analysis_receiver = None;
             let started=self.analysis_running_key.take();
-            let is_current=started.as_ref().is_some_and(|(id,raw,kind)|
-                self.active_id.as_deref()==Some(id.as_str()) &&
-                self.raw_source==*raw &&
-                self.order_type.as_str()==kind.as_str()
-            );
+            let is_current=self.active_id.is_some()&&started.as_ref()==Some(&self.source_analysis_key());
             if request != self.analysis_request || !is_current {
                 // A changed source/receipt may never inherit an earlier OCR
                 // or auto-match response, even if the old worker won the race.
@@ -12272,6 +12273,9 @@ mod client_chooser_async_handoff_tests {
         app.start_source_analysis(ctx.clone());
         assert_eq!(app.analysis_request,first);
         assert_eq!(app.analysis_running_key,key);
+        let id=app.active_id.clone().unwrap();
+        app.drafts.iter_mut().find(|row|row.id==id).unwrap().sales_channel_id=Some("test-channel".into());
+        assert_ne!(app.analysis_running_key.as_ref(),Some(&app.source_analysis_key()));
         release(&gate);
     }
 
@@ -12854,7 +12858,7 @@ mod reception_workflow_admission_integration_tests {
         let mut app=app();
         app.analysis_pending=true;
         app.analysis_running_key=Some((
-            "draft-1".into(),"원문".into(),"AGENCY".into()
+            "draft-1".into(),"원문".into(),"AGENCY".into(),None,None
         ));
         enable_delete_worker(&mut app,&ctx,false);
         app.delete_pending_reception("draft-1",&ctx);

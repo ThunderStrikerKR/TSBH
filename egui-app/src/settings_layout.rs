@@ -291,7 +291,7 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
             // Email, subsidiary number, optional heading, address, industry,
             // category; reserve the fully expanded branch plus its lookup.
             (6,6.0*theme::INPUT_HEIGHT+address_extra),
-            field_rows(3), // account, default sender and potentially visible legacy catalog
+            field_rows(2), // account and potentially visible legacy catalog
             detail_rows(editing,2),
         ]
     })

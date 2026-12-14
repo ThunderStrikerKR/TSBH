@@ -227,12 +227,12 @@ pub fn analyze_raw(
     windows: Value, active_chat_handle: Option<String>,
     manual_client_id: Option<String>, order_type: &str,
 ) -> Result<ReceptionAnalysis, String> {
-    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None,None)
+    analyze_raw_with_sender_review(gateway,raw,windows,active_chat_handle,manual_client_id,order_type,None,None,false)
 }
 pub fn analyze_raw_with_sender_review(
     gateway:&dyn BandoGateway,raw:&str,windows:Value,active_chat_handle:Option<String>,
     manual_client_id:Option<String>,order_type:&str,sender_review:Option<&Value>,
-    frozen_address_evidence:Option<&Value>
+    frozen_address_evidence:Option<&Value>,explicit_sales_selection:bool
 )->Result<ReceptionAnalysis,String>{
     let direct=order_type=="RETAIL";
     if raw.trim().is_empty() {
@@ -273,9 +273,14 @@ pub fn analyze_raw_with_sender_review(
     // The client ID is valid for Rust product aliases, but this name-only
     // index has NO price tier. Passing only the ID deliberately leaves price
     // calculation unconfirmed; a future production rule owns billing.
-    let recognition_client = selected.map(|client| json!({
+    let mut recognition_client = selected.map(|client| json!({
         "id": text(client, "id"), "orderType": order_type,
     }));
+    // Reuse the native recognition guard also used by the authoritative
+    // working receipt and reanalysis. No client is still a null input.
+    if explicit_sales_selection{
+        if let Some(client)=recognition_client.as_mut(){client["explicitSalesSelection"]=json!(true);}
+    }
     let analysis_at=chrono::Utc::now().to_rfc3339();
     let mut analysis = gateway.analyze_reception_order(json!({
         "raw": raw, "state": &state, "client": recognition_client,
@@ -299,6 +304,7 @@ pub fn analyze_raw_with_sender_review(
         "clientId":client_id,
         "clientBasis":client_basis,"orderType":order_type
     });
+    if explicit_sales_selection&&selected.is_some(){context["explicitSalesSelection"]=json!(true);}
     if let Some(digest)=input_digest.filter(|v|v.as_str().is_some_and(|s|s.len()==64)){
         context["catalogInputDigest"]=digest;
     }
