@@ -1120,6 +1120,136 @@ export function audit(source,file,checkTableContracts=false,review=null,context=
 // Composite controls have a stricter scoped contract than generic primitive
 // searches. Required calls are counted by file, function and namespace;
 // a replacement elsewhere or in a test cannot satisfy the contract.
+// IHC admission is part of the existing composition registry and audit.
+const ihcCompositionBaseline="bc9451864e55e19f899cafbce577b81fc3b16598";
+const compositionStrict=Symbol("reviewed composition");
+function reviewedComposition(calls,kind="role"){
+  if(!["role","modal"].includes(kind))throw Error("Invalid composition kind");
+  if(!Object.entries(calls).some(([role,n])=>Object.hasOwn(compositionRoles,role)&&Number.isInteger(n)&&n>0))throw Error("Reviewed composition requires an existing positive role");
+  return Object.defineProperty(calls,compositionStrict,{value:kind});
+}
+const compositionRoles={
+  "popup::modal_window":"window","popup::nested_modal_window":"window",
+  "popup::fixed_form_editor_window":"workspace","popup::modal_editor_workspace":"workspace",
+  "popup::modal_flow_workspace":"workspace","popup::modal_flow_workspace_measured":"workspace",
+  "ui_layout::management_scroll_page":"root","ui_layout::search_body":"root-body",
+  "ui_layout::search_detail_form":"root-body","checkbox::compact_choice_group":"root",
+  "settings_layout::editor_sections":"body","settings_layout::transfer_form":"body",
+  "popup::modal_section_stack":"body",".fixed_form_region":"body",
+  "ui_layout::fixed_result_viewport":"body","table::registry_table":"body",
+  "table::registry_table_reserved_rows":"body","table::registry_table_min_rows":"body",
+  "table::management_readonly_table":"body"
+};
+const compositionRootNames=new Map(Object.entries(compositionRoles)
+  .filter(([,kind])=>kind!=="body").map(([role])=>[role.split("::")[1],role]));
+const compositionEntryRaw=new Set(["vertical","horizontal","horizontal_wrapped","label","add_space","allocate_ui","allocate_ui_with_layout","painter","set_width","set_min_width","set_max_width"]);
+function compositionParse(source,tokens=productionTokens(source)){
+  const v=tokens.map(t=>t.v),pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  return {tokens,v,pairs,scopes};
+}
+function compositionIndex(file,parsed){
+  const {tokens,v,pairs,scopes}=parsed;
+  const calls=new Map(),functions=new Set(),segments=new Map(),raw=new Map(),dead=[],shadow=new Set();
+  let last="";
+  for(let i=0;i<v.length;i++){
+    const fn=scopes[i];
+    if(fn){functions.add(fn);if(last!==fn)segments.set(fn,(segments.get(fn)||0)+1);}
+    last=fn;
+    if(tokens[i].kind==="literal")continue;
+    if((v[i]==="if"||v[i]==="while")&&v[i+1]==="false"&&v[i+2]==="{"&&pairs.has(i+2))dead.push([i+2,pairs.get(i+2)]);
+    if((v[i]==="mod"||v[i]==="as")&&["popup","ui_layout","checkbox","table","settings_layout"].includes(v[i+1]))shadow.add(v[i+1]);
+    if(v[i-1]==="."&&compositionEntryRaw.has(v[i])&&callOpen(v,pairs,i+1)>=0&&fn)raw.set(fn,tokens[i].line);
+    if(v[i-1]==="fn")continue;
+    const name=v[i],root=compositionRootNames.get(name),qualified=v[i-1]==="::"?v[i-2]+"::"+name:null;
+    const method=v[i-1]==="."?"."+name:null,open=callOpen(v,pairs,i+1);
+    if(root&&file===roleOwnerFiles[root.split("::")[0]])continue;
+    const role=root&&(open<0||qualified!==root)?"alias:"+root:
+      open>=0?(Object.hasOwn(compositionRoles,qualified??"")?qualified:Object.hasOwn(compositionRoles,method??"")?method:null):null;
+    if(!role)continue;
+    const scope=file+":"+fn;
+    if(!calls.has(scope))calls.set(scope,new Map());
+    const group=calls.get(scope);
+    if(!group.has(role))group.set(role,[]);
+    group.get(role).push({index:i,end:open>=0?pairs.get(open):i,line:tokens[i].line,receiver:v[i-2]});
+  }
+  return {calls,functions,segments,raw,dead,shadow,parsed};
+}
+function compositionAdmission(file,now,old,contracts=compositeContracts){
+  const hits=[],get=(m,r)=>m?.get(r)??[],count=(m,r)=>get(m,r).length;
+  const roots=[...compositionRootNames.values()];
+  const strict=Object.keys(contracts).filter(s=>s.startsWith(file+":")&&contracts[s][compositionStrict]);
+  const candidates=new Set([...now.calls.keys(),...strict]);
+  if(old)for(const [fn,line] of now.raw)
+    if(!old.functions.has(fn)&&/^(?:show(?:_|$)|draw(?:_|$)|render(?:_|$))/.test(fn)&&!contracts[file+":"+fn]?.[compositionStrict])
+      hits.push({line,rule:"composition admission "+file+":"+fn+": new raw screen entry requires reviewed composition"});
+  for(const scope of candidates){
+    const group=now.calls.get(scope),previous=old?.calls.get(scope),registered=contracts[scope],kind=registered?.[compositionStrict];
+    const flag=(r,rule)=>hits.push({line:get(group,r)[0]?.line??1,rule:"composition admission "+scope+": "+rule});
+    for(const [role,uses] of group??[])
+      if(role.startsWith("alias:")&&(kind||old&&uses.length>count(previous,role)))flag(role,"direct qualified owner required: "+role.slice(6));
+    const fresh=old?roots.filter(r=>count(group,r)>count(previous,r)):[];
+    if(!kind){if(fresh.length)flag(fresh[0],"register reviewedComposition in existing compositeContracts");continue;}
+    const fn=scope.slice(file.length+1);
+    if(!now.functions.has(fn))flag("","registered function missing");
+    if((now.segments.get(fn)??0)>1)flag("","ambiguous function scope");
+    for(const role of Object.keys(compositionRoles)){
+      const actual=count(group,role),expected=registered[role]??0;
+      if(actual!==expected)flag(role,"role count must match registered "+role);
+      for(const use of get(group,role)){
+        if(now.dead.some(([a,b])=>use.index>a&&use.index<b))flag(role,"constant-dead composition call");
+        if(role.includes("::")&&now.shadow.has(role.split("::")[0]))flag(role,"local owner namespace shadow");
+      }
+    }
+    const workspaces=Object.keys(compositionRoles).filter(r=>compositionRoles[r]==="workspace").flatMap(r=>get(group,r));
+    const windows=Object.keys(compositionRoles).filter(r=>compositionRoles[r]==="window").flatMap(r=>get(group,r));
+    const bodies=Object.keys(compositionRoles).filter(r=>["body","root-body"].includes(compositionRoles[r])).flatMap(r=>get(group,r).map(use=>({...use,role:r})));
+    if(kind==="modal"||workspaces.length||windows.length){
+      if(!workspaces.length||!bodies.length)flag("","reviewed workspace and body required");
+      const {v}=now.parsed;
+      for(const w of workspaces){
+        const nested=bodies.filter(b=>b.index>w.index&&b.end<w.end);
+        if(!nested.length)flag("","registered body must be inside workspace call");
+        const closure=v.slice(w.index,w.end).findIndex((x,i,a)=>x==="|"&&/^[A-Za-z_]\w*$/.test(a[i+1]??"")&&a[i+2]==="|");
+        if(closure>=0){
+          const receiver=v[w.index+closure+1];
+          for(const b of nested)if(b.role===".fixed_form_region"&&b.receiver!==receiver)flag(b.role,"body must use workspace callback receiver");
+        }
+      }
+    }
+  }
+  return hits;
+}
+function compositionAdmissionSelfTest(){
+  const file="new_editor.rs",body="master.fixed_form_region(id,height,draw);";
+  const good="fn show(){popup::modal_window(ctx);popup::modal_flow_workspace(ui,|master|{"+body+"});}";
+  const rules={[file+":show"]:reviewedComposition({"popup::modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal")};
+  const check=(s,b="",r=rules,f=file)=>compositionAdmission(f,compositionIndex(f,compositionParse(s)),compositionIndex(f,compositionParse(b)),r);
+  const compact="fn options(){checkbox::compact_choice_group(ui,values,draw);}";
+  const cases=[
+    ["normal",check(good),false],["unchanged strict",check(good,good),false],["legacy unchanged",check(good,good,{}),false],
+    ["unregistered",check(good,"",{}),true],["missing body",check(good.replace(body,"")),true],
+    ["same root body removed",check(good.replace(body,""),good),true],["removed function",check("fn other(){}",good),true],
+    ["other function",check(good.replace(body,"")+" fn other(){"+body+"}"),true],
+    ["outside workspace",check(good.replace(body,"").replace("});}","});"+body+"}")),true],
+    ["wrong namespace",check(good.replace("popup::modal_window","fake::modal_window")),true],
+    ["alias",check(good.replace("popup::modal_window(ctx);","use crate::popup::modal_window as w;w(ctx);")),true],
+    ["duplicate",check(good.replace("popup::modal_window(ctx);","popup::modal_window(ctx);popup::modal_window(ctx);")),true],
+    ["missing registration",check(good,"",{[file+":show"]:reviewedComposition({"popup::modal_window":1,"popup::modal_flow_workspace":1},"modal")}),true],
+    ["comment",check(good.replace(body,"// "+body+"\n")),true],
+    ["cfg test",check("#[cfg(test)] mod tests {"+good+"}","",{}),false],
+    ["test filename",check(good,"",{},"live_editor_tests.rs"),true],
+    ["dead",check(good.replace(body,"if false {"+body+"}")),true],
+    ["receiver",check(good.replace("master.fixed_form_region","other.fixed_form_region")),true],
+    ["shadow",check("mod popup{} "+good),true],
+    ["raw",check("fn show(){ui.vertical(|u|{u.label(\"x\");});}","",{}),true],
+    ["compact normal",check(compact,"",{[file+":options"]:reviewedComposition({"checkbox::compact_choice_group":1})}),false],
+    ["compact unregistered",check(compact,"",{}),true],
+    ["ambiguous",check("impl A{"+good+"} impl B{fn show(){}}"),true]
+  ];
+  for(const [name,hits,reject] of cases)assert.equal(hits.length>0,reject,name);
+  console.log("IHC_COMPOSITION_ADMISSION_SELFTEST",cases.length);
+}
+
 const compositeContracts = {
   "dropdown/mod.rs:management_input_suggestions":{"scrollbar::fixed_result_viewport":1},
   "ui_layout.rs:fixed_row":{"geometry::fixed_detached_row":1},
@@ -1191,7 +1321,7 @@ const compositeContracts = {
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
   "address_search_popup.rs:show":{"ui_layout::search_detail_geometry":1,"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
-  "address_search_popup.rs:detail_controls":{"ui_layout::search_detail_form":1},
+  "address_search_popup.rs:detail_controls":reviewedComposition({"ui_layout::search_detail_form":1}),
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
@@ -1201,7 +1331,7 @@ const compositeContracts = {
   "settings_layout.rs:input_action_controls":{".button_width":1,".render":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:button_width":{".button_width_at":1},
   "settings_layout.rs:button_width_at":{"button::registry_action_width_at":1},
-  "settings_layout.rs:fulfillment_choices":{"popup::modal_grid_row":1,"checkbox::compact_choice_group":1},
+  "settings_layout.rs:fulfillment_choices":reviewedComposition({"popup::modal_grid_row":1,"checkbox::compact_choice_group":1}),
   "settings_layout.rs:dispatch_editor_body_height":{"checkbox::compact_choice_layout":1},
   "checkbox/mod.rs:compact_choice_group":{"compact_choice_layout":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
@@ -1272,6 +1402,7 @@ const dataCellScopes=new Set([
   "freight_manager.rs:show_groups","freight_manager.rs:show_rates","freight_manager.rs:show_history"
 ]);
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
+  ...Object.keys(compositeContracts).filter(scope=>compositeContracts[scope][compositionStrict]),
   "dropdown/mod.rs:management_input_suggestions","ui_layout.rs:fixed_row","ui_layout.rs:fixed_result_viewport",
   "scrollbar/mod.rs:fixed_result_viewport","scrollbar/mod.rs:fixed_native_viewport","scrollbar/mod.rs:fixed_form_viewport","popup/mod.rs:fixed_form_region","ui_layout/geometry.rs:fixed_detached_row",
   "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
@@ -1357,17 +1488,16 @@ const ownedRoleEntries={
   workflow_action_line:{owner:"composite_workflow",scopes:["workflow_board_ui.rs:group_frame","workflow_board_ui.rs:pending_frame"],args:{1:"bottom"},prefix:2},
   compact_card_height:{owner:"composite_workflow"},
 };
-const roleOwnerFiles={table:"table/mod.rs",ui_layout:"ui_layout.rs",settings_layout:"settings_layout.rs",composite_workflow:"composite_workflow.rs"};
+const roleOwnerFiles={table:"table/mod.rs",ui_layout:"ui_layout.rs",settings_layout:"settings_layout.rs",composite_workflow:"composite_workflow.rs",popup:"popup/mod.rs",checkbox:"checkbox/mod.rs"};
 function testOnlyUiFile(file){
   return /(?:^|\/)(?:tests|regression_tests|ui_regressions|ui_test_support|test_workspace_init|[^/]+_tests)\.rs$/.test(file);
 }
 function roleEntry(v,i){
   return Object.hasOwn(ownedRoleEntries,v[i])?ownedRoleEntries[v[i]]:null;
 }
-export function auditComposite(source,file,requireCalls=false,review=null){
-  const tokens=productionTokens(source),v=tokens.map(t=>t.v);
+export function auditComposite(source,file,requireCalls=false,review=null,context=null,before=null){
+  const parsed=compositionParse(source,context?.tokens),{tokens,v,pairs,scopes}=parsed;
   const hits=[],seen=new Map(),toolbarParts=new Set();
-  const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
   const flag=(i,rule)=>hits.push({line:tokens[i]?.line||1,rule});
   const match=(i,name)=>{
     if(name.startsWith("."))return v[i]==="."&&v[i+1]===name.slice(1)&&callOpen(v,pairs,i+2)>=0;
@@ -1505,6 +1635,12 @@ export function auditComposite(source,file,requireCalls=false,review=null){
         if(count<min)flag(0,"missing composite contract: "+scope+" requires "+name+" ("+count+"/"+min+")");
       }
     }
+  }
+  const hasStrict=Object.keys(compositeContracts).some(s=>s.startsWith(file+":")&&compositeContracts[s][compositionStrict]);
+  if(hasStrict||before!==null&&source!==before){
+    const current=compositionIndex(file,parsed);
+    const previous=before!==null&&source!==before?compositionIndex(file,compositionParse(before)):null;
+    hits.push(...compositionAdmission(file,current,previous));
   }
   return hits;
 }
@@ -4225,90 +4361,13 @@ function addressDetailHierarchySelfTest(root){
   console.log("ADDRESS_DETAIL_HIERARCHY_SELFTEST",addressDetailMutations.length);
 }
 
-// First-use IHC admission: reuse the scoped composition contract registry.
-const ihcCompositionBaseline="bc9451864e55e19f899cafbce577b81fc3b16598";
-const ihcWorkspaces=["popup::fixed_form_editor_window","popup::modal_editor_workspace","popup::modal_flow_workspace","popup::modal_flow_workspace_measured"];
-const ihcModalRoots=["popup::modal_window","popup::nested_modal_window",...ihcWorkspaces];
-const ihcRoots=[...ihcModalRoots,"ui_layout::management_scroll_page","ui_layout::search_body","ui_layout::search_detail_form","checkbox::compact_choice_group"];
-const ihcBodies=["settings_layout::editor_sections","settings_layout::transfer_form","popup::modal_section_stack",".fixed_form_region","ui_layout::fixed_result_viewport","table::registry_table","table::registry_table_reserved_rows","table::registry_table_min_rows","table::management_readonly_table","ui_layout::search_body","ui_layout::search_detail_form"];
-const ihcRoles=new Set([...ihcRoots,...ihcBodies]);
-const ihcNames=new Map(ihcRoots.map(role=>[role.split("::")[1],role]));
-const ihcOwners={popup:"popup/mod.rs",ui_layout:"ui_layout.rs",checkbox:"checkbox/mod.rs"};
-function ihcCompositionCalls(source,file){
-  const result=new Map();
-  if(testOnlyUiFile(file)||source.startsWith("#![cfg(test)]"))return result;
-  const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
-  for(let i=0;i<v.length;i++){
-    if(tokens[i].kind==="literal"||v[i-1]==="fn")continue;
-    const name=v[i],root=ihcNames.get(name),qualified=v[i-1]==="::"?v[i-2]+"::"+name:null;
-    const method=v[i-1]==="."?"."+name:null,open=callOpen(v,pairs,i+1);
-    if(root&&file===ihcOwners[root.split("::")[0]])continue;
-    const role=root&&(open<0||qualified!==root)?"alias:"+root:
-      open>=0?(ihcRoles.has(qualified)?qualified:ihcRoles.has(method)?method:null):null;
-    if(!role)continue;
-    const scope=file+":"+scopes[i];
-    if(!result.has(scope))result.set(scope,new Map());
-    const calls=result.get(scope);
-    if(!calls.has(role))calls.set(role,[]);
-    calls.get(role).push({index:i,end:open>=0?pairs.get(open):i,line:tokens[i].line});
-  }
-  return result;
-}
-function auditIhcFirstComposition(source,file,before,contracts=compositeContracts){
-  if(source===before)return [];
-  const previous=ihcCompositionCalls(before,file),current=ihcCompositionCalls(source,file);
-  const hits=[],entries=(calls,role)=>calls?.get(role)??[],count=(calls,role)=>entries(calls,role).length;
-  for(const [scope,calls] of current){
-    const old=previous.get(scope);
-    const flag=(role,rule)=>hits.push({line:entries(calls,role)[0]?.line??1,rule:"IHC first composition "+scope+": "+rule});
-    for(const [role,uses] of calls)
-      if(role.startsWith("alias:")&&uses.length>count(old,role))flag(role,"direct qualified owner required: "+role.slice(6));
-    const fresh=ihcRoots.filter(role=>count(calls,role)>count(old,role));
-    if(!fresh.length)continue;
-    const registered=contracts[scope];
-    if(!registered){flag(fresh[0],"register new role in existing compositeContracts");continue;}
-    for(const role of ihcRoles)
-      if(count(calls,role)!==(registered[role]??0))flag(role,"role count must match registered "+role);
-    if(ihcModalRoots.some(role=>count(calls,role)>0)){
-      const workspaces=ihcWorkspaces.flatMap(role=>entries(calls,role));
-      const bodies=ihcBodies.filter(role=>registered[role]>0).flatMap(role=>entries(calls,role));
-      if(!workspaces.length||!bodies.length)flag(fresh[0],"reviewed workspace and body required");
-      else for(const w of workspaces)
-        if(!bodies.some(b=>b.index>w.index&&b.end<w.end))flag(fresh[0],"registered body must be inside workspace call");
-    }
-  }
-  return hits;
-}
-function ihcFirstCompositionSelfTest(){
-  const file="new_editor.rs",body="master.fixed_form_region(id,height,draw);";
-  const good="fn show(){popup::modal_window(ctx);popup::modal_flow_workspace(ui,|master|{"+body+"});}";
-  const rules={[file+":show"]:{"popup::modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1}};
-  const check=(s,b="",r=rules)=>auditIhcFirstComposition(s,file,b,r);
-  assert.equal(check(good).length,0);
-  assert.equal(check(good,good,{}).length,0);
-  assert.equal(check(good+" fn helper(){}",good,{}).length,0);
-  assert.ok(check(good,"",{}).length>0);
-  assert.ok(check(good.replace(body,"")).length>0);
-  assert.ok(check(good.replace(body,"")+" fn other(){"+body+"}").length>0);
-  assert.ok(check(good.replace(body,"").replace("});}","});"+body+"}")).length>0);
-  assert.ok(check(good.replace("popup::modal_window","fake::modal_window")).length>0);
-  assert.ok(check(good.replace("popup::modal_window(ctx);","use crate::popup::modal_window as w;w(ctx);")).length>0);
-  assert.ok(check(good.replace("popup::modal_window(ctx);","popup::modal_window(ctx);popup::modal_window(ctx);")).length>0);
-  assert.ok(check(good,"",{[file+":show"]:{"popup::modal_window":1,"popup::modal_flow_workspace":1}}).length>0);
-  assert.ok(check(good.replace(body,"// "+body+"\n")).length>0);
-  assert.equal(check("#[cfg(test)] mod tests {"+good+"}","",{}).length,0);
-  const compact="fn options(){checkbox::compact_choice_group(ui,values,draw);}";
-  assert.equal(check(compact,"",{[file+":options"]:{"checkbox::compact_choice_group":1}}).length,0);
-  assert.ok(check(compact,"",{}).length>0);
-  console.log("IHC_FIRST_COMPOSITION_SELFTEST",15);
-}
 
 function main(){
   const selection=selectedContracts(process.argv.slice(2));
   const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
   if(selection){auditSelectedContracts(root,selection);return;}
   addressDetailHierarchySelfTest(root);
-  ihcFirstCompositionSelfTest();
+  compositionAdmissionSelfTest();
   maximumFormHeightSelfTest(root);
   enforcementPolicySelfTest();
   settingsSectionSelfTest();
@@ -4334,7 +4393,7 @@ function main(){
   const baselineCopy=uiCopyBaselineReader(root);
   const baselineIhc=uiCopyBaselineReader(root,ihcCompositionBaseline);
   let failures=0,advisories=0;
-  const graph=new Map();
+  const graph=new Map(),compositionFiles=new Set();
   const contractSources=new Map(),tableContexts=new Map(),tableFiles=requiredTableContractFiles();
   const contractFiles=new Set([...requiredContractFiles(["B","C","D"]),...registryInputContractFiles]);
   const advise=(file,rule)=>{advisories++;console.warn("ADVISORY: "+file+" "+rule);};
@@ -4345,7 +4404,8 @@ function main(){
     for(const hit of auditUiCopy(source,file,baselineCopy(file,source))){
       failures++;console.error(file+":"+hit.line+" "+hit.rule);
     }
-    for(const hit of auditIhcFirstComposition(source,file,baselineIhc(file,source))){failures++;console.error(file+":"+hit.line+" "+hit.rule);}
+    const compositionBefore=baselineIhc(file,source);
+    compositionFiles.add(file);
     if(contractFiles.has(file))contractSources.set(file,source);
     if(tableFiles.has(file))tableContexts.set(file,tableParse(source,file));
     const owner=dependencyOwner(file);
@@ -4365,12 +4425,15 @@ function main(){
     }
     const review=[];
     // Exact table call contracts run through CT-04-C below, including selected runs.
-    for(const hit of [...audit(source,file,false,review,tableContexts.get(file)),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review,tableContexts.get(file)),...auditComposite(source,file,false,review,tableContexts.get(file),compositionBefore),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}
     }
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
+  }
+  for(const [scope,contract] of Object.entries(compositeContracts))if(contract[compositionStrict]&&!compositionFiles.has(scope.split(":")[0])){
+    failures++;console.error("Missing production composition source: "+scope);
   }
   for(const rule of auditMigratedSourceContracts(contractSources,["B","C","D"],tableContexts).failures){failures++;console.error(rule);}
   const registryFailures=auditRegistryInputContracts(contractSources);

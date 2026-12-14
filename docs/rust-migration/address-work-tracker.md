@@ -1129,3 +1129,8 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 
 - 상세 감사와 잔여 개선은 docs/egui-ui-design-contract.md의 314차 IHC-P3 자체 감사 절을 단일 원본으로 사용. 구현 3db4632 / Native CI 49213665017: IHC selftest15 실제 PASS, 기존 주소 geometry 및 popup interaction 각 1 PASS(0.74s/0.05s), 전체 layout 및 compile/output 실패. 전용 gate 추가 합성 변형 13개 중 12개 미검출, 1개 검출(전체 CI 우회 또는 운영 결함으로 단정 금지). 기존 계약 지속 검사, 실제 owner/호출 사용, 신규 production entry, 중복 파싱 및 독립 scope 경로 개선 필요.
 - G05~07 AUDIT OPEN, IHC-P2/P3 PARTIAL, IHC-P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN / visual FAIL / NOT_APPROVED 및 ASR PARTIAL/BLOCKED 유지. 주소 geometry/action의 자동 실행 근거만 갱신하며 실제 제품 UI 품질/공식 조회 저장/전체 통합 PASS 승계 금지. 운영/검사/CI 변경 없음. Work/신규 브랜치/수동 CI/추가 빌드 없음.
+
+### 314차 IHC-P3 공통 조합 검사 통합 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 314차 IHC-P3 공통 조합 검사 통합 및 지속 검증 절. 기존 auditComposite/registry/owner/parse에 admission 연결, 신규 root 등록 및 기존 strict 두 실제 scope 지속 검사, 단순 dead branch/receiver/namespace shadow/파일명 우회와 신규 표준 raw 화면 진입 보강. 기존 공통 UI/주소 전용/313차 checkbox 계약 보존. V8 23 assertion PASS, 빈 계약 거부, 실제 2개 scope 정상 및 변조 2건 검출. 기존 전체 Node/Git/CI/Rust/Windows 미검증.
+- 실제 호출 결과 사용/임의 wrapper 및 제어 흐름/비표준 진입/geometry 의미, 전체 module graph 및 CI 성능 실증은 잔여. G05~07 PATCH/PARTIAL, IHC-P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN, visual FAIL/NOT_APPROVED 및 ASR PARTIAL/BLOCKED 유지. 운영 Rust/CI workflow 변경 없음. Work/새 브랜치/수동 CI/추가 빌드 없음. [ci checkpoint].
