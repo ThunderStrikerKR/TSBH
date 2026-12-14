@@ -304,6 +304,12 @@ fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)-
 
 /// Only opt-in directory orders need the additional immutable map.
 pub(super) fn delivery_sender_snapshots(state:&Value,order:&Value)->Option<Value>{
+    // Current non-parcel receipts have no parcel sender to freeze.
+    let party=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    if super::sales_channel_decision::current_reception_policy(state,order,party)
+        .ok().flatten().is_some_and(|p|p.fulfillment_method!="PARCEL"){
+        return None;
+    }
     let mut snapshots=serde_json::Map::new();
     let mut configured=false;
     for row in rows(field(order,"recipients")){
@@ -432,6 +438,8 @@ pub fn sender_for_export(state:&Value,order:&Value,frozen:&Value)->Value{
         result=complete_sender_fields(&result,snapshot);
     }
     if sender_complete(&result){return result;}
+    // Current frozen evidence must not borrow mutable legacy defaults.
+    if super::sales_channel_decision::is_current_order(state,order){return result;}
     let source=match kind{
         "DEALER"|"RETAIL"=>{
             if super::workflow::directory_context(state,confirmed,&Value::Null).is_some(){
@@ -1477,6 +1485,20 @@ mod current_channel_sender_tests{
         channel["policy"]["sender"]=Value::Null;
         channel["policy"]["freight"]=Value::Null;
         assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(json!({})));
+        order["recipients"]=json!([{"id":"r","items":[{"origin":"STORE"}]}]);
+        assert_eq!(delivery_sender_snapshots(&state,&order),None);
+        state["settings"]["salesChannels"][0]["policy"]["fulfillmentMethod"]=json!("QUICK");
+        assert_eq!(delivery_sender_snapshots(&state,&order),None);
+        state["settings"]["salesChannels"][0]["policy"]["fulfillmentMethod"]=json!("PARCEL");
+        state["settings"]["salesChannels"][0]["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
+        state["settings"]["salesChannels"][0]["policy"]["freight"]=json!("DELIVERY_GROUP");
+        assert!(delivery_sender_snapshots(&state,&order).is_some());
+        let frozen=json!({"name":"다른 송하인"});
+        let current=json!({"orderType":"DEALER","businessId":"b","salesChannelId":"c",
+            "confirmedAt":"2026-12-14","senderSnapshot":frozen,
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+                "transactionType":"B2B","fulfillmentMethod":"PARCEL","freight":"DELIVERY_GROUP"}}});
+        assert_eq!(sender_for_export(&state,&current,&frozen),frozen);
         order["senderSnapshot"]=json!({"name":"과거 송하인"});
         order["confirmedAt"]=json!("2026-01-01");
         assert_eq!(sender_for(&state,&order)["name"],"과거 송하인");
