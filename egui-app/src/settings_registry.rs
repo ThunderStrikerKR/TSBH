@@ -56,9 +56,9 @@ fn measured_action_width(ui:&Ui,role:Role)->f32{
 /// Existing add event is resolved before rendering the body.
 pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)->Option<bool>)->bool{
     ui.scope(|ui|{
-        crate::card::measured_management_section_card(ui,|card|{
+        super::settings_layout::card_surface(ui,|card|{
             let render_body=|form:&mut Ui|{
-                let added=super::settings_layout::card_add_header(form,role.title(),role.add_label(),role==Role::Account||editable);
+                let added=super::settings_layout::card_header(form,role.title(),Some((role.add_label(),role==Role::Account||editable)));
                 if role==Role::Account{
                     crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 }
@@ -68,7 +68,7 @@ pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,b
                 card.add_enabled_ui(editable,render_body).inner
             }else{render_body(card)};
             save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))
-        }).inner
+        })
     }).inner
 }
 /// Single-use row token ties reservation to rendering. Screen callbacks

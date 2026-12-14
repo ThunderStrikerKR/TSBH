@@ -18,6 +18,25 @@ pub(super) fn page_width<R>(ui:&mut Ui,role:PageRole,body:impl FnOnce(&mut Ui)->
     }).inner
 }
 
+/// A page stack inserts the common gap only when a real next card exists.
+pub(super) struct CardStack<'a>{ui:&'a mut Ui,started:bool}
+impl<'a> CardStack<'a>{
+    pub(super) fn new(ui:&'a mut Ui)->Self{Self{ui,started:false}}
+    pub(super) fn next(&mut self)->&mut Ui{
+        if self.started{self.ui.add_space(theme::SPACE_12);}
+        self.started=true;
+        self.ui
+    }
+}
+/// Shared frame and inner width, independent of card contents.
+pub(super) fn card_surface<R>(ui:&mut Ui,body:impl FnOnce(&mut Ui)->R)->R{
+    crate::card::measured_management_section_card(ui,|card|{
+        let width=card.available_width();
+        card.apply_shared_width(CardWidthPolicy::FillAvailable,width);
+        body(card)
+    }).inner
+}
+
 /// Last card action, after draft changes, using the card's existing inset.
 pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
     // Existing settings card bodies use either explicit 0pt or native 8pt
@@ -35,17 +54,19 @@ pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
     clicked
 }
 
-/// Shared settings card heading and optional add action, before body edits.
-pub(super) fn card_add_header(form:&mut Ui,title:&str,add_label:&str,enabled:bool)->bool{
+/// Single heading geometry for plain and actionable settings cards.
+pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool{
     crate::popup::modal_form_row_spacing(form);
     let width=form.available_width();
-    let (_,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
+    let (_rect,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
         Layout::left_to_right(Align::Center),|header|{
             crate::settings_help::card_heading(header,title);
-            header.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                crate::button::action(actions,add_label,theme::ButtonRole::Standard,enabled).clicked()
-            }).inner
+            add.is_some_and(|(label,enabled)|header.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                crate::button::action(actions,label,theme::ButtonRole::Standard,enabled).clicked()
+            }).inner)
         });
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("settings card header",_rect,form.clip_rect(),None);
     crate::ui_primitives::section_divider(form);
     added
 }

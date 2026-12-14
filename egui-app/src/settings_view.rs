@@ -518,17 +518,11 @@ fn account_table_columns()->[f32;4]{
 }
 
 fn card_section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
-    crate::popup::modal_form_row_spacing(ui);
-    crate::settings_help::card_heading(ui,title);
-    crate::ui_primitives::section_divider(ui);
+    settings_layout::card_header(ui,title,None);
     body(ui);
 }
 fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
-    crate::card::measured_management_section_card(ui,|content|{
-        let width=content.available_width();
-        content.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
-        card_section(content,title,body);
-    });
+    settings_layout::card_surface(ui,|content|card_section(content,title,body));
 }
 fn account_display(account:&Value)->String{
     format!("{} {} {}",field(account,"bank"),field(account,"number"),field(account,"holder"))
@@ -862,8 +856,9 @@ impl SettingsView{
                         SettingsTab::Business=>self.show_business_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Senders=>{
-                            let registry=self.show_sender_registry(scroll,editable);
-                            let legacy=self.show_legacy_sender_review(scroll,editable);
+                            let mut stack=settings_layout::CardStack::new(scroll);
+                            let registry=self.show_sender_registry(stack.next(),editable);
+                            let legacy=self.show_legacy_sender_review(&mut stack,editable);
                             registry||legacy
                         },
                         SettingsTab::Channels=>self.show_channel_registry(scroll,editable,Arc::clone(&gateway)),
@@ -888,21 +883,17 @@ impl SettingsView{
         if clicked{self.save(gateway,ui.ctx().clone());}
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
-        ui.scope(|ui|{
-            self.show_work_settings(ui,editable,gateway);
-            ui.add_space(theme::SPACE_12);
-            self.show_price_tiers(ui,editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business")
-        }).inner
+        let mut stack=settings_layout::CardStack::new(ui);
+        self.show_work_settings(&mut stack,editable,gateway);
+        self.show_price_tiers(stack.next(),editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business")
     }
     fn show_price_tiers(&mut self,ui:&mut Ui,editable:bool)->bool{
         let mut slots=bando_data_access::price_tiers::slots(&self.draft);
         let mut changed=false;
-        crate::card::measured_management_section_card(ui,|card|{
-            let width=card.available_width();
-            card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+        settings_layout::card_surface(ui,|card|{
             let rows=slots.as_array_mut().expect("fixed price slots");
             let can_add=rows.iter().any(|row|row["active"]==false);
-            let added=settings_layout::card_add_header(card,"가격 단계 관리","＋ 가격 단계 추가",editable&&can_add);
+            let added=settings_layout::card_header(card,"가격 단계 관리",Some(("＋ 가격 단계 추가",editable&&can_add)));
             card.add_enabled_ui(editable,|form|{
                 let delete_width=crate::button::registry_action_width(form,"삭제",ButtonRole::Danger,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                 for (index,row) in rows.iter_mut().enumerate(){
@@ -931,7 +922,7 @@ impl SettingsView{
             });
             if changed{self.draft["priceTiers"]=slots;}
             settings_layout::card_save_footer(card,self.save_enabled())
-        }).inner
+        })
     }
     fn ensure_directory_usage(&mut self,ui:&Ui,gateway:Arc<dyn BandoGateway>)->Option<u64>{
         let revision=self.source["revision"].as_u64();
@@ -1575,16 +1566,15 @@ impl SettingsView{
         self.channel_modal=Some(modal);
     }
     fn show_work_settings(
-        &mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>
+        &mut self,stack:&mut settings_layout::CardStack<'_>,editable:bool,gateway:Arc<dyn BandoGateway>
     ){
-        card(ui,"프로그램 환경",|form|{
+        card(stack.next(),"프로그램 환경",|form|{
             form.add_enabled_ui(editable,|content|{
                 self.scale_selector(content,Arc::clone(&gateway));
                 self.effect_selector(content);
             });
         });
-        ui.add_space(theme::SPACE_12);
-        card(ui,"기본 업무 설정",|form|{
+        card(stack.next(),"기본 업무 설정",|form|{
             form.add_enabled_ui(editable&&!self.busy()&&!self.read_only(),|content|{
                 edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
                 let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
@@ -1648,13 +1638,13 @@ impl SettingsView{
         !field(&legacy,"name").trim().is_empty()&&["address","postcode","phone","mobile"].iter()
             .any(|key|!field(&legacy,key).trim().is_empty())
     }
-    fn show_legacy_sender_review(&mut self,ui:&mut Ui,editable:bool)->bool{
+    fn show_legacy_sender_review(&mut self,stack:&mut settings_layout::CardStack<'_>,editable:bool)->bool{
         if !self.has_legacy_sender_review(){return false;}
         let legacy=legacy_sender_row(&self.draft);
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let mut choice=None;
         let mut clicked=false;
-        card(ui,"기존 기본 송하인 정리",|form|{
+        card(stack.next(),"기존 기본 송하인 정리",|form|{
             let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
             form.label(typography::body("기존 기본 송하인을 등록 목록에 연결합니다. 정리 후 저장하면 이 영역은 표시되지 않습니다."));
             form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
@@ -1687,7 +1677,7 @@ impl SettingsView{
         });
         // Keep the old input/lookup available only until the user explicitly
         // reviews the import. Nothing is migrated during load.
-        if bando_data_access::legacy_sender(&self.draft).is_none(){return self.show_sender_settings(ui,editable);}
+        if bando_data_access::legacy_sender(&self.draft).is_none(){return self.show_sender_settings(stack.next(),editable);}
         clicked
     }
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
@@ -1905,9 +1895,7 @@ impl SettingsView{
         self.sender_modal=Some(modal);
     }
     fn show_sender_settings(&mut self,ui:&mut Ui,editable:bool)->bool{
-        crate::card::measured_management_section_card(ui,|card|{
-            let width=card.available_width();
-            card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+        settings_layout::card_surface(ui,|card|{
             card.add_enabled_ui(editable,|form|{
                 card_section(form,"기존 기본 송하인",|content|{
                     crate::popup::modal_form_row_spacing(content);
@@ -1925,7 +1913,7 @@ impl SettingsView{
                 });
             });
             settings_layout::card_save_footer(card,self.save_enabled())
-        }).inner
+        })
     }
     pub fn has_address_popup(&self)->bool{self.address_popup.is_some()}
     pub fn show_legacy_address_popup(&mut self,ctx:&Context,area:egui::Rect){
@@ -2257,9 +2245,9 @@ impl SettingsView{
         ];
         let mut clicked=false;
         ui.scope(|ui|{
+            let mut stack=settings_layout::CardStack::new(ui);
             for (index,(key,title,empty,button)) in sections.iter().enumerate(){
-                if index>0{ui.add_space(theme::SPACE_12);}
-                ui.push_id(*key,|ui|{
+                stack.next().push_id(*key,|ui|{
                     card(ui,title,|area|{
                         let value=field(&self.draft,key);
                         let saved_path=field(settings(&self.source),key);
@@ -2368,7 +2356,8 @@ impl SettingsView{
     }
     fn show_system(&mut self,ui:&mut Ui){
         ui.scope(|ui|{
-            card(ui,"주소 데이터 관리",|area|{
+            let mut stack=settings_layout::CardStack::new(ui);
+            card(stack.next(),"주소 데이터 관리",|area|{
                 let updating=crate::address_service::syncing()||self.address_install_job.pending();
                 let enabled=cfg!(windows)&&!updating;
                 let status=crate::address_service::display_status()
@@ -2386,8 +2375,7 @@ impl SettingsView{
                     self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
                 }
             });
-            ui.add_space(theme::SPACE_12);
-            card(ui,"프로그램 정보",|area|{
+            card(stack.next(),"프로그램 정보",|area|{
                 let version=env!("CARGO_PKG_VERSION");
                 crate::popup::modal_labeled_row_with_width(area,"현재 버전",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                     line.label(typography::body(&format!("v{version}")));

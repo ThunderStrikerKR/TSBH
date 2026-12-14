@@ -1197,7 +1197,7 @@ const compositeContracts = {
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_dispatch_modal":{"settings_layout::detail_actions":1,"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
-  "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
+  "settings_view.rs:show_price_tiers":{"settings_layout::card_surface":1,"settings_layout::card_header":1,"settings_layout::card_save_footer":1},
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
@@ -1219,8 +1219,9 @@ const compositeContracts = {
   "settings_view.rs:show_sender_registry":{"settings_registry::show":1,"settings_registry::rows":1,"settings_registry::actions":1,".delete":1,".toggle":1,".transfer":1,".edit":1},
   "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
   "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
-  "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
-  "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
+  "settings_registry.rs:show":{"settings_layout::card_surface":1,"settings_layout::card_header":1,"settings_layout::card_save_footer":1},
+  "settings_layout.rs:card_surface":{"card::measured_management_section_card":1,".apply_shared_width":1},
+  "settings_layout.rs:card_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_capped_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
   "settings_registry.rs:detail_rows":{"table::registry_table_capped_rows":1,"table::registry_detail_row":1},
   "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
@@ -1420,6 +1421,10 @@ export function auditComposite(source,file,requireCalls=false,review=null){
       const args=callPrefix(v,pairs,open,6).args;
       if(args[4]!=="MAX_VISIBLE_ROWS"||args[5]!=="count")flag(i,"registry viewport must cap actual row count");
     }
+    if(file==="settings_view.rs"&&match(i,"card::measured_management_section_card"))
+      flag(i,"settings card frame must use shared card_surface");
+    if(file==="settings_view.rs"&&["show_basic_body","show_work_settings","show_files","show_system","show_legacy_sender_review"].includes(scopes[i])&&match(i,".add_space"))
+      flag(i,"settings card gap must use CardStack");
     const registryRole=registryActionRoles[scope];
     if(registryRole&&v[i]==="settings_registry"&&v[i+1]==="::"&&open>=0){
       const call=v[i+2];
@@ -2780,8 +2785,7 @@ function auditSectionTitle(source,file){
     if(v[i]==="card_heading"){
       const valid=(file==="settings_help.rs"&&v[i-1]==="fn")
         ||(v[i-2]==="settings_help"&&v[i-1]==="::"&&
-          ((file==="settings_layout.rs"&&scopes[i]==="card_add_header")||
-           (file==="settings_view.rs"&&scopes[i]==="card_section")));
+          file==="settings_layout.rs"&&scopes[i]==="card_header");
       if(!valid)flag("card-only title cannot render a structural section");
     }
   }
@@ -2989,11 +2993,12 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     const layout=source("settings_layout.rs");
     const viewport=contractRange(source("ui_layout.rs"),"fn management_scroll_page<","fn fixed_status_slot(");
     required(viewport,["let height=ui.available_height().max(1.0);",".max_height(height).auto_shrink([false,false]).show(ui,body).inner"]);
-    const footer=contractRange(layout,"fn card_save_footer(","fn card_add_header(");
+    const footer=contractRange(layout,"fn card_save_footer(","fn card_header(");
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
     required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","MAX_VISIBLE_ROWS:usize=10","MAX_VISIBLE_ROWS,count"]);
-    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);"]);
+    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SPACE_12);}","pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool"]);
+    required(settings,["settings_layout::card_header(ui,title,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
     required(source("table/mod.rs"),["let height=count.clamp(1,max_rows.max(1)) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
