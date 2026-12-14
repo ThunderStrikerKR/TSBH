@@ -3518,7 +3518,7 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","let height=transfer_body_height(ctx,area,width,role);","let height=transfer_body_height(ctx,area,width,role).min(670.0);"],
     ["settings_layout.rs","workspace.fixed_form_region(body,height,render)","workspace.fixed_form_region(body,height+16.0,render)"],
     ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
-    ["settings_layout.rs","field_rows(3), // account, default sender and potentially visible legacy catalog","field_rows(2), // account, default sender and potentially visible legacy catalog"],
+    ["settings_layout.rs","field_rows(2), // account and potentially visible legacy catalog","field_rows(1), // account and potentially visible legacy catalog"],
     ["settings_layout.rs","0=>[field_rows(4),field_rows(1),detail_rows(editing,2),(0,0.0)]","0=>[field_rows(3),field_rows(1),detail_rows(editing,2),(0,0.0)]"],
     ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
     ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
