@@ -1203,9 +1203,26 @@ mod management_table_type_roles_tests {
 pub fn metadata_font()->FontId{FontId::proportional(FONT_METADATA)}
 /// Selected address is a primary value, not a heading or search-list row.
 pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_SECTION_HEADING)}
+/// Measured and painted address line boxes share the typography role metrics.
+pub(crate) fn address_detail_line_heights()->(f32,f32){
+    (spec(Role::Section).line,spec(Role::FieldLabel).line)
+}
+pub(crate) fn address_detail_primary_galley(ui:&egui::Ui,text:&str,width:f32)->std::sync::Arc<egui::Galley>{
+    let format=egui::TextFormat{
+        font_id:address_detail_primary_font(),
+        color:text_ink(TextRole::Value,TextState::Normal),
+        line_height:Some(address_detail_line_heights().0),
+        ..Default::default()
+    };
+    let mut job=egui::text::LayoutJob::single_section(text.to_owned(),format);
+    job.wrap.max_width=width;
+    ui.fonts_mut(|fonts|fonts.layout_job(job))
+}
 /// Postal code and building name are related secondary values, not status.
 pub fn address_detail_metadata(text:&str)->RichText{
-    RichText::new(text).size(FONT_FIELD_LABEL).color(text_ink(TextRole::Label,TextState::Normal))
+    RichText::new(text).size(FONT_FIELD_LABEL)
+        .line_height(Some(address_detail_line_heights().1))
+        .color(text_ink(TextRole::Label,TextState::Normal))
 }
 pub fn body_font()->FontId{FontId::proportional(FONT_BODY)}
 pub fn reception_source_font()->FontId{FontId::proportional(FONT_RECEPTION_SOURCE_TEXT)}

@@ -967,3 +967,10 @@
 
 - 기준 MAIN 21d0adbe31840de698bde7758c3fc64f52da46df. 기존 row 전용 paint slot capture를 Row/Column 공통 GridEdgeCapture로 통합. 최종 native perimeter 내부로 양방향 구조선의 paint rect를 제한하며 기존 header band/row intersection clip은 유지. inline은 nested parent capture를 차단하고 기존 독립 직접 paint 유지. 단일 row_rule_rect로 행 경계 계산 중복 제거.
 - 기존 0/1/2/9/10/11/100행 x 2폭 x 4DPI 회귀의 실제 row/column paint 검사와 함께 100행의 실제 native wheel 및 출력 Shape에서 추출한 rail handle을 drag하는 회귀 추가. 2폭/4DPI에서 실제 visible index 및 grid clip 검증. 테스트 작성 완료, Rust 실행 결과 및 실제 Windows 제품 화면은 미확인. 선택 outline과 입력 하이라이트는 독립 role 유지. 10행/420pt, 폭/색/행 높이/rail 규격/업무 동작 변경 없음. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI/추가 빌드 없음.
+
+### 311차 R01~R06 후속 수정 (Q1 승인)
+- R01: 실제 fixed_row 본문 예약을 소유하는 search_body를 콘텐츠 크기 검사기의 고정 API로 연결. 콘텐츠 count 기반 높이/잘못된 namespace/예약 뒤 추가 raw body는 거부. shared owner scope 계약을 유지하여 단순 면제 없음. 실제 주소 소스 sizing hit 0 및 4개 synthetic case 자체 검사 확인.
+- R02~R03: 660pt/260pt/16pt/13pt 규격 유지. 가용 modal 너비, 공통 inset 및 fixed-form rail을 고려한 본문 폭에서 stacked toolbar 발생 가능성 산정. 3행 기본 주소/2행 건물명/1행 입력 예약 유지, typography role line-height로 실제 paint와 높이 계산 통합. native button caption 폭을 컨텍스트/스타일 기반 동일 측정 API로 통합, 상세 단계에서 1회 측정한 값 전달. 초과 길이는 기존 스크롤 유지.
+- R04: 주소 확인 중 상태의 남은 공간을 공통 fixed_status_slot으로 사용하여 실제 동일 typography와 overflow tooltip 정책 적용. 극소폭, 실제 tooltip hover 및 타 소비 화면 runtime은 미검증.
+- R05: owner 21개 본문, geometry prelude 및 실제 검색/상세 폭·높이 전달 인자 검사. 기존 12개 및 추가 9개 변조 실제 소스 재검사 모두 탐지. 전체 CI 및 일반 의미론적 우회 불가능성 보장 아님.
+- R06: 기존 modal fixture를 width-aware budget으로 갱신, 실제 AddressSearchPopup::show를 synthetic 후보로 렌더링하고 결과 클릭→상세 포커스/입력→IME Enter 차단→다시 검색→재선택 draft 보존을 검사하는 native 회귀 추가. 실제 DB/서비스 요청 없음이 기대되는 테스트이며 아직 실행되지 않음. Windows 실화면/컴파일/실제 tooltip hover/성능 실측 잔여. 타 차수 별도 gate 3건 및 output 실패 미수정. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI 없음.

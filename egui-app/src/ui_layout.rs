@@ -250,9 +250,9 @@ const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;
 const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;
 
 // The two search toolbars share one measured caption budget per render.
-fn search_action_width(ui:&Ui)->f32{
+fn search_action_width(ctx:&egui::Context,style:&egui::Style)->f32{
     ["검색","더 보기","다시 검색"].into_iter()
-        .map(|text|crate::button::registry_action_width(ui,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
+        .map(|text|crate::button::registry_action_width_at(ctx,style,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
         .fold(0.0,f32::max)
 }
 
@@ -266,7 +266,7 @@ fn search_action_height(height:f32,stacked:bool)->f32{
 
 /// Fixed search body owns the toolbar gaps, button budget and result height.
 pub(crate) fn search_body<R>(ui:&mut Ui,height:f32,contents:impl FnOnce(&mut Ui,f32,f32)->R)->R{
-    let button_width=search_action_width(ui);
+    let button_width=search_action_width(ui.ctx(),ui.style());
     let stacked=search_action_stacked(ui.available_width(),button_width);
     let list_height=(height-search_action_height(theme::INPUT_HEIGHT,stacked)
         -search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)-2.0*theme::SPACE_8).max(1.0);
@@ -311,14 +311,13 @@ pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option
 }
 
 /// Selected-address header separates postal metadata from transient status.
-fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool)->bool{
-    let button_width=search_action_width(ui);
+fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool,button_width:f32)->bool{
     search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
         fixed_row(row,Vec2::new(leading,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|slot|{
             slot.add(truncated_label(typography::address_detail_metadata(postcode)));
-            if checking{
-                slot.add(truncated_label(typography::caption("선택 주소 확인 중…")));
-            }
+            let status=checking.then_some("선택 주소 확인 중…");
+            fixed_status_slot(slot,slot.available_width(),theme::ACTION_STANDARD_HEIGHT,status,status,
+                theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
         });
         row.add_space(theme::SPACE_8);
         crate::button::action_with_min_width(row,"다시 검색",theme::ButtonRole::Standard,enabled,width).clicked()
@@ -331,7 +330,7 @@ fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
     input:impl FnOnce(&mut Ui,f32)->egui::Response)->egui::Response{
     let width=ui.available_width().max(1.0);
     let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
-    let base_galley=ui.painter().layout(base.to_owned(),typography::address_detail_primary_font(),ink,width);
+    let base_galley=typography::address_detail_primary_galley(ui,base,width);
     let base_width=base_galley.size().x.ceil();
     let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+SEARCH_DETAIL_INPUT_MIN_WIDTH<=width{
         fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|row|{
@@ -359,21 +358,27 @@ fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
 
 /// One confirmation form owns vertical rhythm, regardless of parent spacing.
 pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&str,
-    checking:bool,enabled:bool,input:impl FnOnce(&mut Ui,f32)->egui::Response)->(bool,egui::Response){
+    checking:bool,enabled:bool,button_width:f32,input:impl FnOnce(&mut Ui,f32)->egui::Response)->(bool,egui::Response){
     ui.scope(|form|{
         form.spacing_mut().item_spacing.y=0.0;
-        let back=search_detail_header(form,postcode,checking,enabled);
+        let back=search_detail_header(form,postcode,checking,enabled,button_width);
         let response=search_detail_field(form,base,building,input);
         (back,response)
     }).inner
 }
 
-/// Reserve three primary lines, two secondary lines, one full editor, and
-/// the stacked toolbar. Longer official data remains readable by scrolling;
-/// no address data or wrapping is truncated to this presentation budget.
-pub(crate) fn search_detail_body_height()->f32{
-    search_action_height(theme::ACTION_STANDARD_HEIGHT,true)+theme::SPACE_8
-        +3.0*23.0+theme::SPACE_8+theme::INPUT_HEIGHT+theme::SPACE_4+2.0*19.0
+/// Reserve the maximum supported presentation capacity at this modal width,
+/// not the currently selected string length. The flow master owns two insets;
+/// the fixed form owner reserves the native rail and clearance.
+pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f32){
+    let button_width=search_action_width(ctx,&ctx.style());
+    let content_width=crate::scrollbar::fixed_form_content_width(
+        (modal_width-2.0*theme::MODAL_MASTER_CONTENT_INSET).max(1.0));
+    let stacked=search_action_stacked(content_width,button_width);
+    let (primary_line,secondary_line)=typography::address_detail_line_heights();
+    let height=search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8
+        +3.0*primary_line+theme::SPACE_8+theme::INPUT_HEIGHT+theme::SPACE_4+2.0*secondary_line;
+    (height,button_width)
 }
 
 pub(crate) fn search_result_metadata(ui:&mut Ui,value:&str){
@@ -860,10 +865,11 @@ mod address_detail_hierarchy_tests{
                     let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                         egui::CentralPanel::default().show(ctx,|root|{
                             fixed_row(root,Vec2::new(width,500.0),Layout::top_down(Align::Min),|ui|{
+                                let (budget,button_width)=search_detail_geometry(ctx,width);
                                 let (_,measured)=crate::popup::modal_flow_workspace_measured(ui,|master|{
                                     master.header("주소 검색","닫기",true);
-                                    master.fixed_form_region("address detail regression",search_detail_body_height(),|form|{
-                                        let (_,response)=search_detail_form(form,"11652",base,building,checking,!checking,|row,w|{
+                                    master.fixed_form_region("address detail regression",budget,|form|{
+                                        let (_,response)=search_detail_form(form,"11652",base,building,checking,!checking,button_width,|row,w|{
                                             row.add_enabled_ui(!checking,|row|
                                                 crate::input::suggestion_text_field_with_hint(row,&mut value,w,
                                                     egui::Id::new("address detail regression"),false,"",false)).inner

@@ -1222,7 +1222,7 @@ const compositeContracts = {
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
-  "address_search_popup.rs:show":{"ui_layout::search_detail_body_height":1,"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
+  "address_search_popup.rs:show":{"ui_layout::search_detail_geometry":1,"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
   "address_search_popup.rs:detail_controls":{"ui_layout::search_detail_form":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
@@ -3658,12 +3658,12 @@ function walkRustFiles(p){
   return readdirSync(p,{withFileTypes:true}).flatMap(e=>
     e.isDirectory()?walkRustFiles(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
 }
-// Address UI: full owner scopes prevent presence-only/dead-code substitutes.
+// Address UI: owner scopes and final consumer arguments are jointly locked.
 const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_action_width",
-    "{ [ \"검색\" , \"더 보기\" , \"다시 검색\" ] . into_iter ( ) . map ( | text | crate :: button :: registry_action_width ( ui , text , theme :: ButtonRole :: Standard , SEARCH_ACTION_WIDTH ) ) . fold ( 0.0 , f32 :: max ) }"
+    "{ [ \"검색\" , \"더 보기\" , \"다시 검색\" ] . into_iter ( ) . map ( | text | crate :: button :: registry_action_width_at ( ctx , style , text , theme :: ButtonRole :: Standard , SEARCH_ACTION_WIDTH ) ) . fold ( 0.0 , f32 :: max ) }"
   ],
   [
     "ui_layout.rs",
@@ -3678,7 +3678,7 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_body",
-    "{ let button_width = search_action_width ( ui ) ; let stacked = search_action_stacked ( ui . available_width ( ) , button_width ) ; let list_height = ( height - search_action_height ( theme :: INPUT_HEIGHT , stacked ) - search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) - 2.0 * theme :: SPACE_8 ) . max ( 1.0 ) ; fixed_row ( ui , Vec2 :: new ( ui . available_width ( ) , height ) , Layout :: top_down ( Align :: Min ) , | body | contents ( body , list_height , button_width ) ) . 1 }"
+    "{ let button_width = search_action_width ( ui . ctx ( ) , ui . style ( ) ) ; let stacked = search_action_stacked ( ui . available_width ( ) , button_width ) ; let list_height = ( height - search_action_height ( theme :: INPUT_HEIGHT , stacked ) - search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) - 2.0 * theme :: SPACE_8 ) . max ( 1.0 ) ; fixed_row ( ui , Vec2 :: new ( ui . available_width ( ) , height ) , Layout :: top_down ( Align :: Min ) , | body | contents ( body , list_height , button_width ) ) . 1 }"
   ],
   [
     "ui_layout.rs",
@@ -3687,23 +3687,33 @@ const addressDetailOwners=[
   ],
   [
     "ui_layout.rs",
+    "search_input_row",
+    "{ search_action_row ( ui , theme :: INPUT_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | edit ( slot , state , leading ) ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , caption , theme :: ButtonRole :: Standard , enabled ( state ) , width ) . clicked ( ) } ) }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_status_row",
+    "{ search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_status_slot ( row , leading , theme :: ACTION_STANDARD_HEIGHT , Some ( status ) , Some ( status ) , ink ) ; row . add_space ( theme :: SPACE_8 ) ; action . is_some_and ( | ( caption , enabled ) | crate :: button :: action_with_min_width ( row , caption , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) ) } ) }"
+  ],
+  [
+    "ui_layout.rs",
     "search_detail_header",
-    "{ let button_width = search_action_width ( ui ) ; search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: ACTION_STANDARD_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { slot . add ( truncated_label ( typography :: address_detail_metadata ( postcode ) ) ) ; if checking { slot . add ( truncated_label ( typography :: caption ( \"선택 주소 확인 중…\" ) ) ) ; } } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"다시 검색\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) } ) }"
+    "{ search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: ACTION_STANDARD_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { slot . add ( truncated_label ( typography :: address_detail_metadata ( postcode ) ) ) ; let status = checking . then_some ( \"선택 주소 확인 중…\" ) ; fixed_status_slot ( slot , slot . available_width ( ) , theme :: ACTION_STANDARD_HEIGHT , status , status , theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) ) ; } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"다시 검색\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) } ) }"
   ],
   [
     "ui_layout.rs",
     "search_detail_field",
-    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ; let base_galley = ui . painter ( ) . layout ( base . to_owned ( ) , typography :: address_detail_primary_font ( ) , ink , width ) ; let base_width = base_galley . size ( ) . x . ceil ( ) ; let response = if base_galley . rows . len ( ) == 1 && base_width + theme :: SPACE_8 + SEARCH_DETAIL_INPUT_MIN_WIDTH <= width { fixed_row ( ui , Vec2 :: new ( width , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | row | { row . spacing_mut ( ) . item_spacing . x = theme :: SPACE_8 ; let ( rect , _ ) = row . shared_allocate_exact_size ( Vec2 :: new ( base_width , theme :: INPUT_HEIGHT ) , Sense :: hover ( ) ) ; let margin = typography :: form_input_text_margin ( ) ; let y = rect . center ( ) . y - base_galley . size ( ) . y * 0.5 + f32 :: from ( margin . top - margin . bottom ) * 0.5 ; row . painter ( ) . galley ( egui :: pos2 ( rect . left ( ) , y ) , base_galley , ink ) ; let input_width = ( width - base_width - theme :: SPACE_8 ) . clamp ( 1.0 , SEARCH_DETAIL_INPUT_MAX_WIDTH ) ; input ( row , input_width ) } ) . 1 } else { let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , base_galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min , base_galley , ink ) ; ui . add_space ( theme :: SPACE_8 ) ; input ( ui , width . min ( SEARCH_DETAIL_INPUT_MAX_WIDTH ) ) } ; if ! building . is_empty ( ) { ui . add_space ( theme :: SPACE_4 ) ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( building ) ) . wrap ( ) ) ; } response }"
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ; let base_galley = typography :: address_detail_primary_galley ( ui , base , width ) ; let base_width = base_galley . size ( ) . x . ceil ( ) ; let response = if base_galley . rows . len ( ) == 1 && base_width + theme :: SPACE_8 + SEARCH_DETAIL_INPUT_MIN_WIDTH <= width { fixed_row ( ui , Vec2 :: new ( width , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | row | { row . spacing_mut ( ) . item_spacing . x = theme :: SPACE_8 ; let ( rect , _ ) = row . shared_allocate_exact_size ( Vec2 :: new ( base_width , theme :: INPUT_HEIGHT ) , Sense :: hover ( ) ) ; let margin = typography :: form_input_text_margin ( ) ; let y = rect . center ( ) . y - base_galley . size ( ) . y * 0.5 + f32 :: from ( margin . top - margin . bottom ) * 0.5 ; row . painter ( ) . galley ( egui :: pos2 ( rect . left ( ) , y ) , base_galley , ink ) ; let input_width = ( width - base_width - theme :: SPACE_8 ) . clamp ( 1.0 , SEARCH_DETAIL_INPUT_MAX_WIDTH ) ; input ( row , input_width ) } ) . 1 } else { let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , base_galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min , base_galley , ink ) ; ui . add_space ( theme :: SPACE_8 ) ; input ( ui , width . min ( SEARCH_DETAIL_INPUT_MAX_WIDTH ) ) } ; if ! building . is_empty ( ) { ui . add_space ( theme :: SPACE_4 ) ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( building ) ) . wrap ( ) ) ; } response }"
   ],
   [
     "ui_layout.rs",
     "search_detail_form",
-    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , checking , enabled ) ; let response = search_detail_field ( form , base , building , input ) ; ( back , response ) } ) . inner }"
+    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , checking , enabled , button_width ) ; let response = search_detail_field ( form , base , building , input ) ; ( back , response ) } ) . inner }"
   ],
   [
     "ui_layout.rs",
-    "search_detail_body_height",
-    "{ search_action_height ( theme :: ACTION_STANDARD_HEIGHT , true ) + theme :: SPACE_8 + 3.0 * 23.0 + theme :: SPACE_8 + theme :: INPUT_HEIGHT + theme :: SPACE_4 + 2.0 * 19.0 }"
+    "search_detail_geometry",
+    "{ let button_width = search_action_width ( ctx , & ctx . style ( ) ) ; let content_width = crate :: scrollbar :: fixed_form_content_width ( ( modal_width - 2.0 * theme :: MODAL_MASTER_CONTENT_INSET ) . max ( 1.0 ) ) ; let stacked = search_action_stacked ( content_width , button_width ) ; let ( primary_line , secondary_line ) = typography :: address_detail_line_heights ( ) ; let height = search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) + theme :: SPACE_8 + 3.0 * primary_line + theme :: SPACE_8 + theme :: INPUT_HEIGHT + theme :: SPACE_4 + 2.0 * secondary_line ; ( height , button_width ) }"
   ],
   [
     "ui_layout.rs",
@@ -3723,7 +3733,7 @@ const addressDetailOwners=[
   [
     "address_search_popup.rs",
     "detail_controls",
-    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , ! editable , editable && ! ime_guard , | row , width | { row . add_enabled_ui ( editable , | row | input :: suggestion_text_field_with_hint ( row , & mut self . detail_address , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
+    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , ! editable , editable && ! ime_guard , button_width , | row , width | { row . add_enabled_ui ( editable , | row | input :: suggestion_text_field_with_hint ( row , & mut self . detail_address , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
   ],
   [
     "typography.rs",
@@ -3732,8 +3742,28 @@ const addressDetailOwners=[
   ],
   [
     "typography.rs",
+    "address_detail_line_heights",
+    "{ ( spec ( Role :: Section ) . line , spec ( Role :: FieldLabel ) . line ) }"
+  ],
+  [
+    "typography.rs",
+    "address_detail_primary_galley",
+    "{ let format = egui :: TextFormat { font_id : address_detail_primary_font ( ) , color : text_ink ( TextRole :: Value , TextState :: Normal ) , line_height : Some ( address_detail_line_heights ( ) . 0 ) , . . Default :: default ( ) } ; let mut job = egui :: text :: LayoutJob :: single_section ( text . to_owned ( ) , format ) ; job . wrap . max_width = width ; ui . fonts_mut ( | fonts | fonts . layout_job ( job ) ) }"
+  ],
+  [
+    "typography.rs",
     "address_detail_metadata",
-    "{ RichText :: new ( text ) . size ( FONT_FIELD_LABEL ) . color ( text_ink ( TextRole :: Label , TextState :: Normal ) ) }"
+    "{ RichText :: new ( text ) . size ( FONT_FIELD_LABEL ) . line_height ( Some ( address_detail_line_heights ( ) . 1 ) ) . color ( text_ink ( TextRole :: Label , TextState :: Normal ) ) }"
+  ],
+  [
+    "button/mod.rs",
+    "registry_action_width",
+    "{ registry_action_width_at ( ui . ctx ( ) , ui . style ( ) , label , role , minimum ) }"
+  ],
+  [
+    "button/mod.rs",
+    "registry_action_width_at",
+    "{ assert ! ( matches ! ( role , ButtonRole :: Standard | ButtonRole :: Danger ) ) ; let caption = egui :: WidgetText :: from ( typography :: action_label ( label , action_font_size ( role ) , action_important ( role , false ) , Color32 :: PLACEHOLDER ) ) ; let galley = caption . into_galley_impl ( ctx , style , egui :: text :: TextWrapping :: no_max_width ( ) , egui :: TextStyle :: Button . into ( ) , egui :: Align :: Center ) ; ( galley . size ( ) . x + 2.0 * action_padding_x ( role ) + 2.0 * style . spacing . icon_spacing ) . max ( minimum ) . ceil ( ) }"
   ]
 ];
 const addressDetailConstants=[
@@ -3758,7 +3788,18 @@ const addressDetailConstants=[
     "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;"
   ]
 ];
-const addressDetailPrelude="let detail_stage=self.detail_open;\n        let width=if detail_stage{\n            popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)\n        }else{popup::modal_wide_content_width(work_area.width())};\n        let body_height=if detail_stage{\n            ui_layout::search_detail_body_height().min(popup::modal_editor_body_max_height(work_area.height()))\n        }else{popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT))};\n        let height=body_height+theme::MODAL_HEADER_HEIGHT+\n            theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();\n        ";
+const addressDetailPrelude="let detail_stage=self.detail_open;\n        let width=if detail_stage{\n            popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)\n        }else{popup::modal_wide_content_width(work_area.width())};\n        let (body_height,detail_button_width)=if detail_stage{\n            let (preferred,button_width)=ui_layout::search_detail_geometry(ctx,width);\n            (preferred.min(popup::modal_editor_body_max_height(work_area.height())),button_width)\n        }else{(popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT)),0.0)};\n        let height=body_height+theme::MODAL_HEADER_HEIGHT+\n            theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();\n        ";
+const addressDetailShowCalls=[
+  "let width=",
+  "let height=",
+  "let (body_height,detail_button_width)=",
+  "window.fixed_size(Vec2::new(width,height))",
+  "master.fixed_form_region(\"address-detail\",body_height,|form|self.detail_controls(form,detail_id,guard,detail_button_width))",
+  "ui_layout::search_body(body,body_height,|body,list_height,button_width|{",
+  "ui_layout::search_input_row(body,self,\"검색\",button_width,",
+  "ui_layout::search_status_row(body,&status,ink,more,button_width)",
+  "ui_layout::fixed_result_viewport(body,\"address-results\",list_height,"
+];
 const addressDetailMutations=[
   [
     "ui_layout.rs",
@@ -3776,9 +3817,9 @@ const addressDetailMutations=[
     "const FONT_SECTION_HEADING: f32 = 14.0;"
   ],
   [
-    "ui_layout.rs",
-    "let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);\n    let base_galley",
-    "let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);\n    let base_galley"
+    "typography.rs",
+    "color:text_ink(TextRole::Value,TextState::Normal),\n        line_height:Some(address_detail_line_heights().0),",
+    "color:text_ink(TextRole::Metadata,TextState::Normal),\n        line_height:Some(address_detail_line_heights().0),"
   ],
   [
     "ui_layout.rs",
@@ -3807,8 +3848,8 @@ const addressDetailMutations=[
   ],
   [
     "ui_layout.rs",
-    "search_action_height(theme::ACTION_STANDARD_HEIGHT,true)+theme::SPACE_8",
-    "0.0+theme::SPACE_8"
+    "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +3.0*primary_line",
+    "0.0+theme::SPACE_8\n        +3.0*primary_line"
   ],
   [
     "ui_layout.rs",
@@ -3819,6 +3860,51 @@ const addressDetailMutations=[
     "theme.rs",
     "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;",
     "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 880.0;"
+  ],
+  [
+    "address_search_popup.rs",
+    "let editor_id=Id::new((WINDOW,\"query\"));",
+    "let editor_id=Id::new((WINDOW,\"query\")); let height=600.0;"
+  ],
+  [
+    "address_search_popup.rs",
+    "search_input_row(body,self,\"검색\",button_width,",
+    "search_input_row(body,self,\"검색\",500.0,"
+  ],
+  [
+    "address_search_popup.rs",
+    "fixed_result_viewport(body,\"address-results\",list_height,",
+    "fixed_result_viewport(body,\"address-results\",list_height+100.0,"
+  ],
+  [
+    "ui_layout.rs",
+    "edit(slot,state,leading));",
+    "edit(slot,state,leading+500.0));"
+  ],
+  [
+    "address_search_popup.rs",
+    "search_status_row(body,&status,ink,more,button_width)",
+    "search_status_row(body,&status,ink,more,500.0)"
+  ],
+  [
+    "address_search_popup.rs",
+    "self.detail_controls(form,detail_id,guard,detail_button_width)",
+    "self.detail_controls(form,detail_id,guard,500.0)"
+  ],
+  [
+    "ui_layout.rs",
+    "contents(body,list_height,button_width)).1",
+    "contents(body,list_height+100.0,button_width)).1"
+  ],
+  [
+    "ui_layout.rs",
+    "let stacked=search_action_stacked(content_width,button_width);",
+    "let stacked=true;"
+  ],
+  [
+    "typography.rs",
+    "line_height:Some(address_detail_line_heights().0),",
+    "line_height:Some(60.0),"
   ]
 ];
 function auditAddressDetailHierarchy(source,file){
@@ -3832,11 +3918,9 @@ function auditAddressDetailHierarchy(source,file){
   }
   if(file==="address_search_popup.rs"){
     const show=code.filter((_,i)=>scopes[i]==="show");
-    if(contractCount(show,addressDetailPrelude+" let editor_id=Id::new((WINDOW,\"query\"));")!==1
-       ||contractCount(show,"let width=")!==1||contractCount(show,"let body_height=")!==1
-       ||contractCount(show,"window.fixed_size(Vec2::new(width,height))")!==1
-       ||contractCount(show,'master.fixed_form_region("address-detail",body_height,')!==1)
-      flag("popup width/height owner or actual consumption changed");
+    if(contractCount(show,addressDetailPrelude+" let editor_id=Id::new((WINDOW,\"query\"));")!==1)
+      flag("popup geometry prelude changed");
+    for(const call of addressDetailShowCalls)if(contractCount(show,call)!==1)flag("geometry consumption requires "+call);
   }
   return hits;
 }

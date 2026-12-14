@@ -456,6 +456,14 @@ pub(crate) struct Candidate{
     pub(crate) related:String,
 }
 impl Candidate{
+    #[cfg(test)]
+    pub(crate) fn ui_test_fixture()->Self{
+        Self{id:AddressKey("synthetic".into(),"synthetic".into(),0,54,0),
+            road:"경기도 의정부시 경의로75번길 54".into(),jibun:"경기도 의정부시 의정부동 54".into(),
+            postcode:"11652".into(),building:"재훈빌라".into(),
+            province:"경기도".into(),district:"의정부시".into(),town:String::new(),
+            village:String::new(),legal_code:String::new(),related:String::new()}
+    }
     fn from_row(r:&rusqlite::Row<'_>)->rusqlite::Result<Self>{
         Ok(Self{id:AddressKey(r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?),
             road:r.get(5)?,jibun:r.get(6)?,postcode:r.get(7)?,building:r.get(8)?,

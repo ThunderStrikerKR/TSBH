@@ -184,7 +184,7 @@ export function scanContentSizing(source,file){
   }
   const tests=[],fixed=[],functions=[];
   const norm=(a,b)=>v.slice(a,b).join(" ");
-  const fixedNames=new Set(["fixed_result_viewport","fixed_row","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
+  const fixedNames=new Set(["fixed_result_viewport","fixed_row","search_body","reception_goods_viewport","reception_section_scroll","reception_docked_goods_scroll"]);
   const isFixed=i=>fixedNames.has(v[i])&&v[i-1]==="::"&&
     (v[i-2]==="ui_layout"||(v[i-2]==="scrollbar"&&v[i]==="fixed_result_viewport"))&&v[i+1]==="("&&pairs.has(i+1);
   for(let i=0;i<v.length;i++){
@@ -241,8 +241,8 @@ export function scanContentSizing(source,file){
   for(let i=0;i<v.length;i++){
     if(tokens[i].kind==="literal"||inside(tests,i)||v[i+1]!=="("||!pairs.has(i+1))continue;
     const end=pairs.get(i+1);
-    if(isFixed(i)&&v[i]==="fixed_result_viewport"){
-      const height=args(i+1)[2];
+    if(isFixed(i)&&["fixed_result_viewport","search_body"].includes(v[i])){
+      const height=args(i+1)[v[i]==="search_body"?1:2];
       if(height&&/\.\s+(?:len|count|lines)\s+\(/.test(norm(...height)))
         report(i,end,"viewport height must not depend on content count");
     }
@@ -353,6 +353,10 @@ function selfTest(){
     ['fn render(){workspace.scroll_region("body",h,|ui|{ui.label("fixed_result_viewport");});}',1],
     ['fn render(){workspace.fixed_form_region("body",h,|ui|{ui.label(value);});}',0],
     ['fn render(){workspace.fixed_form_region("body",rows.len() as f32,|ui|{ui.label(value);});}',1],
+    ["fn render(){workspace.body_region(|body|{ui_layout::search_body(body,h,|body,list_height,button_width|{ui_layout::fixed_result_viewport(body,\"results\",list_height,|list|{});});});}",0],
+    ["fn render(){workspace.body_region(|body|{other::search_body(body,h,|body,list_height,button_width|{});});}",1],
+    ["fn render(){workspace.body_region(|body|{ui_layout::search_body(body,rows.len() as f32,|body,list_height,button_width|{});});}",1],
+    ["fn render(){workspace.body_region(|body|{ui_layout::search_body(body,h,|body,list_height,button_width|{});body.label(value);});}",1],
   ];
   for(const [source,count] of contentCases)assert.equal(scanContentSizing(source,"new_screen.rs").length,count,source);
   const sizingHit=scanContentSizing(contentCases[0][0],"new_screen.rs");

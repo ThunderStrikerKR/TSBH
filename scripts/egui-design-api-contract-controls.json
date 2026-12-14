@@ -71,6 +71,7 @@
     "module | pub ( crate ) fn paint_button_hover ( ui : & Ui , response : & Response , geometry : crate :: highlight :: Geometry ) {",
     "module | pub ( crate ) fn paired_actions ( ui : & mut Ui , left : ( & str , theme :: ButtonRole , bool ) , right : ( & str , theme :: ButtonRole , bool ) , ) -> ( Response , Response ) {",
     "module | pub ( crate ) fn reception_item_header_action ( ui : & mut Ui , rollback : bool , state : impl Into < HeaderActionState > ) -> Response {",
+    "module | pub ( crate ) fn registry_action_width_at ( ctx : & egui :: Context , style : & egui :: Style , label : & str , role : ButtonRole , minimum : f32 ) -> f32 {",
     "module | pub ( crate ) fn remove_at ( ui : & Ui , hit : Rect , id : egui :: Id , enabled : bool ) -> bool {",
     "module | pub ( crate ) fn remove_at_response ( ui : & Ui , hit : Rect , id : egui :: Id , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn review_action ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool ) -> Response {",

@@ -159,12 +159,18 @@ fn action_important(role:ButtonRole,active_subtab:bool)->bool {
 /// Use the native galley rather than a character-count estimate. The rounded
 /// minimum is also passed to the existing native renderer.
 pub(crate) fn registry_action_width(ui:&Ui,label:&str,role:ButtonRole,minimum:f32)->f32{
+    registry_action_width_at(ui.ctx(),ui.style(),label,role,minimum)
+}
+
+/// Same native caption budget before a window exists and inside its Ui.
+pub(crate) fn registry_action_width_at(ctx:&egui::Context,style:&egui::Style,
+    label:&str,role:ButtonRole,minimum:f32)->f32{
     assert!(matches!(role,ButtonRole::Standard|ButtonRole::Danger));
     let caption=egui::WidgetText::from(typography::action_label(label,
         action_font_size(role),action_important(role,false),Color32::PLACEHOLDER));
-    let galley=caption.into_galley(ui,Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,egui::TextStyle::Button);
-    (galley.size().x+2.0*action_padding_x(role)+2.0*ui.spacing().icon_spacing)
+    let galley=caption.into_galley_impl(ctx,style,egui::text::TextWrapping::no_max_width(),
+        egui::TextStyle::Button.into(),egui::Align::Center);
+    (galley.size().x+2.0*action_padding_x(role)+2.0*style.spacing.icon_spacing)
         .max(minimum).ceil()
 }
 

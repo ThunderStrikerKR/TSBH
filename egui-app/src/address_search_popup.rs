@@ -246,14 +246,14 @@ impl AddressSearchPopup{
         self.detail_open=false;self.focus_detail=false;self.focus_search=true;
         self.scroll_selected=false;
     }
-    fn detail_controls(&mut self,ui:&mut Ui,detail_id:Id,ime_guard:bool)->bool{
+    fn detail_controls(&mut self,ui:&mut Ui,detail_id:Id,ime_guard:bool,button_width:f32)->bool{
         let Some((_,item))=self.selected.and_then(|i|self.items.get(i))else{return false};
         let Some(base)=self.form.address(item)else{return false};
         let editable=!self.selection_locked();
         let required=self.detail_pending&&self.detail_address.trim().is_empty();
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
         let (back,response)=ui_layout::search_detail_form(ui,postcode,base,item.building.as_str(),
-            !editable,editable&&!ime_guard,|row,width|{
+            !editable,editable&&!ime_guard,button_width,|row,width|{
             row.add_enabled_ui(editable,|row|
                 input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
                     detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
@@ -293,9 +293,10 @@ impl AddressSearchPopup{
         let width=if detail_stage{
             popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)
         }else{popup::modal_wide_content_width(work_area.width())};
-        let body_height=if detail_stage{
-            ui_layout::search_detail_body_height().min(popup::modal_editor_body_max_height(work_area.height()))
-        }else{popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT))};
+        let (body_height,detail_button_width)=if detail_stage{
+            let (preferred,button_width)=ui_layout::search_detail_geometry(ctx,width);
+            (preferred.min(popup::modal_editor_body_max_height(work_area.height())),button_width)
+        }else{(popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT)),0.0)};
         let height=body_height+theme::MODAL_HEADER_HEIGHT+
             theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();
         let editor_id=Id::new((WINDOW,"query"));
@@ -332,7 +333,7 @@ impl AddressSearchPopup{
                         }));
                     }
                     back=master.fixed_form_region("address-detail",body_height,|form|
-                        self.detail_controls(form,detail_id,guard));
+                        self.detail_controls(form,detail_id,guard,detail_button_width));
                 }else{
                     master.body_region(|body|{
                         ui_layout::search_body(body,body_height,|body,list_height,button_width|{
@@ -448,5 +449,63 @@ impl AddressSearchPopup{
         if back{self.back_to_search();ctx.request_repaint();}
         else if detail_stage&&apply&&!ime_guard{self.choose(ctx);}
         None
+    }
+}
+
+#[cfg(test)]
+mod address_popup_interaction_tests{
+    use super::*;
+    use crate::ui_test_support::{test_context,painted_text_rects};
+
+    #[test]
+    fn actual_popup_select_edit_ime_and_return_keep_draft(){
+        let ctx=test_context();
+        let area=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(1024.0,760.0));
+        let mut chooser=AddressSearchPopup::new("",None,&Value::Null);
+        chooser.query="경의로75번길".into();
+        chooser.data_date="synthetic".into();
+        chooser.items=vec![(0,Candidate::ui_test_fixture())];
+        chooser.visible_count=1;
+        chooser.due=None;
+        let draw=|chooser:&mut AddressSearchPopup,events:Vec<egui::Event>|{
+            ctx.run(egui::RawInput{screen_rect:Some(area),events,..Default::default()},|ctx|{
+                assert!(chooser.show(ctx,area,false).is_none());
+            })
+        };
+        let visible=|out:&egui::FullOutput,label:&str|{
+            painted_text_rects(out,label).into_iter().map(|(r,clip)|r.intersect(clip))
+                .find(|r|r.is_positive()).expect(label).center()
+        };
+        let click=|chooser:&mut AddressSearchPopup,pos:egui::Pos2|{
+            let _=draw(chooser,vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                let _=draw(chooser,vec![egui::Event::PointerButton{
+                    pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+        };
+        for _ in 0..4{let _=draw(&mut chooser,vec![]);}
+        let out=draw(&mut chooser,vec![]);
+        let road="도로명  경기도 의정부시 경의로75번길 54";
+        click(&mut chooser,visible(&out,road));
+        assert!(chooser.detail_open);
+        for _ in 0..4{let _=draw(&mut chooser,vec![]);}
+        assert!(ctx.memory(|m|m.has_focus(Id::new((WINDOW,"detail")))));
+        let _=draw(&mut chooser,vec![egui::Event::Text("101호".into())]);
+        assert_eq!(chooser.detail_address,"101호");
+        let _=draw(&mut chooser,vec![egui::Event::Ime(egui::ImeEvent::Enabled),
+            egui::Event::Key{key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,
+                modifiers:egui::Modifiers::NONE}]);
+        assert!(chooser.detail_open&&chooser.request.is_none());
+        let _=draw(&mut chooser,vec![egui::Event::Ime(egui::ImeEvent::Disabled)]);
+        let out=draw(&mut chooser,vec![]);
+        click(&mut chooser,visible(&out,"다시 검색"));
+        assert!(!chooser.detail_open);
+        assert_eq!(chooser.detail_address,"101호");
+        for _ in 0..4{let _=draw(&mut chooser,vec![]);}
+        let out=draw(&mut chooser,vec![]);
+        click(&mut chooser,visible(&out,road));
+        assert!(chooser.detail_open);
+        assert_eq!(chooser.detail_address,"101호");
+        assert!(chooser.request.is_none());
     }
 }
