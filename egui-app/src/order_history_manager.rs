@@ -1360,7 +1360,7 @@ impl OrderHistoryManager {
                 ()
             });
             
-            crate::table::restore_management_table_spacing(section,old_gap);
+            crate::table::restore_management_table_style(section,old_gap);
             if let Some(order_id)=pending_toggle {
                 toggle_history_expansion(&mut self.expanded,&order_id);
             }

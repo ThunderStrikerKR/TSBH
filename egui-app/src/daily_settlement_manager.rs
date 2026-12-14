@@ -264,7 +264,7 @@ fn report_table<const N:usize>(
     )
     });
     crate::status_notice::management_body_state_overlay(ui,scroll.inner_rect,empty_notice);
-    crate::table::restore_management_table_spacing(ui,previous_gap);
+    crate::table::restore_management_table_style(ui,previous_gap);
     let left=first_x.unwrap_or(header.left()-scroll.state.offset.x);
     let header_cells=crate::table::management_table_cells(egui::pos2(left,header.top()),&widths,HEADER_HEIGHT,COL_GAP);
     crate::table::header_columns(ui,header,layout.header_content_rect,&header_cells,COL_GAP,|ui,header_text_rect|{

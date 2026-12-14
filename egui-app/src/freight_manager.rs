@@ -1759,7 +1759,7 @@ impl FreightManager {
                     else{"검색 조건에 맞는 상품이 없습니다."}));
             }
             // Limit the zero-gap setting to the header+rows block.
-            crate::table::restore_management_table_spacing(section,previous_table_spacing_y);
+            crate::table::restore_management_table_style(section,previous_table_spacing_y);
             // Header and body use the shared column geometry AND the body
             // scroll origin, so no egui padding / Grid sizing can drift.
             let header_left=first_row_left.unwrap_or(
@@ -1985,7 +1985,7 @@ impl FreightManager {
                     }
                 }
             );
-            crate::table::restore_management_table_spacing(section,old_gap);
+            crate::table::restore_management_table_style(section,old_gap);
             let left=first_row_left.unwrap_or(
                 header_rect.left()-scroll_output.state.offset.x
             );
@@ -2508,7 +2508,7 @@ fn freight_history_table<const N:usize>(
             }
         }
     );
-    crate::table::restore_management_table_spacing(ui,old_spacing);
+    crate::table::restore_management_table_style(ui,old_spacing);
     let left=first_row_left.unwrap_or(
         header_rect.left()-scroll.state.offset.x
     );

@@ -945,3 +945,9 @@
 - R01: A01의 3회 caption 측정 및 두 toolbar 공유는 소스 확인. 극소폭에서 native button 최소폭과 실제 slot 관계, 검색 input/status/list 높이 예산의 최종 clip 검증 잔여. R02: A02 예산은 3/2행 및 stacked toolbar 고정 예약(239pt); 넓은 화면에서 불필요한 stacked 공간 예약, 23/19pt 상수와 실제 galley line-height의 별도 소유권, 최대 콘텐츠 기준과 실측 불일치 가능성. 사용자 규격을 임의 변경하지 않음.
 - R03: A03 상세 form spacing 0 및 결과 metadata inset/우편번호 중앙화 확인. 주소 결과/건물명 paint baseline, 작은 화면에서 full glyph clip 및 checking status 가시성 실측 잔여. R04: A04 동일 RichText 측정 확인, danger tooltip 별도 정규화 및 실제 overflow/hover 검증 잔여. R05: 신규 owner gate 실제 tokenizer로 4개 추가 합성 변조(geometry height shadow, 검색 button_width 인자 500, list_height+100, input owner leading+500)를 개별 분석하여 4/4 미탐지 확인. 전용 gate 단독 결과이며 전체 CI 우회 입증 아님.
 - R06: 24개 native fixture 구성은 공통 modal workspace까지 확대되었으나 실제 AddressSearchPopup::show 및 결과 목록/재검색 클릭/IME/focus/실제 DPI 검증 미완료. 성능 병목 실측 없음. 주소 범위 후속 조치 OPEN; 운영 코드 변경 없이 문서만 기록. Work/신규 브랜치/수동 CI 없음.
+
+### 310차 TUI-A04~07 — 2차 소유권 정리 (Q1 승인)
+
+- 기준 MAIN 4e3e989a8222a2e61c8b2f887817508764122e01. 공통 행 surface/edge가 fixed/history/readonly/client의 stripe, selected, hover 및 outline을 소유. 거래처 focus/hover outline, history detail/overlay 순서, 클릭 ID 유지. A05는 사전 fitting/마지막 index 추정 제거; native TableGeometry의 실제 frame으로 기존 row rule paint slot을 확정하고 perimeter 내부와 교차. Context별 동기 capture stack을 사용해 nested table 및 panic 정리; selected outline과 inline 행은 기존 독립 역할 유지. A06 scroll+gap snapshot 복원 통합 및 독립 gap-only 호출 유지. A07 기존 native matrix에 실제 row rule/perimeter 충돌 검사와 style 복원 검사 보강. 실제 scrollbar handle/drag 검증은 아직 미완료. 새 구조의 Rust compile 및 egui 렌더링 검증은 자동 CI 필요. 기존 10행/420pt, 너비/색/행 높이/rail/업무 상태 유지. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+- 병행 311차 주소 owner 변경 964a816862084eb00a81bd1d1de2891c0ea3875d 보존 후 atomic main 반영.

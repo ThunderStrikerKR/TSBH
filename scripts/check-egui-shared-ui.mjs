@@ -104,7 +104,7 @@ const tableOwnerContracts = {
     shipment_detail_cells:1,paint_table_galley:1,management_table_column_rules:1,
     header_finish:1
   },
-  "table/mod.rs:show":{"TableGeometry::new":1,".paint":1},
+  "table/mod.rs:show":{"TableGeometry::new":1,".paint":1,"RowEdgeCapture::begin":1,".finish":1},
   "table/mod.rs:registry_table":{registry_table_inner:1},
   "table/mod.rs:registry_table_min_rows":{registry_table_inner:1,".max":1},
   "table/mod.rs:registry_table_inner":{show:1,management_table_cells:1,header_columns:1,heading:1,fixed_rows_with_minimum_height:1,fixed_row_rect:1,fixed_row:1},
@@ -124,11 +124,11 @@ const tableOwnerContracts = {
   "table/mod.rs:header_finish":{".rect_filled":1},
   "table/mod.rs:master_header_begin":{header_begin:1},
   "table/mod.rs:fixed_row":{row_scope:1,management_table_cells:1,
-    paint_management_table_row_background:1,management_table_column_rules:1,
-    paint_management_table_row_rule:1,body_column_region:1},
+    paint_management_row_surface:1,management_table_column_rules:1,
+    paint_management_row_edge:1,body_column_region:1},
   "table/mod.rs:history_row":{row_scope:1,management_table_cells:1,
-    paint_management_table_row_background:1,management_table_column_rules:1,
-    paint_management_table_row_rule:1,paint_shipment_detail_surface:1,body_column_region:1},
+    paint_management_row_surface:1,management_table_column_rules:1,
+    paint_management_row_edge:1,paint_shipment_detail_surface:1,body_column_region:1},
   "table/mod.rs:header_columns":{master_header_begin:1,management_table_column_rules:1,header_finish:1},
   "table/mod.rs:management_table_column_rules":{management_master_column_rules:1},
   "table/mod.rs:paint_management_table_row_background":{"theme::management_table_row_fill":1,".rect_filled":1},
@@ -149,8 +149,9 @@ const tableMarkers = new Set([...managedTableEntries,"management_table_cells","m
   "management_row","shipment_detail_cells"]);
 const restrictedRowPaint = new Map([
   ["paint_management_table_row_background",new Set()],
-  ["paint_management_interactive_row_background",new Set(["composite_client.rs:management_row_with_tags"])],
-  ["paint_management_table_row_rule",new Set(["composite_client.rs:management_row_with_tags","composite_reception.rs:reception_item_row","ui_layout.rs:search_result_row"])],
+  ["paint_management_row_surface",new Set(["composite_client.rs:management_row_with_tags"])],
+  ["paint_management_row_edge",new Set(["composite_client.rs:management_row_with_tags"])],
+  ["paint_management_table_row_rule",new Set(["composite_reception.rs:reception_item_row","ui_layout.rs:search_result_row"])],
   ["management_table_row_body",new Set()],
 ]);
 const componentContractCalls = new Set(Object.entries(tableContracts)
@@ -1760,13 +1761,14 @@ function selfTest(){
   assert.equal(missing(inner,"table/mod.rs",innerScope).length,0);
   assert.equal(missing(inner.replace("table::fixed_row();",""),"table/mod.rs",innerScope).length,1);
   const tableScope="table/mod.rs:fixed_row";
-  const fixed="fn fixed_row(){row_scope();management_table_cells();paint_management_table_row_background();body_column_region(r);management_table_column_rules();paint_management_table_row_rule();}";
+  const fixed="fn fixed_row(){row_scope();management_table_cells();paint_management_row_surface();body_column_region(r);management_table_column_rules();paint_management_row_edge();}";
   assert.equal(missing(fixed,"table/mod.rs",tableScope).length,0);
-  assert.equal(missing(fixed.replace("paint_management_table_row_rule();",""),"table/mod.rs",tableScope).length,1);
+  assert.equal(missing(fixed.replace("paint_management_row_edge();",""),"table/mod.rs",tableScope).length,1);
   assert.equal(missing(fixed.replace("management_table_cells();","fake::management_table_cells();"),"table/mod.rs",tableScope).length,1);
-  assert.equal(missing("fn show(){TableGeometry::new(l,b).paint(ui);}","table/mod.rs","table/mod.rs:show").length,0);
-  assert.equal(missing("fn show(){} fn unrelated(){TableGeometry::new(l,b).paint(ui);}","table/mod.rs","table/mod.rs:show").length,2);
-  assert.equal(missing("fn show(){TableGeometry::new(l,b);}","table/mod.rs","table/mod.rs:show").length,1);
+  const tableShow="fn show(){let edges=RowEdgeCapture::begin(ui);let g=TableGeometry::new(l,b);edges.finish(g.frame);g.paint(ui);}";
+  assert.equal(missing(tableShow,"table/mod.rs","table/mod.rs:show").length,0);
+  assert.equal(missing("fn show(){} "+tableShow.replace("fn show","fn unrelated"),"table/mod.rs","table/mod.rs:show").length,4);
+  assert.equal(missing(tableShow.replace("edges.finish(g.frame);",""),"table/mod.rs","table/mod.rs:show").length,1);
   assert.equal(missing("fn finish(){paint_frame(ui,outline_bounds(h,b));}","table/mod.rs","table/mod.rs:finish").length,0);
   assert.equal(missing("fn finish(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:finish").length,1);
   assert.equal(missing("fn new(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:new").length,0);
@@ -1940,7 +1942,7 @@ export function designTokenViolations(source,file){
     "manual_workspace.rs":["highlight :: Role :: DropHovered","highlight :: Role :: DropTarget"]
   };
   const hits=(required[file]||[]).filter(pattern=>!code.includes(pattern)).map(pattern=>"missing common token: "+pattern);
-  if(file!=="theme.rs"&&file!=="table/mod.rs"&&/\b(?:MANAGEMENT_TABLE_ALTERNATE_FILL|MANAGEMENT_TABLE_ROW_RULE|MANAGEMENT_TABLE_COLUMN_RULE|paint_management_table_rule)\b/.test(code))hits.push("table grid ink outside shared table owner");
+  if(file!=="theme.rs"&&file!=="table/mod.rs"&&/\b(?:MANAGEMENT_TABLE_ALTERNATE_FILL|MANAGEMENT_TABLE_ROW_RULE|MANAGEMENT_TABLE_COLUMN_RULE|paint_management_table_rule|management_table_rule_shape)\b/.test(code))hits.push("table grid ink outside shared table owner");
   if(file!=="typography.rs"&&code.includes("const WORKFLOW_VAT_FONT_SIZE"))hits.push("workflow VAT font belongs to typography");
   if(code.includes("theme :: WORKFLOW_VAT_FONT_SIZE"))hits.push("retired VAT font token path");
   return hits;
@@ -2083,14 +2085,13 @@ const highlightContracts = {
   "table/mod.rs":{
     "reception_item_row_layout":{"highlight :: item_cell_rect (":1},
     "management_master_header_sort_hover":{"highlight :: paint (":1},
-    "paint_management_interactive_row_background":{"highlight :: paint_fill (":1},
-    "fixed_row":{"highlight :: paint_fill (":2,"highlight :: paint_outline (":1}},
+    "paint_management_row_surface":{"highlight :: paint_fill (":2},
+    "paint_management_row_edge":{"highlight :: paint_outline (":1}},
   "manual_workspace.rs":{
     "paint_manual_assignment_recommendation":{"highlight :: paint (":1},
     "paint_manual_source_drag_preview":{"highlight :: paint_parts (":2}},
   "category_tree/mod.rs":{"category_tree_row":{"highlight :: paint (":1}},
-  "composite_client.rs":{"management_chooser_row":{"highlight :: paint_fill (":1},
-    "management_row_with_tags":{"highlight :: paint_fill (":1,"highlight :: paint_outline (":1}},
+  "composite_client.rs":{"management_chooser_row":{"highlight :: paint_fill (":1}},
   "checkbox/mod.rs":{"checkbox":{"highlight :: checked_checkbox (":1}},
   "dropdown/mod.rs":{"management_dropdown_option_palette":{"highlight :: dropdown_options (":1},
     "management_dropdown_trigger_inner":{"highlight :: action_widget (":1}},
@@ -2198,7 +2199,7 @@ export function auditHighlight(source,file,requireCalls=false){
     // color is aliased. Chooser's ordinary idle panel is the only normal
     // background retained in those wrappers.
     const migrated=Boolean(rules[fn])&&[
-      "management_master_header_sort_hover","paint_management_interactive_row_background",
+      "management_master_header_sort_hover","paint_management_row_surface",
       "paint_manual_assignment_recommendation","paint_manual_source_drag_preview",
       "paint_active_background","paint_active_outline","block_shapes_with_states",
       "background_shape","outline_shape","background","outline","mark",
@@ -3269,10 +3270,11 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
       forbidden(source(screen),["management_table_scroll_track_rect(","rail:Some(scroll_track)"]);
     }
     for(const screen of ["product_manager.rs","freight_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
-      forbidden(source(screen),["paint_management_interactive_row_background("]);
+      forbidden(source(screen),["paint_management_row_surface(","paint_management_row_edge("]);
     }
-    required(tableSource,["management_table_row_body(visible,content_width);","let mut cells=column_rects(origin,widths,height,gap);","let columns=column_rects(row_rect.min,&widths,row_height,theme::SPACE_8).collect::<Vec<_>>();","ui.spacing_mut().scroll=original_scroll;","row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
-    required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
+    required(tableSource,["management_table_row_body(visible,content_width);","let mut cells=column_rects(origin,widths,height,gap);","let columns=column_rects(row_rect.min,&widths,row_height,theme::SPACE_8).collect::<Vec<_>>();","restore_management_table_style(ui,spacing);","restore_management_table_style(ui,original_spacing);","ui.spacing_mut().scroll=previous.scroll;","row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
+    required(tableSource,["let edges=RowEdgeCapture::begin(ui);","let geometry=TableGeometry::new(layout,body);","edges.finish(geometry.frame);","geometry.paint(ui);","let interior=frame.shrink(theme::FRAME_STROKE_WIDTH);","let rect=edge.rect.intersect(interior);","edge.painter.set(edge.slot,theme::management_table_rule_shape(rect,theme::TableRule::Row));","paint_management_row_edge(row,rect,selected.then_some(crate::highlight::Role::Selected));","management_table_column_rules(row,grid,&cells,gap);","theme::TableRule::Row","theme::TableRule::Column"]);
+    forbidden(tableSource,["frame_owns_bottom","RowPresentation"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);

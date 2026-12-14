@@ -1258,9 +1258,12 @@ fn review_action_and_one_touch_share_orange_palette(){
 /// The table grid uses its own subdued structural inks; other sections retain DIVIDER.
 #[derive(Clone,Copy)]
 pub(crate) enum TableRule{Row,Column}
-pub(crate) fn paint_management_table_rule(painter:&egui::Painter,rect:egui::Rect,rule:TableRule){
+pub(crate) fn management_table_rule_shape(rect:egui::Rect,rule:TableRule)->egui::Shape{
     let ink=match rule{TableRule::Row=>MANAGEMENT_TABLE_ROW_RULE,TableRule::Column=>MANAGEMENT_TABLE_COLUMN_RULE};
-    painter.rect_filled(rect,0.0,ink);
+    egui::Shape::rect_filled(rect,0.0,ink)
+}
+pub(crate) fn paint_management_table_rule(painter:&egui::Painter,rect:egui::Rect,rule:TableRule){
+    painter.add(management_table_rule_shape(rect,rule));
 }
 
 /// Shared solid divider surface for horizontal and vertical rules.

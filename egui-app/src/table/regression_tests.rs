@@ -78,17 +78,21 @@ mod management_table_container_style_tests{
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.spacing_mut().item_spacing.y=7.0;
                 ui.spacing_mut().item_spacing.x=13.0;
+                let original_scroll=ui.spacing().scroll.clone();
                 let old=management_table_container_style(ui);
                 let expected=crate::scrollbar::management_table_scroll_style();
-                assert_eq!(old,7.0);
                 assert_eq!(ui.spacing().item_spacing.y,0.0);
                 assert_eq!(ui.spacing().item_spacing.x,13.0);
                 assert_eq!(ui.spacing().scroll.bar_width,expected.bar_width);
                 assert_eq!(ui.spacing().scroll.allocated_width(),expected.allocated_width());
                 assert_eq!(ui.spacing().scroll.bar_inner_margin,expected.bar_inner_margin);
                 assert_eq!(ui.spacing().scroll.bar_outer_margin,expected.bar_outer_margin);
-                ui.spacing_mut().item_spacing.y=old;
+                crate::table::restore_management_table_style(ui,old);
                 assert_eq!(ui.spacing().item_spacing.y,7.0);
+                assert_eq!(ui.spacing().scroll.bar_width,original_scroll.bar_width);
+                assert_eq!(ui.spacing().scroll.bar_inner_margin,original_scroll.bar_inner_margin);
+                assert_eq!(ui.spacing().scroll.bar_outer_margin,original_scroll.bar_outer_margin);
+                assert_eq!(ui.spacing().scroll.handle_min_length,original_scroll.handle_min_length);
                 management_table_row_body(ui,420.0);
                 assert!(ui.min_rect().width()>=420.0);
                 assert_eq!(ui.spacing().item_spacing.y,0.0);
@@ -816,6 +820,11 @@ mod shared_table_rendered_geometry_tests{
                         let mut painted=Vec::new();for s in &output.shapes{
                             let mut local=Vec::new();collect(&s.shape,&mut local);
                             for (rect,color) in &local{
+                                if *color==egui::Color32::from_gray(54){
+                                    let visible=rect.intersect(s.clip_rect);
+                                    assert!(!visible.is_positive()||frame.shrink(theme::FRAME_STROKE_WIDTH).expand(0.05).contains_rect(visible),
+                                        "row rule overlaps the perimeter: {visible:?} vs {frame:?}");
+                                }
                                 if (*color==egui::Color32::from_gray(24)||*color==egui::Color32::from_gray(32))&&
                                     rows.iter().any(|(_,row)|(row.min-rect.min).length()<=0.5&&(row.max-rect.max).length()<=0.5){
                                     let visible=rect.intersect(s.clip_rect);
@@ -837,7 +846,8 @@ mod shared_table_rendered_geometry_tests{
                                     assert!(painted.iter().any(|(r,c)|*c==expected&&
                                         (r.min-row.min).length()<=0.5&&(r.max-row.max).length()<=0.5),
                                         "real row must retain its stripe even under the pointer");
-                                    let rule=Rect::from_min_max(egui::pos2(row.left(),row.bottom()-theme::SOFT_DIVIDER_WIDTH),row.max);
+                                    let rule=Rect::from_min_max(egui::pos2(row.left(),row.bottom()-theme::SOFT_DIVIDER_WIDTH),row.max)
+                                        .intersect(frame.shrink(theme::FRAME_STROKE_WIDTH));
                                     let hits=painted.iter().filter(|(r,c)|*c==egui::Color32::from_gray(54)&&
                                         (r.min-rule.min).length()<=0.5&&(r.max-rule.max).length()<=0.5).count();
                                     assert_eq!(hits,usize::from(index+1<count),"final row boundary belongs to the perimeter");

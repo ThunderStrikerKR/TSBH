@@ -207,11 +207,16 @@ pub(crate) fn restore_management_table_spacing(ui:&mut Ui,previous:f32){
     ui.spacing_mut().item_spacing.y=previous;
 }
 
-pub(crate) fn management_table_container_style(ui:&mut Ui)->f32{
-    let previous_gap=ui.spacing().item_spacing.y;
+pub(crate) struct TableContainerStyle{gap:f32,scroll:egui::style::ScrollStyle}
+pub(crate) fn management_table_container_style(ui:&mut Ui)->TableContainerStyle{
+    let previous=TableContainerStyle{gap:ui.spacing().item_spacing.y,scroll:ui.spacing().scroll.clone()};
     ui.spacing_mut().scroll=crate::scrollbar::management_table_scroll_style();
     ui.spacing_mut().item_spacing.y=0.0;
-    previous_gap
+    previous
+}
+pub(crate) fn restore_management_table_style(ui:&mut Ui,previous:TableContainerStyle){
+    ui.spacing_mut().scroll=previous.scroll;
+    restore_management_table_spacing(ui,previous.gap);
 }
 
 /// Shared fixed-column geometry for headers and data rows. The existing
@@ -238,8 +243,9 @@ pub(crate) fn paint_management_table_row_background(painter:&egui::Painter,rect:
 
 /// Interactive table rows retain the standard alternating background when idle.
 /// The hover surface is owned by the table, not by an individual screen.
-pub(crate) fn paint_management_interactive_row_background(painter:&egui::Painter,rect:Rect,index:usize,hovered:bool){
-    if hovered{crate::highlight::paint_fill(painter,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);}
+pub(crate) fn paint_management_row_surface(painter:&egui::Painter,rect:Rect,index:usize,selected:bool,hovered:bool){
+    if selected{crate::highlight::paint_fill(painter,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);}
+    else if hovered{crate::highlight::paint_fill(painter,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);}
     else{paint_management_table_row_background(painter,rect,index);}
 }
 
@@ -250,6 +256,54 @@ pub(crate) fn paint_management_table_row_rule(painter:&egui::Painter,rect:Rect){
     theme::paint_management_table_rule(painter,Rect::from_min_max(
         egui::pos2(rect.left(),top),rect.right_bottom()
     ),theme::TableRule::Row);
+}
+
+/// Ordinary management row rules are reserved on their original paint layer
+/// and finalized only when egui has returned the actual native table frame.
+/// Inline lists and standalone row tests retain their direct renderer.
+#[derive(Clone)]
+struct DeferredRowEdge{painter:egui::Painter,slot:egui::layers::ShapeIdx,rect:Rect}
+type RowEdgeStack=Vec<Vec<DeferredRowEdge>>;
+fn row_edge_stack_id()->egui::Id{egui::Id::new("shared-table-row-edge-stack")}
+struct RowEdgeCapture{ctx:egui::Context,active:bool}
+impl RowEdgeCapture{
+    fn begin(ui:&Ui)->Self{
+        ui.ctx().data_mut(|data|data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).push(Vec::new()));
+        Self{ctx:ui.ctx().clone(),active:true}
+    }
+    fn take(&mut self)->Vec<DeferredRowEdge>{
+        self.active=false;
+        self.ctx.data_mut(|data|data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).pop().unwrap_or_default())
+    }
+    fn finish(mut self,frame:Rect){
+        let interior=frame.shrink(theme::FRAME_STROKE_WIDTH);
+        for edge in self.take(){
+            let rect=edge.rect.intersect(interior);
+            if rect.is_positive(){
+                edge.painter.set(edge.slot,theme::management_table_rule_shape(rect,theme::TableRule::Row));
+            }
+        }
+    }
+}
+impl Drop for RowEdgeCapture{
+    fn drop(&mut self){if self.active{let _=self.take();}}
+}
+pub(crate) fn paint_management_row_edge(ui:&Ui,rect:Rect,outline:Option<crate::highlight::Role>){
+    if let Some(role)=outline{
+        crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,role);
+        return;
+    }
+    let active=ui.ctx().data_mut(|data|!data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).is_empty());
+    if !active{paint_management_table_row_rule(ui.painter(),rect);return;}
+    let top=(rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top());
+    let rule=Rect::from_min_max(egui::pos2(rect.left(),top),rect.right_bottom());
+    let painter=ui.painter().clone();
+    let slot=painter.add(egui::Shape::Noop);
+    ui.ctx().data_mut(|data|{
+        if let Some(edges)=data.get_temp_mut_or_default::<RowEdgeStack>(row_edge_stack_id()).last_mut(){
+            edges.push(DeferredRowEdge{painter,slot,rect:rule});
+        }
+    });
 }
 
 /// Fixed and variable row viewports share the minimum-width and zero-gap
@@ -337,6 +391,7 @@ pub(crate) fn show<R>(
     };
     // Draw directly on the existing UI; do not allocate a scope or alter
     // persistent widget IDs, the scroll salt, or keyboard focus.
+    let edges=RowEdgeCapture::begin(ui);
     let (body,result)=draw(ui,layout);
     #[cfg(test)]
     {
@@ -345,7 +400,9 @@ pub(crate) fn show<R>(
         crate::ui_test_support::record("table native outer",Rect::from_min_max(
             body.inner_rect.min,egui::pos2(layout.header_rect.right(),body.outer_bottom)));
     }
-    TableGeometry::new(layout,body).paint(ui);
+    let geometry=TableGeometry::new(layout,body);
+    edges.finish(geometry.frame);
+    geometry.paint(ui);
     result
 }
 
@@ -470,7 +527,6 @@ fn registry_table_inner<const N:usize>(
     let gap=theme::SPACE_8;
     let columns=columns.into();
     let minimum=columns.minimum_width(gap);
-    let original_scroll=ui.spacing().scroll.clone();
     let spacing=crate::table::management_table_container_style(ui);
     // With no placeholder rows, the physical viewport and painted table
     // have different extents until the real rows fill the reserved budget.
@@ -499,10 +555,7 @@ fn registry_table_inner<const N:usize>(
                     theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
                 row_left.get_or_insert(rect.left());
                 let real=index<count;
-                let presentation=RowPresentation{
-                    tone:if real{tone(index)}else{RowTone::Alternating},
-                    frame_owns_bottom:fitting&&index+1==display_count,
-                };
+                let presentation=if real{tone(index)}else{RowTone::Alternating};
                 crate::table::fixed_row(body,index,rect,index,&widths,gap,presentation,|row,cells|{
                     if real{
                         #[cfg(test)]
@@ -531,8 +584,7 @@ fn registry_table_inner<const N:usize>(
         // Return the actual reserved viewport for stable card/footer allocation.
         (frame_body,output.inner_rect)
     });
-    ui.spacing_mut().scroll=original_scroll;
-    ui.spacing_mut().item_spacing.y=spacing;
+    restore_management_table_style(ui,spacing);
     inner
 }
 pub(crate) fn registry_cell(ui:&Ui,rect:Rect,value:&str,role:typography::ManagementTableCellRole,
@@ -764,38 +816,25 @@ pub(crate) fn row_scope<R>(
 }
 #[derive(Clone,Copy)]
 pub(crate) enum RowTone{Alternating,Interactive(bool),SelectedIf(bool)}
-/// Interaction and structural edge ownership are independent.
-pub(crate) struct RowPresentation{tone:RowTone,frame_owns_bottom:bool}
-impl From<RowTone> for RowPresentation{
-    fn from(tone:RowTone)->Self{Self{tone,frame_owns_bottom:false}}
-}
 pub(crate) fn fixed_row<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,
-    widths:&[f32;N],gap:f32,presentation:impl Into<RowPresentation>,draw:impl FnOnce(&mut Ui,[Rect;N]),
+    widths:&[f32;N],gap:f32,tone:RowTone,draw:impl FnOnce(&mut Ui,[Rect;N]),
 ){
-    let RowPresentation{tone,frame_owns_bottom}=presentation.into();
     row_scope(ui,id,rect,|row|{
         row.shared_allocate_exact_size(rect.size(),egui::Sense::hover());
         #[cfg(test)]
         crate::ui_test_support::record_highlight_target("table row",rect,row.clip_rect());
         let selected=matches!(tone,RowTone::SelectedIf(true));
-        if selected{
-            crate::highlight::paint_fill(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-        }else if matches!(tone,RowTone::SelectedIf(false)|RowTone::Interactive(true))&&row.is_enabled()&&row.rect_contains_pointer(rect){
-            crate::highlight::paint_fill(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
-        }else{paint_management_table_row_background(row.painter(),rect,index);}
+        let hovered=matches!(tone,RowTone::SelectedIf(false)|RowTone::Interactive(true))&&row.is_enabled()&&row.rect_contains_pointer(rect);
+        paint_management_row_surface(row.painter(),rect,index,selected,hovered);
         let cells=management_table_cells(rect.min,widths,rect.height(),gap);
         draw(row,cells);
         // A horizontal edge owns the last point of every grid intersection.
         let grid=body_column_region(rect);
         management_table_column_rules(row,grid,&cells,gap);
-        if selected{
-            // The selected bottom edge replaces the ordinary horizontal rule.
-            // Column rules remain structural and retain their exact positions.
-            crate::highlight::paint_outline(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-        }else if !frame_owns_bottom{
-            paint_management_table_row_rule(row.painter(),rect);
-        }
+        // A selected outline replaces its ordinary edge; only structural rules
+        // are clipped against the measured native perimeter.
+        paint_management_row_edge(row,rect,selected.then_some(crate::highlight::Role::Selected));
     });
 }
 /// Only column content and business sort state are supplied by the caller.
@@ -875,8 +914,8 @@ pub(crate) fn history_row<const N:usize>(
             row.painter().rect_filled(rect,0.0,theme::surface_palette(theme::SurfaceRole::Workspace,theme::VisualState::Normal).fill);
             crate::card::paint_shipment_detail_surface(row,block,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill,false);
         }else{
-            paint_management_table_row_background(row.painter(),rect,index);
-            paint_management_table_row_rule(row.painter(),rect);
+            paint_management_row_surface(row.painter(),rect,index,false,false);
+            paint_management_row_edge(row,rect,None);
         }
         draw(row);
         if detail.is_none(){
@@ -1106,7 +1145,6 @@ pub(crate) fn management_readonly_table(
     right_aligned:&[usize],widths_for_available:impl FnOnce(f32)->Vec<f32>,
 ){
     assert!(!headings.is_empty(),"a management table needs at least one column");
-    let original_scroll=ui.spacing().scroll.clone();
     let original_spacing=management_table_container_style(ui);
     let viewport_width=ui.available_rect_before_wrap()
         .intersect(ui.clip_rect()).width().max(1.0);
@@ -1136,7 +1174,7 @@ pub(crate) fn management_readonly_table(
                 row_left.get_or_insert(row_rect.left());
                 row_scope(body,index,row_rect,|row|{
                     row.shared_allocate_exact_size(row_rect.size(),Sense::hover());
-                    paint_management_table_row_background(row.painter(),row_rect,index);
+                    paint_management_row_surface(row.painter(),row_rect,index,false,false);
                     let columns=column_rects(row_rect.min,&widths,row_height,theme::SPACE_8).collect::<Vec<_>>();
                     for (column,(value,cell)) in values.iter().zip(&columns).enumerate(){
                         paint_management_text_cell(row,cell.shrink2(Vec2::new(theme::SPACE_8,0.0)),
@@ -1145,7 +1183,7 @@ pub(crate) fn management_readonly_table(
                             (index,column),false);
                     }
                     management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);
-                    paint_management_table_row_rule(row.painter(),row_rect);
+                    paint_management_row_edge(row,row_rect,None);
                     #[cfg(test)]
                     crate::ui_test_support::record("readonly data row",row_rect);
                 });
@@ -1168,8 +1206,7 @@ pub(crate) fn management_readonly_table(
             (output.geometry,())
         });
 
-    ui.spacing_mut().scroll=original_scroll;
-    ui.spacing_mut().item_spacing.y=original_spacing;
+    restore_management_table_style(ui,original_spacing);
 }
 
 fn management_readonly_table_content_width(widths:&[f32])->f32{

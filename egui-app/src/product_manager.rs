@@ -2046,7 +2046,7 @@ impl ProductManager {
                 self.sort=next;
                 panel.ctx().request_repaint();
             }
-            crate::table::restore_management_table_spacing(panel,original_spacing);
+            crate::table::restore_management_table_style(panel,original_spacing);
             let empty_state=if self.products.is_empty()
                 && !self.result.pending() && self.error.is_none(){
                 Some(if self.query.is_empty() && self.category.is_empty()

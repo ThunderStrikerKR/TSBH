@@ -6,7 +6,7 @@ use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use eframe::egui::{self,Align,Color32,Layout,Rect,Response,Sense,Ui,Vec2};
 use crate::{theme,typography};
 use crate::ui_primitives::{text_exceeds_rect,overflow_region_tooltip};
-use crate::table::{paint_table_galley,management_client_column_widths,management_client_column_edges,paint_management_interactive_row_background,paint_management_table_row_rule,management_master_column_rules};
+use crate::table::{paint_table_galley,management_client_column_widths,management_client_column_edges,paint_management_row_surface,paint_management_row_edge,management_master_column_rules};
 use crate::card::paint_reception_client_summary_surface;
 use crate::text_fit::fitted_client_name;
 
@@ -303,11 +303,7 @@ pub fn management_row_with_tags(
     crate::ui_test_support::record_control_response("client row",&response,ui.clip_rect(),None);
     let state=crate::highlight::States{selected,focused:response.has_focus(),hovered:response.hovered(),..Default::default()};
     let role=state.resolve();
-    if selected{
-        crate::highlight::paint_fill(ui.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-    }else{
-        paint_management_interactive_row_background(ui.painter(),rect,visible_index,response.hovered());
-    }
+    paint_management_row_surface(ui.painter(),rect,visible_index,selected,response.hovered());
 
     let mut x=rect.left();
     let column_widths=management_client_column_widths(base_width);
@@ -372,11 +368,7 @@ pub fn management_row_with_tags(
         edges.push(rect.left()+base_width);
     }
     management_master_column_rules(ui,crate::table::body_column_region(rect),edges);
-    if let Some(role)=role{
-        crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,role);
-    }else{
-        paint_management_table_row_rule(ui.painter(),rect);
-    }
+    paint_management_row_edge(ui,rect,role);
     crate::floating_notice::remember_response(ui.ctx(),&response);
     response
 }
