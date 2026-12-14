@@ -3937,16 +3937,30 @@ mod inline_labeled_form_contract_tests{
         // Verify the actual delegated role and its common owners, not the
         // obsolete requirement that each caller spells the raw row API.
         fn has_settings_row_contract(settings:&str,layout:&str)->bool{
-            for (start,end) in [("fn edit_input_width(","fn card_section("),
-                ("fn directory_picker(","fn settings_title_row(")]{
+            for (start,end,entry) in [
+                ("fn edit_input_width(","fn card_section(",
+                    "settings_layout::form_text_controls(ui,label,row_role,role,&mut current,false)"),
+                ("fn directory_picker(","fn settings_title_row(",
+                    "settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices)"),
+            ]{
                 let Some((_,tail))=settings.split_once(start)else{return false;};
                 let Some((section,_))=tail.split_once(end)else{return false;};
-                if section.matches("row_role.render(ui,label,60.0,|line|{").count()!=1
+                if section.matches(entry).count()!=1
+                    ||section.contains("row_role.render(")
                     ||section.contains(".label(typography::field_label(")
                     ||section.contains("modal_labeled_row")||section.contains("modal_grid_row"){return false;}
             }
             let Some((_,tail))=layout.split_once("impl FieldRow{")else{return false;};
-            let Some((owner,_))=tail.split_once("enum InputAction")else{return false;};
+            let Some((owners,_))=tail.split_once("enum InputAction")else{return false;};
+            for (start,end) in [("fn form_text_controls(","enum FormSelectionRole"),
+                ("fn form_selection_controls<'a>(","fn form_checkbox_controls(")]{
+                let Some((_,tail))=owners.split_once(start)else{return false;};
+                let Some((section,_))=tail.split_once(end)else{return false;};
+                if section.matches("row.render(ui,label,60.0,|line|{").count()!=1
+                    ||section.contains(".label(typography::field_label(")
+                    ||section.contains("modal_labeled_row")||section.contains("modal_grid_row"){return false;}
+            }
+            let Some((owner,_))=owners.split_once("enum FormTextRole")else{return false;};
             let compact=owner.split_whitespace().collect::<String>();
             compact.contains("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),")
                 &&compact.contains("Self::CompactPage|Self::WidePage=>{")
@@ -3969,9 +3983,17 @@ mod inline_labeled_form_contract_tests{
             assert_ne!(changed,layout,"missing field role negative fixture");
             assert!(!has_settings_row_contract(settings,&changed),"accepted field role bypass: {to}");
         }
-        let changed=settings.replacen("row_role.render(ui,label,60.0,|line|{","ui.scope(|line|{",1);
-        assert_ne!(changed,settings);
-        assert!(!has_settings_row_contract(&changed,layout),"accepted caller-local row bypass");
+        for entry in [
+            "settings_layout::form_text_controls(ui,label,row_role,role,&mut current,false)",
+            "settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices)",
+        ]{
+            let changed=settings.replacen(entry,"ui.scope(|line|{line.label(label);})",1);
+            assert_ne!(changed,settings);
+            assert!(!has_settings_row_contract(&changed,layout),"accepted caller-local row bypass");
+        }
+        let changed=layout.replacen("row.render(ui,label,60.0,|line|{","ui.scope(|line|{",1);
+        assert_ne!(changed,layout);
+        assert!(!has_settings_row_contract(settings,&changed),"accepted shared field owner bypass");
         let section=settings.split_once("fn scale_selector(").expect("settings scale contract start").1
             .split_once("fn show_accounts(").expect("settings scale contract end").0;
         assert!(section.contains("modal_labeled_row"));

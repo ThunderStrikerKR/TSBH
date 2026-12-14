@@ -1217,6 +1217,16 @@ mod round87_phase4_modal_safety_tests {
 mod round87_phase5_modal_contract_tests {
     use super::*;
 
+    // A domain state such as ChannelModal::new is not egui::Modal::new.
+    fn has_forbidden_call(code:&str,forbidden:&str)->bool{
+        code.match_indices(forbidden).any(|(pos,_)|{
+            let prefix=&code[..pos];
+            let constructor=matches!(forbidden,"Window::new("|"Modal::new(");
+            !prefix.contains('"')
+                &&(!constructor||!prefix.chars().next_back().is_some_and(|ch|ch.is_alphanumeric()||ch=='_'))
+        })
+    }
+
     // Read the source tree rather than keeping a hand-maintained list:
     // newly added screen modules are subject to the same contract.
     fn scan(path:&std::path::Path,violations:&mut Vec<String>){
@@ -1247,10 +1257,8 @@ mod round87_phase5_modal_contract_tests {
                     ".resizable(true)",
                 ] {
                     if forbidden=="Window::new(" && p.file_name().and_then(|v|v.to_str())==Some("overlay.rs"){continue;}
-                    if let Some(pos)=code.find(forbidden){
-                        if !code[..pos].contains('"'){
-                            violations.push(format!("{}:{}: {}",p.display(),index+1,forbidden));
-                        }
+                    if has_forbidden_call(code,forbidden){
+                        violations.push(format!("{}:{}: {}",p.display(),index+1,forbidden));
                     }
                 }
             }
@@ -1259,6 +1267,12 @@ mod round87_phase5_modal_contract_tests {
 
     #[test]
     fn production_screens_do_not_bypass_shared_modal_chrome_or_decision_entry(){
+        for constructor in ["Modal::new(","Window::new("]{
+            assert!(!has_forbidden_call(&format!("Channel{constructor}"),constructor));
+            assert!(has_forbidden_call(&format!("egui::{constructor}"),constructor));
+            assert!(has_forbidden_call(&format!("Channel{constructor}); {constructor}"),constructor));
+            assert!(has_forbidden_call(constructor,constructor));
+        }
         let mut violations=Vec::new();
         scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),&mut violations);
         assert!(violations.is_empty(),"modal contract bypass:\n{}",violations.join("\n"));
