@@ -45,19 +45,7 @@ fn reference_id(value: &Value) -> Result<&str, String> {
         .ok_or_else(|| "판매 경로 정책 연결 ID를 확인하세요.".into())
 }
 
-impl SalesChannelPolicy {
-    /// Parse the versioned policy object only. Unknown versions, fields and
-    /// option codes never silently acquire legacy defaults.
-    pub fn parse(value: &Value) -> Result<Self, String> {
-        exact_keys(value, &["version", "workflow", "pricing", "payment", "sender", "freight", "vat"])?;
-        if value["version"].as_u64() != Some(VERSION) {
-            return Err("지원하지 않는 판매 경로 정책 버전입니다.".into());
-        }
-        let workflow = match value["workflow"].as_str() {
-            Some("CLIENT_ORDER") => WorkflowPolicy::ClientOrder,
-            Some("DIRECT_SHIPMENT") => WorkflowPolicy::DirectShipment,
-            _ => return Err("업무 처리 방식을 확인하세요.".into()),
-        };
+fn parse_pricing(value:&Value)->Result<PricingPolicy,String>{
         let pricing = match value["pricing"].as_str() {
             Some("CLIENT_TIER") => PricingPolicy::ClientTier,
             Some("RETAIL_PRICE") => PricingPolicy::RetailPrice,
@@ -71,17 +59,9 @@ impl SalesChannelPolicy {
             }
             _ => return Err("가격 기준을 확인하세요.".into()),
         };
-        let payment = match value["payment"].as_str() {
-            Some("CLIENT_TERMS") => PaymentPolicy::ClientTerms,
-            Some("DIRECT_SETTLEMENT") => PaymentPolicy::DirectSettlement,
-            _ => return Err("결제 기준을 확인하세요.".into()),
-        };
-        let sender = match value["sender"].as_str() {
-            Some("RECOGNIZED_CLIENT") => SenderPolicy::RecognizedClient,
-            Some("BUSINESS_DEFAULT") => SenderPolicy::BusinessDefault,
-            Some("REGISTERED_SENDER") => SenderPolicy::RegisteredSender,
-            _ => return Err("송하인 기준을 확인하세요.".into()),
-        };
+    Ok(pricing)
+}
+fn parse_freight(value:&Value)->Result<FreightPolicy,String>{
         let freight = match value["freight"].as_str() {
             Some("DELIVERY_GROUP") => FreightPolicy::DeliveryGroup,
             _ if value["freight"].is_object() => {
@@ -94,12 +74,59 @@ impl SalesChannelPolicy {
             }
             _ => return Err("운임 정책을 확인하세요.".into()),
         };
+    Ok(freight)
+}
+fn parse_vat(value:&Value)->Result<VatPolicy,String>{
         let vat = &value["vat"];
         exact_keys(vat, &["enabled", "rateBps"])?;
         let enabled = vat["enabled"].as_bool().ok_or("부가세 적용 여부를 확인하세요.")?;
         let rate_bps = vat["rateBps"].as_u64().filter(|n| *n <= 10_000)
             .ok_or("부가세율이 허용 범위를 벗어났습니다.")? as u32;
-        let policy = Self { workflow, pricing, payment, sender, freight, vat: VatPolicy { enabled, rate_bps } };
+    Ok(VatPolicy{enabled,rate_bps})
+}
+fn pricing_value(pricing:&PricingPolicy)->Value{
+    match pricing {
+        PricingPolicy::ClientTier=>json!("CLIENT_TIER"),
+        PricingPolicy::RetailPrice=>json!("RETAIL_PRICE"),
+        PricingPolicy::RegisteredTier(id)=>json!({"kind":"REGISTERED_TIER","tierId":id}),
+    }
+}
+fn freight_value(freight:&FreightPolicy)->Value{
+    match freight{
+        FreightPolicy::DeliveryGroup=>json!("DELIVERY_GROUP"),
+        FreightPolicy::RegisteredTariff(id)=>json!({"kind":"REGISTERED_TARIFF","tariffId":id}),
+    }
+}
+
+/// Version 1 is retained for existing records and explicit legacy staging.
+impl SalesChannelPolicy {
+    /// Parse the versioned policy object only. Unknown versions, fields and
+    /// option codes never silently acquire legacy defaults.
+    pub fn parse(value: &Value) -> Result<Self, String> {
+        exact_keys(value, &["version", "workflow", "pricing", "payment", "sender", "freight", "vat"])?;
+        if value["version"].as_u64() != Some(VERSION) {
+            return Err("지원하지 않는 판매 경로 정책 버전입니다.".into());
+        }
+        let workflow = match value["workflow"].as_str() {
+            Some("CLIENT_ORDER") => WorkflowPolicy::ClientOrder,
+            Some("DIRECT_SHIPMENT") => WorkflowPolicy::DirectShipment,
+            _ => return Err("업무 처리 방식을 확인하세요.".into()),
+        };
+        let pricing = parse_pricing(value)?;
+        let payment = match value["payment"].as_str() {
+            Some("CLIENT_TERMS") => PaymentPolicy::ClientTerms,
+            Some("DIRECT_SETTLEMENT") => PaymentPolicy::DirectSettlement,
+            _ => return Err("결제 기준을 확인하세요.".into()),
+        };
+        let sender = match value["sender"].as_str() {
+            Some("RECOGNIZED_CLIENT") => SenderPolicy::RecognizedClient,
+            Some("BUSINESS_DEFAULT") => SenderPolicy::BusinessDefault,
+            Some("REGISTERED_SENDER") => SenderPolicy::RegisteredSender,
+            _ => return Err("송하인 기준을 확인하세요.".into()),
+        };
+        let freight = parse_freight(value)?;
+        let vat = parse_vat(value)?;
+        let policy = Self { workflow, pricing, payment, sender, freight, vat };
         policy.validate()?;
         Ok(policy)
     }
@@ -136,11 +163,7 @@ impl SalesChannelPolicy {
                 WorkflowPolicy::ClientOrder => "CLIENT_ORDER",
                 WorkflowPolicy::DirectShipment => "DIRECT_SHIPMENT",
             },
-            "pricing": match &self.pricing {
-                PricingPolicy::ClientTier => json!("CLIENT_TIER"),
-                PricingPolicy::RetailPrice => json!("RETAIL_PRICE"),
-                PricingPolicy::RegisteredTier(id) => json!({"kind":"REGISTERED_TIER","tierId":id}),
-            },
+            "pricing": pricing_value(&self.pricing),
             "payment": match self.payment {
                 PaymentPolicy::ClientTerms => "CLIENT_TERMS",
                 PaymentPolicy::DirectSettlement => "DIRECT_SETTLEMENT",
@@ -150,28 +173,116 @@ impl SalesChannelPolicy {
                 SenderPolicy::BusinessDefault => "BUSINESS_DEFAULT",
                 SenderPolicy::RegisteredSender => "REGISTERED_SENDER",
             },
-            "freight": match &self.freight {
-                FreightPolicy::DeliveryGroup => json!("DELIVERY_GROUP"),
-                FreightPolicy::RegisteredTariff(id) => json!({"kind":"REGISTERED_TARIFF","tariffId":id}),
-            },
+            "freight": freight_value(&self.freight),
             "vat": {"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps},
         }))
     }
 }
 
-/// Missing policy is an unconfigured existing channel, not an implicit
-/// migration. Explicit null/malformed policy is an error. Do not permit
-/// hidden, stale sender overrides in a configured channel.
-pub fn read_channel_policy(channel: &Value) -> Result<Option<SalesChannelPolicy>, String> {
-    if !channel.is_object() { return Err("판매 경로 형식 오류".into()); }
-    let Some(value) = channel.get("policy") else { return Ok(None); };
-    let policy = SalesChannelPolicy::parse(value)?;
-    match (policy.sender, channel.get("senderId")) {
-        (SenderPolicy::RegisteredSender, Some(id)) => { reference_id(id)?; }
-        (SenderPolicy::RegisteredSender, None) => return Err("등록 송하인을 선택하세요.".into()),
-        (_, None) => {}
-        (_, Some(id)) if id.as_str() == Some("") => {}
-        _ => return Err("송하인 기준과 연결 송하인이 일치하지 않습니다.".into()),
+/// New policy shape, without a redundant payment selector.
+pub const CURRENT_VERSION:u64=2;
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum TransactionType{B2B,B2C}
+pub const FULFILLMENT_METHODS:[(&str,&str);6]=[
+    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
+    ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
+];
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct CurrentSalesChannelPolicy{
+    pub transaction_type:TransactionType,
+    pub fulfillment_method:String,
+    pub pricing:PricingPolicy,
+    pub sender:Option<SenderPolicy>,
+    pub freight:Option<FreightPolicy>,
+    pub vat:VatPolicy,
+}
+impl CurrentSalesChannelPolicy{
+    pub fn parse(value:&Value)->Result<Self,String>{
+        exact_keys(value,&["version","transactionType","fulfillmentMethod","pricing","sender","freight","vat"])?;
+        if value["version"].as_u64()!=Some(CURRENT_VERSION){return Err("지원하지 않는 판매 경로 정책 버전입니다.".into());}
+        let transaction_type=match value["transactionType"].as_str(){
+            Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
+            _=>return Err("거래 유형을 선택하세요.".into()),
+        };
+        let fulfillment_method=value["fulfillmentMethod"].as_str().ok_or("상품 인도 방식을 선택하세요.")?.to_owned();
+        let sender=match value["sender"].as_str(){
+            Some("RECOGNIZED_CLIENT")=>Some(SenderPolicy::RecognizedClient),
+            Some("REGISTERED_SENDER")=>Some(SenderPolicy::RegisteredSender),
+            None if value["sender"].is_null()=>None,
+            _=>return Err("송하인을 선택하세요.".into()),
+        };
+        let freight=if value["freight"].is_null(){None}else{Some(parse_freight(value)?)};
+        let policy=Self{transaction_type,fulfillment_method,pricing:parse_pricing(value)?,
+            sender,freight,vat:parse_vat(value)?};
+        policy.validate()?;
+        Ok(policy)
+    }
+    pub fn validate(&self)->Result<(),String>{
+        if !FULFILLMENT_METHODS.iter().any(|(code,_)|*code==self.fulfillment_method.as_str()){
+            return Err("상품 인도 방식을 선택하세요.".into());
+        }
+        if self.transaction_type==TransactionType::B2C&&
+            (self.pricing==PricingPolicy::ClientTier||self.sender==Some(SenderPolicy::RecognizedClient)){
+            return Err("소비자 판매에는 거래처 기준 정책을 적용할 수 없습니다.".into());
+        }
+        if self.sender==Some(SenderPolicy::BusinessDefault){
+            return Err("판매 경로에서 송하인을 직접 선택하세요.".into());
+        }
+        if self.fulfillment_method=="PARCEL"{
+            if self.sender.is_none()||self.freight.is_none(){return Err("택배 송하인과 운임 기준을 선택하세요.".into());}
+        }else if self.sender.is_some()||self.freight.is_some(){
+            return Err("택배를 사용하지 않는 경로에 택배 송하인 또는 운임 정책을 지정할 수 없습니다.".into());
+        }
+        if self.vat.rate_bps>10_000{return Err("부가세율이 허용 범위를 벗어났습니다.".into());}
+        if let PricingPolicy::RegisteredTier(id)=&self.pricing{reference_id(&json!(id))?;}
+        if let Some(FreightPolicy::RegisteredTariff(id))=&self.freight{reference_id(&json!(id))?;}
+        Ok(())
+    }
+    pub fn to_value(&self)->Result<Value,String>{
+        self.validate()?;
+        Ok(json!({"version":CURRENT_VERSION,
+            "transactionType":match self.transaction_type{TransactionType::B2B=>"B2B",TransactionType::B2C=>"B2C"},
+            "fulfillmentMethod":self.fulfillment_method,
+            "pricing":pricing_value(&self.pricing),
+            "sender":match self.sender{
+                Some(SenderPolicy::RecognizedClient)=>json!("RECOGNIZED_CLIENT"),
+                Some(SenderPolicy::RegisteredSender)=>json!("REGISTERED_SENDER"),
+                Some(SenderPolicy::BusinessDefault)=>return Err("판매 경로에서 송하인을 직접 선택하세요.".into()),
+                None=>Value::Null,
+            },
+            "freight":self.freight.as_ref().map(freight_value).unwrap_or(Value::Null),
+            "vat":{"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps}}))
+    }
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum ChannelPolicy{Legacy(SalesChannelPolicy),Current(CurrentSalesChannelPolicy)}
+impl ChannelPolicy{
+    pub fn to_value(&self)->Result<Value,String>{
+        match self{Self::Legacy(p)=>p.to_value(),Self::Current(p)=>p.to_value()}
+    }
+    pub fn pricing(&self)->&PricingPolicy{
+        match self{Self::Legacy(p)=>&p.pricing,Self::Current(p)=>&p.pricing}
+    }
+    pub fn freight(&self)->Option<&FreightPolicy>{
+        match self{Self::Legacy(p)=>Some(&p.freight),Self::Current(p)=>p.freight.as_ref()}
+    }
+}
+/// Missing policy is unconfigured; version 1 retains its original meaning.
+pub fn read_channel_policy(channel:&Value)->Result<Option<ChannelPolicy>,String>{
+    if !channel.is_object(){return Err("판매 경로 형식 오류".into());}
+    let Some(value)=channel.get("policy")else{return Ok(None);};
+    let policy=match value["version"].as_u64(){
+        Some(VERSION)=>ChannelPolicy::Legacy(SalesChannelPolicy::parse(value)?),
+        Some(CURRENT_VERSION)=>ChannelPolicy::Current(CurrentSalesChannelPolicy::parse(value)?),
+        _=>return Err("지원하지 않는 판매 경로 정책 버전입니다.".into()),
+    };
+    let sender=match &policy{ChannelPolicy::Legacy(p)=>Some(p.sender),ChannelPolicy::Current(p)=>p.sender};
+    match (sender,channel.get("senderId")){
+        (Some(SenderPolicy::RegisteredSender),Some(id))=>{reference_id(id)?;}
+        (Some(SenderPolicy::RegisteredSender),None)=>return Err("등록 송하인을 선택하세요.".into()),
+        (_,None)=>{}
+        (_,Some(id)) if id.as_str()==Some("")=>{}
+        _=>return Err("송하인 기준과 연결 송하인이 일치하지 않습니다.".into()),
     }
     Ok(Some(policy))
 }
@@ -205,6 +316,7 @@ pub fn classify_legacy_order(order: &Value) -> Result<LegacyOrderKind, String> {
 pub enum MigrationFreight { DeliveryGroup, RegisterLegacyDirectTariff }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MigrationDefaults {
+    pub transaction_type:TransactionType,
     pub workflow: WorkflowPolicy,
     pub pricing: PricingPolicy,
     pub payment: PaymentPolicy,
@@ -216,6 +328,7 @@ pub struct MigrationDefaults {
 pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
     match kind {
         LegacyOrderKind::Agency | LegacyOrderKind::Dealer => Some(MigrationDefaults {
+            transaction_type:TransactionType::B2B,
             workflow: WorkflowPolicy::ClientOrder,
             pricing: PricingPolicy::ClientTier,
             payment: PaymentPolicy::ClientTerms,
@@ -224,6 +337,7 @@ pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
             vat: VatPolicy { enabled: false, rate_bps: 1000 },
         }),
         LegacyOrderKind::DirectShipmentV1 => Some(MigrationDefaults {
+            transaction_type:TransactionType::B2C,
             workflow: WorkflowPolicy::DirectShipment,
             pricing: PricingPolicy::RetailPrice,
             payment: PaymentPolicy::DirectSettlement,
@@ -381,6 +495,8 @@ mod tests {
     fn migration_defaults_never_reassign_historical_orders_or_invent_tariff() {
         let agency = migration_defaults(LegacyOrderKind::Agency).unwrap();
         let dealer = migration_defaults(LegacyOrderKind::Dealer).unwrap();
+        assert_eq!(agency.transaction_type,TransactionType::B2B);
+        assert_eq!(dealer.transaction_type,TransactionType::B2B);
         assert_eq!(agency.sender, SenderPolicy::RecognizedClient);
         assert_eq!(dealer.sender, SenderPolicy::BusinessDefault);
         assert_eq!(agency.workflow, dealer.workflow);
@@ -388,10 +504,39 @@ mod tests {
         assert_eq!(agency.vat, VatPolicy { enabled:false, rate_bps:1000 });
         assert_eq!(dealer.vat, agency.vat);
         let direct = migration_defaults(LegacyOrderKind::DirectShipmentV1).unwrap();
+        assert_eq!(direct.transaction_type,TransactionType::B2C);
         assert_eq!(direct.freight, MigrationFreight::RegisterLegacyDirectTariff);
         assert_eq!(direct.payment, PaymentPolicy::DirectSettlement);
         assert_eq!(direct.vat, VatPolicy { enabled:true, rate_bps:0 });
         assert!(migration_defaults(LegacyOrderKind::HistoricalRetail).is_none());
         assert!(migration_defaults(LegacyOrderKind::Unspecified).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
+    let current=json!({"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL",
+        "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
+        "vat":{"enabled":true,"rateBps":1000}});
+    let row=json!({"policy":current});
+    assert_eq!(read_channel_policy(&row).unwrap().unwrap().to_value().unwrap(),row["policy"]);
+    let legacy=stage_legacy_channel(&json!({"id":"old"}),"DEALER").unwrap();
+    assert!(matches!(read_channel_policy(&legacy).unwrap(),Some(ChannelPolicy::Legacy(_))));
+    assert_eq!(read_channel_policy(&legacy).unwrap().unwrap().to_value().unwrap(),legacy["policy"]);
+    for (key,value) in [("payment",json!("CLIENT_TERMS")),("transactionType",json!("OTHER")),
+        ("sender",json!("BUSINESS_DEFAULT")),("fulfillmentMethod",json!("PICKUP")),
+        ("version",json!(3)),("freight",Value::Null)]{
+        let mut bad=row.clone();bad["policy"][key]=value;
+        assert!(read_channel_policy(&bad).is_err(),"{key}");
+    }
+    let mut nonparcel=row.clone();
+    nonparcel["policy"]["transactionType"]=json!("B2C");
+    nonparcel["policy"]["pricing"]=json!("RETAIL_PRICE");
+    nonparcel["policy"]["fulfillmentMethod"]=json!("PICKUP");
+    nonparcel["policy"]["sender"]=Value::Null;
+    nonparcel["policy"]["freight"]=Value::Null;
+    assert_eq!(read_channel_policy(&nonparcel).unwrap().unwrap().to_value().unwrap(),nonparcel["policy"]);
+    nonparcel["senderId"]=json!("hidden");
+    assert!(read_channel_policy(&nonparcel).is_err());
 }

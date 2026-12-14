@@ -82,10 +82,7 @@ pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Res
 
 /// Location capabilities only. The existing DIRECT/REQUEST and quickDelivery
 /// execution contracts are deliberately independent of these choices.
-pub const DISPATCH_FULFILLMENT_METHODS:[(&str,&str);6]=[
-    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
-    ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
-];
+pub use crate::rules::sales_channel_policy::FULFILLMENT_METHODS as DISPATCH_FULFILLMENT_METHODS;
 
 /// Missing is valid only for an existing unconfigured location. An explicit
 /// empty list, null, non-string, unknown code or duplicate is never valid.
@@ -110,7 +107,7 @@ pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String
 /// without these keys are valid; no legacy company identity is inferred.
 /// SC-05: a configured channel must resolve its selected master records.
 fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),String>{
-    use crate::rules::sales_channel_policy::{read_channel_policy,SenderPolicy,PricingPolicy,WorkflowPolicy};
+    use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy,SenderPolicy,PricingPolicy,WorkflowPolicy};
     let Some(policy)=read_channel_policy(row)?else{return Ok(());};
     let business=dispatch_text(row,"businessId");
     let business=dispatch_list(&settings["businessProfiles"]).iter().find(|r|
@@ -118,27 +115,44 @@ fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),String>{
         .ok_or("사용 중인 사업자를 선택하세요.")?;
     let active_sender=|id:&str|!id.is_empty()&&dispatch_list(&settings["senderProfiles"]).iter()
         .any(|r|dispatch_text(r,"id")==id&&r["active"]!=false);
-    let sender=match policy.sender{
-        SenderPolicy::RecognizedClient=>None,
-        SenderPolicy::BusinessDefault=>Some(dispatch_text(business,"senderId")),
-        SenderPolicy::RegisteredSender=>Some(dispatch_text(row,"senderId")),
+    let sender=match &policy{
+        ChannelPolicy::Legacy(p)=>match p.sender{
+            SenderPolicy::RecognizedClient=>None,
+            SenderPolicy::BusinessDefault=>Some(dispatch_text(business,"senderId")),
+            SenderPolicy::RegisteredSender=>Some(dispatch_text(row,"senderId")),
+        },
+        ChannelPolicy::Current(p)=>match p.sender{
+            Some(SenderPolicy::RegisteredSender)=>Some(dispatch_text(row,"senderId")),
+            _=>None,
+        },
     };
     if let Some(id)=sender{
         if !active_sender(id){return Err("사용 중인 기본 또는 등록 송하인을 선택하세요.".into());}
         let origin=dispatch_text(row,"defaultDispatchLocationId");
-        if let Some(location)=dispatch_rows(settings).iter().find(|r|dispatch_text(r,"id")==origin){
+        if let Some(location)=dispatch_rows(settings).iter().find(|r|matches!(&policy,ChannelPolicy::Legacy(_))&&dispatch_text(r,"id")==origin){
             let previous=dispatch_text(location,"senderId");
             if !previous.is_empty()&&previous!=id{
                 return Err("기본 출고지의 기존 송하인 연결을 먼저 확인하세요.".into());
             }
         }
     }
-    if let PricingPolicy::RegisteredTier(id)=&policy.pricing{
+    if let PricingPolicy::RegisteredTier(id)=policy.pricing(){
         if !crate::price_tiers::active(settings,id){return Err("등록된 가격 단계를 선택하세요.".into());}
     }
     let platform=sales_channel_platform_key(row);
-    if platform.is_empty()||(platform=="b2b")!=(policy.workflow==WorkflowPolicy::ClientOrder){
-        return Err("기존 업무 경로와 플랫폼의 접수 유형이 일치하지 않습니다.".into());
+    if platform.is_empty(){return Err("플랫폼을 선택하세요.".into());}
+    match &policy{
+        ChannelPolicy::Legacy(p) if (platform=="b2b")!=(p.workflow==WorkflowPolicy::ClientOrder)=>
+            return Err("기존 업무 경로와 플랫폼의 접수 유형이 일치하지 않습니다.".into()),
+        ChannelPolicy::Current(p)=>{
+            let origin=dispatch_text(row,"defaultDispatchLocationId");
+            if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
+                dispatch_text(r,"id")==origin&&r["active"]!=false&&
+                r["fulfillmentMethods"].as_array().is_some_and(|methods|methods.iter().any(|m|m.as_str()==Some(p.fulfillment_method.as_str())))){
+                return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
+            }
+        }
+        _=>{}
     }
     Ok(())
 }
@@ -209,8 +223,11 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             if key=="salesChannels"{
                 // Inactive historical rows retain their policy shape without
                 // forcing retired masters to be reactivated.
+                use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy};
+                if matches!(read_channel_policy(row)?,Some(ChannelPolicy::Current(_)))&&row["active"]!=false{
+                    return Err("신규 판매 경로 정책의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into());
+                }
                 if row["active"]!=false{validate_channel_policy_refs(settings,row)?;}
-                else{crate::rules::sales_channel_policy::read_channel_policy(row)?;}
                 if let Some(greeting)=row.get("greeting"){
                     if greeting.as_str().is_none_or(|text|text.encode_utf16().count()>2000){
                         return Err("판매 경로 인사말은 1자 이상, 2000자 이하로 입력하세요.".into());
@@ -1194,30 +1211,41 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
         if let Some(error)=sales_channel_error(settings,old,row){return Err(error.into());}
         let id=dispatch_text(row,"id");
         let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy,FreightPolicy,LEGACY_TEMPLATES,legacy_template_policy};
+        let parsed=read_channel_policy(row)?;
         let policy_changed=prior.and_then(|r|r.get("policy"))!=row.get("policy");
+        let current=matches!(&parsed,Some(ChannelPolicy::Current(_)));
+        // Do not activate the new contract until its actual execution
+        // consumers have been connected. Old active rows retain their path.
+        if current&&row["active"]!=false{
+            return Err("신규 판매 경로 정책의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into());
+        }
         if policy_changed{
-            if prior.is_some_and(|r|r.get("policy").is_some()){
-                return Err("등록된 업무 정책의 변경은 판매 경로 정책 편집에서 처리하세요.".into());
+            if prior.is_some_and(|r|r.get("policy").is_some())&&!current{
+                return Err("등록된 업무 정책을 제거하거나 이전 정책으로 되돌릴 수 없습니다.".into());
             }
-            let policy=crate::rules::sales_channel_policy::read_channel_policy(row)?
-                .ok_or("판매 경로 업무 정책 누락")?;
-            // Only the three explicitly supported migration templates are
-            // accepted at this stage; custom editing is SC-08.
-            use crate::rules::sales_channel_policy::{LEGACY_TEMPLATES,legacy_template_policy,FreightPolicy};
-            if !LEGACY_TEMPLATES.iter().any(|(key,_)|legacy_template_policy(key).ok().as_ref()==Some(&policy)){
-                return Err("지원하는 기존 업무 경로를 선택하세요.".into());
-            }
-            validate_channel_policy_refs(settings,row)?;
-            if let FreightPolicy::RegisteredTariff(tariff)=&policy.freight{
-                if crate::rules::amount_freight::registered_amount_tariff(&state["shipping"],tariff)?.is_none(){
-                    return Err("운임 관리에서 기존 소매 운임을 먼저 등록하세요.".into());
+            let policy=parsed.as_ref().ok_or("판매 경로 업무 정책 누락")?;
+            if let ChannelPolicy::Legacy(legacy)=policy{
+                if !LEGACY_TEMPLATES.iter().any(|(key,_)|legacy_template_policy(key).ok().as_ref()==Some(legacy)){
+                    return Err("지원하는 기존 업무 경로를 선택하세요.".into());
+                }
+                if prior.is_none()&&row["active"]!=false{
+                    return Err("새 이전 판매 경로는 사용 중지 상태로 등록하세요.".into());
                 }
             }
             if prior.is_some()&&channel_usage_counts(state,id,working_refs)[0]>0{
-                return Err("미확정 주문의 업무 처리를 마친 후 기존 업무 경로를 이전하세요.".into());
+                return Err("미확정 주문에 적용된 업무 정책을 변경하기 전에 주문을 확인하세요.".into());
             }
-            if prior.is_none()&&row["active"]!=false{
-                return Err("새 이전 판매 경로는 사용 중지 상태로 등록하세요.".into());
+        }
+        if policy_changed||(current&&prior!=Some(row)){
+            if current&&prior.is_some_and(|r|r["active"]!=false){
+                return Err("사용 중인 기존 판매 경로를 신규 정책으로 변경하기 전에 업무 연결을 확인하세요.".into());
+            }
+            validate_channel_policy_refs(settings,row)?;
+            if let Some(FreightPolicy::RegisteredTariff(tariff))=parsed.as_ref().and_then(|p|p.freight()){
+                if crate::rules::amount_freight::registered_amount_tariff(&state["shipping"],tariff)?.is_none(){
+                    return Err("등록된 금액별 운임 정책을 선택하세요.".into());
+                }
             }
         }
         if prior.is_none_or(|r|dispatch_name(r)!=dispatch_name(row))&&next.iter().any(|r|dispatch_text(r,"id")!=id&&dispatch_name(r)==dispatch_name(row)){
@@ -1234,7 +1262,10 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
         let removed=after.is_none();
         let changed=after.is_some_and(|r|(r["active"]==false&&row["active"]!=false)||r["businessId"]!=row["businessId"]);
+        // Preserve the old platform constraint while historical execution
+        // consumers still exist. Staged v2 rows have no new runtime use.
         let b2b_changed=after.is_some_and(|r|
+            row["policy"]["version"]!=crate::rules::sales_channel_policy::CURRENT_VERSION&&
             (sales_channel_platform_key(row)=="b2b")!=(sales_channel_platform_key(r)=="b2b"));
         if removed||changed||b2b_changed{
             let counts=channel_usage_counts(state,id,working_refs);
@@ -1297,4 +1328,28 @@ mod legacy_channel_migration_tests{
         next["salesChannels"][1]["platform"]=json!("B2B 접수");
         assert!(validate_sales_channel_transition(&state,&next).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn current_channel_policy_stages_and_edits_independent_platform_without_activation(){
+    use serde_json::json;
+    let state=json!({"settings":{"businessProfiles":[{"id":"b","name":"사업자","active":true}],
+        "salesChannels":[]},"orders":[],"shipping":{}});
+    let mut next=state["settings"].clone();
+    next["salesChannels"]=json!([{"id":"c","name":"경로","businessId":"b","platform":"B2B 접수","active":false,
+        "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP","pricing":"RETAIL_PRICE",
+            "sender":null,"freight":null,"vat":{"enabled":true,"rateBps":1000}}}]);
+    assert!(validate_sales_channel_transition(&state,&next).is_ok());
+    assert!(validate_business_directory(&next).is_ok());
+    let mut saved=state.clone();saved["settings"]=next.clone();
+    next["salesChannels"][0]["platform"]=json!("카카오톡");
+    next["salesChannels"][0]["policy"]["transactionType"]=json!("B2B");
+    next["salesChannels"][0]["policy"]["pricing"]=json!("CLIENT_TIER");
+    assert!(validate_sales_channel_transition(&saved,&next).is_ok());
+    let mut busy=saved.clone();busy["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
+    assert!(validate_sales_channel_transition(&busy,&next).is_err());
+    next["salesChannels"][0]["active"]=json!(true);
+    assert!(validate_sales_channel_transition(&saved,&next).is_err());
+    assert!(validate_business_directory(&next).is_err());
 }
