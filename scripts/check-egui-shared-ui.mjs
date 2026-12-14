@@ -1617,7 +1617,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       "settings_view.rs:show_dispatch_locations":'["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식"]',
       "settings_view.rs:show_business_registry":'["상호명","사업자등록번호","대표자"]',
       "settings_view.rs:sender_registry_rows":'["송하인","주소","연락처","상태"]',
-      "settings_view.rs:show_channel_registry":'["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지"]',
+      "settings_view.rs:show_channel_registry":'["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지","접수창"]',
     };
     if(detailHeadings[scope]&&match(i,"settings_registry::detail_rows")){
       const code=tokens.map(t=>t.literal??t.v);

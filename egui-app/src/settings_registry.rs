@@ -97,12 +97,7 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
     table::registry_table_reserved_rows_with_budget(ui,id,labels,columns,VISIBLE_ROWS,body_budget,count,None,
         |_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating},
         |row,cells,index,rect|{
-            // The channel order buttons own their reserved final cell;
-            // a button click must never also open the detail editor.
-            let detail=if role==Role::Channel&&N==6{
-                Rect::from_min_max(rect.min,eframe::egui::pos2(cells[N-1].left(),rect.bottom()))
-            }else{rect};
-            let clicked=table::registry_row_hit(row,detail,row.id().with("detail"),enabled).clicked();
+            let clicked=table::registry_row_hit(row,rect,row.id().with("detail"),enabled).clicked();
             #[cfg(test)]
             for cell in cells{
                 crate::ui_test_support::record_component_geometry("registry detail cell",cell,row.clip_rect(),None);
@@ -138,19 +133,5 @@ pub(super) fn actions<R>(ui:&mut Ui,row:RowActions,draw:impl FnOnce(&mut Actions
         assert_eq!(actions.next,actions.row.role.action_order().len(),
             "all reserved registry actions must be drawn");
         result
-    })
-}
-
-/// Use the shared table action reservation and native button captions.
-pub(super) fn channel_order_action_width(ui:&Ui)->f32{
-    ["위로","아래로"].iter().map(|label|crate::button::registry_action_width(
-        ui,label,theme::ButtonRole::Standard,0.0)).fold(0.0,f32::max)
-}
-pub(super) fn channel_order_actions(ui:&mut Ui,cell:Rect,width:f32,up:bool,down:bool)->Option<isize>{
-    table::registry_actions(ui,cell,|actions|{
-        crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::Toolbar);
-        let down=crate::button::action_with_min_width(actions,"아래로",theme::ButtonRole::Standard,down,width);
-        let up=crate::button::action_with_min_width(actions,"위로",theme::ButtonRole::Standard,up,width);
-        if up.clicked(){Some(-1)}else if down.clicked(){Some(1)}else{None}
     })
 }
