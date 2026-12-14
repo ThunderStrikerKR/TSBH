@@ -3436,7 +3436,9 @@ mod tests {
             let dropdown=trace.iter().find(|sample|sample.role=="dropdown").unwrap().rect;
             let inputs=trace.iter().filter(|sample|sample.role=="input").collect::<Vec<_>>();
             assert_eq!(inputs.len(),3);
-            let expected=(400.0-theme::MODAL_FORM_LABEL_WIDTH-theme::SPACE_8)*0.5;
+            // Independent, non-grid product forms retain the approved 12pt
+            // label/value gap; 8pt is spacing between controls, not this gap.
+            let expected=(400.0-theme::MODAL_FORM_LABEL_WIDTH-12.0)*0.5;
             assert!((dropdown.width()-expected).abs()<=1.0,"status width: {dropdown:?}");
             for input in inputs{
                 assert!((input.rect.left()-dropdown.left()).abs()<=1.0);

@@ -2395,13 +2395,16 @@ impl FreightManager {
 
     fn show_amount_delete_confirmation(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
         enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>){
+        // Same feedback signal for the freight page and channel-hosted registry.
+        // A failed deletion must not insert a row or move the decision buttons.
+        crate::floating_notice::sync(ctx,"freight.error","freight.action",
+            crate::floating_notice::Tone::Error,error);
         crate::popup::modal_backdrop(ctx,"amount-tariff-delete-backdrop",false);
         let decision=crate::popup::show_delete_confirmation(
             ctx,area,"amount-tariff-delete","운임 정책 삭제","삭제",
             !writing,enabled&&!writing,crate::popup::DeleteBody::Plain,|body|{
                 body.add(egui::Label::new(typography::body(&format!("'{}' 정책을 삭제할까요?",editor.name))).wrap());
-                if let Some(error)=error{body.add(egui::Label::new(typography::body(error)).wrap());}
-                else if !enabled&&!writing{body.label(typography::body("사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다."));}
+                if !enabled&&!writing{body.label(typography::body("사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다."));}
             });
         match decision{
             crate::popup::ConfirmDecision::Cancel=>editor.confirm_delete=false,

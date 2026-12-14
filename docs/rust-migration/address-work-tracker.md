@@ -1202,3 +1202,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 321차 A07 실행 증거 회수
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 321차 A07 절. exact ea656092/49248732677 layout PASS(failures0, 기존 advisories5, 신규 state/content 위반0), performance PASS(320차 격리 harness 수정 증거 회수). 최신 output 실패 step/진행 중, Windows 실제 compile/manual-classification 미완료. A06 신규 native 결과 미확보, A07 OPEN/A08 BLOCKED, ASR visual FAIL 유지. 소스 변경 없이 증거만 기록, 추가 CI 실행 없음.
+
+### 321차 A07 확인된 실제 실패 교정
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 321차 A07 실제 실패 교정 절. 5ed90289 manual-classification PASS 및 공통 table/modal/form 계약 실제 PASS 회수. freight 삭제 오류 inline row -> 기존 floating_notice, 상품 반폭 test 기대값 156 -> 승인 154pt(비그리드 12pt, 생산 UI 불변). 최신 ea656092 Windows/interaction 취소. 8262b2d6 SC-08 data headings/action owner 위반 2건 별도 담당 범위로 기록. 최신 실행 미회수, A06/A07 PARTIAL/A08 BLOCKED/ASR visual FAIL 유지. 기존 보호와 업무 정책 유지.
