@@ -1000,16 +1000,8 @@ impl OrderHistoryManager {
                                 status_messages.push(error.clone());
                             }
                             let status_text=status_messages.join(" · ");
-                            let status_color=if self.memo_error.is_some(){
-                                theme::message_ink(theme::MessageInkRole::Danger)
-                            }else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
-                            let status_width=ui.available_width();
-                            crate::ui_layout::fixed_status_slot(
-                                ui,status_width,typography::METADATA_LINE_HEIGHT,
-                                (!status_text.is_empty()).then_some(status_text.as_str()),
-                                (!status_text.is_empty()).then_some(status_text.as_str()),
-                                status_color
-                            );
+                            let status=(!status_text.is_empty()).then_some(status_text.as_str());
+                            crate::ui_layout::management_status_line(ui,status,status,self.memo_error.is_some());
                         Some(!busy && writable && editor.draft!=editor.original &&
                             editor.draft.chars().count()<=2_000 && editor.expected_revision.is_some())
                         }else{None}

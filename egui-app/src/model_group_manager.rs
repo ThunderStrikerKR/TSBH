@@ -334,9 +334,7 @@ impl ModelGroupManager {
                                 else{format!("{}개 · 연결 정리 필요 {}개",registered_count,stale_count)}));
                             let guidance=(!text(&g,"representativeColor").is_empty()&&text(&g,"representativeProductId").is_empty())
                                 .then(||format!("이전 대표색상: {} · 대표모델 재지정 필요",text(&g,"representativeColor")));
-                            let width=heading.available_width();
-                            crate::ui_layout::fixed_status_slot(heading,width,typography::METADATA_LINE_HEIGHT,
-                                guidance.as_deref(),guidance.as_deref(),theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
+                            crate::ui_layout::management_status_line(heading,guidance.as_deref(),guidance.as_deref(),false);
                         });
                         let body_height=(body_height-(body.cursor().top()-body_top)-theme::MANAGEMENT_TABLE_HEADER_HEIGHT-theme::SPACE_8).max(theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
                         let rect=crate::table::registry_table(body,("model-group-registered-products",self.selected.clone()),

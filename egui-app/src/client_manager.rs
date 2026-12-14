@@ -471,12 +471,7 @@ impl ClientManager {
         crate::card::measured_management_master_card(ui,|section|{
             crate::card::fill_management_primary_card(section,card_min_height);
             crate::table::management_table_container_style(section);
-            crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarPair{
-                search_id:"client-master-search-toolbar",actions_id:"client-master-actions-toolbar",
-                narrow_search_id:"client-master-search-narrow",narrow_actions_id:"client-master-actions-narrow",
-                stack_width:theme::MANAGEMENT_CLIENT_TOOLBAR_STACK_WIDTH,search_max:f32::INFINITY,
-                actions_width:theme::MANAGEMENT_TOOLBAR_ACTIONS_WIDTH,narrow_actions_first:false,actions_rtl:false,clip:true,
-            },|slot,part|match part{
+            crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,|slot,part|match part{
                 crate::ui_layout::ToolbarPart::Search=>self.list_search(slot,Arc::clone(&gateway)),
                 crate::ui_layout::ToolbarPart::Actions=>self.list_toolbar_actions(slot,Arc::clone(&gateway)),
             });
@@ -586,13 +581,9 @@ impl ClientManager {
                 self.tag_notice=None;
             }
             if interaction.add{self.accept_tag_text(draft);}
-            let status_width=panel.available_width();
             let notice=self.tag_notice.as_deref().or_else(||
                 (!self.tag_input.trim().is_empty()).then_some("입력한 태그는 추가 버튼으로 등록하세요."));
-            crate::ui_layout::fixed_status_slot(
-                panel,status_width,typography::METADATA_LINE_HEIGHT,
-                notice,notice,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-            );
+            crate::ui_layout::management_status_line(panel,notice,notice,false);
             });
         });
     }

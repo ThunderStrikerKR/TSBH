@@ -75,12 +75,8 @@ mod fixed_layout_slot_contract_tests {
             let _=ctx.run(egui::RawInput::default(),|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     ui.set_width(520.0);
-                    let status_width=ui.available_width();
                     let expected_gap=ui.spacing().item_spacing.y;
-                    let slot=fixed_status_slot(
-                        ui,status_width,typography::METADATA_LINE_HEIGHT,
-                        message,message,theme::message_ink(theme::MessageInkRole::Danger)
-                    );
+                    let slot=crate::ui_layout::management_status_line(ui,message,message,true);
                     let (next,_)=ui.allocate_exact_size(
                         Vec2::new(120.0,theme::ACTION_STANDARD_HEIGHT),Sense::hover()
                     );
@@ -3954,18 +3950,19 @@ mod shared_composite_layout_contract_tests{
     }
     #[test]
     fn toolbar_pair_uses_one_band_or_two_without_overlap(){
-        for width in [500.0,1000.0]{
+        use crate::ui_layout::{ToolbarRole,ToolbarPart};
+        for (role,threshold,narrow_actions_first) in [
+            (ToolbarRole::Client,theme::MANAGEMENT_CLIENT_TOOLBAR_STACK_WIDTH,false),
+            (ToolbarRole::Category,theme::CATALOG_MAP_TOOLBAR_STACK_WIDTH+theme::INPUT_HEIGHT*3.0+theme::SPACE_12,true),
+            (ToolbarRole::FilePath,theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,false),
+        ]{
+        for width in [threshold-80.0,threshold+160.0]{
             let ctx=crate::ui_test_support::test_context();
             let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,400.0));
             let mut slots=Vec::new();
             let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
-                    crate::ui_layout::management_toolbar_pair(ui,crate::ui_layout::ToolbarPair{
-                        search_id:"test-search",actions_id:"test-actions",
-                        narrow_search_id:"test-search-narrow",narrow_actions_id:"test-actions-narrow",
-                        stack_width:700.0,search_max:280.0,actions_width:300.0,
-                        narrow_actions_first:false,actions_rtl:true,clip:true,
-                    },|slot,part|{
+                    crate::ui_layout::management_toolbar_pair(ui,role,|slot,part|{
                         slots.push((part,slot.max_rect()));
                         slot.allocate_space(Vec2::new(10.0,crate::theme::INPUT_HEIGHT));
                     });
@@ -3977,13 +3974,16 @@ mod shared_composite_layout_contract_tests{
             assert!(!first.intersect(second).is_positive());
             assert!((first.height()-theme::INPUT_HEIGHT).abs()<0.5);
             assert!((second.height()-theme::INPUT_HEIGHT).abs()<0.5);
-            if width<700.0{
+            if width<threshold{
+                assert_eq!(matches!(slots[0].0,ToolbarPart::Actions),narrow_actions_first);
                 assert!(second.top()>=first.bottom()+theme::SPACE_8-0.5);
                 assert!((first.right()-second.right()).abs()<0.5);
             }else{
+                assert!(matches!(slots[0].0,ToolbarPart::Search));
                 assert!((first.center().y-second.center().y).abs()<0.5);
                 assert!(second.left()>=first.right()+theme::SPACE_12-0.5);
             }
+        }
         }
     }
     #[test]

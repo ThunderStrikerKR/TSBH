@@ -485,6 +485,15 @@ pub(crate) fn fixed_status_slot(
     rect
 }
 
+/// Management metadata/error lines own their height, width and ink.
+pub(crate) fn management_status_line(
+    ui:&mut Ui,display:Option<&str>,tooltip:Option<&str>,has_error:bool,
+)->Rect{
+    let ink=if has_error{theme::message_ink(theme::MessageInkRole::Danger)}
+        else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
+    fixed_status_slot(ui,ui.available_width(),typography::METADATA_LINE_HEIGHT,display,tooltip,ink)
+}
+
 /// The fixed goods viewport owns its allocated rectangle. Content may
 /// scroll, but an egui child reporting a larger min_rect must not grow
 /// the surrounding card, overlap its footer, or shift sibling sections.
@@ -785,14 +794,47 @@ pub(crate) fn freight_assignment_toolbar_slot<R>(ui:&mut Ui,toolbar:Rect,part:To
 }
 #[derive(Clone,Copy)]
 pub(crate) enum ToolbarPart{Search,Actions}
-pub(crate) struct ToolbarPair{
-    pub search_id:&'static str,pub actions_id:&'static str,
-    pub narrow_search_id:&'static str,pub narrow_actions_id:&'static str,
-    pub stack_width:f32,pub search_max:f32,pub actions_width:f32,
-    pub narrow_actions_first:bool,pub actions_rtl:bool,pub clip:bool,
+/// Existing management roles; the screen cannot replace their geometry.
+#[derive(Clone,Copy)]
+pub(crate) enum ToolbarRole{Client,Category,FilePath}
+struct ToolbarPair{
+    search_id:&'static str,actions_id:&'static str,
+    narrow_search_id:&'static str,narrow_actions_id:&'static str,
+    stack_width:f32,search_max:f32,actions_width:f32,
+    narrow_actions_first:bool,actions_rtl:bool,clip:bool,
 }
-pub(crate) fn management_toolbar_pair(ui:&mut Ui,policy:ToolbarPair,
+pub(crate) fn management_toolbar_pair(ui:&mut Ui,role:ToolbarRole,
     mut draw:impl FnMut(&mut Ui,ToolbarPart)){
+    let focus_action_width=theme::INPUT_HEIGHT*3.0+theme::SPACE_12;
+    let policy=match role{
+        ToolbarRole::Client=>ToolbarPair{
+            search_id:"client-master-search-toolbar",actions_id:"client-master-actions-toolbar",
+            narrow_search_id:"client-master-search-narrow",narrow_actions_id:"client-master-actions-narrow",
+            stack_width:theme::MANAGEMENT_CLIENT_TOOLBAR_STACK_WIDTH,search_max:f32::INFINITY,
+            actions_width:theme::MANAGEMENT_TOOLBAR_ACTIONS_WIDTH,narrow_actions_first:false,actions_rtl:false,clip:true,
+        },
+        ToolbarRole::Category=>ToolbarPair{
+            search_id:"category-map-search-toolbar",actions_id:"category-map-actions-toolbar",
+            narrow_search_id:"category-map-search-narrow",narrow_actions_id:"category-map-actions-narrow",
+            stack_width:theme::CATALOG_MAP_TOOLBAR_STACK_WIDTH+focus_action_width,
+            search_max:theme::CATALOG_SEARCH_WIDTH,
+            actions_width:theme::CATALOG_MAP_TOOLBAR_ACTIONS_WIDTH+focus_action_width,
+            narrow_actions_first:true,actions_rtl:true,clip:false,
+        },
+        ToolbarRole::FilePath=>ToolbarPair{
+            search_id:"settings-path",actions_id:"settings-path-actions",
+            narrow_search_id:"settings-path-narrow",narrow_actions_id:"settings-path-actions-narrow",
+            stack_width:theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,
+            search_max:f32::INFINITY,actions_width:theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH,
+            narrow_actions_first:false,actions_rtl:true,clip:true,
+        },
+    };
+    // File controls have an existing extra-narrow wrapping fallback.
+    if matches!(role,ToolbarRole::FilePath)&&ui.available_width()<policy.actions_width{
+        draw(ui,ToolbarPart::Search);
+        ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|slot|draw(slot,ToolbarPart::Actions));
+        return;
+    }
     let width=ui.available_width().max(1.0);
     let actions_layout=if policy.actions_rtl{Layout::right_to_left(Align::Center)}
         else{Layout::left_to_right(Align::Center)};

@@ -56,10 +56,7 @@ fn settlement_date_toolbar(
         }
     });
     if !valid_date(date_input){
-        crate::ui_layout::fixed_status_slot(ui,ui.available_width(),
-            typography::METADATA_LINE_HEIGHT,
-            Some("결산 날짜는 YYYY-MM-DD 형식으로 입력하세요."),
-            None,theme::message_ink(theme::MessageInkRole::Danger));
+        crate::ui_layout::management_status_line(ui,Some("결산 날짜는 YYYY-MM-DD 형식으로 입력하세요."),None,true);
     }
     changed
 }

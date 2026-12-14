@@ -840,15 +840,7 @@ impl CategoryManager {
             // No vacated heading or help-text rows. Reserve one 36pt
             // search-and-actions toolbar, exactly as the management master.
             crate::category_tree::configure_tree_rows(panel);
-            let focus_action_width=theme::INPUT_HEIGHT*3.0+theme::SPACE_12;
-            crate::ui_layout::management_toolbar_pair(panel,crate::ui_layout::ToolbarPair{
-                search_id:"category-map-search-toolbar",actions_id:"category-map-actions-toolbar",
-                narrow_search_id:"category-map-search-narrow",narrow_actions_id:"category-map-actions-narrow",
-                stack_width:theme::CATALOG_MAP_TOOLBAR_STACK_WIDTH+focus_action_width,
-                search_max:theme::CATALOG_SEARCH_WIDTH,
-                actions_width:theme::CATALOG_MAP_TOOLBAR_ACTIONS_WIDTH+focus_action_width,
-                narrow_actions_first:true,actions_rtl:true,clip:false,
-            },|slot,part|match part{
+            crate::ui_layout::management_toolbar_pair(panel,crate::ui_layout::ToolbarRole::Category,|slot,part|match part{
                 crate::ui_layout::ToolbarPart::Search=>{
                     let width=theme::CATALOG_SEARCH_WIDTH.min(slot.available_width());
                     slot.add_enabled_ui(!busy,|search|crate::input::management_search_field(
@@ -1143,11 +1135,7 @@ impl CategoryManager {
                                         &&current.parent.is_empty()).then_some(
                                         "현재 최상위로 남아 있는 기존 분류입니다. 등록 사업자에 소속을 지정하면 기존 분류 ID와 상품 연결은 유지됩니다."
                                     );
-                                    let notice_width=body.available_width();
-                                    crate::ui_layout::fixed_status_slot(
-                                        body,notice_width,typography::METADATA_LINE_HEIGHT,
-                                        legacy_notice,legacy_notice,theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)
-                                    );
+                                    crate::ui_layout::management_status_line(body,legacy_notice,legacy_notice,false);
                                 }
                             });
                         }));
@@ -1549,7 +1537,7 @@ mod modal_layout_contract_tests{
         assert!(page.contains("fill_management_primary_card(panel,card_min_height)"));
         assert!(page.contains("crate::category_tree::configure_tree_rows(panel);"));
         assert!(page.contains("management_toolbar_pair("));
-        assert!(page.contains("theme::CATALOG_MAP_TOOLBAR_STACK_WIDTH"));
+        assert!(page.contains("crate::ui_layout::ToolbarRole::Category"));
         assert!(page.contains("self.map_toolbar_actions("));
         assert_eq!(page.matches("crate::ui_primitives::section_divider(panel)").count(),2);
         let toolbar_end=page.find("// The search/actions toolbar").unwrap();

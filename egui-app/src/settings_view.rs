@@ -2283,22 +2283,10 @@ impl SettingsView{
                                 }
                             }
                         };
-                        let actions_width=theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH;
-                        if area.available_width()>=actions_width{
-                            crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarPair{
-                                search_id:"settings-path",actions_id:"settings-path-actions",
-                                narrow_search_id:"settings-path-narrow",narrow_actions_id:"settings-path-actions-narrow",
-                                stack_width:actions_width+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,
-                                search_max:f32::INFINITY,actions_width,narrow_actions_first:false,
-                                actions_rtl:true,clip:true,
-                            },|slot,part|match part{
-                                crate::ui_layout::ToolbarPart::Search=>draw_path(slot),
-                                crate::ui_layout::ToolbarPart::Actions=>draw_actions(slot),
-                            });
-                        }else{
-                            draw_path(area);
-                            area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),draw_actions);
-                        }
+                        crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarRole::FilePath,|slot,part|match part{
+                            crate::ui_layout::ToolbarPart::Search=>draw_path(slot),
+                            crate::ui_layout::ToolbarPart::Actions=>draw_actions(slot),
+                        });
                         if field(&self.draft,key)!=saved_path{
                             area.label(typography::caption("저장 전 변경"));
                             if index==0&&!saved_path.is_empty(){

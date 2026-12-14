@@ -1697,6 +1697,39 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     for(const [pattern,want] of patterns)
       if(contractCount(body,pattern)!==want)flag(0,"bounded popup composition: "+scope+" expected "+want+" of "+pattern);
   }
+  // Existing toolbar roles own IDs, ordering, width policy and wrapping.
+  // Only these migrated consumers are constrained; the lower level slot
+  // remains available for the intentionally different management masters.
+  const toolbarPatterns={
+    "ui_layout.rs:management_toolbar_pair":[
+      ['ToolbarRole::Client=>ToolbarPair{search_id:"client-master-search-toolbar",actions_id:"client-master-actions-toolbar",narrow_search_id:"client-master-search-narrow",narrow_actions_id:"client-master-actions-narrow",stack_width:theme::MANAGEMENT_CLIENT_TOOLBAR_STACK_WIDTH,search_max:f32::INFINITY,actions_width:theme::MANAGEMENT_TOOLBAR_ACTIONS_WIDTH,narrow_actions_first:false,actions_rtl:false,clip:true,}',1],
+      ['ToolbarRole::Category=>ToolbarPair{search_id:"category-map-search-toolbar",actions_id:"category-map-actions-toolbar",narrow_search_id:"category-map-search-narrow",narrow_actions_id:"category-map-actions-narrow",stack_width:theme::CATALOG_MAP_TOOLBAR_STACK_WIDTH+focus_action_width,search_max:theme::CATALOG_SEARCH_WIDTH,actions_width:theme::CATALOG_MAP_TOOLBAR_ACTIONS_WIDTH+focus_action_width,narrow_actions_first:true,actions_rtl:true,clip:false,}',1],
+      ['ToolbarRole::FilePath=>ToolbarPair{search_id:"settings-path",actions_id:"settings-path-actions",narrow_search_id:"settings-path-narrow",narrow_actions_id:"settings-path-actions-narrow",stack_width:theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH+theme::MANAGEMENT_SEARCH_MIN_WIDTH+theme::SPACE_12,search_max:f32::INFINITY,actions_width:theme::MANAGEMENT_EXCEL_TOOLBAR_ACTIONS_WIDTH,narrow_actions_first:false,actions_rtl:true,clip:true,}',1],
+      ["let focus_action_width=theme::INPUT_HEIGHT*3.0+theme::SPACE_12;",1],
+      ["if matches!(role,ToolbarRole::FilePath)&&ui.available_width()<policy.actions_width{draw(ui,ToolbarPart::Search);ui.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|slot|draw(slot,ToolbarPart::Actions));return;}",1]
+    ],
+    "ui_layout.rs:management_status_line":[
+      ["let ink=if has_error{theme::message_ink(theme::MessageInkRole::Danger)}else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};",1],
+      ["fixed_status_slot(ui,ui.available_width(),typography::METADATA_LINE_HEIGHT,display,tooltip,ink)",1]
+    ],
+    "client_manager.rs:show_page":[["crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,",1]],
+    "category_manager.rs:show_page":[["crate::ui_layout::management_toolbar_pair(panel,crate::ui_layout::ToolbarRole::Category,",1]],
+    "settings_view.rs:show_files":[["crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarRole::FilePath,",1]],
+    "client_manager.rs:search_tag_editor":[["crate::ui_layout::management_status_line(panel,notice,notice,false)",1],["ui_layout::fixed_status_slot(",0]],
+    "category_manager.rs:show_overlays":[["crate::ui_layout::management_status_line(body,legacy_notice,legacy_notice,false)",1],["ui_layout::fixed_status_slot(",0]],
+    "model_group_manager.rs:show_editor":[["crate::ui_layout::management_status_line(heading,guidance.as_deref(),guidance.as_deref(),false)",1],["ui_layout::fixed_status_slot(",0]],
+    "order_history_manager.rs:show_memo_modal":[["crate::ui_layout::management_status_line(ui,status,status,self.memo_error.is_some())",1],["ui_layout::fixed_status_slot(",0]],
+    "daily_settlement_manager.rs:settlement_date_toolbar":[['crate::ui_layout::management_status_line(ui,Some("결산 날짜는 YYYY-MM-DD 형식으로 입력하세요."),None,true)',1],["ui_layout::fixed_status_slot(",0]]
+  };
+  for(const [scope,patterns] of Object.entries(toolbarPatterns)){
+    if(!scope.startsWith(file+":"))continue;
+    const fn=scope.slice(file.length+1);
+    const body=tokens.filter((_,index)=>scopes[index]===fn).map(token=>token.literal??token.v);
+    for(const [pattern,want] of patterns)
+      if(contractCount(body,pattern)!==want)flag(0,"management toolbar role: "+scope+" expected "+want+" of "+pattern);
+  }
+  if(file!=="ui_layout.rs"&&v.includes("ToolbarPair"))
+    flag(v.indexOf("ToolbarPair"),"management toolbar role: raw policy is private");
   const hasStrict=Object.keys(compositeContracts).some(s=>s.startsWith(file+":")&&compositeContracts[s][compositionStrict]);
   if(hasStrict||before!==null&&source!==before){
     const current=compositionIndex(file,parsed);
@@ -1751,7 +1784,14 @@ function compositeSelfTest(){
   assert.ok(boundedHits(popupSample.replace("max_width(width)","max_width(500.0)")+listSample).length>0);
   assert.ok(boundedHits(popupSample+listSample.replace("area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT)","area_height")).length>0);
   assert.ok(boundedHits(popupSample+listSample.replace("id,height,contents","id,100.0,contents")).length>0);
-  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",31);
+  const toolbarRoleSample="fn show_page(){crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,draw);} fn search_tag_editor(){crate::ui_layout::management_status_line(panel,notice,notice,false);}";
+  const roleHits=(source,file)=>auditComposite(source,file).filter(hit=>hit.rule.startsWith("management toolbar role"));
+  assert.equal(roleHits(toolbarRoleSample,"client_manager.rs").length,0);
+  assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarRole::Category"),"client_manager.rs").length>0);
+  assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarPair{}"),"client_manager.rs").length>0);
+  assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","fixed_status_slot(panel,500.0,30.0,notice,notice,ink)"),"client_manager.rs").length>0);
+  assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","management_status_line(panel,notice,notice,true)"),"client_manager.rs").length>0);
+  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",36);
 }
 
 function selfTest(){
