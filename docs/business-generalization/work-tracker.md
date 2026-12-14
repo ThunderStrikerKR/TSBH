@@ -2010,3 +2010,5 @@
 #### 315차 SC-04 공통 목록/편집 수명주기 연결 / PATCH (2026-12-14 KST)
 - 사용자 Q1 기존 승인 범위. 기준 MAIN 3e3aafdbc6a4de07115f5fd6e6f81fdfaa784550. 동일 공통 목록에 사용 상태 표시, 기존 정책 편집의 공통 상세관리에서 일시 중지/재개 및 삭제 버튼 연결. 삭제는 기존 확인 모달을 사용하며 사용 중/이력 있음/참조 조회 미확인/미저장 금액 변경은 차단. 판매 경로 상위 draft 및 현재 선택 정책 ID를 관리 팝업에 전달하여 삭제/중지 방지. 실제 저장은 3e3aafdb의 공통 Rust/CAS 참조 검사만 사용. 성공 시 최신 목록 재조회/저장 응답을 반영, 실패 시 원래 입력과 상위 draft 유지. 이름 변경/다른 업무 엔진/신규 메뉴 추가 없음.
 - 기존 UI 소유권에 공통 상세관리의 운임 소비자 등록, fixed form 최대 콘텐츠 높이 및 시각 원장 갱신. SC-04 승인 범위 코드 반영 / NOT_VERIFIED / OPEN. 전체 실제 SQLite 왕복, 별도 preview와 운영 저장소의 원자성, 모든 간접 참조, Windows 실화면 및 자동 CI 결과 미입증. v2 신규 판매 경로 생성·활성 실행 연결은 후속 SC-06~09. Work/새 브랜치/수동 CI 없음.
+
+- 315차 SC-04 CI 중간 회수: e5368dff Native CI FAIL(49232805020), 자체 신규 목록 body_region 고정 레이아웃 위반 확인 후 공통 toolbar_list_region으로 수정. 별도 현재 UI 검사 address detail mutation anchor ui_layout.rs 및 ui_regressions.rs fixed_status_slot 미사용, 기존 출력 회귀 실패는 별개 범위로 보존. 3e3aafdb 당시 egui cargo check production/tests 컴파일 종료 0, unused 검사 기존 진단 실패. 최종 통합 소스/회귀/Windows 미검증. 기준 81198272141bea936dc10610b32a630f1eacfde5, SC-04 PATCH/NOT_VERIFIED/OPEN.

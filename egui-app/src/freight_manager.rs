@@ -2355,9 +2355,10 @@ impl FreightManager {
                     Some(1)=>*action=Some(("save_amount_tariff".into(),json!({}))),
                     _=>{}
                 }
-                workspace.body_region(|body|{
-                    let height=crate::popup::modal_body_height_budget(area.height()-theme::MODAL_HEADER_HEIGHT,false)
-                        .min(10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
+                workspace.toolbar_list_region("amount-tariff-registry-body",area.height(),|body|{
+                    // The shared table clamps its own row viewport after its
+                    // header; never size the body from the number of policies.
+                    let height=10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
                     crate::table::registry_table(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준","상태"],
                         crate::table::RegistryColumns::balanced_text([145.0,95.0,110.0,80.0],0).left_text_headings(),
                         height,records.len(),|_|false,|row,cells,index,rect|{
@@ -2419,7 +2420,7 @@ impl FreightManager {
 
     fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
         active:bool,used:bool,deletable:bool,enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>)->bool{
-        use crate::settings_view::settings_layout::{detail_actions,DetailAction};
+        use crate::settings_view::settings_layout::{self,DetailAction};
         let width=crate::popup::modal_bounded_content_width(area.width(),420.0);
         let editing=editor.id.is_some();
         let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);
@@ -2445,7 +2446,7 @@ impl FreightManager {
                         let blocked=editor.dirty().then_some("변경 내용을 저장하거나 취소한 후 실행하세요.");
                         let toggle=blocked.or((active&&used).then_some("연결된 운임 정책은 일시 중지할 수 없습니다."));
                         let delete=blocked.or((!deletable).then_some("사용 중이거나 이력이 있는 정책은 삭제할 수 없습니다."));
-                        detail=detail_actions(ui,active,None,toggle,delete);
+                        detail=settings_layout::detail_actions(ui,active,None,toggle,delete);
                     });
                 }
                 let invalid=editor.name.trim().is_empty()||crate::input::parse_money_input(&editor.threshold).is_none()||crate::input::parse_money_input(&editor.fee).is_none();
