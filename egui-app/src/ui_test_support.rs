@@ -529,8 +529,18 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
     let final_viewport=samples.iter().find(|s|s.role=="reserved registry viewport")
         .expect("actual account viewport");
     let final_viewport=final_viewport.rect.intersect(final_viewport.clip).intersect(screen);
-    let frame=samples.iter().find(|s|s.role=="table"&&s.rect.expand(0.5).contains_rect(final_viewport))
-        .expect("actual account table perimeter");
+    // The ten-row reservation includes blank card space when fewer rows exist.
+    // Select the painted perimeter by the actual visible data, not that blank
+    // reservation. Still require a unique frame containing every visible row.
+    let data_bounds=samples.iter().filter(|s|s.role=="registry grid row")
+        .map(|s|s.rect.intersect(s.clip).intersect(final_viewport))
+        .filter(|rect|rect.is_positive()).fold(Rect::NOTHING,|bounds,rect|bounds.union(rect));
+    assert!(data_bounds.is_positive(),"actual account table must expose data");
+    let frames=samples.iter().filter(|s|s.role=="table"
+        &&s.rect.top()<=final_viewport.top()+0.5
+        &&s.rect.expand(0.5).contains_rect(data_bounds)).collect::<Vec<_>>();
+    assert_eq!(frames.len(),1,"unique actual account table perimeter: viewport={final_viewport:?}, data={data_bounds:?}");
+    let frame=frames[0];
     // The approved 1pt inside perimeter owns the outer edge; a deferred
     // column rule stops there rather than painting over the frame.
     let rule_interior=frame.rect.shrink(1.0);

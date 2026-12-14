@@ -2279,13 +2279,13 @@ impl SettingsView{
                             added_account=Some(id);
                             self.draft["accounts"]=json!(accounts);
                         }
-                self.show_account_rows(form,Arc::clone(&gateway),added_account.as_deref());
+                self.show_account_rows(form,Arc::clone(&gateway),added_account.as_deref(),editable);
                 Some(self.save_enabled())
         })
     }
     /// One account per compact registry row. The common table owns the
     /// header, row height, clipping and both scroll axes.
-    fn show_account_rows(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>,added_account:Option<&str>){
+    fn show_account_rows(&mut self,ui:&mut Ui,gateway:Arc<dyn BandoGateway>,added_account:Option<&str>,editable:bool){
         let mut accounts=self.draft.get("accounts")
             .and_then(Value::as_array).cloned().unwrap_or_default();
         let deletion_reason=|id:&str|->Option<String>{
@@ -2314,7 +2314,7 @@ impl SettingsView{
         let account_viewport=settings_registry::rows(
             ui,settings_registry::Role::Account,"settings-bank-account-list",["은행명","계좌번호","예금주",""],
             crate::table::RegistryColumns::balanced_text(account_table_columns(),3).left_text_headings(),
-            count,reveal,|row,cells,index,_,action_row|{
+            count,reveal,editable,|row,cells,index,_,action_row|{
                 let account=&mut accounts[index];
                 let id=field(account,"id");
                 for (column,key) in ["bank","number","holder"].into_iter().enumerate(){

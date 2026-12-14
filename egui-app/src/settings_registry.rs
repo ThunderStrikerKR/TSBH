@@ -49,15 +49,14 @@ pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,count:usize,body:impl FnOn
     ui.scope(|ui|{
         super::settings_layout::card_surface(ui,|card|{
             let render_body=|form:&mut Ui|{
-                let added=super::settings_layout::card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)));
+                let added=super::settings_layout::card_header(form,role.title(),Some(count),Some((role.add_label(),editable)));
                 if role==Role::Account{
                     crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 }
                 body(form,added)
             };
-            let save=if role==Role::Account{
-                card.add_enabled_ui(editable,render_body).inner
-            }else{render_body(card)};
+            // Permission gates belong to mutating controls, not the native scroll host.
+            let save=render_body(card);
             save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))
         })
     }).inner
@@ -73,13 +72,16 @@ pub(super) struct RowActions{
 }
 /// Settings lists are not worksheets.
 pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
-    columns:table::RegistryColumns<N>,count:usize,reveal:Option<usize>,
+    columns:table::RegistryColumns<N>,count:usize,reveal:Option<usize>,editable:bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect,RowActions))->Rect{
     assert!(role==Role::Account,"only account rows reserve inline actions");
     let width=measured_action_width(ui,role);
     let columns=columns.with_registry_action_minimum(width,role.action_order().len());
     table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|table::RowTone::Alternating,
         |row,cells,index,rect|{
+            // Keep the parent ScrollArea interactive in read-only/busy mode.
+            // All editors and mutation buttons inherit the row permission.
+            if !editable{row.disable();}
             let action_row=RowActions{role,width,cell:cells[N-1],
                 #[cfg(test)]
                 viewport:row.clip_rect(),

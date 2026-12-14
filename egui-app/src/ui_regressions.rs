@@ -2629,6 +2629,7 @@ pub(crate) mod general_screen_geometry_tests {
             assert_registry_input_highlights(&output,&before,&[]);
             let &(first,first_clip,first_id,_)=before.first().expect("initial account editor");
             let pointer=first.intersect(first_clip).center();
+            let case=format!("width={width}, scale={scale}, count={count}, read_only={read_only}");
             // Ten reserved 42pt rows and eleven records leave only one
             // row of vertical overflow. A 63pt wheel event can clamp to
             // the bottom (a whole row), even though the request is not
@@ -2641,16 +2642,18 @@ pub(crate) mod general_screen_geometry_tests {
             let targets=registry_input_targets(&samples,screen,&output);
             assert_registry_input_highlights(&output,&targets,&[]);
             assert!(!targets.iter().any(|(r,_,id,_)|*id==first_id&&(r.top()-first.top()).abs()<=0.5),
-                "vertical native scrolling must move or hide the original row");
+                "vertical native scrolling must move or hide the original row: {case}");
             if width<1000.0{
                 let first_visible=targets.iter().map(|(r,_,_,_)|r.left()).fold(f32::INFINITY,f32::min);
                 assert!(first_visible<first.left()-0.5,
-                    "narrow fixture must scroll the native table horizontally");
+                    "narrow fixture must scroll the native table horizontally: {case}");
             }
             let partial=targets.iter().copied().find(|(r,c,_,_)|
                 !c.expand(0.5).contains_rect(*r)&&c.width()>4.0&&c.height()>4.0)
                 .expect("non-row-aligned scroll must expose a partially clipped editor");
             let (cell,clip,id,enabled)=partial;
+            assert!(targets.iter().all(|(_,_,_,enabled)|*enabled==!read_only),
+                "scrolling must preserve permission for every visible editor: {case}");
             assert_eq!(enabled,!read_only);
             let point=cell.intersect(clip).center();
             let _=draw(vec![egui::Event::PointerMoved(point)]);
