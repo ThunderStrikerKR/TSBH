@@ -46,6 +46,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
                 find_by_id(field(input,"orders"),str_field(draft,"id")).is_some(){
                 return Err("신규 소매 주문만 접수할 수 있습니다.".into());
             }
+            // This historical endpoint assumes external payment and clears
+            // prices. A current-channel receipt must use the common workflow
+            // with real price and payment evidence, never this shortcut.
+            if super::sales_channel_decision::is_current_order(input,draft){
+                return Err("신규 판매 경로 주문은 공통 주문 확인 절차를 사용하세요.".into());
+            }
             let issues=super::validation::retail_issues(draft,input);
             if !issues.is_empty(){return Err(issues.join("\n"));}
             let at=required_str(payload,"now")?;
@@ -122,4 +128,21 @@ pub(super) fn apply(payload:&Value)->Result<Value,String>{
         },
         other=>Err(format!("지원하지 않는 소매 접수 action: {other}"))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn current_channel_cannot_use_historical_external_payment_confirmation(){
+    let mut state=json!({"orders":[],"settings":{"salesChannels":[
+        {"id":"c","active":false,"policy":{"version":2}}]}});
+    let mut draft=json!({"id":"o","orderType":"RETAIL","salesChannelId":"c"});
+    for active in [false,true]{
+        state["settings"]["salesChannels"][0]["active"]=json!(active);
+        let error=apply(&json!({"action":"confirm_retail","state":state,"draft":draft})).unwrap_err();
+        assert!(error.contains("공통 주문 확인"));
+    }
+    state["settings"]["salesChannels"]=json!([]);
+    draft["confirmationSnapshot"]=json!({"salesChannelTerms":{"transactionType":"B2C"}});
+    assert!(apply(&json!({"action":"confirm_retail","state":state,"draft":draft}))
+        .unwrap_err().contains("공통 주문 확인"));
 }

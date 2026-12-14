@@ -2494,3 +2494,53 @@ fn handover_request_copy_uses_only_pending_requested_origin_items(){
     ship["delivery"]=json!({"at":"2026-12-14"});
     assert!(handover_request_text(&ship,&order,&row,"FACTORY").is_none());
 }
+
+#[cfg(test)]
+#[test]
+fn current_payment_stage_uses_existing_allocations_not_legacy_flags(){
+    let account=json!({"id":"a","bank":"가상 은행","number":"123","holder":"가상 사업자"});
+    let mut state=json!({
+        "settings":{"accounts":[account],"dispatchLocations":[
+            {"id":"STORE","name":"가상 매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PICKUP"]}]},
+        "clients":[{"id":"c","name":"가상 거래처","payment":"POSTPAID"}],
+        "products":[{"id":"p","variants":[{"id":"v"}]}],
+        "orders":[{"id":"o","clientId":"c","orderType":"AGENCY","salesChannelId":"channel",
+            "confirmedAt":"2026-12-14","pricesLocked":true,"paid":true,"postpaidApproved":true,
+            "clientSnapshot":{"id":"c","name":"가상 거래처","payment":"POSTPAID"},
+            "confirmationSnapshot":{"data":{"salesChannelId":"channel"},
+                "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PICKUP","freight":null}},
+            "applyVat":false,"freightCode":"010",
+            "recipients":[{"id":"r","name":"가상 수취인","phone":"01000000000",
+                "items":[{"id":"i","name":"가상 상품","origin":"STORE","productId":"p","variantId":"v",
+                    "quantity":1,"quantityConfirmed":true,"unitPrice":1000}]}]}],
+        "workflow":{"groups":[{"id":"g","dealerId":"c","accountMode":"MANUAL","accountId":"a","notices":[],"needsNotice":false}],
+            "shipments":[{"id":"s","groupId":"g","orderId":"o","recipientId":"r","step":3,
+                "legacyApproval":true,"charges":{"STORE":0},"transferred":false}],
+            "payments":[],"confirmations":[],"events":[]}
+    });
+    let has_due=|state:&Value|stage_issues(state,"g",4).unwrap().iter().any(|m|m.contains("입금 청구"));
+    let due=|state:&Value|payment_due(state,&state["workflow"]["shipments"][0],
+        &state["orders"][0],&state["orders"][0]["clientSnapshot"]).unwrap();
+    assert_eq!(due(&state),Some(1000));
+    assert!(has_due(&state));
+    state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"]=json!("B2B");
+    assert!(!has_due(&state)); // permitted dealer credit uses the existing stage
+    state["orders"][0]["clientSnapshot"]["payment"]=json!("PREPAID");
+    assert!(has_due(&state));
+    state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"]=json!("B2C");
+    state["orders"][0]["clientSnapshot"]["payment"]=json!("POSTPAID");
+    let payment=|state:&Value,id:&str,amount:i64|apply(&json!({
+        "state":state,"action":"record_payment","groupId":"g","paidAmount":amount,
+        "paidAt":"2026-12-14T00:00:00Z","now":"2026-12-14T00:00:00Z",
+        "paymentId":id,"eventId":format!("event-{id}"),"allocationIds":[format!("allocation-{id}")],
+        "allocations":[{"shipmentId":"s","amount":amount}]
+    })).unwrap()["state"].clone();
+    state=payment(&state,"partial",400);
+    assert_eq!(due(&state),Some(600));
+    assert!(has_due(&state));
+    state=payment(&state,"remaining",600);
+    assert_eq!(due(&state),Some(0));
+    assert!(!has_due(&state));
+    assert_eq!(state["workflow"]["shipments"][0]["step"],3);
+    assert_eq!(state["workflow"]["confirmations"],json!([]));
+}

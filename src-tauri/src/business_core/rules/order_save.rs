@@ -73,6 +73,14 @@ pub(super) fn save(payload: &Value) -> Result<Value,String> {
     if !["save","notify","pay","queue","wait"].contains(&mode) {
         return Err("지원하지 않는 주문 저장 방식입니다.".into());
     }
+    // Legacy save modes mutate paid/postpaid flags, replace the frozen
+    // client and bypass group approval. Do not allow them for v2, even
+    // when a stale caller omits the current order's frozen policy.
+    let current=|order:&Value|super::sales_channel_decision::is_current_order(state,order);
+    if current(old)||rows(field(state,"orders")).iter().any(|order|
+        str_field(order,"id")==str_field(old,"id")&&current(order)){
+        return Err("신규 판매 경로 주문은 공통 주문 처리 절차를 사용하세요.".into());
+    }
     if field(old,"receptionVersion").as_i64() == Some(1) &&
         !has_value(field(old,"confirmedAt")) &&
         !rows(field(state,"orders")).iter().any(|o|
@@ -202,6 +210,22 @@ mod tests {
         let before=req["state"].clone();
         assert!(save(&req).unwrap_err().contains("주문 확인 완료"));
         assert_eq!(req["state"],before);
+    }
+    #[test]
+    fn current_orders_cannot_use_legacy_save_or_payment_flags() {
+        for mode in ["save","notify","pay","wait","queue"]{
+            let mut request=input(mode);
+            request["state"]["settings"]=json!({"salesChannels":[{"id":"c","policy":{"version":2}}]});
+            request["order"]["salesChannelId"]=json!("c");
+            assert!(save(&request).unwrap_err().contains("공통 주문 처리"));
+            // Stored frozen identity must also protect against a stale draft.
+            let mut stored=request["order"].clone();
+            stored["confirmationSnapshot"]=json!({"salesChannelTerms":{"transactionType":"B2C"}});
+            request["state"]["settings"]["salesChannels"]=json!([]);
+            request["state"]["orders"]=json!([stored]);
+            request["order"]=order();
+            assert!(save(&request).unwrap_err().contains("공통 주문 처리"));
+        }
     }
     #[test]
     fn frozen_export_is_immutable() {
