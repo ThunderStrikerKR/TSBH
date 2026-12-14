@@ -922,3 +922,12 @@
 - A03 고정 virtual visible scope에서 기존 width/zero gap 보장, 7개 화면 콜백의 재설정 및 거래처 2개 중복 clip 제거. chooser의 기존 notice clip 유지. native faint_bg_color 변경은 하위 위젯 영향 확인 전 유지. A04 fixed 배열 및 readonly 동적 열의 누적 좌표 계산을 column_rects로 통일. history/client의 업무별 chrome/선택 상태는 유지; 전체 행 paint lifecycle 통합은 잔여.
 - A05 공통 outline_bounds를 native frame 생성에서도 재사용. 최종 perimeter 및 overflow row edge 중복은 실제 native 증거 기반 추가 조치 필요. A06 registry의 누락된 scroll style 복원 추가(기존 readonly와 동일); 기타 master 호출자의 복원 토큰 통합은 잔여. A07 기존 7 count/4 DPI/2 width 회귀에서 실제 shape clip이 native viewport 내에 있는지 확인 추가. handle/drag/wheel/교차 paint 검증 잔여.
 - 기존 10행/420pt, 표 너비, 색상, 업무 클릭/ID 및 스크롤 규격 변경 없음. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 311차 SET-GRID-04-F01 후속 감사 (Q1)
+- 감사 기준 MAIN 4f2effdccfb3770e658228eb2cfb242a60eb9418. A01: search_action_row는 고정 3개 caption 외 현재 caption까지 매번 측정(중복 1회), 검색 단계에서 2회 호출. 좁은 폭에서 button_width+gap+leading이 부모보다 커질 수 있음. 실제 native 배치/폭 상한 확인 후 공통 owner 정리 후보.
+- A02: 상세 폼 300pt 선호 높이는 660pt 너비와 별개로 고정. 실제 최대 콘텐츠(줄바꿈 주소/건물명/확인 상태) 기준으로 예산을 검증하지 않음. fixed_form_viewport의 실제 본문 여백/레일, footer 및 배율을 포함해 측정 필요. 현재 콘텐츠에 맞춘 가변 높이로 변경하지 않음.
+- A03: 기본 주소는 16pt Value, 보조 정보는 13pt Label, 상세 입력은 기존 14pt Body. 주소/입력 baseline은 margin 보정만으로 맞추며 건물명 4pt 명시 gap 외 부모 item spacing 영향과 실제 glyph anchor 검증 미흡. 검색 목록 metadata는 row의 8pt inset 없이 별도 paint, 우편번호/다중 행 중앙 기준 및 후보 묶음 위계는 별도 검증 필요.
+- A04: 기존 fixed_status_slot은 12pt normal 측정과 13pt emphasis 실제 status 렌더가 불일치하여 tooltip overflow 오판 가능, danger display 중복 변환 경로 존재. 타 화면 영향 때문에 공유 owner 검증과 별도 승인 없이 일괄 변경하지 않음. 상세 확인 상태는 좁은 leading 영역에서 clip 가능.
+- A05: 신규 auditAddressDetailHierarchy는 파일 단위 토큰 부분열 검증. 실제 tokenizer로 합성 변조 7종(입력 전달 폭 max500, fallback 뒤 unreachable, 16pt token 변경, Value→Metadata, 4→48pt gap, inline 분기 false, width shadow)을 개별 실행하여 모두 0 hit 확인. 해당 검사기 단독 결과이며 전체 gate 우회 입증은 아님. owner 범위/실제 전달 값/분기/paint 검증과 실제 변조 소스 재감사 필요.
+- A06: native 회귀 3폭/4DPI는 helper 단독 호출 및 checking=false/빈 입력/건물명 존재 1건만 검사. 실제 popup의 viewport/footer/clip, 확인 상태 전환, 긴 주소/빈 건물명/입력값, 실측 텍스트 role/색상/간격 및 다시 검색/포커스 검증 미흡. 테스트 실행 결과 없음. 페이지 단위 최대 표시 후보 전체에 galley 생성하는 비용은 정적 확인, 성능 병목 여부는 미측정.
+- CI #117(49201276621) layout job 151359190618: 기존 table selfTest line 1749 1!=0, 신규 content sizing 위반 0, 별도 output 실패, compile/Windows 취소. 최신 #118(49201436435) pending 확인. 본 감사는 STATIC/OPEN, 구현 수정 없음. Work/신규 브랜치/수동 CI 없음. 문서 기록만 [skip ci].
