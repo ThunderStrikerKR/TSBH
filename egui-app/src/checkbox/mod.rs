@@ -80,7 +80,7 @@ const COMPACT_CHOICE_ROW_GAP:f32=theme::SPACE_4;
 /// Only the child inherits this density. Native checkbox painting, IDs and
 /// permissions remain owned by checkbox(); table and single-field roles
 /// keep their existing dimensions.
-pub(crate) fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
+fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
     ui.with_layout(Layout::top_down(Align::Min),|group|{
         group.spacing_mut().interact_size.y=COMPACT_CHOICE_ROW_HEIGHT;
         group.spacing_mut().item_spacing.y=COMPACT_CHOICE_ROW_GAP;
@@ -120,18 +120,27 @@ fn compact_choice_wrapped_row_height(ctx:&egui::Context,style:&egui::Style,width
     galley.size().y.max(COMPACT_CHOICE_ROW_HEIGHT).max(spacing.icon_width)
 }
 
-/// Return columns, occupied width and row height budget. The native
-/// renderer and the pre-window form reservation use this same calculation.
-pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
-    available:f32,labels:&[&str])->(usize,f32,f32){
-    if labels.is_empty(){return (1,0.0,0.0);}
+// Shared responsive placement; rendering does not need to calculate the
+// wrapped height a second time because the native widgets allocate it.
+fn compact_choice_placement(ctx:&egui::Context,style:&egui::Style,
+    available:f32,labels:&[&str])->(usize,f32,bool){
     let (column,single_line)=compact_choice_column_metrics(ctx,style,labels);
     let columns=if single_line&&labels.len()>1&&crate::ui_layout::geometry::pair_fits(
         available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};
     let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};
+    let needs_wrapped_height=columns==1&&(!single_line||width<column);
+    (columns,width,needs_wrapped_height)
+}
+
+/// Return columns, occupied width and row height budget. Reservation and
+/// rendering share the placement policy; only reservation measures height.
+pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
+    available:f32,labels:&[&str])->(usize,f32,f32){
+    if labels.is_empty(){return (1,0.0,0.0);}
+    let (columns,width,needs_wrapped_height)=compact_choice_placement(ctx,style,available,labels);
     let rows=labels.len().div_ceil(columns);
     let base=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;
-    let height=if columns==1&&(!single_line||width<column){
+    let height=if needs_wrapped_height{
         base+labels.iter().map(|label|compact_choice_wrapped_row_height(ctx,style,width,label)
             -COMPACT_CHOICE_ROW_HEIGHT).sum::<f32>()
     }else{base};
@@ -146,7 +155,7 @@ pub(crate) fn compact_choice_group(ui:&mut Ui,id:impl std::hash::Hash,selected:&
     assert_eq!(selected.len(),labels.len());
     if labels.is_empty(){return;}
     let group_id=ui.make_persistent_id(("compact-choice-group",id));
-    let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);
+    let (columns,width,_)=compact_choice_placement(ui.ctx(),ui.style(),ui.available_width(),labels);
     compact_group(ui,|group|{
         group.apply_shared_width(CardWidthPolicy::Fixed,width);
         group.spacing_mut().item_spacing.x=COMPACT_CHOICE_COLUMN_GAP;

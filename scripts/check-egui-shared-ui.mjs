@@ -1333,7 +1333,7 @@ const compositeContracts = {
   "settings_layout.rs:button_width_at":{"button::registry_action_width_at":1},
   "settings_layout.rs:fulfillment_choices":reviewedComposition({"popup::modal_grid_row":1,"checkbox::compact_choice_group":1}),
   "settings_layout.rs:dispatch_editor_body_height":{"checkbox::compact_choice_layout":1},
-  "checkbox/mod.rs:compact_choice_group":{"compact_choice_layout":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
+  "checkbox/mod.rs:compact_choice_group":{"compact_choice_placement":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
   "settings_layout.rs:transfer_status":{"ui_layout::fixed_row":1,"ui_primitives::overflow_tooltip":1},
@@ -2428,7 +2428,7 @@ function colorOwnershipSelfTest(){
 const internalUiFunctions={
   "ui_layout.rs":["reception_items_body","paint_dock_axis_line","reception_fixed_viewport","toolbar_slot"],
   "ui_layout/geometry.rs":["aligned_extent","aligned_allocation_size"],
-  "checkbox/mod.rs":["management_table_checkbox_rect"],
+  "checkbox/mod.rs":["management_table_checkbox_rect","compact_group","compact_choice_column_metrics","compact_choice_wrapped_row_height","compact_choice_placement"],
   "scrollbar/mod.rs":["management_single_list_scroll_height_geometry","management_scroll_style","fixed_native_viewport"],
   "highlight/mod.rs":["action_surface"],
   "card/mod.rs":["workflow_group_card_frame"],
@@ -2443,11 +2443,13 @@ const internalUiFunctions={
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const internalUiConstants={
+  "checkbox/mod.rs":["COMPACT_CHOICE_ROW_HEIGHT","COMPACT_CHOICE_ROW_GAP","COMPACT_CHOICE_COLUMN_MIN_WIDTH","COMPACT_CHOICE_COLUMN_GAP"],
   "table/mod.rs":["DETAIL_ACTIONS_GAP","DETAIL_ACTIONS_WIDTH","DETAIL_RIGHT_INSET","DETAIL_BLOCK_HEIGHT","DETAIL_GROUP_GAP"],
 };
 // Only the reviewed A-C/D private boundaries get the additional path lock;
 // generic names in older private lists may be valid in unrelated modules.
 const lockedPrivatePaths={
+  "checkbox/mod.rs":[...internalUiFunctions["checkbox/mod.rs"],...internalUiConstants["checkbox/mod.rs"]],
   "table/mod.rs":["paint_management_text_cell","paint_management_text_cell_with_state",
     "paint_management_status_cell","paint_editable_cell_text","reception_item_columns",
     "reception_item_text_clip","shipment_detail_content","control_cell",...internalUiConstants["table/mod.rs"]],
@@ -2516,6 +2518,12 @@ function forwardingContractViolations(source,file){
   return hits;
 }
 function forwardingContractSelfTest(){
+  for(const name of lockedPrivatePaths["checkbox/mod.rs"]){
+    assert.equal(forwardingContractViolations("use crate::checkbox::{"+name+" as raw};","screen.rs").length,1);
+    assert.equal(forwardingContractViolations("pub(crate) use self::"+name+";","checkbox/mod.rs").length,1);
+    assert.equal(forwardingContractViolations("fn render(){crate::checkbox::"+name+";}","screen.rs").length,1);
+  }
+  assert.equal(forwardingContractViolations("fn render(){form.compact_group(draw);}","popup/mod.rs").length,0);
   assert.equal(forwardingContractViolations("use crate::card::UiWidthPolicyExt;","screen.rs").length,1);
   assert.equal(forwardingContractViolations("use crate::ui_primitives::UiWidthPolicyExt;","screen.rs").length,1);
   assert.equal(forwardingContractViolations("use crate::ui_layout::SharedAllocationExt;","screen.rs").length,1);
@@ -2555,6 +2563,15 @@ function visibilityContractViolations(source,file){
   return hits;
 }
 function visibilityContractSelfTest(){
+  for(const name of internalUiFunctions["checkbox/mod.rs"]){
+    for(const visibility of ["pub","pub(crate)","pub(super)","pub(in crate)"])
+      assert.equal(visibilityContractViolations(visibility+" fn "+name+"(){}","checkbox/mod.rs").length,1);
+    assert.equal(visibilityContractViolations("fn "+name+"(){}","checkbox/mod.rs").length,0);
+  }
+  for(const name of internalUiConstants["checkbox/mod.rs"]){
+    assert.equal(visibilityContractViolations("pub(crate) const "+name+":f32=1.0;","checkbox/mod.rs").length,1);
+    assert.equal(visibilityContractViolations("const "+name+":f32=1.0;","checkbox/mod.rs").length,0);
+  }
   const source="fn management_table_checkbox_rect(){}";
   assert.equal(visibilityContractViolations(source,"checkbox/mod.rs").length,0);
   for(const visibility of ["pub","pub(crate)","pub(super)","pub(in crate)"])
@@ -3033,7 +3050,7 @@ function auditMaximumFormHeight(source,file){
   // Finite-form compact choices require an admitted measurement/render pair.
   // The generic composition registry alone cannot establish height ownership.
   for(const name of ["compact_choice_layout","compact_choice_group"]){
-    const approved=file==="checkbox/mod.rs"?(name==="compact_choice_layout"?2:1):file==="settings_layout.rs"?1:0;
+    const approved=file==="checkbox/mod.rs"||file==="settings_layout.rs"?1:0;
     expect(code,name,approved);
   }
   const roles=["dispatch","business","channel","sender"];
@@ -3120,8 +3137,9 @@ function auditMaximumFormHeight(source,file){
     expect(code,"const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;");
     exact("compact_choice_column_metrics","{\n    let spacing=&style.spacing;\n    let mut column=COMPACT_CHOICE_COLUMN_MIN_WIDTH;\n    let mut single_line=spacing.icon_width<=COMPACT_CHOICE_ROW_HEIGHT;\n    for label in labels{\n        let galley=egui::WidgetText::from(*label).into_galley_impl(ctx,style,\n            egui::text::TextWrapping::no_max_width(),egui::FontSelection::default(),Align::Min);\n        column=column.max((galley.size().x+spacing.icon_width+spacing.icon_spacing\n            +2.0*spacing.button_padding.x).max(spacing.interact_size.x).ceil());\n        single_line&=galley.rows.len()<=1&&galley.size().y<=COMPACT_CHOICE_ROW_HEIGHT;\n    }\n    (column,single_line)\n}");
     exact("compact_choice_wrapped_row_height","{\n    let spacing=&style.spacing;\n    let text_width=(width-spacing.icon_width-spacing.icon_spacing).max(0.0);\n    let galley=egui::WidgetText::from(label).into_galley_impl(ctx,style,\n        egui::text::TextWrapping::from_wrap_mode_and_width(egui::TextWrapMode::Wrap,text_width),\n        egui::FontSelection::default(),Align::Min);\n    galley.size().y.max(COMPACT_CHOICE_ROW_HEIGHT).max(spacing.icon_width)\n}");
-    exact("compact_choice_layout","{\n    if labels.is_empty(){return (1,0.0,0.0);}\n    let (column,single_line)=compact_choice_column_metrics(ctx,style,labels);\n    let columns=if single_line&&labels.len()>1&&crate::ui_layout::geometry::pair_fits(\n        available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};\n    let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};\n    let rows=labels.len().div_ceil(columns);\n    let base=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;\n    let height=if columns==1&&(!single_line||width<column){\n        base+labels.iter().map(|label|compact_choice_wrapped_row_height(ctx,style,width,label)\n            -COMPACT_CHOICE_ROW_HEIGHT).sum::<f32>()\n    }else{base};\n    (columns,width,height)\n}");
-    exact("compact_choice_group","{\n    assert_eq!(selected.len(),labels.len());\n    if labels.is_empty(){return;}\n    let group_id=ui.make_persistent_id((\"compact-choice-group\",id));\n    let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);\n    compact_group(ui,|group|{\n        group.apply_shared_width(CardWidthPolicy::Fixed,width);\n        group.spacing_mut().item_spacing.x=COMPACT_CHOICE_COLUMN_GAP;\n        group.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);\n        let draw=|pane:&mut Ui,selected:&mut [bool],start:usize,step:usize|{\n            for index in (start..labels.len()).step_by(step){\n                // Global child identity excludes the responsive column parent\n                // and its transient auto-ID salt. Native checkbox owns focus.\n                pane.scope_builder(egui::UiBuilder::new().id(group_id.with(index)),\n                    |cell|checkbox(cell,&mut selected[index],labels[index],enabled));\n            }\n        };\n        if columns==2{\n            group.columns(2,|cols|{\n                draw(&mut cols[0],selected,0,2);\n                draw(&mut cols[1],selected,1,2);\n            });\n        }else{\n            draw(group,selected,0,1);\n        }\n    });\n}");
+    exact("compact_choice_placement","{\n    let (column,single_line)=compact_choice_column_metrics(ctx,style,labels);\n    let columns=if single_line&&labels.len()>1&&crate::ui_layout::geometry::pair_fits(\n        available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};\n    let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};\n    let needs_wrapped_height=columns==1&&(!single_line||width<column);\n    (columns,width,needs_wrapped_height)\n}");
+    exact("compact_choice_layout","{\n    if labels.is_empty(){return (1,0.0,0.0);}\n    let (columns,width,needs_wrapped_height)=compact_choice_placement(ctx,style,available,labels);\n    let rows=labels.len().div_ceil(columns);\n    let base=rows as f32*COMPACT_CHOICE_ROW_HEIGHT+rows.saturating_sub(1) as f32*COMPACT_CHOICE_ROW_GAP;\n    let height=if needs_wrapped_height{\n        base+labels.iter().map(|label|compact_choice_wrapped_row_height(ctx,style,width,label)\n            -COMPACT_CHOICE_ROW_HEIGHT).sum::<f32>()\n    }else{base};\n    (columns,width,height)\n}");
+    exact("compact_choice_group","{\n    assert_eq!(selected.len(),labels.len());\n    if labels.is_empty(){return;}\n    let group_id=ui.make_persistent_id((\"compact-choice-group\",id));\n    let (columns,width,_)=compact_choice_placement(ui.ctx(),ui.style(),ui.available_width(),labels);\n    compact_group(ui,|group|{\n        group.apply_shared_width(CardWidthPolicy::Fixed,width);\n        group.spacing_mut().item_spacing.x=COMPACT_CHOICE_COLUMN_GAP;\n        group.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);\n        let draw=|pane:&mut Ui,selected:&mut [bool],start:usize,step:usize|{\n            for index in (start..labels.len()).step_by(step){\n                // Global child identity excludes the responsive column parent\n                // and its transient auto-ID salt. Native checkbox owns focus.\n                pane.scope_builder(egui::UiBuilder::new().id(group_id.with(index)),\n                    |cell|checkbox(cell,&mut selected[index],labels[index],enabled));\n            }\n        };\n        if columns==2{\n            group.columns(2,|cols|{\n                draw(&mut cols[0],selected,0,2);\n                draw(&mut cols[1],selected,1,2);\n            });\n        }else{\n            draw(group,selected,0,1);\n        }\n    });\n}");
   }
   if(file==="theme.rs"){
     expect(code,"pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;");
@@ -3189,6 +3207,9 @@ function maximumFormHeightSelfTest(root){
     ["popup/mod.rs","last.clip==clip&&bounds.top()>=last.bounds.top()","bounds.top()>=last.bounds.top()"],
     ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let labels=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let labels="],
     ["checkbox/mod.rs","group.apply_shared_width(CardWidthPolicy::Fixed,width);","group.apply_shared_width(CardWidthPolicy::FillAvailable,width);"],
+    ["checkbox/mod.rs","let (columns,width,_)=compact_choice_placement(ui.ctx(),ui.style(),ui.available_width(),labels);","let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);"],
+    ["checkbox/mod.rs","let (columns,width,needs_wrapped_height)=compact_choice_placement(ctx,style,available,labels);","let (columns,width,needs_wrapped_height)=(1,available,false);"],
+    ["checkbox/mod.rs","let needs_wrapped_height=columns==1&&(!single_line||width<column);","let needs_wrapped_height=false;"],
     ["checkbox/mod.rs","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_24;"],
     ["checkbox/mod.rs","draw(group,selected,0,1);","draw(group,selected,1,2);"],
     ["settings_layout.rs","crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2","80.0"],
