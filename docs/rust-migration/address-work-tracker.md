@@ -1174,3 +1174,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 318차 A04 E01~06 중복 및 과잉설계 감사 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 318차 A04 절. 7개 구현 커밋 및 현행 주요 34개 Rust 경로 정적 대조. D01 기존 bounded_modal_window 미사용 동일 3개 경로, D02 315차 표 registry와 toolbar_list_region 이중 스크롤 경계 구조 중복(실화면 미검증). 기타 역할별 소유권 및 기존 어댑터 보존, 일괄 통폐합 금지. F01 주소 30/3 및 F02 Win/Linux unused 0 실제 자동 CI 증거 회수, 별도 MAX-FORM anchor 실패로 전체 CI FAIL. A04 SCOPED_STATIC_AUDIT_COMPLETE, D01 승인 대기/D02 연계, A05~08 OPEN. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. 문서만 [skip ci]; Work/새 브랜치/추가 빌드/수동 CI 없음.
+
+### 318차 A04-D01 반영 / D02 최소 설계 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 318차 A04-D01/D02 절. 기존 bounded_modal_window로 선택 분류 편집/사용자 메모/접수 정정 이력 3개 치환, 기존 폭/ID/업무 유지. 기존 registry 및 width 계약 연결, main.rs 정상 최상위 owner 선언 오탐 수정(실제 shadow 거부 유지), V8 신규 위반0/복귀3/폭 변조3 검출. D01 PATCHED/SCOPED_STATIC_VERIFIED, 전체 CI/Windows 미검증. D02 10행 예약 및 안전 높이 보존 table 단일 scroll 설계만 기록, 315차 연계/별도 구현 승인 대기. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.

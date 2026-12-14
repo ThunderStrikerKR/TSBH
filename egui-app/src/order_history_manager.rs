@@ -965,10 +965,7 @@ impl OrderHistoryManager {
         let writable=self.gateway.shipment_memo_write_enabled() && !self.refresh_job.required() && self.error.is_none();
         let mut cancel=false;
         let mut save=false;
-        crate::popup::modal_window(ctx,"사용자 메모","history-shipment-memo",work_area)
-            .default_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
-            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
-            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),520.0))
+        crate::popup::bounded_modal_window(ctx,"사용자 메모","history-shipment-memo",work_area,520.0)
             .show(ctx,|ui|{
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{

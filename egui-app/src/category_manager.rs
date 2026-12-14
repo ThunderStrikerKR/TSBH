@@ -1033,12 +1033,7 @@ impl CategoryManager {
             crate::popup::modal_backdrop(ctx,"category-editor-dim",false);
             // The category editor uses the same centered, Kakao-safe modal
             // geometry as other native dialogs, not a right-side drawer.
-            crate::popup::modal_window(ctx,
-                "선택 분류 편집","native-category-editor",work_area
-            )
-                .default_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DECISION_MAX_WIDTH))
-            .min_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DECISION_MAX_WIDTH))
-            .max_width(crate::popup::modal_bounded_content_width(work_area.width(),theme::MODAL_DECISION_MAX_WIDTH))
+            crate::popup::bounded_modal_window(ctx,"선택 분류 편집","native-category-editor",work_area,theme::MODAL_DECISION_MAX_WIDTH)
                 .show(ctx,|modal|{
 
                     crate::popup::modal_flow_workspace(modal,|workspace|{

@@ -1154,8 +1154,10 @@ function compositionParse(source,tokens=productionTokens(source)){
 function compositionIndex(file,parsed){
   const {tokens,v,pairs,scopes}=parsed;
   const calls=new Map(),functions=new Set(),segments=new Map(),raw=new Map(),dead=[],shadow=new Set();
-  let last="";
+  let last="",braceDepth=0;
   for(let i=0;i<v.length;i++){
+    if(v[i]==="{")braceDepth++;
+    else if(v[i]==="}")braceDepth--;
     const fn=scopes[i];
     if(fn){functions.add(fn);if(last!==fn)segments.set(fn,(segments.get(fn)||0)+1);}
     last=fn;
@@ -1166,7 +1168,11 @@ function compositionIndex(file,parsed){
       // only its existing module-level declaration, never aliases or inline modules.
       const realSettingsOwner=file==="settings_view.rs"&&!fn&&
         v.slice(i-4,i+3).join(" ")==="pub ( crate ) mod settings_layout ;";
-      if(!realSettingsOwner)shadow.add(v[i+1]);
+      // The crate root declares these actual external owner modules. Inline,
+      // nested or aliased modules can still shadow the shared owner.
+      const realMainOwner=file==="main.rs"&&braceDepth===0&&v[i]==="mod"&&v[i+2]===";"&&
+        ["popup","ui_layout","checkbox","table"].includes(v[i+1]);
+      if(!realSettingsOwner&&!realMainOwner)shadow.add(v[i+1]);
     }
     if(v[i-1]==="."&&compositionEntryRaw.has(v[i])&&callOpen(v,pairs,i+1)>=0&&fn)raw.set(fn,tokens[i].line);
     if(v[i-1]==="fn")continue;
@@ -1262,6 +1268,9 @@ function compositionAdmissionSelfTest(){
     ["dead",check(good.replace(body,"if false {"+body+"}")),true],
     ["receiver",check(good.replace("master.fixed_form_region","other.fixed_form_region")),true],
     ["shadow",check("mod popup{} "+good),true],
+    ["crate root owner declaration",check("mod popup; "+good,"",{"main.rs:show":rules[file+":show"]},"main.rs"),false],
+    ["crate root inline shadow",check("mod popup{} "+good,"",{"main.rs:show":rules[file+":show"]},"main.rs"),true],
+    ["nested external shadow",check("mod nested{mod popup;} "+good,"",{"main.rs:show":rules[file+":show"]},"main.rs"),true],
     ["raw",check("fn show(){ui.vertical(|u|{u.label(\"x\");});}","",{}),true],
     ["compact normal",check(compact,"",{[file+":options"]:reviewedComposition({"checkbox::compact_choice_group":1})}),false],
     ["compact unregistered",check(compact,"",{}),true],
@@ -1406,6 +1415,9 @@ const compositeContracts = {
   "model_group_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".body_region":1,"table::registry_table":1},"modal"),
   "brand_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
   "alias_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
+  "category_manager.rs:show_overlays":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".body_region":1, "ui_layout::fixed_result_viewport":1},"modal"),
+  "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
+  "main.rs:show_edit_history":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
   "composite_workflow.rs:workflow_header":{"button::disclosure_at":1,"workflow_auxiliary_at":2,"workflow_title_fit":1,"workflow_signal_palette":1},
   "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1,"table::history_order_action_cell":1,"table::history_shipment_action_cell":1},
@@ -1696,6 +1708,18 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ["toolbar.with_layout(Layout::right_to_left(Align::Center),|bar|",1],
       ["crate::button::action(bar,caption,theme::ButtonRole::Standard,*enabled).clicked()",1],
       ['status.filter(|value|!value.is_empty()).unwrap_or(" ")',1]
+    ],
+    "category_manager.rs:show_overlays":[
+      ["crate::popup::bounded_modal_window(ctx,\"선택 분류 편집\",\"native-category-editor\",work_area,theme::MODAL_DECISION_MAX_WIDTH)",1],
+      [".default_width(",0],[".min_width(",0],[".max_width(",0]
+    ],
+    "order_history_manager.rs:show_memo_modal":[
+      ["crate::popup::bounded_modal_window(ctx,\"사용자 메모\",\"history-shipment-memo\",work_area,520.0)",1],
+      [".default_width(",0],[".min_width(",0],[".max_width(",0]
+    ],
+    "main.rs:show_edit_history":[
+      ["crate::popup::bounded_modal_window(ctx,\"최초 분석 및 수정 이력\",\"reception-correction-history\",work_area,860.0)",1],
+      [".default_width(",0],[".min_width(",0],[".max_width(",0]
     ],
     "notification_center.rs:show":[
       ['crate::popup::bounded_modal_window(ctx,"알림","notification-center",area,theme::MODAL_DECISION_MAX_WIDTH)',1],

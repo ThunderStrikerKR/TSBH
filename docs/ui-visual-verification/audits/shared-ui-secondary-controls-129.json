@@ -41,7 +41,7 @@
     "egui-app/src/composite_workflow.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기존 공유 구현을 네 독립 모듈로 이동하고 운영 화면 호출 경로 및 소유권 검사 수정. 레이어/입력 정책은 overlay, 표 행·뷰포트 정책은 table에 보존. 디자인 및 업무 동작 유지 의도. Windows 실화면 증거 없음. 317차 관리 toolbar 역할 및 metadata/error status 표현 소유권 이전, 기존 폭/ID 및 좁은 폭 fallback 보존. 실제 Windows 검증 필요. 317차 E05 제목/메타데이터 및 검토 메시지 공통화, 알림 행동 별도 행. 실제 Windows 좁은 폭/긴 데이터/행동 검증 필요. 317차 E06 업무 카드 상세/선택색/native hit 소유권 이전. 실제 Windows hover/click 및 폭/높이 검증 필요. 318차 F02 테스트 전용 미사용 import 제거, 운영 UI 변경 없음. 기존 실화면 미검증 유지.",
+  "reason": "기존 공유 구현을 네 독립 모듈로 이동하고 운영 화면 호출 경로 및 소유권 검사 수정. 레이어/입력 정책은 overlay, 표 행·뷰포트 정책은 table에 보존. 디자인 및 업무 동작 유지 의도. Windows 실화면 증거 없음. 317차 관리 toolbar 역할 및 metadata/error status 표현 소유권 이전, 기존 폭/ID 및 좁은 폭 fallback 보존. 실제 Windows 검증 필요. 317차 E05 제목/메타데이터 및 검토 메시지 공통화, 알림 행동 별도 행. 실제 Windows 좁은 폭/긴 데이터/행동 검증 필요. 317차 E06 업무 카드 상세/선택색/native hit 소유권 이전. 실제 Windows hover/click 및 폭/높이 검증 필요. 318차 F02 테스트 전용 미사용 import 제거, 운영 UI 변경 없음. 기존 실화면 미검증 유지. 318차 D01 선택 분류 편집/사용자 메모/접수 정정 이력 3개 기존 bounded_modal_window 재사용. 동일 폭/ID/업무 조건 의도, Windows 실화면 미검증.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "verification": {
