@@ -409,10 +409,7 @@ impl ReviewPanel {
             let released=sender["released"]==true;
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
-                content.add(egui::Label::new(typography::review_title(
-                    if released{"송하인 분류 해제"}else{"송하인 자동 분류"},tone)).wrap());
-                content.add(egui::Label::new(typography::review_detail(
-                    if released{"다음 정보의 송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."},tone)).wrap());
+                crate::card::review_message(content,tone,if released{"송하인 분류 해제"}else{"송하인 자동 분류"},[if released{"다음 정보의 송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."}]);
                 if !released&&sender["orderType"]=="AGENCY"{
                     let dispatch=&sender["dispatch"];
                     let detail=if dispatch["status"]=="ambiguous"{
@@ -421,11 +418,11 @@ impl ReviewPanel {
                         Some("발주서에 기재된 송하인을 등록 거래처와 동일한 곳으로 확인하지 못했습니다. 발주서의 송하인 정보만 사용합니다.")
                     }else{None};
                     if let Some(detail)=detail{
-                        content.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());
+                        crate::card::review_detail_line(content,tone,detail);
                     }
                 }
                 for line in sender["lines"].as_array().into_iter().flatten().filter_map(Value::as_str){
-                    content.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
+                    crate::card::review_detail_line(content,tone,line);
                 }
                 content.horizontal(|buttons|{
                     if crate::button::review_action(buttons,
@@ -435,7 +432,7 @@ impl ReviewPanel {
                     }
                 });
                 if let Some(reason)=sender_blocker{
-                    content.add(egui::Label::new(typography::review_detail(reason,tone)).wrap());
+                    crate::card::review_detail_line(content,tone,reason);
                 }
             });
         }
@@ -444,15 +441,11 @@ impl ReviewPanel {
             // policy; the user chooses the checkbox, not a new stage gate.
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
-                    content.add(egui::Label::new(typography::review_title(
-                        if text(remote,"status")=="auto"{"도서·산간 지역 자동 판정"}else{"도서·산간 지역 확인 필요"},tone)).wrap());
-                    content.add(egui::Label::new(typography::review_detail(
-                        if text(remote,"status")=="auto" {
+                    crate::card::review_message(content,tone,if text(remote,"status")=="auto"{"도서·산간 지역 자동 판정"}else{"도서·산간 지역 확인 필요"},[if text(remote,"status")=="auto" {
                             "배송주소가 도서·산간 지역으로 확인되었습니다. 도서/산간 체크 상태를 확인해 주세요."
                         }else{
                             "배송주소가 도서·산간 지역에 해당하는지 판단하지 못했습니다. 해당하는 경우 도서/산간을 체크해 주세요."
-                        },tone
-                )).wrap());
+                        }]);
                 });
         }
         for (caption,indices) in inherited_message_groups(
@@ -641,29 +634,23 @@ fn issue_card(
                 if !matches!(review_kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED"|"POSTCODE_SOURCE_CONFLICT")
                     ||review["sourceAddress"]!=row["address"]||
                     text(review,"sourcePostcode")!=text(row,"postcode"){return;}
-                cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
-                cell.add(egui::Label::new(typography::review_detail(
-                    &format!("{} / 원문 주소: {}",text(row,"name"),text(review,"sourceAddress")),tone)).wrap());
+                crate::card::review_message(cell,tone,title,[format!("{} / 원문 주소: {}",text(row,"name"),text(review,"sourceAddress")).as_str()]);
                 if review_kind=="POSTCODE_CONFLICT"{
-                    cell.add(egui::Label::new(typography::review_detail(
-                        &format!("기존 우편번호: {} / 공식 우편번호: {}",text(review,"sourcePostcode"),text(review,"officialPostcode")),tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,&format!("기존 우편번호: {} / 공식 우편번호: {}",text(review,"sourcePostcode"),text(review,"officialPostcode")));
                 }else if review_kind=="POSTCODE_SOURCE_CONFLICT"{
                     let codes=review["sourcePostcodes"].as_array().into_iter().flatten()
                         .filter_map(Value::as_str).collect::<Vec<_>>().join(" / ");
-                    cell.add(egui::Label::new(typography::review_detail(
-                        &format!("인식된 우편번호: {codes}"),tone)).wrap());
-                    cell.add(egui::Label::new(typography::review_detail(
-                        "원문을 확인하고 주소 입력란에서 수정하세요.",tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,&format!("인식된 우편번호: {codes}"));
+                    crate::card::review_detail_line(cell,tone,"원문을 확인하고 주소 입력란에서 수정하세요.");
                 }else if matches!(review_kind,"AMBIGUOUS_ADDRESS"|"BASE_UNVERIFIED"){
-                    cell.add(egui::Label::new(typography::review_detail(
-                        "원문과 상세주소를 확인하고 주소 입력란에서 직접 수정하세요.",tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,"원문과 상세주소를 확인하고 주소 입력란에서 직접 수정하세요.");
                 }
                 for candidate in review["candidates"].as_array().into_iter().flatten(){
                     if !matches!(review_kind,"NEAR_ADDRESS"|"POSTCODE_CONFLICT"){break;}
                     let address=text(candidate,"address");
                     let postcode=text(candidate,"postcode");
                     if address.is_empty()||postcode.is_empty(){continue;}
-                    cell.add(egui::Label::new(typography::review_detail(&format!("{address} ({postcode})"),tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,&format!("{address} ({postcode})"));
                     let action_label=if review_kind=="POSTCODE_CONFLICT"{"공식 우편번호 적용"}else{"보정 적용"};
                     if crate::button::review_action(cell,action_label,ButtonRole::Standard,enabled).clicked(){
                         *selected=Some(Action::AddressReview{recipient_id:rid.to_owned(),
@@ -678,12 +665,9 @@ fn issue_card(
             }
             if text(issue,"resolution")=="USER_APPROVED"{
                 if let Some((heading,lines))=presentation.as_ref(){
-                    cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
-                    for line in lines{
-                        cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
-                    }
+                    crate::card::review_message(cell,tone,heading,lines.iter().map(String::as_str));
                 }else{
-                    cell.add(egui::Label::new(typography::review_title(detail,tone)).wrap());
+                    crate::card::review_message(cell,tone,detail,[]);
                 }
                 if let Some(cancel)=show_validation_approval_action(cell,issue,enabled){
                     *selected=Some(Action::ValidationApproval{recipient_id:rid.to_owned(),
@@ -693,52 +677,39 @@ fn issue_card(
             }
             if kind=="CLIENT_MATCH_EVIDENCE" && severity=="INFO"{
                 if let Some((heading,lines))=presentation.as_ref(){
-                    cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
-                    for line in lines{
-                        cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
-                    }
+                    crate::card::review_message(cell,tone,heading,lines.iter().map(String::as_str));
                 }else{
-                    cell.add(egui::Label::new(typography::review_title(title,tone)).wrap());
+                    crate::card::review_message(cell,tone,title,[]);
                 }
                 return;
             }
             let model_action=model_resolution_kind(kind)&&severity!="INFO"&&
                 notice::review_item_context(issue,&analysis.recognition).is_some();
             if let Some((heading,lines))=presentation.as_ref(){
-                cell.add(egui::Label::new(typography::review_title(heading,tone)).wrap());
-                for line in lines{
-                    cell.add(egui::Label::new(typography::review_detail(line,tone)).wrap());
-                }
+                crate::card::review_message(cell,tone,heading,lines.iter().map(String::as_str));
             }else{
-                cell.add(egui::Label::new(typography::review_title(
-                    product_caption.as_deref().unwrap_or(caption.as_ref()),tone
-                )).wrap());
+                crate::card::review_message(cell,tone,product_caption.as_deref().unwrap_or(caption.as_ref()),[]);
                 if product_caption.is_none()&&!detail.is_empty()&&detail!=title{
                     let shown=if caption.as_ref()!=title{
                         detail.strip_suffix(title).and_then(|prefix|prefix.strip_suffix(" / ")).unwrap_or(detail)
                     }else{detail};
                     if !shown.is_empty(){
-                        cell.add(egui::Label::new(typography::review_detail(shown,tone)).wrap());
+                        crate::card::review_detail_line(cell,tone,shown);
                     }
                 }
                 if let Some(instruction)=issue_instruction(issue){
-                    cell.add(egui::Label::new(typography::review_detail(instruction,tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,instruction);
                 }
             }
             if issue["inquiryRequested"]==true{
-                cell.add(egui::Label::new(typography::review_detail(
-                    INQUIRY_WAIT,tone)).wrap());
-                cell.add(egui::Label::new(typography::review_detail(INQUIRY_GUIDANCE,tone)).wrap());
+                crate::card::review_detail_line(cell,tone,INQUIRY_WAIT);
+                crate::card::review_detail_line(cell,tone,INQUIRY_GUIDANCE);
             }else if text(issue,"resolution")=="PENDING_CUSTOMER" {
-                cell.add(egui::Label::new(typography::review_detail(
-                    "거래처 확인 필요",tone
-                )).wrap());
+                crate::card::review_detail_line(cell,tone,"거래처 확인 필요");
             }
             if kind=="QUANTITY_MISSING"
                 &&text(issue,"resolution")=="PROVISIONALLY_APPROVED"{
-                cell.add(egui::Label::new(typography::review_detail(
-                    "복사용 메시지에 1개 발송 예정 안내가 포함됩니다.",tone
-                )).wrap());
+                crate::card::review_detail_line(cell,tone,"복사용 메시지에 1개 발송 예정 안내가 포함됩니다.");
             }
             let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
             let is_candidate=kind.starts_with("CANDIDATE_");
@@ -746,7 +717,7 @@ fn issue_card(
                 .and_then(Value::as_array)
                 .and_then(|rows|rows.iter().find(|row|text(row,"id")==rid));
             if issue["productRecommendationUnavailable"]==true{
-                cell.add(egui::Label::new(typography::review_detail("추천 상품을 조회할 수 없습니다.",tone)).wrap());
+                crate::card::review_detail_line(cell,tone,"추천 상품을 조회할 수 없습니다.");
             }
             // Keep all actions in one wrapping row, regardless of issue tone.
             cell.horizontal_wrapped(|buttons|{
@@ -892,9 +863,9 @@ fn issue_card(
             // guidance so a narrow panel does not hide the input button.
             if severity!="INFO"{
                 if notice::has_freight_rate_targets(issue){
-                    cell.add(egui::Label::new(typography::review_detail("운임 기준을 등록하거나 이번 배송 건의 운임을 직접 입력하세요.",tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,"운임 기준을 등록하거나 이번 배송 건의 운임을 직접 입력하세요.");
                 }else if let Some(hint)=pricing_registration_hint(kind){
-                    cell.add(egui::Label::new(typography::review_detail(hint,tone)).wrap());
+                    crate::card::review_detail_line(cell,tone,hint);
                 }
             }
         });

@@ -15,9 +15,12 @@
     "egui-app/src/popup/mod.rs",
     "egui-app/src/model_group_manager.rs",
     "egui-app/src/brand_manager.rs",
-    "egui-app/src/alias_manager.rs"
+    "egui-app/src/alias_manager.rs",
+    "egui-app/src/card/mod.rs",
+    "egui-app/src/order_history_detail.rs",
+    "egui-app/src/review_panel.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "새 주문 기반 5초 폴더 확인, OCR 취소 및 단일 재인식 실제 Windows 동작 확인 전 317차 bounded popup width와 알림 toolbar/status/list budget 공통화. 실제 Windows viewport 및 상태별 동작 미검증.",
+  "reason": "새 주문 기반 5초 폴더 확인, OCR 취소 및 단일 재인식 실제 Windows 동작 확인 전 317차 bounded popup width와 알림 toolbar/status/list budget 공통화. 실제 Windows viewport 및 상태별 동작 미검증. 317차 E05 제목/메타데이터 및 검토 메시지 공통화, 알림 행동 별도 행. 실제 Windows 좁은 폭/긴 데이터/행동 검증 필요.",
   "releaseDecision": "NOT_APPROVED"
 }

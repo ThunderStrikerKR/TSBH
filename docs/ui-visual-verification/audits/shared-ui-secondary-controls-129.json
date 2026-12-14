@@ -36,10 +36,11 @@
     "egui-app/src/settings_help.rs",
     "egui-app/src/order_history_detail.rs",
     "egui-app/src/ui_layout.rs",
-    "egui-app/src/ui_regressions.rs"
+    "egui-app/src/ui_regressions.rs",
+    "egui-app/src/notification_center.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기존 공유 구현을 네 독립 모듈로 이동하고 운영 화면 호출 경로 및 소유권 검사 수정. 레이어/입력 정책은 overlay, 표 행·뷰포트 정책은 table에 보존. 디자인 및 업무 동작 유지 의도. Windows 실화면 증거 없음. 317차 관리 toolbar 역할 및 metadata/error status 표현 소유권 이전, 기존 폭/ID 및 좁은 폭 fallback 보존. 실제 Windows 검증 필요.",
+  "reason": "기존 공유 구현을 네 독립 모듈로 이동하고 운영 화면 호출 경로 및 소유권 검사 수정. 레이어/입력 정책은 overlay, 표 행·뷰포트 정책은 table에 보존. 디자인 및 업무 동작 유지 의도. Windows 실화면 증거 없음. 317차 관리 toolbar 역할 및 metadata/error status 표현 소유권 이전, 기존 폭/ID 및 좁은 폭 fallback 보존. 실제 Windows 검증 필요. 317차 E05 제목/메타데이터 및 검토 메시지 공통화, 알림 행동 별도 행. 실제 Windows 좁은 폭/긴 데이터/행동 검증 필요.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "verification": {

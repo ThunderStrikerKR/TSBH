@@ -1734,6 +1734,34 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
   }
   if(file!=="ui_layout.rs"&&v.includes("ToolbarPair"))
     flag(v.indexOf("ToolbarPair"),"management toolbar role: raw policy is private");
+  const recordPatterns={
+    "card/mod.rs:record_heading":[
+      ["ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());ui.add(egui::Label::new(typography::caption(metadata)).wrap());",1]
+    ],
+    "card/mod.rs:review_message":[
+      ["ui.add(egui::Label::new(typography::review_title(title,tone)).wrap());for detail in details{review_detail_line(ui,tone,detail);}",1]
+    ],
+    "card/mod.rs:review_detail_line":[
+      ["ui.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());",1]
+    ],
+    "order_history_detail.rs:shipment_entry":[["crate::card::record_heading(card,&title,&metadata)",1],["typography::subsection_heading(",0]],
+    "order_history_detail.rs:audit_panel":[["crate::card::record_heading(ui,&change.title,&kst(&change.at))",1],["typography::subsection_heading(",0]],
+    "notification_center.rs:show":[
+      ['crate::card::record_heading(card,text("title"),text("at"))',1],
+      ['card.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|',1],
+      ['typography::field_label(text("title"))',0],
+      ['crate::card::record_heading(card,text("title"),text("at"));card.with_layout(',1]
+    ],
+    "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",14],["typography::review_title(",0],["typography::review_detail(",0]],
+    "review_panel.rs:show_with_client_actions":[["card::review_message(",2],["card::review_detail_line(",3],["typography::review_title(",1],["typography::review_detail(",0]]
+  };
+  for(const [scope,patterns] of Object.entries(recordPatterns)){
+    if(!scope.startsWith(file+":"))continue;
+    const fn=scope.slice(file.length+1);
+    const body=tokens.filter((_,index)=>scopes[index]===fn).map(token=>token.literal??token.v);
+    for(const [pattern,want] of patterns)
+      if(contractCount(body,pattern)!==want)flag(0,"record information hierarchy: "+scope+" expected "+want+" of "+pattern);
+  }
   const hasStrict=Object.keys(compositeContracts).some(s=>s.startsWith(file+":")&&compositeContracts[s][compositionStrict]);
   if(hasStrict||before!==null&&source!==before){
     const current=compositionIndex(file,parsed);
@@ -1795,7 +1823,16 @@ function compositeSelfTest(){
   assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarPair{}"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","fixed_status_slot(panel,500.0,30.0,notice,notice,ink)"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","management_status_line(panel,notice,notice,true)"),"client_manager.rs").length>0);
-  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",36);
+  const recordSample="fn record_heading(){ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());ui.add(egui::Label::new(typography::caption(metadata)).wrap());}";
+  const recordHits=source=>auditComposite(source,"card/mod.rs").filter(hit=>hit.rule.startsWith("record information hierarchy")&&hit.rule.includes(":record_heading "));
+  assert.equal(recordHits(recordSample).length,0);
+  assert.ok(recordHits(recordSample.replace("subsection_heading(title)","caption(title)")).length>0);
+  assert.ok(recordHits(recordSample.replace(".wrap()",".truncate()")).length>0);
+  const auditSample="fn audit_panel(){crate::card::record_heading(ui,&change.title,&kst(&change.at));}";
+  const auditHits=source=>auditComposite(source,"order_history_detail.rs").filter(hit=>hit.rule.startsWith("record information hierarchy")&&hit.rule.includes(":audit_panel "));
+  assert.equal(auditHits(auditSample).length,0);
+  assert.ok(auditHits(auditSample.replace("crate::card::record_heading(ui,&change.title,&kst(&change.at))","ui.label(typography::subsection_heading(&change.title))")).length>0);
+  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",41);
 }
 
 function selfTest(){

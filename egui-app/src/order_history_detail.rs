@@ -218,20 +218,12 @@ fn shipment_entry(
 ){
     let label=display_or(field(recipient,"name"),"수취인 미확인");
     crate::popup::modal_nested_role_frame(crate::popup::ModalNestedRole::Standard).show(ui,|card|{
-        card.horizontal_wrapped(|header|{
-            header.label(typography::subsection_heading(&format!(
-                "발송 건 {} · {}",index+1,label
-            )));
-            if let Some(ship)=ship{
-                header.label(typography::caption(&format!(
-                    "처리 단계 {}",
-                    ship["step"].as_i64().map(|n|n.to_string())
-                        .unwrap_or_else(||"미확인".to_owned())
-                )));
-            }else{
-                header.label(typography::caption("발송 건 미생성"));
-            }
-        });
+        let title=format!("발송 건 {} · {}",index+1,label);
+        let metadata=if let Some(ship)=ship{
+            format!("처리 단계 {}",ship["step"].as_i64().map(|n|n.to_string())
+                .unwrap_or_else(||"미확인".to_owned()))
+        }else{"발송 건 미생성".to_owned()};
+        crate::card::record_heading(card,&title,&metadata);
         let address=field(recipient,"address");
         if !address.is_empty(){text_kv(card,"주소",address);}
         let contact=display_or(field(recipient,"mobile"),field(recipient,"phone"));
@@ -390,11 +382,10 @@ fn audit_panel(ui:&mut Ui,changes:&[AuditEntry]){
         crate::ui_primitives::management_body_state_inline(ui,"현재 저장된 관련 변경 기록이 없습니다.");
     }
     for change in changes{
-        ui.label(typography::subsection_heading(&change.title));
-        ui.label(typography::caption(&kst(&change.at)));
-        ui.label(typography::body(
+        crate::card::record_heading(ui,&change.title,&kst(&change.at));
+        ui.add(egui::Label::new(typography::body(
             display_or(&change.detail,"세부 기록 없음")
-        ));
+        )).wrap());
         ui.add_space(theme::SPACE_8);
     }
 }

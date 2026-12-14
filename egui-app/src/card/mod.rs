@@ -189,6 +189,23 @@ pub(crate) fn review_issue_card(ui: &mut Ui, tone: ReviewTone, add_contents: imp
     });
 }
 
+/// A record identity must remain readable independently of its metadata
+/// or actions. Both lines use the available content width and can wrap.
+pub(crate) fn record_heading(ui:&mut Ui,title:&str,metadata:&str){
+    ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());
+    ui.add(egui::Label::new(typography::caption(metadata)).wrap());
+}
+
+/// The same title/detail hierarchy is used for all ordinary review messages.
+/// Supplemental detail lines may follow when the business issue requires it.
+pub(crate) fn review_message<'a>(ui:&mut Ui,tone:ReviewTone,title:&str,details:impl IntoIterator<Item=&'a str>){
+    ui.add(egui::Label::new(typography::review_title(title,tone)).wrap());
+    for detail in details{review_detail_line(ui,tone,detail);}
+}
+pub(crate) fn review_detail_line(ui:&mut Ui,tone:ReviewTone,detail:&str){
+    ui.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());
+}
+
 /// Unbordered preview surface for generated or copy-ready text. Keep the
 /// INPUT fill and 12pt inset shared instead of rebuilding a local Frame.
 pub(crate) fn preview_surface_frame()->Frame{

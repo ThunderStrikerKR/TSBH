@@ -1158,3 +1158,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 317차 IHC-E04 관리 화면 도구줄 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E04 절. 기존 3개 ToolbarPair 외부 policy를 닫힌 역할로 통합, 관리 metadata/error 행 표현 이전. ID/폭/순서/업무 동작 보존. E04 PATCHED/PARTIAL, E05~06 OPEN, 실제 CI/Windows 미검증.
+
+### 317차 IHC-E05 주문 상세 및 검토 카드 정보 위계 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E05 절. 발송 건/변경 이력/알림의 주 제목과 종속 메타데이터 및 review 메시지 조합 소유권 통합. 알림 제목 잘림 방지를 위해 행동은 별도 행으로 이동(기존 버튼 순서/조건 유지). E05 PATCHED/PARTIAL, E06 OPEN. 실제 Rust/Windows/전체 CI 미검증.

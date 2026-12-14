@@ -31,15 +31,50 @@ use crate::table::{virtual_fixed_rows,management_sticky_table_header};
 
 #[cfg(test)]
 mod shared_review_card_contract_tests {
+    use super::*;
+
     #[test]
     fn reception_review_cards_use_shared_surface_frame(){
         let source=include_str!("../review_panel.rs");
-        assert_eq!(source.matches("crate::card::review_issue_card(").count(),2);
+        // Sender, locality, inherited group and ordinary issue card.
+        assert_eq!(source.matches("crate::card::review_issue_card(").count(),4);
+        assert!(source.contains("crate::card::review_message("));
+        assert!(!source.contains("Label::new(typography::review_title("));
+        assert!(!source.contains("Label::new(typography::review_detail("));
         assert!(source.contains("crate::status_notice::body_error_overlay("));
         assert!(!source.contains("egui::Frame::new()"));
         let fallback=include_str!("../status_notice/mod.rs").split("fn reception_review_notice(")
             .nth(1).unwrap().split("\n}").next().unwrap();
         assert!(fallback.contains("crate::card::review_issue_card("));
+    }
+
+    #[test]
+    fn record_and_review_identity_stay_above_wrapped_secondary_information(){
+        use crate::ui_test_support::painted_text_rects;
+        for width in [240.0,600.0]{
+            let ctx=crate::ui_test_support::test_context();
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,600.0));
+            let title="A long record identity that remains visible even when the secondary information or action controls require more space";
+            let metadata="Record metadata";
+            let detail="Review evidence";
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    crate::card::record_heading(ui,title,metadata);
+                    crate::card::review_message(ui,theme::ReviewTone::Info,"Review identity",[detail]);
+                });
+            });
+            let rect=|label:&str|{
+                let entries=painted_text_rects(&output,label);
+                assert_eq!(entries.len(),1,"expected one full label: {label}");
+                let (ink,clip)=entries[0];
+                assert!(ink.right()<=clip.right()+1.0,"text exceeds content width: {label}");
+                ink
+            };
+            let title_rect=rect(title);
+            let metadata_rect=rect(metadata);
+            assert!(title_rect.bottom()<=metadata_rect.top()+0.5);
+            assert!(rect("Review identity").bottom()<=rect(detail).top()+0.5);
+        }
     }
 }
 
