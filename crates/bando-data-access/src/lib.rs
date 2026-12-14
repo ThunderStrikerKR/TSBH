@@ -62,6 +62,7 @@ pub mod native_rules {
     };
     pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
     pub use super::rules::sales_channel_decision::reception_sales_channel_decision;
+    pub use super::rules::sales_channel_policy;
 }
 // Share the catalog search adapter with the egui query bridge.
 pub mod native_client_search {
