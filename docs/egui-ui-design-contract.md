@@ -931,3 +931,10 @@
 - A05: 신규 auditAddressDetailHierarchy는 파일 단위 토큰 부분열 검증. 실제 tokenizer로 합성 변조 7종(입력 전달 폭 max500, fallback 뒤 unreachable, 16pt token 변경, Value→Metadata, 4→48pt gap, inline 분기 false, width shadow)을 개별 실행하여 모두 0 hit 확인. 해당 검사기 단독 결과이며 전체 gate 우회 입증은 아님. owner 범위/실제 전달 값/분기/paint 검증과 실제 변조 소스 재감사 필요.
 - A06: native 회귀 3폭/4DPI는 helper 단독 호출 및 checking=false/빈 입력/건물명 존재 1건만 검사. 실제 popup의 viewport/footer/clip, 확인 상태 전환, 긴 주소/빈 건물명/입력값, 실측 텍스트 role/색상/간격 및 다시 검색/포커스 검증 미흡. 테스트 실행 결과 없음. 페이지 단위 최대 표시 후보 전체에 galley 생성하는 비용은 정적 확인, 성능 병목 여부는 미측정.
 - CI #117(49201276621) layout job 151359190618: 기존 table selfTest line 1749 1!=0, 신규 content sizing 위반 0, 별도 output 실패, compile/Windows 취소. 최신 #118(49201436435) pending 확인. 본 감사는 STATIC/OPEN, 구현 수정 없음. Work/신규 브랜치/수동 CI 없음. 문서 기록만 [skip ci].
+
+### 311차 SET-GRID-04-F01 A01~A06 후속 개선 (Q1 승인)
+- A01: 검색 두 도구줄에서 실제 3개 caption 폭 1회 계산/공유, 좁은 가용 폭에서 action 아래 배치 및 결과 height budget 동기화. 상세 확인은 자체 1회 계산. 극단적으로 작은 작업 영역은 기존 clip 유지.
+- A02: 현재 주소 문자열과 무관하게 3행 기본 주소/2행 건물명/1행 입력/최대 stacked toolbar를 예약하는 공통 표시 용량으로 변경. 실제 데이터 최대 길이는 유한하다고 단정할 근거 없음: 초과 주소는 기존 fixed viewport 스크롤로 전체 표시, 잘라내기 없음. 660pt/260pt 및 검색 880pt 유지. 기존 가용 영역 제한 적용.
+- A03~04: 상세 확인 전체를 단일 form owner로 묶어 내부 수직 spacing 중복 제거. 검색 결과 보조 정보 8pt inset 정렬, 우편번호 독립 중앙 위치, 상태 slot 측정은 실제 typography::status RichText와 동일 galley 사용, danger display 중복 제거. 공통 status 소비 화면에 적용되므로 CI 필요.
+- A05: 15개 실제 함수 scope 본문 및 팝업 geometry prelude/실제 소비 검증, 상수 검사. 실제 production tokenizer로 기존 7개와 추가 5개 변조 소스 검사 모두 탐지 확인. 전체 gate 통과 또는 임의 Rust 의미론 분석을 보장하지 않음.
+- A06: 기존 native 회귀를 실제 modal workspace/fixed viewport/footer와 3폭/4DPI/2개 상태로 확대. 긴 주소, 빈 건물명, 비활성 입력 상태 포함. 실제 클릭/IME/Windows 화면, 성능 실측, Rust compile 및 CI는 미검증. 운영 검색/선택/데이터 로직 불변. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI 없음.

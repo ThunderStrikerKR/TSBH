@@ -249,36 +249,51 @@ const SEARCH_POSTCODE_WIDTH:f32=76.0;
 const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;
 const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;
 
-/// Fixed search body owns both toolbar gaps and the remaining list height.
-/// State may be updated between the search input, status, and result list.
-pub(crate) fn search_body<R>(ui:&mut Ui,height:f32,contents:impl FnOnce(&mut Ui,f32)->R)->R{
-    let list_height=(height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-2.0*theme::SPACE_8).max(1.0);
-    fixed_row(ui,Vec2::new(ui.available_width(),height),Layout::top_down(Align::Min),|body|
-        contents(body,list_height)).1
+// The two search toolbars share one measured caption budget per render.
+fn search_action_width(ui:&Ui)->f32{
+    ["검색","더 보기","다시 검색"].into_iter()
+        .map(|text|crate::button::registry_action_width(ui,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
+        .fold(0.0,f32::max)
 }
 
-/// Search and status toolbars reserve one identical trailing action slot.
-/// Native caption measurement prevents a short viewport from clipping labels.
-fn search_action_row<R>(ui:&mut Ui,height:f32,caption:&str,draw:impl FnOnce(&mut Ui,f32,f32)->R)->R{
+fn search_action_stacked(width:f32,button_width:f32)->bool{
+    width<button_width+theme::SPACE_8+120.0
+}
+
+fn search_action_height(height:f32,stacked:bool)->f32{
+    height+if stacked{theme::SPACE_8+theme::ACTION_STANDARD_HEIGHT}else{0.0}
+}
+
+/// Fixed search body owns the toolbar gaps, button budget and result height.
+pub(crate) fn search_body<R>(ui:&mut Ui,height:f32,contents:impl FnOnce(&mut Ui,f32,f32)->R)->R{
+    let button_width=search_action_width(ui);
+    let stacked=search_action_stacked(ui.available_width(),button_width);
+    let list_height=(height-search_action_height(theme::INPUT_HEIGHT,stacked)
+        -search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)-2.0*theme::SPACE_8).max(1.0);
+    fixed_row(ui,Vec2::new(ui.available_width(),height),Layout::top_down(Align::Min),|body|
+        contents(body,list_height,button_width)).1
+}
+
+/// Preserve native button caption space; stack the action below the leading
+/// content if both controls cannot share a usable row.
+fn search_action_row<R>(ui:&mut Ui,height:f32,button_width:f32,draw:impl FnOnce(&mut Ui,f32,f32)->R)->R{
     let width=ui.available_width().max(1.0);
-    // Reserve the widest of the three supported captions even if the action
-    // is absent, so loading and pagination do not move the status text.
-    let button_width=["검색","더 보기","다시 검색"].into_iter().chain(std::iter::once(caption))
-        .map(|text|crate::button::registry_action_width(ui,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
-        .fold(0.0,f32::max);
-    let leading_width=(width-button_width-theme::SPACE_8).max(1.0);
-    let result=fixed_row(ui,Vec2::new(width,height),Layout::left_to_right(Align::Center),|row|{
+    let stacked=search_action_stacked(width,button_width);
+    let action_width=button_width.min(width);
+    let leading_width=if stacked{width}else{(width-action_width-theme::SPACE_8).max(1.0)};
+    let layout=if stacked{Layout::top_down(Align::Min)}else{Layout::left_to_right(Align::Center)};
+    let result=fixed_row(ui,Vec2::new(width,search_action_height(height,stacked)),layout,|row|{
         row.spacing_mut().item_spacing.x=0.0;
-        draw(row,leading_width,button_width)
+        draw(row,leading_width,action_width)
     }).1;
     ui.add_space(theme::SPACE_8);
     result
 }
 
 /// Edit first, then evaluate the action against the updated state.
-pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,caption:&str,
+pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,caption:&str,button_width:f32,
     edit:impl FnOnce(&mut Ui,&mut S,f32),enabled:impl FnOnce(&S)->bool)->bool{
-    search_action_row(ui,theme::INPUT_HEIGHT,caption,|row,leading,width|{
+    search_action_row(ui,theme::INPUT_HEIGHT,button_width,|row,leading,width|{
         fixed_row(row,Vec2::new(leading,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|slot|
             edit(slot,state,leading));
         row.add_space(theme::SPACE_8);
@@ -286,8 +301,8 @@ pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,caption:&str,
     })
 }
 
-pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option<(&str,bool)>)->bool{
-    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,action.map_or("",|(caption,_)|caption),|row,leading,width|{
+pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option<(&str,bool)>,button_width:f32)->bool{
+    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
         fixed_status_slot(row,leading,theme::ACTION_STANDARD_HEIGHT,Some(status),Some(status),ink);
         row.add_space(theme::SPACE_8);
         action.is_some_and(|(caption,enabled)|
@@ -296,8 +311,9 @@ pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option
 }
 
 /// Selected-address header separates postal metadata from transient status.
-pub(crate) fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool)->bool{
-    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,"다시 검색",|row,leading,width|{
+fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool)->bool{
+    let button_width=search_action_width(ui);
+    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
         fixed_row(row,Vec2::new(leading,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|slot|{
             slot.add(truncated_label(typography::address_detail_metadata(postcode)));
             if checking{
@@ -311,7 +327,7 @@ pub(crate) fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enable
 
 /// Keep the full base address readable; only pair it with the detail editor
 /// when the minimum input width fits. Metadata is not an interaction target.
-pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
+fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
     input:impl FnOnce(&mut Ui,f32)->egui::Response)->egui::Response{
     let width=ui.available_width().max(1.0);
     let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
@@ -325,7 +341,7 @@ pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
             let y=rect.center().y-base_galley.size().y*0.5+
                 f32::from(margin.top-margin.bottom)*0.5;
             row.painter().galley(egui::pos2(rect.left(),y),base_galley,ink);
-            let input_width=row.available_width().min(SEARCH_DETAIL_INPUT_MAX_WIDTH).max(1.0);
+            let input_width=(width-base_width-theme::SPACE_8).clamp(1.0,SEARCH_DETAIL_INPUT_MAX_WIDTH);
             input(row,input_width)
         }).1
     }else{
@@ -341,12 +357,32 @@ pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
     response
 }
 
+/// One confirmation form owns vertical rhythm, regardless of parent spacing.
+pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&str,
+    checking:bool,enabled:bool,input:impl FnOnce(&mut Ui,f32)->egui::Response)->(bool,egui::Response){
+    ui.scope(|form|{
+        form.spacing_mut().item_spacing.y=0.0;
+        let back=search_detail_header(form,postcode,checking,enabled);
+        let response=search_detail_field(form,base,building,input);
+        (back,response)
+    }).inner
+}
+
+/// Reserve three primary lines, two secondary lines, one full editor, and
+/// the stacked toolbar. Longer official data remains readable by scrolling;
+/// no address data or wrapping is truncated to this presentation budget.
+pub(crate) fn search_detail_body_height()->f32{
+    search_action_height(theme::ACTION_STANDARD_HEIGHT,true)+theme::SPACE_8
+        +3.0*23.0+theme::SPACE_8+theme::INPUT_HEIGHT+theme::SPACE_4+2.0*19.0
+}
+
 pub(crate) fn search_result_metadata(ui:&mut Ui,value:&str){
     let width=ui.available_width().max(1.0);
+    let pad=theme::SPACE_8.min(width*0.25);
     let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
-    let galley=ui.painter().layout(value.to_owned(),typography::metadata_font(),ink,width);
+    let galley=ui.painter().layout(value.to_owned(),typography::metadata_font(),ink,(width-2.0*pad).max(1.0));
     let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,galley.size().y),Sense::hover());
-    ui.painter().galley(rect.min,galley,ink);
+    ui.painter().galley(rect.min+Vec2::new(pad,0.0),galley,ink);
 }
 
 /// Each result owns its wrapped text, postal metadata and native hit target.
@@ -381,7 +417,8 @@ pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,postcode:Opt
     let y=rect.center().y-content_height*0.5;
     painter.galley(egui::pos2(rect.left()+pad,y),address,main_ink);
     if let Some(postal)=postal{
-        painter.galley(egui::pos2(rect.right()-pad-postal.size().x,y),postal,sub_ink);
+        let postal_y=rect.center().y-postal.size().y*0.5;
+        painter.galley(egui::pos2(rect.right()-pad-postal.size().x,postal_y),postal,sub_ink);
     }
     response
 }
@@ -406,13 +443,10 @@ pub(crate) fn fixed_status_slot(
         ui,Vec2::new(width,height),Layout::left_to_right(Align::Center),
         |slot|{
             if let Some(text)=display.filter(|text|!text.trim().is_empty()){
-                let display=if color==theme::message_ink(theme::MessageInkRole::Danger){
-                    crate::user_error::display("status",text)
-                }else{std::borrow::Cow::Borrowed(text)};
-                let natural=slot.painter().layout_no_wrap(display.as_ref().to_owned(),
-                    egui::FontId::proportional(typography::FONT_METADATA),color);
+                let label=typography::status(text,color);
+                let natural=egui::WidgetText::from(label.clone()).into_galley(
+                    slot,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Body);
                 let overflow=text_exceeds_rect(natural.size(),slot.available_rect_before_wrap().intersect(slot.clip_rect()));
-                let label=typography::status(display.as_ref(),color);
                 let response=slot.add(if tooltip.is_some(){
                     truncated_label_for_explicit_tooltip(label)
                 }else{truncated_label(label)});
@@ -812,39 +846,58 @@ mod address_detail_hierarchy_tests{
     #[test]
     fn detail_address_owns_primary_paint_and_bounded_native_editor(){
         use crate::ui_test_support::{test_context,painted_text_rects};
-        let base="경기도 의정부시 경의로75번길 54";
-        let building="재훈빌라";
+        let short="경기도 의정부시 경의로75번길 54";
+        let long="경기도 의정부시 매우 긴 도로명 주소의 줄바꿈을 확인하기 위한 긴 기본주소 1234-56";
         for scale in [1.0,1.25,1.5,2.0]{
             for width in [660.0,420.0,200.0]{
-                let ctx=test_context();
-                ctx.set_pixels_per_point(scale);
-                let mut editor=Rect::NOTHING;
-                let mut value=String::new();
-                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width+40.0,500.0));
-                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
-                    egui::CentralPanel::default().show(ctx,|root|{
-                        fixed_row(root,Vec2::new(width,300.0),Layout::top_down(Align::Min),|ui|{
-                            assert_eq!(typography::address_detail_primary_font().size,16.0);
-                            search_detail_header(ui,"11652",false,true);
-                            editor=search_detail_field(ui,base,building,|row,w|{
-                                crate::input::suggestion_text_field_with_hint(row,&mut value,w,
-                                    egui::Id::new("address detail regression"),false,"",false)
-                            }).rect;
+                for (base,building,checking) in [(short,"재훈빌라",false),(long,"",true)]{
+                    let ctx=test_context();
+                    ctx.set_pixels_per_point(scale);
+                    let mut editor=Rect::NOTHING;
+                    let mut value=if checking{"101호".to_owned()}else{String::new()};
+                    let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width+120.0,600.0));
+                    let mut geometry=None;
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                        egui::CentralPanel::default().show(ctx,|root|{
+                            fixed_row(root,Vec2::new(width,500.0),Layout::top_down(Align::Min),|ui|{
+                                let (_,measured)=crate::popup::modal_flow_workspace_measured(ui,|master|{
+                                    master.header("주소 검색","닫기",true);
+                                    master.fixed_form_region("address detail regression",search_detail_body_height(),|form|{
+                                        let (_,response)=search_detail_form(form,"11652",base,building,checking,!checking,|row,w|{
+                                            row.add_enabled_ui(!checking,|row|
+                                                crate::input::suggestion_text_field_with_hint(row,&mut value,w,
+                                                    egui::Id::new("address detail regression"),false,"",false)).inner
+                                        });
+                                        editor=response.rect;
+                                    });
+                                    master.footer(|ui|{crate::button::action(ui,"취소",theme::ButtonRole::Standard,true);},
+                                        |ui|{crate::button::action(ui,"적용",theme::ButtonRole::Primary,!checking);});
+                                });
+                                geometry=Some(measured);
+                            });
                         });
                     });
-                });
-                let postal=painted_text_rects(&output,"11652")[0].0;
-                let main=painted_text_rects(&output,base)[0].0;
-                let secondary=painted_text_rects(&output,building)[0].0;
-                assert!(editor.width()<=261.0&&editor.width()>0.0,"{width}/{scale}: {editor:?}");
-                assert!(postal.bottom()<=main.top()+1.0);
-                assert!(secondary.top()>=editor.bottom()-1.0);
-                assert!((main.left()-secondary.left()).abs()<=1.0);
-                if width==660.0{
-                    assert!(editor.left()>=main.right());
-                    assert!((editor.width()-260.0).abs()<=1.0);
-                }else if width==200.0{
-                    assert!(editor.top()>=main.bottom()-1.0);
+                    let measured=geometry.unwrap();
+                    let body=measured.body.unwrap();
+                    let footer=measured.footer.unwrap();
+                    assert!(body.bottom()<=footer.top()+1.0);
+                    let postal=painted_text_rects(&output,"11652")[0].0;
+                    let main=painted_text_rects(&output,base)[0].0;
+                    assert_eq!(typography::address_detail_primary_font().size,16.0);
+                    assert!(editor.width()<=261.0&&editor.width()>0.0,"{width}/{scale}: {editor:?}");
+                    assert!(postal.bottom()<=main.top()+1.0);
+                    assert!(editor.bottom()<=footer.top()+1.0);
+                    if !building.is_empty(){
+                        let secondary=painted_text_rects(&output,building)[0].0;
+                        assert!(secondary.top()>=editor.bottom()-1.0);
+                        assert!((main.left()-secondary.left()).abs()<=1.0);
+                    }
+                    if width==660.0&&!checking{
+                        assert!(editor.left()>=main.right());
+                        assert!((editor.width()-260.0).abs()<=1.0);
+                    }else if width==200.0{
+                        assert!(editor.top()>=main.bottom()-1.0);
+                    }
                 }
             }
         }

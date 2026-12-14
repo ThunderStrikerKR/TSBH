@@ -11,7 +11,6 @@ use std::time::{Duration,Instant};
 const WINDOW:&str="shared-address-search";
 const DEBOUNCE:Duration=Duration::from_millis(150);
 const PREFERRED_HEIGHT:f32=620.0;
-const DETAIL_PREFERRED_HEIGHT:f32=300.0;
 const HINT:&str="도로명, 지번, 건물명, 우편번호 검색";
 
 pub(crate) enum Choice{Cancelled,Selected(Value)}
@@ -253,8 +252,8 @@ impl AddressSearchPopup{
         let editable=!self.selection_locked();
         let required=self.detail_pending&&self.detail_address.trim().is_empty();
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
-        let back=ui_layout::search_detail_header(ui,postcode,!editable,editable&&!ime_guard);
-        let response=ui_layout::search_detail_field(ui,base,item.building.as_str(),|row,width|{
+        let (back,response)=ui_layout::search_detail_form(ui,postcode,base,item.building.as_str(),
+            !editable,editable&&!ime_guard,|row,width|{
             row.add_enabled_ui(editable,|row|
                 input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
                     detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
@@ -294,8 +293,9 @@ impl AddressSearchPopup{
         let width=if detail_stage{
             popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)
         }else{popup::modal_wide_content_width(work_area.width())};
-        let preferred=if detail_stage{DETAIL_PREFERRED_HEIGHT}else{PREFERRED_HEIGHT};
-        let body_height=popup::modal_editor_body_max_height(work_area.height().min(preferred));
+        let body_height=if detail_stage{
+            ui_layout::search_detail_body_height().min(popup::modal_editor_body_max_height(work_area.height()))
+        }else{popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT))};
         let height=body_height+theme::MODAL_HEADER_HEIGHT+
             theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();
         let editor_id=Id::new((WINDOW,"query"));
@@ -335,7 +335,7 @@ impl AddressSearchPopup{
                         self.detail_controls(form,detail_id,guard));
                 }else{
                     master.body_region(|body|{
-                        ui_layout::search_body(body,body_height,|body,list_height|{
+                        ui_layout::search_body(body,body_height,|body,list_height,button_width|{
                         let mut immediate=false;
                         let mut step=None;
                         let mut result_enter=false;
@@ -371,7 +371,7 @@ impl AddressSearchPopup{
                                 });
                             });
                         }
-                        immediate|=ui_layout::search_input_row(body,self,"검색",|row,state,width|{
+                        immediate|=ui_layout::search_input_row(body,self,"검색",button_width,|row,state,width|{
                             let response=row.add_enabled_ui(!state.selection_locked(),|row|
                                 input::suggestion_text_field_with_hint(row,&mut state.query,width,
                                     editor_id,guard,HINT,false)).inner;
@@ -400,7 +400,7 @@ impl AddressSearchPopup{
                             else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
                         let more=(self.visible_count<self.items.len()).then_some(("더 보기",
                             !self.selection_locked()&&!self.job.pending()&&self.due.is_none()));
-                        if ui_layout::search_status_row(body,&status,ink,more){self.more(ctx);}
+                        if ui_layout::search_status_row(body,&status,ink,more,button_width){self.more(ctx);}
                         let epoch=self.list_epoch;
                         let enabled=self.results_ready()&&!guard;
                         let mut clicked=None;

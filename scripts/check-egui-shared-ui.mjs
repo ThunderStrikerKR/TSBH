@@ -1219,8 +1219,8 @@ const compositeContracts = {
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
-  "address_search_popup.rs:show":{"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
-  "address_search_popup.rs:detail_controls":{"ui_layout::search_detail_header":1,"ui_layout::search_detail_field":1},
+  "address_search_popup.rs:show":{"ui_layout::search_detail_body_height":1,"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
+  "address_search_popup.rs:detail_controls":{"ui_layout::search_detail_form":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
@@ -3654,81 +3654,201 @@ function walkRustFiles(p){
   return readdirSync(p,{withFileTypes:true}).flatMap(e=>
     e.isDirectory()?walkRustFiles(resolve(p,e.name)):e.name.endsWith(".rs")?[resolve(p,e.name)]:[]);
 }
-// Address confirmation must enforce visible hierarchy in the shared owner.
-const addressDetailHierarchyRules=[
+// Address UI: full owner scopes prevent presence-only/dead-code substitutes.
+const addressDetailOwners=[
+  [
+    "ui_layout.rs",
+    "search_action_width",
+    "{ [ \"검색\" , \"더 보기\" , \"다시 검색\" ] . into_iter ( ) . map ( | text | crate :: button :: registry_action_width ( ui , text , theme :: ButtonRole :: Standard , SEARCH_ACTION_WIDTH ) ) . fold ( 0.0 , f32 :: max ) }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_action_stacked",
+    "{ width < button_width + theme :: SPACE_8 + 120.0 }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_action_height",
+    "{ height + if stacked { theme :: SPACE_8 + theme :: ACTION_STANDARD_HEIGHT } else { 0.0 } }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_body",
+    "{ let button_width = search_action_width ( ui ) ; let stacked = search_action_stacked ( ui . available_width ( ) , button_width ) ; let list_height = ( height - search_action_height ( theme :: INPUT_HEIGHT , stacked ) - search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) - 2.0 * theme :: SPACE_8 ) . max ( 1.0 ) ; fixed_row ( ui , Vec2 :: new ( ui . available_width ( ) , height ) , Layout :: top_down ( Align :: Min ) , | body | contents ( body , list_height , button_width ) ) . 1 }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_action_row",
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let stacked = search_action_stacked ( width , button_width ) ; let action_width = button_width . min ( width ) ; let leading_width = if stacked { width } else { ( width - action_width - theme :: SPACE_8 ) . max ( 1.0 ) } ; let layout = if stacked { Layout :: top_down ( Align :: Min ) } else { Layout :: left_to_right ( Align :: Center ) } ; let result = fixed_row ( ui , Vec2 :: new ( width , search_action_height ( height , stacked ) ) , layout , | row | { row . spacing_mut ( ) . item_spacing . x = 0.0 ; draw ( row , leading_width , action_width ) } ) . 1 ; ui . add_space ( theme :: SPACE_8 ) ; result }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_detail_header",
+    "{ let button_width = search_action_width ( ui ) ; search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: ACTION_STANDARD_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { slot . add ( truncated_label ( typography :: address_detail_metadata ( postcode ) ) ) ; if checking { slot . add ( truncated_label ( typography :: caption ( \"선택 주소 확인 중…\" ) ) ) ; } } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"다시 검색\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) } ) }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_detail_field",
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ; let base_galley = ui . painter ( ) . layout ( base . to_owned ( ) , typography :: address_detail_primary_font ( ) , ink , width ) ; let base_width = base_galley . size ( ) . x . ceil ( ) ; let response = if base_galley . rows . len ( ) == 1 && base_width + theme :: SPACE_8 + SEARCH_DETAIL_INPUT_MIN_WIDTH <= width { fixed_row ( ui , Vec2 :: new ( width , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | row | { row . spacing_mut ( ) . item_spacing . x = theme :: SPACE_8 ; let ( rect , _ ) = row . shared_allocate_exact_size ( Vec2 :: new ( base_width , theme :: INPUT_HEIGHT ) , Sense :: hover ( ) ) ; let margin = typography :: form_input_text_margin ( ) ; let y = rect . center ( ) . y - base_galley . size ( ) . y * 0.5 + f32 :: from ( margin . top - margin . bottom ) * 0.5 ; row . painter ( ) . galley ( egui :: pos2 ( rect . left ( ) , y ) , base_galley , ink ) ; let input_width = ( width - base_width - theme :: SPACE_8 ) . clamp ( 1.0 , SEARCH_DETAIL_INPUT_MAX_WIDTH ) ; input ( row , input_width ) } ) . 1 } else { let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , base_galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min , base_galley , ink ) ; ui . add_space ( theme :: SPACE_8 ) ; input ( ui , width . min ( SEARCH_DETAIL_INPUT_MAX_WIDTH ) ) } ; if ! building . is_empty ( ) { ui . add_space ( theme :: SPACE_4 ) ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( building ) ) . wrap ( ) ) ; } response }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_detail_form",
+    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , checking , enabled ) ; let response = search_detail_field ( form , base , building , input ) ; ( back , response ) } ) . inner }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_detail_body_height",
+    "{ search_action_height ( theme :: ACTION_STANDARD_HEIGHT , true ) + theme :: SPACE_8 + 3.0 * 23.0 + theme :: SPACE_8 + theme :: INPUT_HEIGHT + theme :: SPACE_4 + 2.0 * 19.0 }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_result_metadata",
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let pad = theme :: SPACE_8 . min ( width * 0.25 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) ; let galley = ui . painter ( ) . layout ( value . to_owned ( ) , typography :: metadata_font ( ) , ink , ( width - 2.0 * pad ) . max ( 1.0 ) ) ; let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min + Vec2 :: new ( pad , 0.0 ) , galley , ink ) ; }"
+  ],
+  [
+    "ui_layout.rs",
+    "search_result_row",
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let pad = theme :: SPACE_8 ; let postcode_width = if postcode . is_some ( ) { SEARCH_POSTCODE_WIDTH . min ( ( width / 3.0 ) . max ( 1.0 ) ) } else { 0.0 } ; let address_width = ( width - 2.0 * pad - if postcode . is_some ( ) { pad + postcode_width } else { 0.0 } ) . max ( 1.0 ) ; let selection = crate :: highlight :: palette ( crate :: highlight :: Role :: Selected ) ; let main_ink = if selected { selection . ink . unwrap_or_else ( || theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ) } else { theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) } ; let sub_ink = if selected { main_ink } else { theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) } ; let address = ui . painter ( ) . layout ( address . to_owned ( ) , typography :: body_font ( ) , main_ink , address_width ) ; let postal = postcode . map ( | text | ui . painter ( ) . layout ( text . to_owned ( ) , typography :: metadata_font ( ) , sub_ink , postcode_width ) ) ; let content_height = address . size ( ) . y . max ( postal . as_ref ( ) . map_or ( 0.0 , | g | g . size ( ) . y ) ) ; let height = ( 2.0 * pad + content_height ) . max ( theme :: INPUT_HEIGHT ) ; let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , height ) , Sense :: hover ( ) ) ; let response = ui . interact ( rect , id , if enabled { Sense :: click ( ) } else { Sense :: hover ( ) } ) ; crate :: table :: paint_management_table_row_rule ( ui . painter ( ) , rect ) ; if selected { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Selected ) ; } else if enabled && response . has_focus ( ) { crate :: highlight :: paint_outline ( ui . painter ( ) , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Focus ) ; } else if enabled && response . hovered ( ) { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: RowHover ) ; } let painter = ui . painter ( ) ; let y = rect . center ( ) . y - content_height * 0.5 ; painter . galley ( egui :: pos2 ( rect . left ( ) + pad , y ) , address , main_ink ) ; if let Some ( postal ) = postal { let postal_y = rect . center ( ) . y - postal . size ( ) . y * 0.5 ; painter . galley ( egui :: pos2 ( rect . right ( ) - pad - postal . size ( ) . x , postal_y ) , postal , sub_ink ) ; } response }"
+  ],
+  [
+    "ui_layout.rs",
+    "fixed_status_slot",
+    "{ let width = width . min ( ui . available_width ( ) ) . max ( 0.0 ) ; let ( rect , ( ) ) = fixed_row ( ui , Vec2 :: new ( width , height ) , Layout :: left_to_right ( Align :: Center ) , | slot | { if let Some ( text ) = display . filter ( | text | ! text . trim ( ) . is_empty ( ) ) { let label = typography :: status ( text , color ) ; let natural = egui :: WidgetText :: from ( label . clone ( ) ) . into_galley ( slot , Some ( egui :: TextWrapMode :: Extend ) , f32 :: INFINITY , egui :: TextStyle :: Body ) ; let overflow = text_exceeds_rect ( natural . size ( ) , slot . available_rect_before_wrap ( ) . intersect ( slot . clip_rect ( ) ) ) ; let response = slot . add ( if tooltip . is_some ( ) { truncated_label_for_explicit_tooltip ( label ) } else { truncated_label ( label ) } ) ; if let Some ( tooltip ) = tooltip { let detail = if color == theme :: message_ink ( theme :: MessageInkRole :: Danger ) { crate :: user_error :: display ( \"status\" , tooltip ) } else { std :: borrow :: Cow :: Borrowed ( tooltip ) } ; overflow_tooltip ( response , overflow , detail . as_ref ( ) ) ; } } } ) ; rect }"
+  ],
+  [
+    "address_search_popup.rs",
+    "detail_controls",
+    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , ! editable , editable && ! ime_guard , | row , width | { row . add_enabled_ui ( editable , | row | input :: suggestion_text_field_with_hint ( row , & mut self . detail_address , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
+  ],
+  [
+    "typography.rs",
+    "address_detail_primary_font",
+    "{ FontId :: proportional ( FONT_SECTION_HEADING ) }"
+  ],
+  [
+    "typography.rs",
+    "address_detail_metadata",
+    "{ RichText :: new ( text ) . size ( FONT_FIELD_LABEL ) . color ( text_ink ( TextRole :: Label , TextState :: Normal ) ) }"
+  ]
+];
+const addressDetailConstants=[
   [
     "theme.rs",
-    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;",
-    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 880.0;"
+    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;"
   ],
   [
     "typography.rs",
-    "pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_SECTION_HEADING)}",
-    "pub fn address_detail_primary_font()->FontId{FontId::proportional(FONT_BODY)}"
+    "const FONT_SECTION_HEADING: f32 = 16.0;"
   ],
   [
     "typography.rs",
-    "pub fn address_detail_metadata(text:&str)->RichText{ RichText::new(text).size(FONT_FIELD_LABEL).color(text_ink(TextRole::Label,TextState::Normal)) }",
-    "pub fn address_detail_metadata(text:&str)->RichText{ RichText::new(text).size(FONT_BODY).color(text_ink(TextRole::Value,TextState::Normal)) }"
+    "pub const FONT_BODY: f32 = 14.0;"
   ],
   [
     "ui_layout.rs",
-    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;",
-    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=600.0;"
+    "const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;"
   ],
   [
     "ui_layout.rs",
-    "layout(base.to_owned(),typography::address_detail_primary_font(),ink,width)",
-    "layout(base.to_owned(),typography::body_font(),ink,width)"
-  ],
+    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;"
+  ]
+];
+const addressDetailPrelude="let detail_stage=self.detail_open;\n        let width=if detail_stage{\n            popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)\n        }else{popup::modal_wide_content_width(work_area.width())};\n        let body_height=if detail_stage{\n            ui_layout::search_detail_body_height().min(popup::modal_editor_body_max_height(work_area.height()))\n        }else{popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT))};\n        let height=body_height+theme::MODAL_HEADER_HEIGHT+\n            theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();\n        ";
+const addressDetailMutations=[
   [
     "ui_layout.rs",
-    "row.available_width().min(SEARCH_DETAIL_INPUT_MAX_WIDTH).max(1.0)",
-    "row.available_width().max(1.0)"
+    "input(row,input_width)",
+    "input(row,input_width.max(500.0))"
   ],
   [
     "ui_layout.rs",
     "input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))",
-    "input(ui,width)"
+    "{let _=input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH));unreachable!()}"
+  ],
+  [
+    "typography.rs",
+    "const FONT_SECTION_HEADING: f32 = 16.0;",
+    "const FONT_SECTION_HEADING: f32 = 14.0;"
   ],
   [
     "ui_layout.rs",
-    "typography::address_detail_metadata(building)",
-    "typography::caption(building)"
+    "let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);\n    let base_galley",
+    "let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);\n    let base_galley"
   ],
   [
     "ui_layout.rs",
-    "typography::address_detail_metadata(postcode)",
-    "typography::caption(postcode)"
+    "ui.add_space(theme::SPACE_4);\n        ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());",
+    "ui.add_space(48.0);\n        ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());"
+  ],
+  [
+    "ui_layout.rs",
+    "let response=if base_galley.rows.len()==1",
+    "let response=if false&&base_galley.rows.len()==1"
   ],
   [
     "address_search_popup.rs",
-    "let width=if detail_stage{ popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH) }else{popup::modal_wide_content_width(work_area.width())};",
-    "let width=popup::modal_wide_content_width(work_area.width());"
+    "let editor_id=Id::new((WINDOW,\"query\"));",
+    "let width=popup::modal_wide_content_width(work_area.width());\n        let editor_id=Id::new((WINDOW,\"query\"));"
   ],
   [
-    "address_search_popup.rs",
-    "ui_layout::search_detail_header(ui,postcode,!editable,editable&&!ime_guard)",
-    "ui_layout::search_status_row(ui,postcode,ink,None)"
+    "ui_layout.rs",
+    "width<button_width+theme::SPACE_8+120.0",
+    "false"
+  ],
+  [
+    "ui_layout.rs",
+    "let label=typography::status(text,color);",
+    "let label=typography::caption(text);"
+  ],
+  [
+    "ui_layout.rs",
+    "search_action_height(theme::ACTION_STANDARD_HEIGHT,true)+theme::SPACE_8",
+    "0.0+theme::SPACE_8"
+  ],
+  [
+    "ui_layout.rs",
+    "form.spacing_mut().item_spacing.y=0.0;",
+    "form.spacing_mut().item_spacing.y=12.0;"
+  ],
+  [
+    "theme.rs",
+    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 660.0;",
+    "pub const ADDRESS_DETAIL_MODAL_WIDTH: f32 = 880.0;"
   ]
 ];
 function auditAddressDetailHierarchy(source,file){
-  const code=productionTokens(source).map(t=>t.literal??t.v);
-  return addressDetailHierarchyRules.filter(([path,required])=>path===file&&contractCount(code,required)!==1)
-    .map(([,required])=>({line:1,rule:"address detail hierarchy requires "+required}));
+  const code=contractValues(source),scopes=functionScopes(code,delimiterPairs(code));
+  const hits=[],flag=rule=>hits.push({line:1,rule:"address detail hierarchy: "+rule});
+  for(const [path,name,body] of addressDetailOwners){
+    if(path===file&&code.filter((_,i)=>scopes[i]===name).join(" ")!==body)flag(name+" owner changed");
+  }
+  for(const [path,pattern] of addressDetailConstants){
+    if(path===file&&contractCount(code,pattern)!==1)flag("requires "+pattern);
+  }
+  if(file==="address_search_popup.rs"){
+    const show=code.filter((_,i)=>scopes[i]==="show");
+    if(contractCount(show,addressDetailPrelude+" let editor_id=Id::new((WINDOW,\"query\"));")!==1
+       ||contractCount(show,"let width=")!==1||contractCount(show,"let body_height=")!==1
+       ||contractCount(show,"window.fixed_size(Vec2::new(width,height))")!==1
+       ||contractCount(show,'master.fixed_form_region("address-detail",body_height,')!==1)
+      flag("popup width/height owner or actual consumption changed");
+  }
+  return hits;
 }
 function addressDetailHierarchySelfTest(root){
-  for(const [file,required,mutation] of addressDetailHierarchyRules){
+  const files=new Set([...addressDetailOwners,...addressDetailConstants].map(([file])=>file));
+  for(const file of files){
     const source=readFileSync(resolve(root,"egui-app/src",file),"utf8");
     assert.equal(auditAddressDetailHierarchy(source,file).length,0,"address detail positive "+file);
-    const code=productionTokens(source).map(t=>t.literal??t.v);
-    const before=productionTokens(required).map(t=>t.literal??t.v);
-    const after=productionTokens(mutation).map(t=>t.literal??t.v);
-    const index=code.findIndex((_,i)=>before.every((token,j)=>code[i+j]===token));
-    assert.ok(index>=0,"missing address detail mutation anchor "+file);
-    code.splice(index,before.length,...after);
-    assert.equal(contractCount(code,required),0,"address detail mutation escaped "+file);
   }
+  for(const [file,before,after] of addressDetailMutations){
+    const source=readFileSync(resolve(root,"egui-app/src",file),"utf8").replace(/\r\n/g,"\n");
+    assert.equal(source.split(before).length,2,"address detail mutation anchor "+file+" "+before);
+    assert.ok(auditAddressDetailHierarchy(source.replace(before,after),file).length>0,
+      "address detail mutation escaped "+file+" "+before);
+  }
+  console.log("ADDRESS_DETAIL_HIERARCHY_SELFTEST",addressDetailMutations.length);
 }
 
 function main(){
