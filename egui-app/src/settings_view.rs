@@ -2843,9 +2843,22 @@ impl SettingsView {
             modal.row["policy"]["pricing"]=json!("RETAIL_PRICE");
             channel_set_fulfillment(&mut modal.row,"PICKUP");
         }
-        // Preserve existing channel-to-location references in the geometry
-        // fixture. Replacing the entire directory invalidated unrelated rows
-        // when the real apply validator ran.
+        // The real apply validator requires BOTH reserved legacy origins
+        // and the existing channels' location-0 reference. Keep the fixture's
+        // custom rows and add only the missing canonical origins.
+        let locations=self.draft["dispatchLocations"].as_array_mut().expect("geometry locations");
+        for location in canonical("dispatchLocations",None).as_array().unwrap(){
+            if !locations.iter().any(|row|row["id"]==location["id"]){
+                locations.push(location.clone());
+            }
+        }
+        self.source["settings"]=self.draft.clone();
+        bando_data_access::validate_business_directory(&self.draft)
+            .expect("geometry fixture must satisfy the real directory validator before editing");
+        if ready{
+            bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row)
+                .expect("ready geometry channel must have valid policy references");
+        }
         self.channel_modal=Some(modal);
     }
     pub(crate) fn geometry_current_channel_state(&self)->(&Value,Option<(usize,&Value)>){

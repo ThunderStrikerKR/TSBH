@@ -7,6 +7,6 @@
     "egui-app/src/main.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "고정 목록 및 팝업, 플랫폼 선택, 기본 출고지·계좌 지정 및 삭제 보호의 Windows 1920×1080 및 1500px 이하 화면 미확인. 접수 자동 적용 미완료. 278차 UI-16F B2B 접수 플랫폼 추가, 기타 선택 시 직접 입력, 쇼핑몰 식별 입력 제거 및 기존 고정 팝업/저장 경계 유지 후 Windows 실화면 미확인. 325차 신규 판매 경로 탭 자동 검사에서 격리 fixture의 기존 출고지 참조 단절 확인 및 fixture 수정. 생산 UI 변경 없음, Windows 실제 실행 미검증.",
+  "reason": "고정 목록 및 팝업, 플랫폼 선택, 기본 출고지·계좌 지정 및 삭제 보호의 Windows 1920×1080 및 1500px 이하 화면 미확인. 접수 자동 적용 미완료. 278차 UI-16F B2B 접수 플랫폼 추가, 기타 선택 시 직접 입력, 쇼핑몰 식별 입력 제거 및 기존 고정 팝업/저장 경계 유지 후 Windows 실화면 미확인. 325차 신규 판매 경로 탭 자동 검사에서 격리 fixture의 기존 출고지 참조 단절 확인 및 fixture 수정. 생산 UI 변경 없음, Windows 실제 실행 미검증. 327차 d6e695e Windows geometry 재실패: 기존 location-0 보존만으로는 STORE/FACTORY 필수 식별자 누락이 해결되지 않아 fixture에 정규 출고지 추가, 편집 전 실제 validator 검사. 수정 후 Windows 실행 미검증.",
   "releaseDecision": "NOT_APPROVED"
 }
