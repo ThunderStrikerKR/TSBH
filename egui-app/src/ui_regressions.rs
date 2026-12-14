@@ -1519,15 +1519,17 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
-                    if kind==1&&frame>=7{
+                    if matches!(kind,1|3|5)&&frame>=7{
                         let rail_width=form.outer.right()-form.inner.right();
                         if height>=950.0{
                             assert!(rail_width.abs()<=1.0,
-                                "maximum-content dispatch form must not scroll when the work area fits: {width}/{height}, rail {rail_width}");
-                            let status=samples.iter().find(|s|s.role=="settings editor status").expect("reserved status");
-                            assert!(form.inner.expand(0.5).contains_rect(status.rect),
-                                "all dispatch content, including the maximum status reservation, must fit");
-                        }else if height==550.0{
+                                "maximum-content finite form must not scroll when the work area fits: {width}/{height}, rail {rail_width}");
+                            if matches!(kind,1|3){
+                                let status=samples.iter().find(|s|s.role=="settings editor status").expect("reserved status");
+                                assert!(form.inner.expand(0.5).contains_rect(status.rect),
+                                    "all editor content, including the maximum status reservation, must fit");
+                            }
+                        }else if height==550.0&&kind!=5{
                             assert!((rail_width-18.0).abs()<=1.0,
                                 "short work area must retain the native overflow rail");
                         }
@@ -1780,7 +1782,8 @@ pub(crate) mod general_screen_geometry_tests {
                         &&(current_footer.right()-header.right()).abs()<=0.5,"modal footer must keep the header grid");
                     if let Some(old)=footer{assert_rect_geometry("fixed form footer",current_footer,old,0.5);}
                     else{footer=Some(current_footer);}
-                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v)&&reached_status&&rail_verified{break;}
+                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v)&&reached_status&&rail_verified
+                        &&(!matches!(kind,1|3|5)||frame>=7){break;}
                     // Drive the real outer native scrollbar; keep the pointer
                     // near the top-left, away from the nested sender list.
                     target=Some(egui::pos2(form.inner.left()+4.0,form.inner.top()+10.0));

@@ -1311,7 +1311,7 @@ impl SettingsView{
         let title=if field(&modal.row,"id").is_empty(){"사업자 등록"}else{"사업자 수정"};
         let busy=self.address_popup.is_some();let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+        let height=settings_layout::business_editor_body_height(area,width,original.is_some());
         crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,title,"business-editor",area,width,height,!busy,|workspace|{
                     settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,true,&mut modal,|sections,modal|{
@@ -1536,7 +1536,7 @@ impl SettingsView{
         let title=if field(&modal.row,"id").is_empty(){"판매 경로 등록"}else{"판매 경로 수정"};
         let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=crate::popup::modal_editor_body_max_height(area.height()).min(570.0);
+        let height=settings_layout::channel_editor_body_height(area,width,original.is_some());
         crate::popup::modal_backdrop(ctx,"channel-editor-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,title,"channel-editor",area,width,height,true,|workspace|{
                     settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{
@@ -1819,7 +1819,7 @@ impl SettingsView{
             cancel=closed;apply=chosen.is_some();target=chosen;
         }else{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-            let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+            let height=settings_layout::sender_editor_body_height(area,width,original.is_some());
             crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
             let close=crate::popup::fixed_form_editor_window(ctx,title,"sender-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
@@ -1830,7 +1830,7 @@ impl SettingsView{
                                         if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
                                             sections.section("기본 송하인으로 사용할 출고지",|ui|{
                                                 let _=crate::ui_layout::fixed_result_viewport(ui,"sender-location-selection",
-                                                    theme::MANAGEMENT_COMPACT_ROW_HEIGHT*5.0,|list|{
+                                                    theme::MANAGEMENT_COMPACT_ROW_HEIGHT*settings_layout::SENDER_LOCATION_ROWS as f32,|list|{
                                                         for location in locations.as_array().into_iter().flatten(){
                                                             let location_id=field(location,"id");
                                                             let owner=field(location,"senderId");

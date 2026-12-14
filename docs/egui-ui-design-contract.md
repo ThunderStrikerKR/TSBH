@@ -873,3 +873,7 @@
 ### 307차 SET-GRID-04 — 주소 검색 레이아웃 공통 소유권 (Q1 승인)
 - 기준 MAIN 60ec51f894cb711274a1376fb44c62ab0e4e2254. 기존 주소 검색/상세 확인 2단계, 실제 검색/검증/IME/키보드/선택 ID/데이터 저장 계약 유지. search body, input/status toolbar, wrapped base/detail pair 및 result row/metadata를 ui_layout 공통 합성 역할로 이전. 실제 버튼 caption 최소 폭과 동일한 예약 폭, 8pt toolbar gap 및 viewport height 예산을 공통화. 상세주소 220pt 최소 선호 폭, 우편번호 76pt 선호 폭 및 기존 hover/focus/selected 역할 보존. 128pt 일반 폼 grid 강제 적용 없음.
 - 화면 내부 raw spacing/paint/row allocation/button width 경로를 정적 계약에서 차단, 공통 API inventory 갱신. 10행 표, 일반 설정 폼 및 업무/DB 로직 수정 없음. 기존 CI 및 Windows 실화면은 미확인. PATCHED / NOT_VERIFIED.
+
+### 309차 — 최대 노출 콘텐츠 기준 설정 폼 높이
+- 입출고지의 maximum_fixed_form_body_height 정책을 사업자, 판매 경로, 송하인 편집 및 계좌/입출고지/송하인 이전에 확대. 선택 정보 최대 펼침, 기타 플랫폼, 신규 등록 및 중복 선택, 상태 공간을 포함하고 현재 데이터나 선택 탭으로 높이를 바꾸지 않는다. 가용 작업 영역만 상한으로 사용하며 검색 결과, 기존 5행 송하인 선택 및 10행 등록표는 유지.
+- 전용 높이 제한 570/690pt 제거. 이전 상태 메시지는 공통 42pt 행과 전체 메시지 툴팁으로 최대 범위를 제한. 상세주소 검색은 별도 범위. 회귀 및 소스 계약 보강. PATCHED / NOT_VERIFIED. 기존 309차 Native CI 실패(정적 gate fixture 및 별도 output/unused 문제)와 병행 차수 변경은 구분해 실제 후속 CI 및 Windows 화면 검증 필요.

@@ -1218,7 +1218,7 @@ const compositeContracts = {
   "settings_layout.rs:fulfillment_choices":{"popup::modal_grid_row":1,"checkbox::compact_group":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
-  "settings_layout.rs:transfer_status":{"ui_primitives::overflow_tooltip":1},
+  "settings_layout.rs:transfer_status":{"ui_layout::fixed_row":1,"ui_primitives::overflow_tooltip":1},
   "ui_layout.rs:fixed_row_with_deferred_trailing":{"fixed_row":1},
   "ui_layout.rs:management_scroll_page":{"scroll_area":1},
   "settings_layout.rs:card_save_footer":{"ui_layout::fixed_row":1,"button::action":1},
@@ -2574,6 +2574,8 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"Self::Editor=>crate::popup::modal_grid_row(ui,label,control)");
     expect(code,"detail_action_min(ui).max(InputAction::AddressSearch.button_width(ui)).max(InputAction::BusinessLookup.button_width(ui))");
     expect(code,'input_action_controls(ui,"사업자등록번호",FieldRow::Editor,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,InputAction::BusinessLookup,input).1');
+    expect(code,"let height=transfer_body_height(area,width,role);");
+    expect(code,"modal_editor_body_max_height(",0);
     expect(code,"let (field,button)=input_action_controls(ui,label,row,preferred_input,InputAction::AddressSearch,input);");
     expect(code,"let stacked=line.available_width()<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width;");
     expect(code,"line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner");
@@ -2635,7 +2637,10 @@ function auditSettingsSectionContracts(source,file,partial=false){
   }
   if(!partial){expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
     expect(code,"let height=settings_layout::dispatch_editor_body_height(area,width,original.is_some());");
-    expect(code,"modal_editor_body_max_height(area.height()).min(460.0)",0);
+    expect(code,"let height=settings_layout::business_editor_body_height(area,width,original.is_some());");
+    expect(code,"let height=settings_layout::channel_editor_body_height(area,width,original.is_some());");
+    expect(code,"let height=settings_layout::sender_editor_body_height(area,width,original.is_some());");
+    expect(code,"modal_editor_body_max_height(",0);
   }
   const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs),parents=[],active=[],fnBodies=new Map(),fnTokens=new Map();
   for(let i=0;i<v.length;i++){

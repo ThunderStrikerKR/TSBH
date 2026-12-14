@@ -192,6 +192,56 @@ pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool
     })
 }
 
+/// A finite editor reserves its largest branch, never its current state.
+/// The input/action owner switches to stacked rows when the value column
+/// is too narrow. Use the preferred full label budget conservatively.
+fn input_action_extra_height(body_width:f32)->f32{
+    let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);
+    if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{
+        theme::ACTION_STANDARD_HEIGHT+theme::SPACING
+    }else{0.0}
+}
+fn field_rows(count:usize)->(usize,f32){(count,count as f32*theme::INPUT_HEIGHT)}
+fn detail_rows(editing:bool,count:usize)->(usize,f32){
+    field_rows(if editing{count}else{0})
+}
+
+pub(super) fn business_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+        let extra=input_action_extra_height(body_width);
+        [
+            (9,9.0*theme::INPUT_HEIGHT+extra),
+            // Email, subsidiary number, optional heading, address, industry,
+            // category; reserve the fully expanded branch plus its lookup.
+            (6,6.0*theme::INPUT_HEIGHT+extra),
+            field_rows(2), // account and potentially visible legacy catalog
+            detail_rows(editing,2),
+        ]
+    })
+}
+
+pub(super) fn channel_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|_|[
+        field_rows(3), // include the custom platform input
+        field_rows(3),
+        detail_rows(editing,2),
+    ])
+}
+
+// Shared maximum layout of the seven sender fields, also nested in transfer.
+fn sender_field_sections(body_width:f32)->[(usize,f32);3]{
+    [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(body_width)),field_rows(2)]
+}
+pub(super) const SENDER_LOCATION_ROWS:usize=5;
+pub(super) fn sender_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+        let [identity,address,contact]=sender_field_sections(body_width);
+        [identity,address,contact,
+            (1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
+            detail_rows(editing,3)]
+    })
+}
+
 /// Both the grid owner and command renderer reserve the same native caption floor.
 fn detail_action_min(ui:&Ui)->f32{
     [
@@ -274,11 +324,41 @@ impl TransferRole{
     }
 }
 
+// The three transfer roles share chrome, not a common arbitrary height.
+// Reserve the maximum target branch (including duplicate selection and
+// status), independently of the currently selected registration tab.
+fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
+    let error_height=if matches!(role,TransferRole::Sender){0.0}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT};
+    crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{
+        let field=theme::INPUT_HEIGHT;
+        let gap=theme::SPACING;
+        let status=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+        let tabs=crate::button::action_style(theme::ButtonRole::ManagementTab,true,false).0
+            +2.0*f32::from(theme::NAVIGATION_STRIP_INSET);
+        // The framed three-option group uses two columns only when both
+        // panes keep their approved minimum width. Five options are vertical.
+        let choice_rows=if matches!(role,TransferRole::Dispatch){5}
+            else if body_width-2.0*theme::SPACE_12>=2.0*214.0+theme::SPACE_24{2}else{3};
+        let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status;
+        let target=match role{
+            TransferRole::Dispatch=>field_rows(1),
+            TransferRole::Account=>(6,tabs+4.0*field+status),
+            TransferRole::Sender=>{
+                let nested=sender_field_sections(body_width).iter().map(|(rows,height)|
+                    theme::MODAL_SECTION_TITLE_HEIGHT+*height+*rows as f32*gap
+                ).sum::<f32>()+2.0*theme::SECTION_DIVIDER_HEIGHT;
+                (3,tabs+nested+status)
+            }
+        };
+        [(1,2.0*field+gap),(3,choice_height),target]
+    })
+}
+
 pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,busy:bool,
     render:impl FnOnce(&mut Ui)->Option<R>,
 )->(bool,Option<R>){
     let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-    let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
+    let height=transfer_body_height(area,width,role);
     let mut cancel=false;
     let mut apply=None;
     let (title,backdrop,window,body,apply_label)=role.dialog();
@@ -380,16 +460,22 @@ pub(super) fn transfer_target<R>(form:&mut crate::popup::ModalSectionStack<'_>,r
 }
 
 pub(super) fn transfer_status(ui:&mut Ui,status:&str,state:theme::TextState){
-    let response=ui.add(crate::ui_primitives::label_for_explicit_tooltip(typography::caption_with_state(status,state)));
-    let overflow=crate::ui_primitives::text_exceeds_rect(response.rect.size(),response.rect.intersect(ui.clip_rect()));
-    crate::ui_primitives::overflow_tooltip(response,overflow,status);
+    // A potentially long database-derived caption must not grow the
+    // maximum form budget. Keep the full message accessible by tooltip.
+    let width=ui.available_width();
+    crate::ui_layout::fixed_row(ui,Vec2::new(width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
+        Layout::top_down(Align::Min),|slot|{
+            let response=slot.add(crate::ui_primitives::label_for_explicit_tooltip(typography::caption_with_state(status,state)));
+            let overflow=crate::ui_primitives::text_exceeds_rect(response.rect.size(),response.rect.intersect(slot.clip_rect()));
+            crate::ui_primitives::overflow_tooltip(response,overflow,status);
+        });
 }
 
 pub(super) fn transfer_error(body:&mut Ui,error:Option<&str>,busy:bool){
     let width=body.available_width();
     let message=error.or(if busy{Some("처리 중…")}else{None});
     if message.is_some_and(|text|!text.trim().is_empty()){
-        crate::ui_layout::fixed_status_slot(body,width,42.0,message,message,
+        crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,message,message,
             if error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
             else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)});
     }
@@ -417,4 +503,26 @@ pub(super) fn sender_location_row(line:&mut Ui,id:&str,label:&str,checked:&mut b
                 false
             }else{response.changed()}
         }).1
+}
+
+#[cfg(test)]
+mod maximum_settings_form_height_tests{
+    use super::*;
+    #[test]
+    fn finite_editors_reserve_maximum_branches_and_only_workspace_caps_height(){
+        let tall=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,1500.0));
+        let short=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,550.0));
+        for height in [dispatch_editor_body_height,business_editor_body_height,channel_editor_body_height,sender_editor_body_height]{
+            let create=height(tall,560.0,false);
+            let edit=height(tall,560.0,true);
+            assert!(edit>create);
+            assert!(height(short,560.0,true)<edit);
+            assert!(height(tall,330.0,true)>=edit);
+        }
+        let dispatch=transfer_body_height(tall,560.0,TransferRole::Dispatch);
+        let account=transfer_body_height(tall,560.0,TransferRole::Account);
+        let sender=transfer_body_height(tall,560.0,TransferRole::Sender);
+        assert!(dispatch<account&&account<sender);
+        assert!(transfer_body_height(short,560.0,TransferRole::Sender)<sender);
+    }
 }
