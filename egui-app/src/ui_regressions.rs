@@ -1480,7 +1480,8 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{
             for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]
-                .into_iter().chain((kind==1).then_some((420.0,550.0,1.0))){
+                .into_iter().chain((kind==1).then_some((420.0,550.0,1.0)))
+                .chain((kind==1).then_some((420.0,950.0,1.0))){
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),1,2,false);
@@ -1518,6 +1519,19 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
+                    if kind==1&&frame>=7{
+                        let rail_width=form.outer.right()-form.inner.right();
+                        if height>=950.0{
+                            assert!(rail_width.abs()<=1.0,
+                                "maximum-content dispatch form must not scroll when the work area fits: {width}/{height}, rail {rail_width}");
+                            let status=samples.iter().find(|s|s.role=="settings editor status").expect("reserved status");
+                            assert!(form.inner.expand(0.5).contains_rect(status.rect),
+                                "all dispatch content, including the maximum status reservation, must fit");
+                        }else if height==550.0{
+                            assert!((rail_width-18.0).abs()<=1.0,
+                                "short work area must retain the native overflow rail");
+                        }
+                    }
                     let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=form.outer.top()+0.5)
                         .expect("native modal header").rect;
                     assert!((form.outer.left()-header.left()-12.0).abs()<=0.5

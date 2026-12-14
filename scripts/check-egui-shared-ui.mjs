@@ -1140,7 +1140,7 @@ const compositeContracts = {
   "ui_layout.rs:fixed_result_viewport":{"scrollbar::fixed_result_viewport":1},
   "scrollbar/mod.rs:fixed_result_viewport":{"fixed_native_viewport":1},
   "scrollbar/mod.rs:fixed_native_viewport":{"geometry::fixed_detached_row":1,"geometry::reserve_min_height":1,"scroll_area":1,".auto_shrink":1},
-  "scrollbar/mod.rs:fixed_form_viewport":{"fixed_native_viewport":1,"apply_management_scroll_role":1,"scroll_rail_geometry":1,".apply_shared_width":1},
+  "scrollbar/mod.rs:fixed_form_viewport":{"fixed_native_viewport":1,"apply_management_scroll_role":1,"fixed_form_content_width":1,".apply_shared_width":1},
   "popup/mod.rs:fixed_form_region":{".body_region":1,"scrollbar::fixed_form_viewport":1},
   "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
   "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
@@ -2616,7 +2616,10 @@ function auditSettingsSectionContracts(source,file,partial=false){
     if(v.includes("ModalSectionStack")||v.includes("modal_section_stack"))flag(0,"unreviewed section stack consumer or extension");
     return hits;
   }
-  if(!partial){expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);}
+  if(!partial){expect(code,"ModalSectionStack",1);expect(code,"modal_section_stack",1);
+    expect(code,"let height=settings_layout::dispatch_editor_body_height(area,width,original.is_some());");
+    expect(code,"modal_editor_body_max_height(area.height()).min(460.0)",0);
+  }
   const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs),parents=[],active=[],fnBodies=new Map(),fnTokens=new Map();
   for(let i=0;i<v.length;i++){
     while(active.length&&pairs.get(active.at(-1))<=i)active.pop();
@@ -2849,7 +2852,7 @@ function auditSectionTitle(source,file){
     expect('row.add(truncated_label(typography::caption(&format!("{count}개"))))');
     expect("let accent_width=3.0_f32.min(width);");
     expect("row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));");
-    expect("row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());");
+    expect("row.shared_allocate_exact_size(Vec2::new(accent_width,theme::MODAL_SECTION_TITLE_HEIGHT),Sense::hover());");
     expect("row.add(truncated_label(typography::structural_section_heading(title)));");
     expect("row.painter().rect_filled(accent,0.0,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));");
   }

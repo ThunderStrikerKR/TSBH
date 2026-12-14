@@ -1036,7 +1036,7 @@ impl SettingsView{
             cancel=closed;apply=chosen.is_some();request=chosen;
         }else{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-            let height=crate::popup::modal_editor_body_max_height(area.height()).min(460.0);
+            let height=settings_layout::dispatch_editor_body_height(area,width,original.is_some());
             crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
             let close=crate::popup::fixed_form_editor_window(ctx,title,"dispatch-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{

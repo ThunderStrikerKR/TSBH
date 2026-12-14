@@ -793,13 +793,40 @@ pub(crate) fn modal_editor_body_max_height(work_area_height:f32)->f32 {
 /// The same structural budget for every flowing modal. Viewers without
 /// a footer do not reserve a phantom action row.
 pub(crate) fn modal_body_height_budget(work_area_height:f32,has_footer:bool)->f32 {
+    modal_available_body_height(work_area_height,has_footer)
+        .min(theme::MANAGEMENT_MODAL_BODY_MAX_HEIGHT)
+}
+
+fn modal_available_body_height(work_area_height:f32,has_footer:bool)->f32{
     let fixed=2.0*theme::MODAL_PANEL_PADDING_Y
         +2.0*theme::FRAME_STROKE_WIDTH
         +theme::MODAL_HEADER_HEIGHT
         +theme::MODAL_MASTER_WORKSPACE_GAP
         +if has_footer {modal_workspace_footer_reserve()} else {0.0};
     (work_area_height-fixed).max(1.0)
-        .min(theme::MANAGEMENT_MODAL_BODY_MAX_HEIGHT)
+}
+
+/// Stable maximum-content policy for finite forms, not a fit-current-content
+/// policy. Each section declares its maximum row count and combined row
+/// heights at the actual width budget. Zero rows omit an unavailable section
+/// (e.g. management commands in create mode). Include every possible status
+/// row. Only the available work-area height can limit this reservation.
+pub(crate) fn maximum_fixed_form_body_height<const N:usize>(
+    area:Rect,width:f32,status_height:f32,
+    sections:impl FnOnce(f32)->[(usize,f32);N],
+)->f32{
+    let host_width=width+theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT
+        -theme::MODAL_MASTER_CONTENT_INSET;
+    let body_width=crate::scrollbar::fixed_form_content_width(host_width);
+    let mut required=status_height;
+    let mut started=false;
+    for (rows,combined_height) in sections(body_width){
+        if rows==0{continue;}
+        if started{required+=theme::SECTION_DIVIDER_HEIGHT;}
+        started=true;
+        required+=theme::MODAL_SECTION_TITLE_HEIGHT+combined_height+rows as f32*theme::SPACING;
+    }
+    required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))
 }
 
 fn modal_action_row_split_measured(

@@ -229,7 +229,7 @@ pub(crate) fn navigation_segment_child(
 fn accented_title_content(row:&mut Ui,width:f32,title:&str,count:Option<usize>){
     let accent_width=3.0_f32.min(width);
     row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));
-    let (accent,_)=row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());
+    let (accent,_)=row.shared_allocate_exact_size(Vec2::new(accent_width,theme::MODAL_SECTION_TITLE_HEIGHT),Sense::hover());
     let _label=row.add(truncated_label(typography::structural_section_heading(title)));
     row.painter().rect_filled(accent,0.0,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
     #[cfg(test)]
@@ -248,7 +248,7 @@ fn accented_title_content(row:&mut Ui,width:f32,title:&str,count:Option<usize>){
 pub(crate) fn section_title(ui:&mut Ui,title:&str){
     let width=ui.available_width().max(0.0);
     ui.shared_allocate_ui_with_layout(
-        Vec2::new(width,23.0),Layout::left_to_right(Align::Center),|row|{
+        Vec2::new(width,theme::MODAL_SECTION_TITLE_HEIGHT),Layout::left_to_right(Align::Center),|row|{
             accented_title_content(row,width,title,None);
         }
     );

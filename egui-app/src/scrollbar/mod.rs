@@ -43,6 +43,12 @@ fn fixed_native_viewport<R>(
     result
 }
 
+/// Width available to form content even when the native rail is visible.
+pub(crate) fn fixed_form_content_width(width:f32)->f32{
+    let rail=scroll_rail_geometry(ManagementScrollRole::Standard);
+    (width-rail.width-rail.inner_margin-rail.outer_margin-crate::theme::SPACE_12).max(1.0)
+}
+
 /// Fixed input form: reserve the complete rail before native layout, even
 /// while it is absent or animating. The caller cannot omit the width policy.
 /// Keep 16pt between the form content and native rail: 12pt body clearance
@@ -51,8 +57,7 @@ pub(crate) fn fixed_form_viewport<R>(
     ui:&mut Ui,id:&str,height:f32,render:impl FnOnce(&mut Ui)->R
 )->R{
     apply_management_scroll_role(ui,ManagementScrollRole::Standard);
-    let rail=scroll_rail_geometry(ManagementScrollRole::Standard);
-    let reserved=(ui.available_width()-rail.width-rail.inner_margin-rail.outer_margin-crate::theme::SPACE_12).max(1.0);
+    let reserved=fixed_form_content_width(ui.available_width());
     #[cfg(test)]
     let start=crate::ui_test_support::form_trace_start();
     let (_outer,output)=fixed_native_viewport(ui,id,height,|body|{

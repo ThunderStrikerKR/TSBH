@@ -79,6 +79,9 @@ fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{
     preferred.min((ui.available_width()-theme::SPACE_12-action_min).max(1.0))
 }
 
+const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
+const FULFILLMENT_MIN_PANE_WIDTH:f32=112.0;
+
 /// Measure the native action before allocating the input. The action width is
 /// a minimum, not a cap; a narrow control column must stack rather than grow
 /// the enclosing scroll form. Both address and postcode fields use this owner.
@@ -92,7 +95,7 @@ pub(super) fn address_search_controls(
     // when the common label row would otherwise leave only 60pt.
     let label_width=action_label_width(ui,label_width,button_width);
     crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
-        let stacked=line.available_width()<60.0+theme::SPACE_8+button_width;
+        let stacked=line.available_width()<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width;
         let draw=|slot:&mut Ui,stacked:bool|{
             let available=slot.available_width();
             let input_width=if stacked{available}else{available-button_width-theme::SPACE_8};
@@ -120,10 +123,35 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
         // The label row is horizontal; the choices must own a vertical
         // child before the shared pair can fall back to a single column.
         crate::checkbox::compact_group(line,|column|{
-            crate::popup::modal_body_pair_with_gap(column,selected,112.0,theme::SPACE_8,
+            crate::popup::modal_body_pair_with_gap(column,selected,FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8,
                 |left,selected|draw(left,selected,0),|right,selected|draw(right,selected,1));
         });
     });
+}
+
+/// The dispatch form has a finite maximum: three field rows, all six
+/// fulfillment choices, all three management commands in edit mode, and
+/// one reserved status row. Values, validation, and permissions cannot
+/// shrink or grow the window. Narrow widths include the responsive fallback
+/// before the window height is chosen.
+pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+        // The grid can reduce the label width for native action minima.
+        // Use its full preferred width here as a conservative value budget.
+        let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);
+        let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};
+        let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);
+        let checkbox_height=(choices as f32*theme::SPACE_24
+            +choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);
+        let address_height=if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8
+            +theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{
+            theme::INPUT_HEIGHT+theme::SPACING+theme::ACTION_STANDARD_HEIGHT
+        }else{theme::INPUT_HEIGHT};
+        [
+            (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
+            if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},
+        ]
+    })
 }
 
 /// Both the grid owner and command renderer reserve the same native caption floor.

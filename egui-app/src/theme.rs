@@ -320,6 +320,8 @@ const RECEPTION_CLIENT_SUMMARY_BORDER: Color32 = DIVIDER;
 // The 34pt title row still fully accommodates the standard "+ 새 주문"
 // button and other header controls without shortening their labels.
 pub const SECTION_HEADER_HEIGHT: f32 = 34.0;
+/// Structural section accent and heading row, shared with maximum form budgets.
+pub const MODAL_SECTION_TITLE_HEIGHT: f32 = 23.0;
 // Recipient navigator in a section title row: same segmented INPUT surface
 // and 28pt arrow targets as the Order History date picker, with the current
 // recipient name and 1/N progress between arrows. No extra tab/body row.
