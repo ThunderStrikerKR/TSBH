@@ -937,6 +937,9 @@ pub(crate) struct ModalSectionStack<'a>{
     content_width:f32,
 }
 impl ModalSectionStack<'_>{
+    pub(crate) fn navigation_tabs(&mut self,labels:&[(&str,bool,bool)])->Option<usize>{
+        crate::button::management_tabs(self.form.ui,labels)
+    }
     pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
         let content_width=self.content_width;
         // The first group's native minimum must not become the next group's

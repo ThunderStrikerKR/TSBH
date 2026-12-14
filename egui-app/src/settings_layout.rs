@@ -138,6 +138,16 @@ pub(crate) fn form_selection_controls<'a>(ui:&mut Ui,label:&str,row:FieldRow,rol
     })
 }
 
+pub(super) fn form_checkbox_controls(ui:&mut Ui,label:&str,value:&mut bool)->egui::Response{
+    FieldRow::Editor.render(ui,label,60.0,|line|crate::checkbox::checkbox(line,value,"",true))
+}
+pub(super) fn form_percent_controls(ui:&mut Ui,label:&str,value:&mut String)->egui::Response{
+    FieldRow::Editor.render(ui,label,60.0,|line|{
+        let response=crate::input::compact_text_field(line,value,48.0,true);
+        line.label(typography::body("%"));
+        response
+    })
+}
 pub(super) fn readonly_row(ui:&mut Ui,label:&str,value:&str){
     crate::popup::modal_grid_row(ui,label,|line|{
         let text=if value.is_empty(){typography::caption("미확인")}else{typography::body(value)};
@@ -287,17 +297,20 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
     })
 }
 
-pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
+pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool,current:bool)->f32{
+    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,
+        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::SPACING}else{0.0},|body_width|{
         let (value_width,_,_)=editor_value_widths(ctx,body_width);
         let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());
-        [
-            field_rows(3),
-            field_rows(4),
-            (2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width))),
-            detail_rows(editing,2),
-        ]
-    })
+        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));
+        match tab{
+            0=>[field_rows(4),field_rows(1),detail_rows(editing,2),(0,0.0)],
+            1=>[field_rows(3),field_rows(2),(0,0.0),(0,0.0)],
+            2=>[field_rows(2),managed,(0,0.0),(0,0.0)],
+            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],
+        }
+    });
+    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}
 }
 
 // Shared maximum layout of the seven sender fields in edit and transfer.

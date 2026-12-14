@@ -101,7 +101,7 @@ pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
 /// SC-05: a configured channel must resolve its selected master records.
-fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),String>{
+pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),String>{
     use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy,SenderPolicy,PricingPolicy,WorkflowPolicy};
     let Some(policy)=read_channel_policy(row)?else{return Ok(());};
     let business=dispatch_text(row,"businessId");
@@ -1209,6 +1209,9 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
         if let Some(error)=sales_channel_error(settings,old,row){return Err(error.into());}
         let id=dispatch_text(row,"id");
         let prior=old.iter().find(|r|dispatch_text(r,"id")==id);
+        if row.get("showInReception").is_some_and(|value|!value.is_boolean()){
+            return Err("접수창 표시 설정을 확인하세요.".into());
+        }
         use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy,FreightPolicy,LEGACY_TEMPLATES,legacy_template_policy};
         let parsed=read_channel_policy(row)?;
         let policy_changed=prior.and_then(|r|r.get("policy"))!=row.get("policy");
