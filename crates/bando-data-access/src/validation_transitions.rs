@@ -427,6 +427,56 @@ mod tests{
             &json!({"dispatchLocations":locations}),&json!({"dispatchLocations":configured})).is_err());
         assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),reloaded);
     }
+    #[test]
+    fn staged_sales_channel_transition_preserves_legacy_receipts_in_sqlite(){
+        // Use the same production settings CAS and relational readback
+        // fixture pattern as the dispatch capability round-trip above.
+        let mut conn=rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE core_schema(key TEXT,version INTEGER);
+            INSERT INTO core_schema VALUES ('business-core',2);
+            CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);
+            CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_product_prices(product_id TEXT,payload TEXT);
+            CREATE TABLE core_clients(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_orders(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_recipients(id TEXT PRIMARY KEY,order_id TEXT,position INTEGER,payload TEXT);
+            CREATE TABLE core_items(id TEXT PRIMARY KEY,recipient_id TEXT,position INTEGER,payload TEXT);").unwrap();
+        let legacy=json!({"id":"legacy","name":"기존 판매","businessId":"b",
+            "platform":"B2B 접수","active":false});
+        let channels=json!([legacy.clone()]);
+        let root=json!({"revision":7,"settings":{"accounts":[],
+            "businessProfiles":[{"id":"b","name":"가상 사업자","active":true}],
+            "salesChannels":channels.clone()},
+            "aliases":[],"queue":[],"exports":[],"workflow":{"shipments":[]}});
+        let historical=json!({"id":"old","orderType":"DEALER","salesChannelId":"legacy",
+            "confirmedAt":"2026-11-01","pricesLocked":true,
+            "confirmationSnapshot":{"data":{"salesChannelId":"legacy"}}});
+        conn.execute("INSERT INTO app_state VALUES (1,?1)",[root.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_orders VALUES ('old',0,?1)",[historical.to_string()]).unwrap();
+        let before=crate::read_v2_snapshot(&conn).unwrap();
+        let mut converted=legacy.clone();
+        converted["policy"]=json!({"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
+            "pricing":"CLIENT_TIER","sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}});
+        let same_id=json!([converted.clone()]);
+        let error=crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":same_id}),&json!({"salesChannels":channels.clone()})).unwrap_err();
+        assert!(error.contains("기존 확정 주문"));
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),before);
+        // Explicit separate staged identity is allowed, without automatically
+        // creating a mapping or altering the existing receipt/registry row.
+        converted["id"]=json!("staged");converted["name"]=json!("신규 판매");
+        let staged=json!([legacy,converted]);
+        let saved=crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":staged.clone()}),&json!({"salesChannels":channels})).unwrap();
+        assert_eq!(saved["revision"],8);
+        assert_eq!(saved["orders"],before["orders"]);
+        assert_eq!(saved["workflow"],before["workflow"]);
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
+        let mut activated=staged.clone();activated[1]["active"]=json!(true);
+        assert!(crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":activated}),&json!({"salesChannels":staged})).is_err());
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
+    }
     #[test] fn immutable_variant_id_cannot_hide_price_change(){
         let a=json!({"products":[{"id":"p","variants":[{"id":"v","retail":10}]}]});
         let mut b=a.clone();b["products"][0]["variants"][0]=json!({"id":"other","retail":20});

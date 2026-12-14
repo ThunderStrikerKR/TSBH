@@ -1225,6 +1225,18 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
             return Err("신규 판매 경로 정책의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into());
         }
         if policy_changed{
+            // A confirmed legacy order has no v2 frozen terms. Reusing its
+            // channel ID for a v2 policy would make the historical order
+            // resolve against the new registry contract, even while staged.
+            // Do not infer or backfill historical policy from today's settings.
+            if current&&prior.is_some_and(|r|
+                r["policy"]["version"].as_u64()!=Some(crate::rules::sales_channel_policy::CURRENT_VERSION))&&
+                dispatch_list(&state["orders"]).iter().any(|order|
+                    dispatch_text(order,"salesChannelId")==id&&
+                    (!order["confirmedAt"].is_null()||order["pricesLocked"]==true)&&
+                    order.pointer("/confirmationSnapshot/salesChannelTerms").is_none()){
+                return Err("기존 확정 주문이 연결된 판매 경로의 정책을 전환할 수 없습니다.".into());
+            }
             if prior.is_some_and(|r|r.get("policy").is_some())&&!current{
                 return Err("등록된 업무 정책을 제거하거나 이전 정책으로 되돌릴 수 없습니다.".into());
             }
