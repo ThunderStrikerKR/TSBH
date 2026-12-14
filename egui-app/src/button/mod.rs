@@ -803,6 +803,10 @@ pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Optio
         |slot|navigation_strip(slot,labels,true,false)).1
 }
 
+pub(crate) fn management_tabs_height()->f32{
+    action_style(ButtonRole::ManagementTab,true,false).0+2.0*f32::from(theme::NAVIGATION_STRIP_INSET)
+}
+
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
     navigation_strip(ui,labels,false,false)
 }

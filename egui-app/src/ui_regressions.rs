@@ -1481,7 +1481,7 @@ pub(crate) mod general_screen_geometry_tests {
         // Tall logical work areas distinguish insufficient reservations from
         // legitimate overflow. Change conditional content in the same window.
         for kind in 0..=6{
-            for (width,scale) in [(1000.0,1.0),(620.0,1.25),(1000.0,1.5),(1000.0,2.0)]{
+            for (width,scale) in [1000.0,620.0,420.0].into_iter().flat_map(|width|[1.0,1.25,1.5,2.0].into_iter().map(move |scale|(width,scale))){
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
@@ -1496,7 +1496,7 @@ pub(crate) mod general_screen_geometry_tests {
                         let mut raw=egui::RawInput{screen_rect:Some(screen),
                             time:Some(ctx.input(|input|input.time)+0.05),predicted_dt:0.05,..Default::default()};
                         raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
-                        let _=ctx.run(raw,|ctx|{
+                        let output=ctx.run(raw,|ctx|{
                             begin_component_geometry();
                             egui::CentralPanel::default().show(ctx,|_|{});
                             page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
@@ -1510,7 +1510,25 @@ pub(crate) mod general_screen_geometry_tests {
                         let labels=samples.iter().filter(|s|s.role=="form label"&&s.form.is_some()).collect::<Vec<_>>();
                         let dividers=samples.iter().filter(|s|s.role=="editor grid divider").collect::<Vec<_>>();
                         assert!(!labels.is_empty()&&!dividers.is_empty(),"form {kind} requires actual grid dividers");
+                        fn collect_grid_paint(shape:&egui::Shape,clip:Rect,out:&mut Vec<(Rect,Rect)>){
+                            match shape{
+                                egui::Shape::Rect(r) if r.fill==egui::Color32::from_gray(54)
+                                    &&(r.rect.width()-1.0).abs()<=0.5=>out.push((r.rect,clip)),
+                                egui::Shape::Vec(shapes)=>for shape in shapes{collect_grid_paint(shape,clip,out);},
+                                _=>{},
+                            }
+                        }
+                        let mut paint=Vec::new();
+                        for shape in &output.shapes{collect_grid_paint(&shape.shape,shape.clip_rect,&mut paint);}
                         for divider in &dividers{
+                            assert_eq!(paint.iter().filter(|(rect,clip)|
+                                (rect.left()-divider.rect.left()).abs()<=0.5
+                                &&(rect.top()-divider.rect.top()).abs()<=0.5
+                                &&(rect.bottom()-divider.rect.bottom()).abs()<=0.5
+                                &&clip.expand(0.5).contains_rect(divider.rect.intersect(divider.clip))).count(),1,
+                                "native divider paint must match the recorded clipped span");
+                            let owners=samples.iter().filter(|s|s.role=="editor section group"&&s.rect.expand(0.5).contains_rect(divider.rect)).count();
+                            assert_eq!(owners,1,"divider belongs to one actual group");
                             assert!((divider.rect.width()-1.0).abs()<=0.5);
                             assert!(form.inner.expand(0.5).contains_rect(divider.rect));
                             assert!(divider.clip.expand(0.5).contains_rect(divider.rect));

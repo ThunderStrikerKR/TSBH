@@ -100,7 +100,10 @@ impl InputAction{
         match self{Self::AddressSearch=>"주소 검색",Self::BusinessLookup=>"조회"}
     }
     fn button_width(self,ui:&Ui)->f32{
-        crate::button::registry_action_width(ui,self.caption(),
+        self.button_width_at(ui.ctx(),ui.style())
+    }
+    fn button_width_at(self,ctx:&Context,style:&egui::Style)->f32{
+        crate::button::registry_action_width_at(ctx,style,self.caption(),
             theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH)
     }
     fn enabled(self)->bool{
@@ -121,7 +124,7 @@ fn input_action_controls(
 )->(egui::Response,egui::Response){
     let button_width=action.button_width(ui);
     row.render(ui,label,button_width,|line|{
-        let stacked=line.available_width()<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width;
+        let stacked=input_action_is_stacked(line.available_width(),button_width);
         let draw=|slot:&mut Ui,stacked:bool|{
             let available=slot.available_width();
             let input_width=if stacked{available}else{available-button_width-theme::SPACE_8};
@@ -175,19 +178,14 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 /// one reserved status row. Values, validation, and permissions cannot
 /// shrink or grow the window. Narrow widths include the responsive fallback
 /// before the window height is chosen.
-pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        // The grid can reduce the label width for native action minima.
-        // Use its full preferred width here as a conservative value budget.
-        let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);
+        let value_width=editor_value_width(ctx,body_width);
         let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};
         let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);
         let checkbox_height=(choices as f32*theme::SPACE_24
             +choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);
-        let address_height=if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8
-            +theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{
-            theme::INPUT_HEIGHT+theme::SPACING+theme::ACTION_STANDARD_HEIGHT
-        }else{theme::INPUT_HEIGHT};
+        let address_height=theme::INPUT_HEIGHT+input_action_extra_height(ctx,body_width,InputAction::AddressSearch);
         [
             (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
             if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},
@@ -198,9 +196,9 @@ pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool
 /// A finite editor reserves its largest branch, never its current state.
 /// The input/action owner switches to stacked rows when the value column
 /// is too narrow. Use the preferred full label budget conservatively.
-fn input_action_extra_height(body_width:f32)->f32{
-    let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);
-    if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{
+fn input_action_extra_height(ctx:&Context,body_width:f32,action:InputAction)->f32{
+    let value_width=editor_value_width(ctx,body_width);
+    if input_action_is_stacked(value_width,action.button_width_at(ctx,&ctx.style())){
         theme::ACTION_STANDARD_HEIGHT+theme::SPACING
     }else{0.0}
 }
@@ -209,21 +207,22 @@ fn detail_rows(editing:bool,count:usize)->(usize,f32){
     field_rows(if editing{count}else{0})
 }
 
-pub(super) fn business_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let extra=input_action_extra_height(body_width);
+        let lookup_extra=input_action_extra_height(ctx,body_width,InputAction::BusinessLookup);
+        let address_extra=input_action_extra_height(ctx,body_width,InputAction::AddressSearch);
         [
-            (9,9.0*theme::INPUT_HEIGHT+extra),
+            (9,9.0*theme::INPUT_HEIGHT+lookup_extra),
             // Email, subsidiary number, optional heading, address, industry,
             // category; reserve the fully expanded branch plus its lookup.
-            (6,6.0*theme::INPUT_HEIGHT+extra),
+            (6,6.0*theme::INPUT_HEIGHT+address_extra),
             field_rows(2), // account and potentially visible legacy catalog
             detail_rows(editing,2),
         ]
     })
 }
 
-pub(super) fn channel_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+pub(super) fn channel_editor_body_height(_ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|_|[
         field_rows(3), // include the custom platform input
         field_rows(3),
@@ -232,13 +231,13 @@ pub(super) fn channel_editor_body_height(area:egui::Rect,width:f32,editing:bool)
 }
 
 // Shared maximum layout of the seven sender fields in edit and transfer.
-fn sender_field_sections(body_width:f32)->[(usize,f32);3]{
-    [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(body_width)),field_rows(2)]
+fn sender_field_sections(ctx:&Context,body_width:f32)->[(usize,f32);3]{
+    [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(ctx,body_width,InputAction::AddressSearch)),field_rows(2)]
 }
 pub(super) const SENDER_LOCATION_ROWS:usize=5;
-pub(super) fn sender_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
+pub(super) fn sender_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let [identity,address,contact]=sender_field_sections(body_width);
+        let [identity,address,contact]=sender_field_sections(ctx,body_width);
         [identity,address,contact,
             (1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
             detail_rows(editing,3)]
@@ -247,17 +246,30 @@ pub(super) fn sender_editor_body_height(area:egui::Rect,width:f32,editing:bool)-
 
 /// Both the grid owner and command renderer reserve the same native caption floor.
 fn detail_action_min(ui:&Ui)->f32{
+    detail_action_min_at(ui.ctx(),ui.style())
+}
+fn detail_action_min_at(ctx:&Context,style:&egui::Style)->f32{
     [
         ("연결 정보 이전",theme::ButtonRole::Standard),
         ("일시 중지",theme::ButtonRole::Standard),
         ("사용 재개",theme::ButtonRole::Standard),
         ("삭제",theme::ButtonRole::Danger),
-    ].into_iter().map(|(caption,role)|crate::button::registry_action_width(ui,caption,role,0.0))
+    ].into_iter().map(|(caption,role)|crate::button::registry_action_width_at(ctx,style,caption,role,0.0))
         .fold(0.0,f32::max)
 }
 fn editor_control_min(ui:&Ui)->f32{
-    detail_action_min(ui).max(InputAction::AddressSearch.button_width(ui))
-        .max(InputAction::BusinessLookup.button_width(ui))
+    editor_control_min_at(ui.ctx(),ui.style())
+}
+fn editor_control_min_at(ctx:&Context,style:&egui::Style)->f32{
+    detail_action_min_at(ctx,style).max(InputAction::AddressSearch.button_width_at(ctx,style))
+        .max(InputAction::BusinessLookup.button_width_at(ctx,style))
+}
+fn editor_value_width(ctx:&Context,body_width:f32)->f32{
+    let style=ctx.style();
+    crate::popup::modal_grid_geometry(body_width,editor_control_min_at(ctx,&style)).1
+}
+fn input_action_is_stacked(value_width:f32,button_width:f32)->bool{
+    value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width
 }
 
 /// Closed detail commands; the caller supplies permission reasons only.
@@ -330,14 +342,13 @@ impl TransferRole{
 // The three transfer roles share chrome, not a common arbitrary height.
 // Reserve the maximum target branch (including duplicate selection and
 // status), independently of the currently selected registration tab.
-fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
+fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole)->f32{
     let error_height=if matches!(role,TransferRole::Sender){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}else{FORM_STATUS_LINE_HEIGHT};
     crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{
         let field=theme::INPUT_HEIGHT;
         let gap=theme::SPACING;
         let status=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-        let tabs=crate::button::action_style(theme::ButtonRole::ManagementTab,true,false).0
-            +2.0*f32::from(theme::NAVIGATION_STRIP_INSET);
+        let tabs=crate::button::management_tabs_height();
         // The framed three-option group uses two columns only when both
         // panes keep their approved minimum width. Five options are vertical.
         let choice_rows=if matches!(role,TransferRole::Dispatch){5}
@@ -349,7 +360,7 @@ fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
             // Reserve the largest branch: mode tabs followed by the same
             // three peer sections as the sender editor. Status is reserved
             // outside the stack, not as a nested or phantom section.
-            TransferRole::Sender=>((1,tabs),sender_field_sections(body_width)),
+            TransferRole::Sender=>((1,tabs),sender_field_sections(ctx,body_width)),
         };
         [(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]
     })
@@ -359,7 +370,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
     render:impl FnOnce(&mut Ui)->Option<R>,
 )->(bool,Option<R>){
     let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-    let height=transfer_body_height(area,width,role);
+    let height=transfer_body_height(ctx,area,width,role);
     let mut cancel=false;
     let mut apply=None;
     let (title,backdrop,window,body,apply_label)=role.dialog();
@@ -511,19 +522,22 @@ mod maximum_settings_form_height_tests{
     use super::*;
     #[test]
     fn finite_editors_reserve_maximum_branches_and_only_workspace_caps_height(){
+        let ctx=Context::default();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
         let tall=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,1500.0));
         let short=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,550.0));
         for height in [dispatch_editor_body_height,business_editor_body_height,channel_editor_body_height,sender_editor_body_height]{
-            let create=height(tall,560.0,false);
-            let edit=height(tall,560.0,true);
+            let create=height(ctx,tall,560.0,false);
+            let edit=height(ctx,tall,560.0,true);
             assert!(edit>create);
-            assert!(height(short,560.0,true)<edit);
-            assert!(height(tall,330.0,true)>=edit);
+            assert!(height(ctx,short,560.0,true)<edit);
+            assert!(height(ctx,tall,330.0,true)>=edit);
         }
-        let dispatch=transfer_body_height(tall,560.0,TransferRole::Dispatch);
-        let account=transfer_body_height(tall,560.0,TransferRole::Account);
-        let sender=transfer_body_height(tall,560.0,TransferRole::Sender);
+        let dispatch=transfer_body_height(ctx,tall,560.0,TransferRole::Dispatch);
+        let account=transfer_body_height(ctx,tall,560.0,TransferRole::Account);
+        let sender=transfer_body_height(ctx,tall,560.0,TransferRole::Sender);
         assert!(dispatch<account&&account<sender);
-        assert!(transfer_body_height(short,560.0,TransferRole::Sender)<sender);
+        assert!(transfer_body_height(ctx,short,560.0,TransferRole::Sender)<sender);
+        });
     }
 }

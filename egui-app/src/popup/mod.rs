@@ -1,5 +1,5 @@
 //! Modal presentation and geometry. Overlay owns window layers, input priority and lifetime.
-use crate::ui_layout::geometry::SharedUiClipExt as _;
+use crate::ui_layout::geometry::{SharedUiClipExt as _,SharedPainterClipExt as _};
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use eframe::egui::{self,Align,Frame,Layout,Rect,Response,Sense,Ui,Vec2};
@@ -913,11 +913,11 @@ impl ModalSectionStack<'_>{
         self.form.compact_group(|group|{
             group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
             crate::ui_primitives::section_title(group,title);
-            let rows=modal_label_grid_rows(group).expect("section requires row recorder");
-            rows.lock().expect("form rows").clear();
+            let grid=modal_label_grid(group).expect("section requires grid");
+            let previous=std::mem::take(&mut *grid.runs.lock().expect("form runs"));
             let result=contents(group);
-            let spans=std::mem::take(&mut *rows.lock().expect("form rows"));
-            paint_modal_grid_dividers(group,&spans);
+            let runs=std::mem::replace(&mut *grid.runs.lock().expect("form runs"),previous);
+            paint_modal_grid_dividers(group,&runs);
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry(
                 "editor section group",group.min_rect(),group.clip_rect(),None);
@@ -928,56 +928,69 @@ impl ModalSectionStack<'_>{
 
 /// The caller supplies sections, never the underlying parent Ui.
 const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";
-const MODAL_LABEL_GRID_ROWS_TAG:&str="asterism.modal.label_grid_rows";
-type ModalGridRows=std::sync::Arc<std::sync::Mutex<Vec<Rect>>>;
+#[derive(Clone,Copy)]
+struct ModalGridRun{
+    bounds:Rect,
+    clip:Rect,
+    next_y:f32,
+}
+struct ModalGridContext{
+    label_width:f32,
+    runs:std::sync::Mutex<Vec<ModalGridRun>>,
+}
+type ModalGrid=std::sync::Arc<ModalGridContext>;
 
-fn modal_label_grid_rows(ui:&Ui)->Option<ModalGridRows>{
-    ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGridRows>(MODAL_LABEL_GRID_ROWS_TAG).cloned())
+fn modal_label_grid(ui:&Ui)->Option<ModalGrid>{
+    ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())
 }
 
-// Collect actual horizontal row extents, not speculative content heights.
-// Join adjacent fields but do not cross intervening full-width controls.
-fn paint_modal_grid_dividers(ui:&Ui,rows:&[Rect]){
-    let mut runs:Vec<Rect>=Vec::new();
-    for row in rows{
-        if let Some(last)=runs.last_mut(){
-            if (last.left()-row.left()).abs()<=0.5
-                &&row.top()>=last.top()&&row.top()-last.bottom()<=theme::SPACING+0.5{
-                last.max.y=last.bottom().max(row.bottom());
-                continue;
-            }
+/// Geometry used by the root renderer and the pre-window maximum budget.
+pub(crate) fn modal_grid_geometry(body_width:f32,minimum_control_width:f32)->(f32,f32){
+    let label_width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min(
+        (body_width-theme::MODAL_FORM_GRID_GAP-minimum_control_width).max(1.0));
+    let value_width=(body_width-label_width-theme::MODAL_FORM_GRID_GAP).max(0.0);
+    (label_width,value_width)
+}
+
+// Merge while recording. The prior native cursor, not an inferred gap,
+// identifies uninterrupted flow; a changed child clip starts a new run.
+fn record_modal_grid_run(grid:&ModalGrid,bounds:Rect,clip:Rect,start_y:f32,next_y:f32){
+    let mut runs=grid.runs.lock().expect("form runs");
+    if let Some(last)=runs.last_mut(){
+        if (last.bounds.left()-bounds.left()).abs()<=0.5
+            &&(last.next_y-start_y).abs()<=0.5
+            &&last.clip==clip&&bounds.top()>=last.bounds.top(){
+            last.bounds.max.y=last.bounds.bottom().max(bounds.bottom());
+            last.next_y=next_y;
+            return;
         }
-        runs.push(*row);
     }
+    runs.push(ModalGridRun{bounds,clip,next_y});
+}
+
+fn paint_modal_grid_dividers(ui:&Ui,runs:&[ModalGridRun]){
     for run in runs{
-        let x=run.left()+theme::MODAL_FORM_GRID_GAP*0.5-theme::SOFT_DIVIDER_WIDTH;
+        let x=run.bounds.left()+theme::MODAL_FORM_GRID_GAP*0.5-theme::SOFT_DIVIDER_WIDTH;
         let rect=crate::ui_layout::geometry::aligned_rect(Rect::from_min_size(
-            egui::pos2(x,run.top()),Vec2::new(theme::SOFT_DIVIDER_WIDTH,run.height())));
-        if rect.is_positive(){
-            theme::paint_form_grid_divider(ui.painter(),rect);
+            egui::pos2(x,run.bounds.top()),Vec2::new(theme::SOFT_DIVIDER_WIDTH,run.bounds.height())));
+        let clip=run.clip.intersect(ui.clip_rect());
+        if rect.intersect(clip).is_positive(){
+            theme::paint_form_grid_divider(&ui.painter().with_shared_clip(clip),rect);
             #[cfg(test)]
-            crate::ui_test_support::record_component_geometry("editor grid divider",rect,ui.clip_rect(),None);
+            crate::ui_test_support::record_component_geometry("editor grid divider",rect,clip,None);
         }
     }
-}
-
-/// Resolve a grid from the ancestor Ui, never from persistent context data.
-/// Nested children (including disabled groups and collapsing sections)
-/// inherit the same width. Independent windows own their own grid.
-fn modal_label_grid_width(ui:&Ui)->Option<f32>{
-    ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())
 }
 
 pub(crate) fn modal_section_stack<R>(
     ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
 )->R{
     let builder=egui::UiBuilder::new();
-    let builder=if modal_label_grid_width(ui).is_some(){builder}else{
+    let builder=if modal_label_grid(ui).is_some(){builder}else{
         let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min(
-            (ui.available_width()-theme::MODAL_FORM_GRID_GAP-minimum).max(1.0));
-        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width)
-            .with_tag_value(MODAL_LABEL_GRID_ROWS_TAG,ModalGridRows::default()))
+        let (label_width,_)=modal_grid_geometry(ui.available_width(),minimum);
+        let grid=std::sync::Arc::new(ModalGridContext{label_width,runs:std::sync::Mutex::new(Vec::new())});
+        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))
     };
     ui.scope_builder(builder,|form|{
         modal_master_controlled_spacing(form);
@@ -1494,8 +1507,9 @@ pub(crate) fn modal_labeled_row<R>(
 pub(crate) fn modal_grid_row<R>(
     ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R
 )->R{
-    let width=modal_label_grid_width(ui).expect("modal grid row requires section stack");
-    modal_labeled_row_with_width(ui,label,width,control)
+    let grid=modal_label_grid(ui).expect("modal grid row requires section stack");
+    let width=grid.label_width;
+    render_modal_labeled_row(ui,label,width,Some(grid),control)
 }
 
 /// A wider label column for forms containing longer localized captions.
@@ -1503,21 +1517,28 @@ pub(crate) fn modal_grid_row<R>(
 pub(crate) fn modal_labeled_row_with_width<R>(
     ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R {
-    let owner_width=modal_label_grid_width(ui);
+    let grid=modal_label_grid(ui);
+    render_modal_labeled_row(ui,label,label_width,grid,control)
+}
+
+fn render_modal_labeled_row<R>(ui:&mut Ui,label:&str,label_width:f32,grid:Option<ModalGrid>,
+    control:impl FnOnce(&mut Ui)->R)->R{
+    let start_y=ui.cursor().top();
+    let owner_width=grid.as_ref().map(|grid|grid.label_width);
     let row=ui.horizontal(|line|{
         line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};
         line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
-        // Independent non-grid forms retain the previous 12pt policy.
         let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));
         let label_rect=form_field_label_sized(line,label,width).rect;
         line.spacing_mut().item_spacing.x=theme::SPACE_8;
-        (control(line),label_rect)
+        let result=control(line);
+        (result,label_rect,line.clip_rect())
     });
-    let (result,label_rect)=row.inner;
-    if let Some(rows)=modal_label_grid_rows(ui){
+    let (result,label_rect,clip)=row.inner;
+    if let Some(grid)=grid{
         let x=label_rect.right();
-        let span=Rect::from_min_max(egui::pos2(x,row.response.rect.top()),egui::pos2(x,row.response.rect.bottom()));
-        rows.lock().expect("form rows").push(span);
+        let bounds=Rect::from_min_max(egui::pos2(x,row.response.rect.top()),egui::pos2(x,row.response.rect.bottom()));
+        record_modal_grid_run(&grid,bounds,clip,start_y,ui.cursor().top());
     }
     result
 }

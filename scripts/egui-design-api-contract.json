@@ -685,6 +685,7 @@
     "module | pub ( crate ) fn modal_form_row_spacing ( ui : & mut Ui ) {",
     "module | pub ( crate ) fn modal_form_stack < R > ( ui : & mut Ui , contents : impl FnOnce ( & mut ModalFormStack < ' _ > ) -> R ) -> R {",
     "module | pub ( crate ) fn modal_frame ( ) -> Frame {",
+    "module | pub ( crate ) fn modal_grid_geometry ( body_width : f32 , minimum_control_width : f32 ) -> ( f32 , f32 ) {",
     "module | pub ( crate ) fn modal_grid_row < R > ( ui : & mut Ui , label : & str , control : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "module | pub ( crate ) fn modal_labeled_row < R > ( ui : & mut Ui , label : & str , control : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "module | pub ( crate ) fn modal_labeled_row_with_width < R > ( ui : & mut Ui , label : & str , label_width : f32 , control : impl FnOnce ( & mut Ui ) -> R ) -> R {",

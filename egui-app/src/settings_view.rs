@@ -1037,7 +1037,7 @@ impl SettingsView{
             cancel=closed;apply=chosen.is_some();request=chosen;
         }else{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-            let height=settings_layout::dispatch_editor_body_height(area,width,original.is_some());
+            let height=settings_layout::dispatch_editor_body_height(ctx,area,width,original.is_some());
             crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
             let close=crate::popup::fixed_form_editor_window(ctx,title,"dispatch-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{
@@ -1311,7 +1311,7 @@ impl SettingsView{
         let title=if field(&modal.row,"id").is_empty(){"사업자 등록"}else{"사업자 수정"};
         let busy=self.address_popup.is_some();let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=settings_layout::business_editor_body_height(area,width,original.is_some());
+        let height=settings_layout::business_editor_body_height(ctx,area,width,original.is_some());
         crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,title,"business-editor",area,width,height,!busy,|workspace|{
                     settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,true,&mut modal,|sections,modal|{
@@ -1536,7 +1536,7 @@ impl SettingsView{
         let title=if field(&modal.row,"id").is_empty(){"판매 경로 등록"}else{"판매 경로 수정"};
         let mut cancel=false;let mut apply=false;
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-        let height=settings_layout::channel_editor_body_height(area,width,original.is_some());
+        let height=settings_layout::channel_editor_body_height(ctx,area,width,original.is_some());
         crate::popup::modal_backdrop(ctx,"channel-editor-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,title,"channel-editor",area,width,height,true,|workspace|{
                     settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{
@@ -1828,7 +1828,7 @@ impl SettingsView{
             cancel=closed;apply=chosen.is_some();target=chosen;
         }else{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
-            let height=settings_layout::sender_editor_body_height(area,width,original.is_some());
+            let height=settings_layout::sender_editor_body_height(ctx,area,width,original.is_some());
             crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
             let close=crate::popup::fixed_form_editor_window(ctx,title,"sender-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
