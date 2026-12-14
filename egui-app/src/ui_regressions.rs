@@ -1912,8 +1912,11 @@ pub(crate) mod general_screen_geometry_tests {
     fn actual_settings_registry_actions_remain_complete(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
+        let mut registry_width:Option<f32>=None;
         for (tab,buttons) in [(1,3),(2,2),(3,4),(4,3),(7,0)]{
-            let cases=[(1400.0,2,1.0,false,0),(1400.0,2,1.5,true,2),
+            let mut heights=std::collections::BTreeMap::new();
+            let cases=[(1400.0,2,1.0,false,0),(1400.0,10,1.0,false,0),
+                (1400.0,11,1.0,false,0),(1400.0,2,1.5,true,2),
                 (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,5)];
             let extra=(tab==7).then_some([(1400.0,2,1.0,false,1),(1400.0,2,1.0,false,2),
                 (1400.0,2,1.0,false,3),(1400.0,2,1.0,false,4),(1400.0,2,1.0,false,5)]);
@@ -1961,6 +1964,12 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!((card.rect.bottom()-save.rect.bottom()-theme::SECTION_PADDING-theme::FRAME_STROKE_WIDTH).abs()<=1.0,
                         "save must align with card inner bottom");
                     assert!((save.rect.height()-theme::ACTION_PRIMARY_HEIGHT).abs()<=0.5);
+                    if width==1400.0&&scale==1.0&&!read_only&&frame==3{
+                        if let Some(expected)=registry_width{
+                            assert!((card.rect.width()-expected).abs()<=1.0,"registry card width differs by tab {tab}");
+                        }else{registry_width=Some(card.rect.width());}
+                        heights.insert(count,card.rect.height());
+                    }
                     if tab==7{
                         assert!(registry.is_empty(),"detail list must not render old row buttons");
                         let grid=samples.iter().filter(|s|s.role=="registry grid row").collect::<Vec<_>>();
@@ -2036,6 +2045,12 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!(complete_rows>=required,"tab {tab}, width {width}, count {count}, scale {scale}: required action groups not fully reachable by scroll ({complete_rows}/{required})");
                 }
             }
+            let height=|count|*heights.get(&count).expect("real registry height sample");
+            let row=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+            // Empty list has one row of space; a full list caps at ten.
+            assert!((height(2)-height(0)-row).abs()<=2.0,"tab {tab}: empty card did not shrink");
+            assert!((height(10)-height(2)-8.0*row).abs()<=2.0,"tab {tab}: card height not driven by rows");
+            assert!((height(11)-height(10)).abs()<=2.0,"tab {tab}: overflow exceeded cap");
         }
         assert_dispatch_fulfillment_registry_content();
     }

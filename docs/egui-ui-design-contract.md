@@ -778,3 +778,10 @@
 - 자동 Native CI `49184190373`: state-layout (shared UI bypass 검사 포함), terminology, egui-contract (테스트 바이너리 컴파일 포함) 성공. Windows unused-code job `151303877995`에서 settings_view.rs의 미사용 SharedAllocationExt 및 production-only Vec2 import 진단 확인. 불필요 import 제거 및 테스트의 Vec2 직접 한정만 적용. 검사 완화, 디자인 변경, 신규 컴포넌트 없음.
 - design-ownership job `151303877980`: input/mod.rs:1098,1112 raw clip API 2건. output job `151303878145`도 실패. 두 관련 소스(input/mod.rs 및 workflow_issues.rs)는 직전 MAIN 7c991185 대비 blob 동일; NAV-F 헤더 변경과 분리하여 보고하며 타 차수 소스는 변경하지 않음. 전체 원인 귀속은 별도 검증 필요.
 - Windows compile 및 mandatory shared design ownership/rendered geometry 결과 미회수, 제품 캡처 미확인. PATCHED / NOT_VERIFIED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 308차 설정 페이지 구성 통합 (사용자 Q1 승인)
+
+- 사용자 실제 운임/계좌/송하인 캡처: 제목과 탭 정렬은 일치하나 설정 카드 폭이 업무 탭별로 다르고, 0~2행에도 10행 예약으로 저장 버튼이 실제 내용과 분리됨. 기존 고정 10행 예약 정책은 이번 승인으로 대체.
+- `settings_layout::page_width` 단일 소유자, 목록형(계좌/입출고지/송하인/사업자/판매 경로) 최대 1140pt, 폼형(기본/파일/시스템) 최대 760pt. 두 상한은 기존 역할별 최대값을 채택한 구현 결정이며 실제 화면 검증 대상. 작업영역이 좁으면 축소, 표의 기존 최소 열 너비/가로 스크롤/입력 및 버튼 배치 유지. 카드/제목/구분선/저장 역할과 모든 업무 동작 보존.
+- `registry_table_capped_rows`: 실데이터 0건은 1행 공간, 1~10건 실제 행 높이, 11건부터 10행 상한 및 기존 스크롤. 가짜 행 생성 금지. 기존 native registry 검증에 실제 카드 폭 및 0/2/10/11행 높이 검증 추가. 기존 shared-ui 정적 계약에 역할별 폭 소유 및 행 제한 경로 검증 추가.
+- Work/새 브랜치/수동 CI 없음. 307차 스크롤 레일/폼 뷰포트 구현, 팝업 및 업무 엔진 변경 없음. PATCHED / NOT_VERIFIED (자동 CI 및 제품 화면 미회수).

@@ -1198,8 +1198,9 @@ const compositeContracts = {
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_dispatch_modal":{"settings_layout::detail_actions":1,"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_price_tiers":{"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
-  "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1},
-  "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1},
+  "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
+  "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
+  "settings_layout.rs:page_width":{".apply_shared_width":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
@@ -1220,8 +1221,8 @@ const compositeContracts = {
   "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
   "settings_registry.rs:show":{"card::measured_management_section_card":1,"settings_layout::card_add_header":1,"settings_layout::card_save_footer":1},
   "settings_layout.rs:card_add_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
-  "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
-  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
+  "settings_registry.rs:rows":{"table::registry_table_capped_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
+  "settings_registry.rs:detail_rows":{"table::registry_table_capped_rows":1,"table::registry_detail_row":1},
   "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
   "settings_layout.rs:detail_actions":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
@@ -1300,7 +1301,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::card_heading","table::registry_table",
-  "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
+  "table::registry_table_min_rows","table::registry_table_capped_rows","table::registry_actions",
   "table::registry_detail_row","table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form",
@@ -1405,6 +1406,20 @@ export function auditComposite(source,file,requireCalls=false,review=null){
       flag(i,"detail row must be owned by the reviewed registry composition");
     if(match(i,"settings_layout::detail_actions")&&scope!=="settings_view.rs:show_dispatch_modal")
       flag(i,"detail actions must be owned by the reviewed editor composition");
+    // Settings page dimensions belong to the two page roles only.
+    if(/^SETTINGS_.*CARD_MAX_WIDTH$/.test(v[i]))flag(i,"retired tab-specific settings card width");
+    if(["SETTINGS_FORM_MAX_WIDTH","SETTINGS_REGISTRY_MAX_WIDTH"].includes(v[i])&&
+      file!=="theme.rs"&&scope!=="settings_layout.rs:page_width")
+      flag(i,"settings width token outside shared page role: "+scope);
+    if(file==="settings_view.rs"&&["show_basic_body","show_files","show_system","show_work_settings"].includes(scopes[i])&&
+      (match(i,".apply_shared_width")||match(i,".set_width")||match(i,".set_max_width")||match(i,".set_min_width")))
+      flag(i,"settings form width belongs to shared page/card owner: "+scope);
+    if(scope==="settings_registry.rs:show"&&match(i,".apply_shared_width"))
+      flag(i,"registry width belongs to shared page role");
+    if(file==="settings_registry.rs"&&match(i,"table::registry_table_capped_rows")){
+      const args=callPrefix(v,pairs,open,6).args;
+      if(args[4]!=="MAX_VISIBLE_ROWS"||args[5]!=="count")flag(i,"registry viewport must cap actual row count");
+    }
     const registryRole=registryActionRoles[scope];
     if(registryRole&&v[i]==="settings_registry"&&v[i+1]==="::"&&open>=0){
       const call=v[i+2];
@@ -2977,7 +2992,11 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     const footer=contractRange(layout,"fn card_save_footer(","fn card_add_header(");
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
-    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))"]);
+    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","MAX_VISIBLE_ROWS:usize=10","MAX_VISIBLE_ROWS,count"]);
+    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);"]);
+    required(source("table/mod.rs"),["let height=count.clamp(1,max_rows.max(1)) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;"]);
+    required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
+    required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);
     forbidden(source("ui_layout.rs"),["fn management_save_page(","fn management_save_reserve("]);
     const messages=source("automatic_message_manager.rs");

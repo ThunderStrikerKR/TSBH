@@ -1,9 +1,8 @@
 //! Shared Settings registry composition, scoped to the Settings screen.
 use crate::{theme,table};
-use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt};
 use eframe::egui::{Rect,Response,Ui};
 
-pub(super) const VISIBLE_ROWS:usize=10;
+pub(super) const MAX_VISIBLE_ROWS:usize=10;
 #[derive(Clone,Copy,PartialEq,Eq)]
 pub(super) enum Role{Account,Dispatch,Business,Channel,Sender}
 impl Role{
@@ -14,15 +13,6 @@ impl Role{
     fn add_label(self)->&'static str{
         match self{Self::Account=>"＋ 계좌 추가",Self::Dispatch=>"＋ 입출고지 추가",
             Self::Business=>"＋ 사업자 추가",Self::Channel=>"＋ 판매 경로 추가",Self::Sender=>"＋ 송하인 추가"}
-    }
-    fn max_width(self)->f32{
-        match self{
-            Self::Account=>theme::SETTINGS_ACCOUNT_CARD_MAX_WIDTH,
-            Self::Dispatch=>theme::SETTINGS_DISPATCH_CARD_MAX_WIDTH,
-            Self::Business=>theme::SETTINGS_BUSINESS_CARD_MAX_WIDTH,
-            Self::Channel=>theme::SETTINGS_CHANNEL_CARD_MAX_WIDTH,
-            Self::Sender=>theme::SETTINGS_SENDER_CARD_MAX_WIDTH,
-        }
     }
     fn action_order(self)->&'static [ActionKind]{
         use ActionKind::{Delete,Toggle,Transfer,Edit};
@@ -66,8 +56,6 @@ fn measured_action_width(ui:&Ui,role:Role)->f32{
 /// Existing add event is resolved before rendering the body.
 pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)->Option<bool>)->bool{
     ui.scope(|ui|{
-        let width=ui.available_width().min(role.max_width());
-        ui.apply_shared_width(CardWidthPolicy::Bounded,width);
         crate::card::measured_management_section_card(ui,|card|{
             let render_body=|form:&mut Ui|{
                 let added=super::settings_layout::card_add_header(form,role.title(),role.add_label(),role==Role::Account||editable);
@@ -99,7 +87,7 @@ pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,l
     assert!(role!=Role::Dispatch,"detail registries do not reserve row buttons");
     let width=measured_action_width(ui,role);
     let columns=columns.with_registry_action_minimum(width,role.action_order().len());
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|false,
+    table::registry_table_capped_rows(ui,id,labels,columns,MAX_VISIBLE_ROWS,count,reveal,|_|false,
         |row,cells,index,rect|{
             let action_row=RowActions{role,width,cell:cells[N-1],
                 #[cfg(test)]
@@ -115,7 +103,7 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
     columns:table::RegistryColumns<N>,count:usize,enabled:bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,bool))->Rect{
     assert!(role==Role::Dispatch,"only the reviewed detail role may use this entry");
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,|_|false,
+    table::registry_table_capped_rows(ui,id,labels,columns,MAX_VISIBLE_ROWS,count,None,|_|false,
         |row,cells,index,rect|{
             let clicked=table::registry_detail_row(row,rect,cells[N-1],row.id().with("detail"),enabled).clicked();
             #[cfg(test)]

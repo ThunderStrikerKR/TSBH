@@ -20,6 +20,12 @@ impl SettingsTab{
     const DISPLAY_ORDER:[Self;8]=[Self::Accounts,Self::Origins,Self::Senders,Self::Business,Self::Channels,Self::Basic,Self::Files,Self::System];
     #[cfg(test)]
     const ALL:[Self;8]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System,Self::Origins];
+    fn page_role(self)->settings_layout::PageRole{
+        match self{
+            Self::Basic|Self::Files|Self::System=>settings_layout::PageRole::Form,
+            Self::Accounts|Self::Origins|Self::Senders|Self::Business|Self::Channels=>settings_layout::PageRole::Registry,
+        }
+    }
     fn label(self)->&'static str {
         match self {
             Self::Basic=>"기본 설정",Self::Business=>"사업자 관리",Self::Accounts=>"계좌 관리",
@@ -519,6 +525,8 @@ fn card_section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
 }
 fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
     crate::card::measured_management_section_card(ui,|content|{
+        let width=content.available_width();
+        content.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
         card_section(content,title,body);
     });
 }
@@ -849,6 +857,7 @@ impl SettingsView{
             self.show_basic(ui,editable,Arc::clone(&gateway));
         }else{
             let clicked=crate::ui_layout::management_scroll_page(ui,("settings-view",self.tab.label()),|scroll|{
+                settings_layout::page_width(scroll,self.tab.page_role(),|scroll|{
                     match self.tab{
                         SettingsTab::Business=>self.show_business_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
@@ -863,6 +872,7 @@ impl SettingsView{
                         SettingsTab::Origins=>self.show_dispatch_locations(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Basic=>unreachable!(),
                     }
+                })
                 });
             if clicked{self.save(gateway,ui.ctx().clone());}
         }
@@ -872,14 +882,13 @@ impl SettingsView{
     /// The last card owns the save action; the page scrolls normally.
     fn show_basic(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         let clicked=crate::ui_layout::management_scroll_page(ui,"settings-basic-body",|body|{
-            self.show_basic_body(body,editable,Arc::clone(&gateway))
+            settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|
+                self.show_basic_body(body,editable,Arc::clone(&gateway)))
         });
         if clicked{self.save(gateway,ui.ctx().clone());}
     }
     fn show_basic_body(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
         ui.scope(|ui|{
-            let width=ui.available_width().min(theme::SETTINGS_BASIC_CARD_MAX_WIDTH);
-            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             self.show_work_settings(ui,editable,gateway);
             ui.add_space(theme::SPACE_12);
             self.show_price_tiers(ui,editable&&!self.busy()&&!self.read_only()&&self.source["mode"]=="business")
@@ -1569,8 +1578,6 @@ impl SettingsView{
         &mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>
     ){
         card(ui,"프로그램 환경",|form|{
-            let width=form.available_width();
-            form.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
             form.add_enabled_ui(editable,|content|{
                 self.scale_selector(content,Arc::clone(&gateway));
                 self.effect_selector(content);
@@ -1578,8 +1585,6 @@ impl SettingsView{
         });
         ui.add_space(theme::SPACE_12);
         card(ui,"기본 업무 설정",|form|{
-            let width=form.available_width();
-            form.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
             form.add_enabled_ui(editable&&!self.busy()&&!self.read_only(),|content|{
                 edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
                 let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
@@ -2252,14 +2257,10 @@ impl SettingsView{
         ];
         let mut clicked=false;
         ui.scope(|ui|{
-            let width=ui.available_width().min(theme::SETTINGS_FILE_CARD_MAX_WIDTH);
-            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             for (index,(key,title,empty,button)) in sections.iter().enumerate(){
                 if index>0{ui.add_space(theme::SPACE_12);}
                 ui.push_id(*key,|ui|{
                     card(ui,title,|area|{
-                        let width=area.available_width();
-                        area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                         let value=field(&self.draft,key);
                         let saved_path=field(settings(&self.source),key);
                         let draw_path=|slot:&mut Ui|{
@@ -2367,11 +2368,7 @@ impl SettingsView{
     }
     fn show_system(&mut self,ui:&mut Ui){
         ui.scope(|ui|{
-            let width=ui.available_width().min(theme::SETTINGS_SYSTEM_CARD_MAX_WIDTH);
-            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             card(ui,"주소 데이터 관리",|area|{
-                let width=area.available_width();
-                area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                 let updating=crate::address_service::syncing()||self.address_install_job.pending();
                 let enabled=cfg!(windows)&&!updating;
                 let status=crate::address_service::display_status()
@@ -2391,8 +2388,6 @@ impl SettingsView{
             });
             ui.add_space(theme::SPACE_12);
             card(ui,"프로그램 정보",|area|{
-                let width=area.available_width();
-                area.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                 let version=env!("CARGO_PKG_VERSION");
                 crate::popup::modal_labeled_row_with_width(area,"현재 버전",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                     line.label(typography::body(&format!("v{version}")));
@@ -2415,7 +2410,7 @@ mod management_async_layout_tests{
 
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){
-        assert_eq!(settings_registry::VISIBLE_ROWS,10);
+        assert_eq!(settings_registry::MAX_VISIBLE_ROWS,10);
     }
 
     #[test]

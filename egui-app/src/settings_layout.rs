@@ -3,6 +3,21 @@ use crate::{theme,typography};
 use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
 use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
 
+/// Width belongs to the page composition role, not the individual tab or card.
+#[derive(Clone,Copy)]
+pub(super) enum PageRole{Registry,Form}
+pub(super) fn page_width<R>(ui:&mut Ui,role:PageRole,body:impl FnOnce(&mut Ui)->R)->R{
+    ui.scope(|ui|{
+        let maximum=match role{
+            PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH,
+            PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH,
+        };
+        let width=ui.available_width().min(maximum);
+        ui.apply_shared_width(CardWidthPolicy::Bounded,width);
+        body(ui)
+    }).inner
+}
+
 /// Last card action, after draft changes, using the card's existing inset.
 pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
     // Existing settings card bodies use either explicit 0pt or native 8pt
