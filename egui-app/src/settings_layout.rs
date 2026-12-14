@@ -115,7 +115,6 @@ impl InputAction{
 // Reserve the same slot even when no message is displayed.
 const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;
 const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
-const FULFILLMENT_MIN_PANE_WIDTH:f32=112.0;
 const TRANSFER_CHOICE_MIN_PANE_WIDTH:f32=214.0;
 
 /// Shared measured input/action composition with narrow-width fallback.
@@ -158,19 +157,9 @@ pub(super) fn business_lookup_controls(
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
 pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
-    let draw=|pane:&mut Ui,selected:&mut [bool;6],start:usize|{
-        for index in (start..selected.len()).step_by(2){
-            let (_,label)=bando_data_access::DISPATCH_FULFILLMENT_METHODS[index];
-            crate::checkbox::checkbox(pane,&mut selected[index],label,true);
-        }
-    };
+    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
     crate::popup::modal_grid_row(ui,"상품 인도 방식",|line|{
-        // The label row is horizontal; the choices must own a vertical
-        // child before the shared pair can fall back to a single column.
-        crate::checkbox::compact_group(line,|column|{
-            crate::popup::modal_body_pair_with_gap(column,selected,FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8,
-                |left,selected|draw(left,selected,0),|right,selected|draw(right,selected,1));
-        });
+        crate::checkbox::compact_choice_group(line,selected,&labels,true);
     });
 }
 
@@ -182,10 +171,9 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
-        let columns=if crate::popup::modal_pair_fits(value_width,FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8){2}else{1};
-        let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);
-        let checkbox_height=(choices as f32*theme::SPACE_24
-            +choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);
+        let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+        let checkbox_height=crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2
+            .max(theme::INPUT_HEIGHT);
         let address_height=theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width);
         [
             (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
@@ -545,11 +533,9 @@ mod maximum_settings_form_height_tests{
                     }else{0.0});
                 }
             }
-            for (minimum,gap) in [(FULFILLMENT_MIN_PANE_WIDTH,theme::SPACE_8),(TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24)]{
-                let threshold=2.0*minimum+gap;
-                assert!(!crate::popup::modal_pair_fits(threshold-0.5,minimum,gap));
-                assert!(crate::popup::modal_pair_fits(threshold,minimum,gap));
-            }
+            let threshold=2.0*TRANSFER_CHOICE_MIN_PANE_WIDTH+theme::SPACE_24;
+            assert!(!crate::popup::modal_pair_fits(threshold-0.5,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
+            assert!(crate::popup::modal_pair_fits(threshold,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24));
         });
     }
     #[test]

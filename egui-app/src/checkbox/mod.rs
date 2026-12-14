@@ -1,7 +1,7 @@
 //! Shared checkbox rendering and fixed list/table placement; callers own selection.
 use crate::ui_layout::geometry::SharedUiClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
-use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
+use crate::ui_layout::geometry::{AlignedUiBuilderExt as _,CardWidthPolicy,UiWidthPolicyExt as _};
 use eframe::egui::{self,Align,Layout,Rect,Response,Ui,Vec2};
 use crate::theme;
 /**
@@ -82,6 +82,59 @@ pub(crate) fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
         group.spacing_mut().item_spacing.y=theme::SPACE_4;
         render(group)
     }).inner
+}
+
+// Plain short-caption form choices have a compact footprint. Do not reuse
+// this policy for full-width list rows or checkbox/quantity composites.
+const COMPACT_CHOICE_COLUMN_MIN_WIDTH:f32=112.0;
+const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;
+
+fn compact_choice_column_width(ctx:&egui::Context,style:&egui::Style,labels:&[&str])->f32{
+    let spacing=&style.spacing;
+    labels.iter().map(|label|{
+        let galley=egui::WidgetText::from(*label).into_galley_impl(ctx,style,
+            egui::text::TextWrapping::no_max_width(),egui::TextStyle::Button.into(),Align::Min);
+        (galley.size().x+spacing.icon_width+spacing.icon_spacing+2.0*spacing.button_padding.x)
+            .max(spacing.interact_size.x).ceil()
+    }).fold(COMPACT_CHOICE_COLUMN_MIN_WIDTH,f32::max)
+}
+
+/// Return columns, occupied width and row height budget. The native
+/// renderer and the pre-window form reservation use this same calculation.
+pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
+    available:f32,labels:&[&str])->(usize,f32,f32){
+    let column=compact_choice_column_width(ctx,style,labels);
+    let columns=if labels.len()>1&&crate::popup::modal_pair_fits(
+        available,column,COMPACT_CHOICE_COLUMN_GAP){2}else{1};
+    let width=if columns==2{2.0*column+COMPACT_CHOICE_COLUMN_GAP}else{column.min(available.max(0.0))};
+    let rows=labels.len().div_ceil(columns);
+    let height=rows as f32*theme::SPACE_24+rows.saturating_sub(1) as f32*theme::SPACE_4;
+    (columns,width,height)
+}
+
+/// Two compact, left-aligned columns instead of dividing the whole value
+/// area. All selection storage remains in the caller's original order.
+pub(crate) fn compact_choice_group(ui:&mut Ui,selected:&mut [bool],labels:&[&str],enabled:bool){
+    assert_eq!(selected.len(),labels.len());
+    if labels.is_empty(){return;}
+    let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);
+    compact_group(ui,|group|{
+        group.apply_shared_width(CardWidthPolicy::Fixed,width);
+        group.spacing_mut().item_spacing.x=COMPACT_CHOICE_COLUMN_GAP;
+        let draw=|pane:&mut Ui,selected:&mut [bool],start:usize,step:usize|{
+            for index in (start..labels.len()).step_by(step){
+                pane.push_id(index,|cell|checkbox(cell,&mut selected[index],labels[index],enabled));
+            }
+        };
+        if columns==2{
+            group.columns(2,|cols|{
+                draw(&mut cols[0],selected,0,2);
+                draw(&mut cols[1],selected,1,2);
+            });
+        }else{
+            draw(group,selected,0,1);
+        }
+    });
 }
 
 /// One full-width, fixed-height checkbox-list row with stable identity.

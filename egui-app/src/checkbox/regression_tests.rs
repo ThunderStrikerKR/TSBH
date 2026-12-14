@@ -161,6 +161,65 @@ mod shared_checkbox_rendered_geometry_tests{
     }
 
     #[test]
+    fn compact_choice_columns_keep_intrinsic_pitch_and_native_captions(){
+        use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
+        let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
+        let mut wide_pitch:Option<f32>=None;
+        for width in [380.0,500.0,200.0]{
+            let mut baseline:Option<Vec<Rect>>=None;
+            for (checked,enabled) in [(false,true),(true,true),(true,false)]{
+                let mut selected=[checked;6];
+                let mut expected=(0,0.0,0.0);
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.scope(|form|{
+                            form.apply_shared_width(CardWidthPolicy::Fixed,width);
+                            expected=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels);
+                            checkbox::compact_choice_group(form,&mut selected,&labels,enabled);
+                        });
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                let hits=samples.iter().filter(|s|s.role=="checkbox").map(|s|s.rect).collect::<Vec<_>>();
+                assert_eq!(hits.len(),6);
+                let ordered=labels.iter().map(|label|{
+                    let text=crate::ui_test_support::painted_text_rects(&output,label);
+                    *hits.iter().find(|hit|text.iter().any(|(ink,clip)|
+                        hit.expand(0.5).contains_rect(*ink)&&clip.expand(0.5).contains_rect(*ink)))
+                        .expect("native checkbox caption in its own hit rect")
+                }).collect::<Vec<_>>();
+                if expected.0==2{
+                    let pitch=ordered[1].left()-ordered[0].left();
+                    assert_geometry_value("compact choice","pitch",pitch,(expected.1+theme::SPACE_8)*0.5,0.5);
+                    assert!(expected.1<width,"wide choice area must not be filled");
+                    if let Some(previous)=wide_pitch{assert_geometry_value("compact choice","stable pitch",pitch,previous,0.5);}
+                    else{wide_pitch=Some(pitch);}
+                    for row in ordered.chunks_exact(2){
+                        assert_geometry_value("compact choice","row top",row[0].top(),row[1].top(),0.5);
+                    }
+                }else{
+                    assert_eq!(expected.0,1);
+                    for row in ordered.windows(2){
+                        assert_geometry_value("compact choice","single column",row[0].left(),row[1].left(),0.5);
+                        assert!(row[1].top()>row[0].top());
+                    }
+                }
+                let bottom=ordered.iter().map(|r|r.bottom()).fold(f32::NEG_INFINITY,f32::max);
+                assert_geometry_value("compact choice","reserved height",bottom-ordered[0].top(),expected.2,1.0);
+                if let Some(previous)=&baseline{
+                    for (old,now) in previous.iter().zip(&ordered){assert_rect_geometry("choice state",*now,*old,0.5);}
+                }
+                baseline=Some(ordered);
+                assert_eq!(selected,[checked;6]);
+            }
+        }
+    }
+
+    #[test]
     fn checked_table_checkbox_paints_neutral_fill_without_leaking_style(){
         fn has_fill(shape:&egui::Shape,hit:Rect,fill:egui::Color32)->bool{
             match shape{

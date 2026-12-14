@@ -1237,7 +1237,9 @@ const compositeContracts = {
   "settings_layout.rs:input_action_controls":{".button_width":1,".render":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:button_width":{".button_width_at":1},
   "settings_layout.rs:button_width_at":{"button::registry_action_width_at":1},
-  "settings_layout.rs:fulfillment_choices":{"popup::modal_grid_row":1,"checkbox::compact_group":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
+  "settings_layout.rs:fulfillment_choices":{"popup::modal_grid_row":1,"checkbox::compact_choice_group":1},
+  "settings_layout.rs:dispatch_editor_body_height":{"checkbox::compact_choice_layout":1},
+  "checkbox/mod.rs:compact_choice_group":{"compact_choice_layout":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
   "settings_layout.rs:transfer_status":{"ui_layout::fixed_row":1,"ui_primitives::overflow_tooltip":1},
@@ -2928,8 +2930,8 @@ function auditMaximumFormHeight(source,file){
   };
   const roles=["dispatch","business","channel","sender"];
   const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
-  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs"].includes(file)){
-    if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
+  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs"].includes(file)){
+    if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP","COMPACT_CHOICE_COLUMN_MIN_WIDTH","COMPACT_CHOICE_COLUMN_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
     return hits;
   }
   if(file==="settings_view.rs"){
@@ -2975,12 +2977,20 @@ function auditMaximumFormHeight(source,file){
     exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
     exact("detail_rows","{field_rows(if editing{count}else{0})}");
     exact("input_action_extra_height","{ if input_action_is_stacked ( value_width , button_width ) { theme :: ACTION_STANDARD_HEIGHT + theme :: SPACING } else { 0.0 } }");
-    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let columns = if crate :: popup :: modal_pair_fits ( value_width , FULFILLMENT_MIN_PANE_WIDTH , theme :: SPACE_8 ) { 2 } else { 1 } ; let choices = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . len ( ) . div_ceil ( columns ) ; let checkbox_height = ( choices as f32 * theme :: SPACE_24 + choices . saturating_sub ( 1 ) as f32 * theme :: SPACE_4 ) . max ( theme :: INPUT_HEIGHT ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let labels = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . map ( | ( _ , label ) | label ) ; let checkbox_height = crate :: checkbox :: compact_choice_layout ( ctx , & ctx . style ( ) , value_width , & labels ) . 2 . max ( theme :: INPUT_HEIGHT ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("fulfillment_choices","{ let labels = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . map ( | ( _ , label ) | label ) ; crate :: popup :: modal_grid_row ( ui , \"상품 인도 방식\" , | line | { crate :: checkbox :: compact_choice_group ( line , selected , & labels , true ) ; } ) ; }");
     exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 6 , 6.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
     exact("channel_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | _ | [ field_rows ( 3 ) , field_rows ( 3 ) , detail_rows ( editing , 2 ) , ] ) }");
     exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
     exact("transfer_body_height","{ let error_height = if matches ! ( role , TransferRole :: Sender ) { theme :: MANAGEMENT_COMPACT_ROW_HEIGHT } else { FORM_STATUS_LINE_HEIGHT } ; crate :: popup :: maximum_fixed_form_body_height ( area , width , error_height , | body_width | { let field = theme :: INPUT_HEIGHT ; let gap = theme :: SPACING ; let status = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let tabs = crate :: button :: management_tabs_height ( ) ; let choice_rows = if matches ! ( role , TransferRole :: Dispatch ) { 5 } else if crate :: popup :: modal_pair_fits ( body_width - 2.0 * theme :: SPACE_12 , TRANSFER_CHOICE_MIN_PANE_WIDTH , theme :: SPACE_24 ) { 2 } else { 3 } ; let choice_height = field + choice_rows as f32 * field + 2.0 * theme :: SPACE_12 + status ; let ( target , [ identity , address , contact ] ) = match role { TransferRole :: Dispatch => ( field_rows ( 1 ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Account => ( ( 6 , tabs + 4.0 * field + status ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Sender => ( ( 1 , tabs ) , sender_field_sections ( ctx , body_width ) ) , } ; [ ( 1 , 2.0 * field + gap ) , ( 3 , choice_height ) , target , identity , address , contact ] } ) }");
+  }
+  if(file==="checkbox/mod.rs"){
+    expect(code,"const COMPACT_CHOICE_COLUMN_MIN_WIDTH:f32=112.0;");
+    expect(code,"const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;");
+    exact("compact_choice_column_width","{ let spacing = & style . spacing ; labels . iter ( ) . map ( | label | { let galley = egui :: WidgetText :: from ( * label ) . into_galley_impl ( ctx , style , egui :: text :: TextWrapping :: no_max_width ( ) , egui :: TextStyle :: Button . into ( ) , Align :: Min ) ; ( galley . size ( ) . x + spacing . icon_width + spacing . icon_spacing + 2.0 * spacing . button_padding . x ) . max ( spacing . interact_size . x ) . ceil ( ) } ) . fold ( COMPACT_CHOICE_COLUMN_MIN_WIDTH , f32 :: max ) }");
+    exact("compact_choice_layout","{ let column = compact_choice_column_width ( ctx , style , labels ) ; let columns = if labels . len ( ) > 1 && crate :: popup :: modal_pair_fits ( available , column , COMPACT_CHOICE_COLUMN_GAP ) { 2 } else { 1 } ; let width = if columns == 2 { 2.0 * column + COMPACT_CHOICE_COLUMN_GAP } else { column . min ( available . max ( 0.0 ) ) } ; let rows = labels . len ( ) . div_ceil ( columns ) ; let height = rows as f32 * theme :: SPACE_24 + rows . saturating_sub ( 1 ) as f32 * theme :: SPACE_4 ; ( columns , width , height ) }");
+    exact("compact_choice_group","{ assert_eq ! ( selected . len ( ) , labels . len ( ) ) ; if labels . is_empty ( ) { return ; } let ( columns , width , _ ) = compact_choice_layout ( ui . ctx ( ) , ui . style ( ) , ui . available_width ( ) , labels ) ; compact_group ( ui , | group | { group . apply_shared_width ( CardWidthPolicy :: Fixed , width ) ; group . spacing_mut ( ) . item_spacing . x = COMPACT_CHOICE_COLUMN_GAP ; let draw = | pane : & mut Ui , selected : & mut [ bool ] , start : usize , step : usize | { for index in ( start . . labels . len ( ) ) . step_by ( step ) { pane . push_id ( index , | cell | checkbox ( cell , & mut selected [ index ] , labels [ index ] , enabled ) ) ; } } ; if columns == 2 { group . columns ( 2 , | cols | { draw ( & mut cols [ 0 ] , selected , 0 , 2 ) ; draw ( & mut cols [ 1 ] , selected , 1 , 2 ) ; } ) ; } else { draw ( group , selected , 0 , 1 ) ; } } ) ; }");
   }
   if(file==="theme.rs"){
     expect(code,"pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;");
@@ -3009,7 +3019,7 @@ function auditMaximumFormHeight(source,file){
 }
 
 function maximumFormHeightSelfTest(root){
-  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs"];
+  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs"];
   const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8")]));
   for(const [file,source] of sources)assert.deepEqual(auditMaximumFormHeight(source,file),[],file);
   const mutations=[
@@ -3041,7 +3051,12 @@ function maximumFormHeightSelfTest(root){
     ["popup/mod.rs","let label_rect=form_field_label_sized(line,label,width).rect;","line.spacing_mut().item_spacing.x=theme::SPACE_12;let label_rect=form_field_label_sized(line,label,width).rect;"],
     ["popup/mod.rs","let clip=run.clip.intersect(ui.clip_rect());","let clip=ui.clip_rect();"],
     ["popup/mod.rs","last.clip==clip&&bounds.top()>=last.bounds.top()","bounds.top()>=last.bounds.top()"],
-    ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let columns=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let columns="],
+    ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let labels=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let labels="],
+    ["checkbox/mod.rs","group.apply_shared_width(CardWidthPolicy::Fixed,width);","group.apply_shared_width(CardWidthPolicy::FillAvailable,width);"],
+    ["checkbox/mod.rs","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_24;"],
+    ["checkbox/mod.rs","draw(group,selected,0,1);","draw(group,selected,1,2);"],
+    ["settings_layout.rs","crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2","80.0"],
+    ["settings_layout.rs","crate::checkbox::compact_choice_group(line,selected,&labels,true);","crate::checkbox::checkbox(line,&mut selected[0],labels[0],true);"],
     ["settings_layout.rs","let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);","let minimum=detail_action_min_at(ctx,style);"],
     ["settings_layout.rs","let address_extra=input_action_extra_height(value_width,address_width);","let address_extra=input_action_extra_height(value_width,lookup_width);"],
     ["settings_layout.rs","modal_body_pair_with_gap(group,selected,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24,","modal_body_pair_with_gap(group,selected,100.0,theme::SPACE_24,"],
