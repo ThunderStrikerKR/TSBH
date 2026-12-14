@@ -1886,3 +1886,10 @@
 - 검증 자산: rules/pricing manual price/VAT/청구운임, direct_shipment_policy threshold/mixed origin/legacy marker, reconciliation frozen sender/first freight/dealer reassignment, workflow_issues stage/renotice, validation 확정 불변, src-tauri/workflow_sqlite_integration_tests.rs native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order/native_confirmed_dealer_and_vat_edits_keep_first_receipt_and_validate_billing/native_detach_regroup_preserves_shipment_financial_and_audit_records, egui main.rs changing_only_reception_kind_invalidates_old_analysis_and_quote 및 manual_workspace 직접입력 회귀 자산 재사용·보완. 실제 실행 아님.
 - 최종 제거 경계: 신규 업무의 고정 유형/플랫폼/사업자·출고지 송하인/고정 운임 ID 기반 정책 판단, 임시 이전 템플릿 UI, 고정 접수 버튼 및 이중 판단. 역사적 판독/스냅샷/안전한 이전과 구분. 실제 미완료·저장 구 정책 및 모든 호출자/fixture/간접 소비자 확인과 대체 경계 검증 전 물리 제거 금지. SC-01~05의 함수별 방향 확정, SC-06~11 연결 소비자 목록 확장. 전체 저장소 전수조사 종료 아님.
 - STATIC_PARTIAL / REWORK_REQUIRED / IMPLEMENTATION_OPEN. 순수 조사 기록 append [skip ci]. 운영 소스/테스트/CI/DB 변경·실제 롤백·컴파일·Windows·SQLite 실행 없음. Work/신규 브랜치/수동 CI 없음.
+
+### 312차 SC-A08 추가 사용자 명시 / 외부 연동 판매 경로의 수동 접수 노출 분리 (2026-12-14 KST)
+
+- 카페24 연동 구현 시 카페24 판매 경로를 접수 화면의 판매 경로 버튼 목록에서 제외할 수 있어야 한다. 이전 승인된 판매 경로 관리의 '접수창 표시' 설정을 그대로 사용하며 카페24 전용 숨김 로직/별도 버튼 관리 원본을 추가하지 않는다. 네 접수 방식 공통 버튼 목록에 동일 적용. 판매 경로 사용 상태와 접수창 표시 여부는 독립.
+- 접수창 표시 해제는 수동 접수 UI에서의 노출 제외만 의미하며 판매 경로 비활성화/삭제, 외부 주문 수신 제한, 상품 연결 해제, 판매/정산/주문 이력 제외를 의미하지 않는다. 향후 카페24 등 외부 연동은 검증된 연동 설정과 해당 판매 경로 ID에 명시적으로 연결하고 동일 업무 정책을 재사용. 숨김 여부를 외부 연동의 업무 적격성 판단에 사용하지 않는다. 연동 구현 자체 및 활성 시 자동 숨김은 이번 지시로 승인된 범위가 아니며 사용자가 수동 노출을 유지/복원할 수 있도록 한다.
+- 검수 조건: 활성 카페24 경로의 표시 해제/복원, 네 탭 공통 버튼 목록 갱신 및 순서/위치 계약, 연동으로 유입된 주문의 경로 귀속 및 기존 업무/이력 보존, 사용 중지 상태와 구분. 향후 연동 실행 검증은 실제 구현 이후 수행. 신규 수동 접수의 명시 선택과 외부 연동의 명시 매핑을 구분하여 불필요한 자동 추론 제거 시 외부 연동을 막지 않는다.
+- DESIGN_APPROVED / NOT_IMPLEMENTED. 315차 재작업 및 SC-06~11 후속 구현 계약에 추가. 기준 MAIN 16d2e89954722001510a2035527d44ba4fd4bb16; 업무추적표 append만 [skip ci], 운영 코드/테스트/CI/DB 변경 없음, Work/신규 브랜치/수동 CI 없음.
