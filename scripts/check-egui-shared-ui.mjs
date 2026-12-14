@@ -2870,6 +2870,104 @@ function settingsSectionSelfTest(){
   assert.ok(ownerAudit(owner.replace("contents(group)","group.restrict_shared_clip(rect);contents(group)")).length>0);
 }
 
+// MAX-FORM: an approved finite-form height must flow unchanged into both
+// the native window and its viewport. Checking a helper name somewhere in
+// a file is insufficient: shadowing, clamping, wrong-role calls and dead
+// decoys must all fail at the owning function.
+function auditMaximumFormHeight(source,file){
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
+  const pairs=delimiterPairs(v),scopes=functionScopes(v,pairs);
+  const hits=[],flag=rule=>hits.push({line:1,rule:"maximum form height contract: "+rule});
+  const scope=name=>code.filter((_,i)=>scopes[i]===name);
+  const expect=(values,pattern,count=1)=>{
+    if(contractCount(values,pattern)!==count)flag("requires "+pattern+" ("+count+")");
+  };
+  const exact=(name,body)=>{
+    if(scope(name).join(" ")!==contractValues(body).join(" "))flag(name+" must retain the approved calculation");
+  };
+  const roles=["dispatch","business","channel","sender"];
+  const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
+  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs"].includes(file)){
+    if(v.some(x=>ownerNames.has(x)))flag("unreviewed maximum-height API consumer");
+    return hits;
+  }
+  if(file==="settings_view.rs"){
+    for(const role of roles){
+      const body=scope("show_"+role+"_modal");
+      expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),560.0);");
+      expect(body,"let height=settings_layout::"+role+"_editor_body_height(area,width,original.is_some());");
+      const enabled=role==="channel"?"true":"!busy";
+      expect(body,'crate::popup::fixed_form_editor_window(ctx,title,"'+role+'-editor",area,width,height,'+enabled+',|workspace|{');
+      expect(body,'settings_layout::editor_sections(workspace,"'+role+'-editor-body",height,');
+      expect(body,"height",3);
+      expect(body,"fixed_form_editor_window",1);
+      expect(body,"editor_sections",1);
+    }
+    for(const role of roles)expect(code,role+"_editor_body_height",1);
+    expect(code,"maximum_fixed_form_body_height",0);
+    expect(code,"modal_editor_body_max_height",0);
+    expect(code,'theme::MANAGEMENT_COMPACT_ROW_HEIGHT*settings_layout::SENDER_LOCATION_ROWS as f32,|list|{');
+  }
+  if(file==="settings_layout.rs"){
+    for(const role of roles)expect(code,role+"_editor_body_height",1);
+    expect(code,"maximum_fixed_form_body_height",5);
+    expect(code,"modal_editor_body_max_height",0);
+    expect(code,"transfer_body_height",2);
+    const transfer=scope("transfer_dialog");
+    expect(transfer,"let width=crate::popup::modal_bounded_content_width(area.width(),560.0);");
+    expect(transfer,"let height=transfer_body_height(area,width,role);");
+    expect(transfer,"crate::popup::fixed_form_editor_window(ctx,title,window,area,width,height,!busy,|workspace|{");
+    expect(transfer,"workspace.fixed_form_region(body,height,render)");
+    expect(transfer,"height",3);
+    expect(scope("editor_sections"),"workspace.fixed_form_region(id,height,|body|{");
+    expect(scope("editor_sections"),"height",1);
+    expect(code,"pub(super) const SENDER_LOCATION_ROWS:usize=5;");
+    exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
+    exact("detail_rows","{field_rows(if editing{count}else{0})}");
+    exact("input_action_extra_height","{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::ACTION_STANDARD_HEIGHT+theme::SPACING}else{0.0}}");
+    exact("dispatch_editor_body_height", "{crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);let checkbox_height=(choices as f32*theme::SPACE_24+choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);let address_height=if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::INPUT_HEIGHT+theme::SPACING+theme::ACTION_STANDARD_HEIGHT}else{theme::INPUT_HEIGHT};[(4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},]})}");
+    exact("business_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{let extra=input_action_extra_height(body_width);[(9,9.0*theme::INPUT_HEIGHT+extra),(6,6.0*theme::INPUT_HEIGHT+extra),field_rows(2),detail_rows(editing,2),]})}");
+    exact("channel_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|_|[field_rows(3),field_rows(3),detail_rows(editing,2),])}");
+    exact("sender_field_sections","{[field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(body_width)),field_rows(2)]}");
+    exact("sender_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{let [identity,address,contact]=sender_field_sections(body_width);[identity,address,contact,(1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),detail_rows(editing,3)]})}");
+    exact("transfer_body_height","{let error_height=if matches!(role,TransferRole::Sender){0.0}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT};crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{let field=theme::INPUT_HEIGHT;let gap=theme::SPACING;let status=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;let tabs=crate::button::action_style(theme::ButtonRole::ManagementTab,true,false).0+2.0*f32::from(theme::NAVIGATION_STRIP_INSET);let choice_rows=if matches!(role,TransferRole::Dispatch){5}else if body_width-2.0*theme::SPACE_12>=2.0*214.0+theme::SPACE_24{2}else{3};let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status;let target=match role{TransferRole::Dispatch=>field_rows(1),TransferRole::Account=>(6,tabs+4.0*field+status),TransferRole::Sender=>{let nested=sender_field_sections(body_width).iter().map(|(rows,height)|theme::MODAL_SECTION_TITLE_HEIGHT+*height+*rows as f32*gap).sum::<f32>()+2.0*theme::SECTION_DIVIDER_HEIGHT;(3,tabs+nested+status)}};[(1,2.0*field+gap),(3,choice_height),target]})}");
+  }
+  if(file==="popup/mod.rs"){
+    expect(code,"maximum_fixed_form_body_height",1);
+    exact("modal_available_body_height","{let fixed=2.0*theme::MODAL_PANEL_PADDING_Y+2.0*theme::FRAME_STROKE_WIDTH+theme::MODAL_HEADER_HEIGHT+theme::MODAL_MASTER_WORKSPACE_GAP+if has_footer{modal_workspace_footer_reserve()}else{0.0};(work_area_height-fixed).max(1.0)}");
+    exact("maximum_fixed_form_body_height","{let host_width=width+theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT-theme::MODAL_MASTER_CONTENT_INSET;let body_width=crate::scrollbar::fixed_form_content_width(host_width);let mut required=status_height;let mut started=false;for (rows,combined_height) in sections(body_width){if rows==0{continue;}if started{required+=theme::SECTION_DIVIDER_HEIGHT;}started=true;required+=theme::MODAL_SECTION_TITLE_HEIGHT+combined_height+rows as f32*theme::SPACING;}required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))}");
+    expect(scope("fixed_form_editor_window"),".fixed_size(Vec2::new(content_width,height+theme::MODAL_HEADER_HEIGHT+modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))");
+    expect(scope("fixed_form_region"),"self.body_region(|host|crate::scrollbar::fixed_form_viewport(host,id,height,contents))");
+  }
+  return hits;
+}
+
+function maximumFormHeightSelfTest(root){
+  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs"];
+  const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8")]));
+  for(const [file,source] of sources)assert.deepEqual(auditMaximumFormHeight(source,file),[],file);
+  const mutations=[
+    ["settings_view.rs","dispatch_editor_body_height(area,width,original.is_some());","dispatch_editor_body_height(area,width,original.is_some()).min(460.0);"],
+    ["settings_view.rs","channel_editor_body_height(area,width,original.is_some());","channel_editor_body_height(area,width,original.is_some());let height=570.0;"],
+    ["settings_view.rs",'ctx,title,"sender-editor",area,width,height,!busy','ctx,title,"sender-editor",area,width,690.0,!busy'],
+    ["settings_view.rs",'workspace,"business-editor-body",height,!busy','workspace,"business-editor-body",height-8.0,!busy'],
+    ["settings_layout.rs","let height=transfer_body_height(area,width,role);","let height=transfer_body_height(area,width,role).min(670.0);"],
+    ["settings_layout.rs","workspace.fixed_form_region(body,height,render)","workspace.fixed_form_region(body,height+16.0,render)"],
+    ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+extra),","(3,3.0*theme::INPUT_HEIGHT+extra),"],
+    ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
+    ["settings_layout.rs","TransferRole::Account=>(6,tabs+4.0*field+status)","TransferRole::Account=>(5,tabs+3.0*field+status)"],
+    ["popup/mod.rs","required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))","required.ceil().max(1.0).min(460.0).min(modal_available_body_height(area.height(),true))"],
+    ["popup/mod.rs","combined_height+rows as f32*theme::SPACING","combined_height"],
+  ];
+  for(const [file,before,after] of mutations){
+    const source=sources.get(file);
+    assert.equal(source.split(before).length,2,"ambiguous height mutation "+before);
+    assert.ok(auditMaximumFormHeight(source.replace(before,after),file).length>0,"height bypass escaped: "+before);
+  }
+  assert.ok(auditMaximumFormHeight("fn fake(){popup::maximum_fixed_form_body_height(area,width,0.0,draw);}","new_screen.rs").length>0);
+  console.log("MAX_FORM_HEIGHT_MUTATION_SELFTEST",JSON.stringify({rejected:mutations.length+1}));
+}
+
 // SHD: preserve explicit non-structural text roles; structural headings
 // have one paint owner and no local opt-out. Counts protect the existing
 // compact data/card exceptions; semantic audits still govern new screens.
@@ -3528,6 +3626,7 @@ function main(){
   const selection=selectedContracts(process.argv.slice(2));
   const root=resolve(fileURLToPath(new URL("..",import.meta.url)));
   if(selection){auditSelectedContracts(root,selection);return;}
+  maximumFormHeightSelfTest(root);
   enforcementPolicySelfTest();
   settingsSectionSelfTest();
   globImportSelfTest();
@@ -3578,7 +3677,7 @@ function main(){
       else{failures++;console.error(file+": "+rule);}
     }
     const review=[];
-    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review),...auditComposite(source,file,false,review),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}

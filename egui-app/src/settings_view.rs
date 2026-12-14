@@ -2629,6 +2629,35 @@ impl SettingsView {
             _=>unreachable!(),
         }
     }
+    /// Exercise the maximum and compact branches without mutating persistent
+    /// data or relying on synthetic pointer timing.
+    pub(crate) fn geometry_maximum_form_variant(&mut self,kind:usize,expanded:bool){
+        let message=expanded.then(||"합성 검증 상태".repeat(12));
+        match kind{
+            0=>{let modal=self.business_modal.as_mut().unwrap();
+                modal.optional_open_override=Some(expanded);modal.lookup_error=message;}
+            1|5=>{self.dispatch_modal.as_mut().unwrap().error=message;}
+            2=>{self.sender_modal.as_mut().unwrap().notice=message.unwrap_or_default();}
+            3=>{let modal=self.channel_modal.as_mut().unwrap();
+                modal.other_platform=expanded;modal.error=message;}
+            4=>{
+                let mut duplicate=self.draft["accounts"][1].clone();
+                duplicate["holder"]=json!("합성 다른 예금주");
+                let transfer=self.account_transfer.as_mut().unwrap();
+                transfer.new_mode=expanded;transfer.choice.clear();
+                transfer.input=if expanded{duplicate}else{json!({})};
+                transfer.error=message;
+            }
+            6=>{let modal=self.sender_modal.as_mut().unwrap();
+                if let SenderModalKind::Transfer{new_mode,choice,..}=&mut modal.kind{
+                    *new_mode=expanded;choice.clear();modal.row=json!({});
+                    modal.notice=message.unwrap_or_default();
+                }else{panic!("sender transfer fixture");}
+            }
+            _=>unreachable!(),
+        }
+    }
+
     pub(crate) fn geometry_reveal_business_optional_error(&mut self,ctx:&Context){
         let modal=self.business_modal.as_mut().expect("business editor fixture");
         modal.input_error_field=Some("industry");

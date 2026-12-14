@@ -1476,6 +1476,58 @@ pub(crate) mod general_screen_geometry_tests {
         measured
     }
     #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_rect_geometry};
+        // Tall logical work areas distinguish insufficient reservations from
+        // legitimate overflow. Change conditional content in the same window.
+        for kind in 0..=6{
+            for (width,scale) in [(1000.0,1.0),(620.0,1.25)]{
+                let ctx=test_context();
+                let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+                let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
+                    Arc::clone(&gateway),ctx.clone(),1,2,false);
+                page.geometry_open_scroll_form(kind);
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,1500.0));
+                let area=screen.shrink(12.0);
+                let mut baseline:Option<(Rect,Rect,Rect)>=None;
+                for expanded in [false,true,false]{
+                    page.geometry_maximum_form_variant(kind,expanded);
+                    for frame in 0..12{
+                        let mut raw=egui::RawInput{screen_rect:Some(screen),
+                            time:Some(ctx.input(|input|input.time)+0.05),predicted_dt:0.05,..Default::default()};
+                        raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+                        let _=ctx.run(raw,|ctx|{
+                            begin_component_geometry();
+                            egui::CentralPanel::default().show(ctx,|_|{});
+                            page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+                        });
+                        let samples=finish_component_geometry(screen);
+                        if frame<10{continue;}
+                        let form=samples.iter().find(|s|s.role=="stable form viewport")
+                            .and_then(|s|s.form).expect("real settings form");
+                        assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
+                            "form {kind}/{width}/{expanded}: outer rail despite ample workspace");
+                        let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=form.outer.top()+0.5)
+                            .expect("fixed header").rect;
+                        let footer=samples.iter().rev().find(|s|s.role=="popup").expect("fixed footer").rect;
+                        if let Some((h,b,f))=baseline{
+                            assert_rect_geometry("maximum header",header,h,0.5);
+                            assert_rect_geometry("maximum body",form.outer,b,0.5);
+                            assert_rect_geometry("maximum footer",footer,f,0.5);
+                        }else{baseline=Some((header,form.outer,footer));}
+                        for sample in samples.iter().filter(|s|matches!(s.role,"editor section group"|"settings editor status")
+                            ||s.form.is_some()&&matches!(s.role,"input"|"dropdown"|"button"|"checkbox")){
+                            assert!(form.inner.expand(0.5).contains_rect(sample.rect)
+                                &&sample.clip.expand(0.5).contains_rect(sample.rect),
+                                "form {kind}/{width}/{expanded}: clipped maximum content {} {:?}",sample.role,sample.rect);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn actual_settings_scroll_forms_reserve_rail_space(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{
