@@ -1162,3 +1162,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 317차 IHC-E05 주문 상세 및 검토 카드 정보 위계 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E05 절. 발송 건/변경 이력/알림의 주 제목과 종속 메타데이터 및 review 메시지 조합 소유권 통합. 알림 제목 잘림 방지를 위해 행동은 별도 행으로 이동(기존 버튼 순서/조건 유지). E05 PATCHED/PARTIAL, E06 OPEN. 실제 Rust/Windows/전체 CI 미검증.
+
+### 317차 IHC-E06 접수/업무 흐름 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 317차 E06 절. 배송 카드 상세/선택색/실제 행 hit 공통 소유권 이전 및 접수 item/freight 결과 소비 계약. E06 PATCHED/PARTIAL, E01~06 구현 단계 반영, 전체 통합 및 CI/Windows 검증 잔여.

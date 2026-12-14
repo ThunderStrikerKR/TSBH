@@ -1,6 +1,7 @@
 //! Shared workflow card and shipment detail presentation.
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
+use crate::ui_layout::geometry::UiWidthPolicyExt as _;
 use eframe::egui::{self,Color32,Id,Pos2,Rect,Response,Sense,Ui,Vec2};
 use crate::{theme,typography};
 use crate::ui_primitives::text_exceeds_rect;
@@ -400,11 +401,47 @@ fn workflow_freight_text_job(text:&str,ink:Color32)->egui::text::LayoutJob{
     job
 }
 
+/// Keep the expanded shipment detail inset; the compact header and action
+/// bands alone are full width. The shared inline table owns its border;
+/// the symmetric detail padding is the only separation from the bands.
+/// Neither selected nor hover preview changes the surrounding card's fixed geometry.
+pub(crate) fn workflow_details<R>(
+    ui:&mut Ui,body:impl FnOnce(&mut Ui)->R
+)->R{
+    ui.add_space(theme::WORKFLOW_CARD_PADDING_Y);
+    let result=ui.horizontal(|row|{
+        crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::ExplicitHorizontal);
+        row.add_space(theme::WORKFLOW_CARD_PADDING_X);
+        let width=(row.available_width()-theme::WORKFLOW_CARD_PADDING_X).max(0.0);
+        row.vertical(|details|{
+            details.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
+            crate::ui_layout::apply_spacing_role(details,crate::ui_layout::SpacingRole::WorkflowDetail);
+            crate::table::inline(details,crate::table::InlineHeader::Shipment,body)
+        }).inner
+    }).inner;
+    ui.add_space(theme::WORKFLOW_CARD_PADDING_Y);
+    result
+}
+/// Native shipment rows share the SAME linked-preview fill, ink and inset
+/// border as the source tokens, recipient values and item cells.
+/// Orange remains reserved for an explicitly committed workflow selection.
+/// The highlight is paint-only: no row height, width or scroll geometry changes.
+fn shipment_row_fill(chosen:bool,previewed:bool)->egui::Color32{
+    if chosen {
+        // A confirmed choice must never be overwritten by a hover preview.
+        theme::workflow_selected_row_fill()
+    }else if previewed {
+        theme::linked_preview_palette().fill
+    }else {
+        theme::surface_palette(theme::SurfaceRole::WorkflowDetailRow,theme::VisualState::Normal).fill
+    }
+}
 /// Same shipment detail surface, multiline product renderer and cell
-/// coordinates as Order History. Selection only supplies the palette.
+/// coordinates as Order History. The owner derives the palette from state.
 pub fn workflow_shipment_row(
-    ui:&mut Ui,name:&str,summary:&str,fill:Color32,chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
+    ui:&mut Ui,name:&str,summary:&str,chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
 )->egui::Response{
+    let fill=shipment_row_fill(chosen,previewed);
     let outer=ui.available_width();
     let (widths,gap)=workflow_shipment_columns(outer);
     let preview_ink=if chosen{theme::workflow_text_ink(theme::WorkflowTextRole::SelectedRow)}
@@ -494,8 +531,37 @@ mod workflow_freight_typography_tests{
     }
 }
 
+/// Native row IDs retain the original confirmed and pending identities.
+#[derive(Clone,Copy)]
+pub(crate) enum WorkflowShipmentTarget<'a>{
+    Confirmed{shipment_id:&'a str,in_preview:bool},
+    Pending{draft_id:&'a str,index:usize,in_preview:bool},
+}
+/// Consume the actual painted row rectangle, not a screen-local estimate.
+pub(crate) fn workflow_shipment_hit(
+    ui:&mut Ui,row:&Response,target:WorkflowShipmentTarget<'_>,
+    hover_enabled:bool,chosen:bool,previewed:bool
+)->Response{
+    let id=match target{
+        WorkflowShipmentTarget::Confirmed{shipment_id,in_preview}=>
+            Id::new(("workflow-shipment",shipment_id,in_preview)),
+        WorkflowShipmentTarget::Pending{draft_id,index,in_preview}=>
+            Id::new(("pending-reception-row",draft_id,index,in_preview)),
+    };
+    let response=ui.interact(row.rect,id,Sense::click());
+    #[cfg(test)]
+    crate::ui_test_support::record_control_response(
+        match target{
+            WorkflowShipmentTarget::Confirmed{..}=>"workflow shipment row",
+            WorkflowShipmentTarget::Pending{..}=>"pending shipment row",
+        },&response,ui.clip_rect(),None
+    );
+    if hover_enabled{workflow_shipment_hover(ui,&response,chosen,previewed);}
+    response
+}
+
 /// Same state precedence in draft bundles and confirmed orders.
-pub fn workflow_shipment_hover(ui:&Ui,response:&Response,chosen:bool,previewed:bool){
+fn workflow_shipment_hover(ui:&Ui,response:&Response,chosen:bool,previewed:bool){
     #[cfg(test)]
     crate::ui_test_support::record_highlight_target("workflow shipment",response.rect,ui.clip_rect());
     if !chosen && !previewed{
@@ -610,4 +676,72 @@ mod compact_card_rendering_tests{
         }
     }
 
+}
+
+#[cfg(test)]
+mod linked_highlight_palette_tests {
+    use super::*;
+    #[test]
+    fn preview_row_matches_linked_source_recipient_and_item_palette() {
+        assert_eq!(shipment_row_fill(false,true),theme::linked_preview_palette().fill);
+        assert_ne!(shipment_row_fill(true,true),theme::linked_preview_palette().fill);
+        assert_eq!(shipment_row_fill(false,false),theme::surface_palette(theme::SurfaceRole::WorkflowDetailRow,theme::VisualState::Normal).fill);
+        assert_eq!(crate::source_highlight::ACTIVE_BORDER_WIDTH,2.0);
+    }
+
+    #[test]
+    fn shared_selection_palette_preserves_selection_geometry_and_white_buttons() {
+        use egui::Color32;
+        assert_eq!(theme::selected_palette().border,Color32::from_rgb(245,158,11));
+        assert_eq!(crate::highlight::palette(crate::highlight::Role::Selected).stroke.unwrap().color,theme::selected_palette().border);
+        assert_eq!(theme::WORKFLOW_SELECTED_STRIPE,2.0);
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Selected).fill,theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill);
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill);
+        assert_ne!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill);
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::Workspace,theme::VisualState::Normal).fill,Color32::from_rgb(16,16,16));
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill,Color32::from_rgb(24,24,24));
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill,Color32::from_rgb(34,34,34));
+        assert_eq!(theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Normal).fill,Color32::from_rgb(41,41,41));
+        assert_eq!(shipment_row_fill(true,false),Color32::from_rgb(48,42,34));
+        let selected=crate::card::workflow_shipment_row_frame(shipment_row_fill(true,false),true);
+        let normal=crate::card::workflow_shipment_row_frame(shipment_row_fill(false,false),false);
+        assert_eq!(selected.fill,Color32::from_rgb(48,42,34));
+        assert_eq!(selected.stroke.color,Color32::TRANSPARENT);
+        assert_eq!(normal.stroke.color,theme::border_ink(theme::BorderRole::Divider));
+        assert_eq!(selected.stroke.width,normal.stroke.width);
+        assert_eq!(selected.inner_margin,normal.inner_margin);
+        assert_eq!(selected.corner_radius,normal.corner_radius);
+        assert_eq!(theme::workflow_text_ink(theme::WorkflowTextRole::SelectedRow),Color32::from_rgb(244,214,162));
+        assert_eq!(shipment_row_fill(true,true),shipment_row_fill(true,false));
+        assert_eq!(theme::ReviewTone::Action.palette(),(
+            theme::selected_palette().fill,Color32::from_rgb(245,158,11),
+            Color32::from_rgb(255,228,188),Color32::from_rgb(217,188,152)
+        ));
+        assert_eq!(theme::source_block_palette(theme::SourceBlockRole::ManualUnassigned).fill,Color32::from_rgb(214,214,214));
+        assert_eq!(theme::primary_action_colors().0,Color32::WHITE);
+    }
+}
+
+
+#[cfg(test)]
+mod shipment_hit_contract_tests{
+    use super::*;
+    #[test]
+    fn native_hit_consumes_painted_row_and_preserves_distinct_ids(){
+        let ctx=crate::ui_test_support::test_context();
+        let _=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let row=workflow_shipment_row(ui,"수취인","◆ 상품",false,false,Some("4,000원"),false);
+                let confirmed=workflow_shipment_hit(ui,&row,WorkflowShipmentTarget::Confirmed{shipment_id:"same",in_preview:false},false,false,false);
+                assert_eq!(confirmed.rect,row.rect);
+                assert_eq!(confirmed.id,Id::new(("workflow-shipment","same",false)));
+                let row=workflow_shipment_row(ui,"수취인","◆ 상품",true,true,Some("4,000원"),false);
+                let pending=workflow_shipment_hit(ui,&row,WorkflowShipmentTarget::Pending{draft_id:"same",index:0,in_preview:true},false,true,true);
+                assert_eq!(pending.rect,row.rect);
+                assert_eq!(pending.id,Id::new(("pending-reception-row","same",0usize,true)));
+                assert_ne!(confirmed.id,pending.id);
+                assert_eq!(confirmed.rect.size(),pending.rect.size());
+            });
+        });
+    }
 }

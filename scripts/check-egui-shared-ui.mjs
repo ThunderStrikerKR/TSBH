@@ -674,8 +674,8 @@ const indirectHeightAllowances=new Map([
   ["ui_layout.rs:reception_items_to_freight_gap:ui.add_space(theme::RECEPTION_ITEMS_TO_FREIGHT_GAP)",1],
   ["navigation.rs:date_calendar:grid.allocate_space(egui::vec2(width,width))",1],
   ["order_history_detail.rs:show:ui.add_space(PANE_GAP)",1],
-  ["workflow_board_ui.rs:workflow_details:ui.add_space(theme::WORKFLOW_CARD_PADDING_Y)",2],
-  ["workflow_board_ui.rs:workflow_details:row.add_space(theme::WORKFLOW_CARD_PADDING_X)",1],
+  ["composite_workflow.rs:workflow_details:ui.add_space(theme::WORKFLOW_CARD_PADDING_Y)",2],
+  ["composite_workflow.rs:workflow_details:row.add_space(theme::WORKFLOW_CARD_PADDING_X)",1],
   ["workflow_board_ui.rs:reserve_compact_card:ui.add_space(theme::WORKFLOW_CARD_GAP)",1],
   ["workflow_board_ui.rs:show:ui.add_space(theme::WORKFLOW_CARD_GAP)",2],
 ]);
@@ -1287,8 +1287,8 @@ const compositeContracts = {
   "table/mod.rs:freight_selector_cell":{"control_cell":1},
   "table/mod.rs:freight_settings_cell":{"control_cell":1},
   "freight_manager.rs:freight_history_table":{"status_notice::management_body_state_overlay":1},
-  "workflow_board_ui.rs:group_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1},
-  "workflow_board_ui.rs:pending_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1},
+  "workflow_board_ui.rs:group_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":1},
+  "workflow_board_ui.rs:pending_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":2},
   "workflow_board_ui.rs:compact_card_visible":{"composite_workflow::compact_card_height":2},
   "workflow_board_ui.rs:reserve_compact_card":{"composite_workflow::compact_card_height":1},
   "composite_workflow.rs:compact_card_height":{"compact_band_height":1},
@@ -1394,7 +1394,9 @@ const compositeContracts = {
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
   "composite_workflow.rs:workflow_header":{"button::disclosure_at":1,"workflow_auxiliary_at":2,"workflow_title_fit":1,"workflow_signal_palette":1},
   "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1,"table::history_order_action_cell":1,"table::history_shipment_action_cell":1},
-  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"table::workflow_shipment_freight_width":1,"table::workflow_shipment_freight_x":1},
+  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"table::workflow_shipment_freight_width":1,"table::workflow_shipment_freight_x":1,"shipment_row_fill":1},
+  "composite_workflow.rs:workflow_details":{"table::inline":1,".apply_shared_width":1,"ui_layout::apply_spacing_role":2},
+  "composite_workflow.rs:workflow_shipment_hit":{".interact":1,"workflow_shipment_hover":1},
   // Check the owners as well, so a hollow wrapper cannot satisfy the gate.
   "card/mod.rs:reception_document_viewport":{
     "paint_source_document_surface":1,"reception_document_inner_rect":1,
@@ -1491,6 +1493,8 @@ const compositeRawBans = {
 
   "composite_workflow.rs:workflow_header":[".interact","button::paint_button_hover","ui_primitives::paint_workflow_icon"],
   "composite_workflow.rs:workflow_shipment_row":[".rect_stroke"],
+  "workflow_board_ui.rs:group_frame":[".interact","table::inline","composite_workflow::workflow_shipment_hover"],
+  "workflow_board_ui.rs:pending_frame":[".interact","table::inline","composite_workflow::workflow_shipment_hover"],
   "main.rs:message_section":["scroll_area","scrollbar::scroll_area",".set_clip_rect",".restrict_shared_clip",".scope_builder"]
 };
 
@@ -1762,6 +1766,42 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     for(const [pattern,want] of patterns)
       if(contractCount(body,pattern)!==want)flag(0,"record information hierarchy: "+scope+" expected "+want+" of "+pattern);
   }
+  // Actual native interaction must consume the painted row without a local
+  // rectangle substitute. Reception preview is intentionally paint-only.
+  const workflowPatterns={
+    "composite_workflow.rs:workflow_shipment_hit":[
+      ["let response=ui.interact(row.rect,id,Sense::click());",1],
+      ["if hover_enabled{workflow_shipment_hover(ui,&response,chosen,previewed);}",1],
+      ['Id::new(("workflow-shipment",shipment_id,in_preview))',1],
+      ['Id::new(("pending-reception-row",draft_id,index,in_preview))',1]
+    ],
+    "composite_workflow.rs:workflow_shipment_row":[["let fill=shipment_row_fill(chosen,previewed);",1]],
+    "composite_workflow.rs:workflow_details":[["crate::table::inline(details,crate::table::InlineHeader::Shipment,body)",1]],
+    "workflow_board_ui.rs:group_frame":[["ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed",1]],
+    "workflow_board_ui.rs:pending_frame":[
+      ["ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index:0usize,in_preview},open,false,false",1],
+      ["ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},open,chosen,previewed",1]
+    ],
+    "main.rs:details_and_freight":[
+      ["let cells=crate::composite_reception::reception_item_row(",3],
+      ["let freight_actions=crate::composite_reception::reception_freight_row_controls(",2],
+      ["let _=crate::composite_reception::reception_freight_row_controls(",1],
+      ["freight_actions.amount_rect",2],["freight_actions.amount_clicked",2]
+    ],
+    "manual_workspace.rs:show":[
+      ["let cells=crate::composite_reception::reception_item_row(",1],
+      ["let freight=crate::composite_reception::reception_freight_row_controls(",1],
+      ["freight.amount_rect",1],["freight.amount_clicked",1],
+      ["cells.remove_clicked",1]
+    ]
+  };
+  for(const [scope,patterns] of Object.entries(workflowPatterns)){
+    if(!scope.startsWith(file+":"))continue;
+    const fn=scope.slice(file.length+1);
+    const body=tokens.filter((_,index)=>scopes[index]===fn).map(token=>token.literal??token.v);
+    for(const [pattern,want] of patterns)
+      if(contractCount(body,pattern)!==want)flag(0,"workflow native geometry: "+scope+" expected "+want+" of "+pattern);
+  }
   const hasStrict=Object.keys(compositeContracts).some(s=>s.startsWith(file+":")&&compositeContracts[s][compositionStrict]);
   if(hasStrict||before!==null&&source!==before){
     const current=compositionIndex(file,parsed);
@@ -1784,13 +1824,14 @@ function compositeSelfTest(){
   assert.equal(auditComposite("fn render(){card::paint_source_document_surface(ui,r);}","new_screen.rs").length,1);
   assert.equal(auditComposite("fn render(){card::reception_document_viewport(ui,r,a,b,f);}","new_screen.rs").length,0);
   assert.equal(auditComposite("fn render(){/* card::source_document_frame(); */ let s=\"source_document_frame\";}","new_screen.rs").length,0);
-  assert.equal(auditComposite("fn message_section(){ui.scope_builder(a,b);}","main.rs").length,1);
-  assert.equal(auditComposite("fn source_section(){ui.scope_builder(a,b);}","main.rs").length,0);
+  const messageHits=source=>auditComposite(source,"main.rs").filter(hit=>!hit.rule.startsWith("workflow native geometry: main.rs:details_and_freight "));
+  assert.equal(messageHits("fn message_section(){ui.scope_builder(a,b);}").length,1);
+  assert.equal(messageHits("fn source_section(){ui.scope_builder(a,b);}").length,0);
   // These are extensions of the existing ownership self-test, not a
   // separate validation job. A nested function must not steal its parent.
   assert.equal(auditComposite(good.replace("button::remove_at();","fn local(){} button::remove_at();"),file,true).length,0);
   assert.equal(auditComposite(good.replace("button::remove_at();","fn local(){button::remove_at();}"),file,true).length,1);
-  assert.equal(auditComposite("fn unrelated(){fn local(){}} fn message_section(){fn helper(){} ui.scope_builder(a,b);}","main.rs").length,1);
+  assert.equal(messageHits("fn unrelated(){fn local(){}} fn message_section(){fn helper(){} ui.scope_builder(a,b);}").length,1);
   const roleSource="fn show_catalog_surface(){table::product_variant_cell(row,id,cells[1],row_clip,true,|ui,w|{});}";
   const ownershipHits=source=>auditComposite(source,"product_manager.rs").filter(hit=>hit.rule.startsWith("owned role"));
   assert.equal(ownershipHits(roleSource).length,0);
@@ -1832,7 +1873,18 @@ function compositeSelfTest(){
   const auditHits=source=>auditComposite(source,"order_history_detail.rs").filter(hit=>hit.rule.startsWith("record information hierarchy")&&hit.rule.includes(":audit_panel "));
   assert.equal(auditHits(auditSample).length,0);
   assert.ok(auditHits(auditSample.replace("crate::card::record_heading(ui,&change.title,&kst(&change.at))","ui.label(typography::subsection_heading(&change.title))")).length>0);
-  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",41);
+  const hitSample='fn workflow_shipment_hit(){let id=match target{Confirmed=>Id::new(("workflow-shipment",shipment_id,in_preview)),Pending=>Id::new(("pending-reception-row",draft_id,index,in_preview))};let response=ui.interact(row.rect,id,Sense::click());if hover_enabled{workflow_shipment_hover(ui,&response,chosen,previewed);}response}';
+  const hitChecks=source=>auditComposite(source,"composite_workflow.rs").filter(hit=>hit.rule.startsWith("workflow native geometry")&&hit.rule.includes(":workflow_shipment_hit "));
+  assert.equal(hitChecks(hitSample).length,0);
+  assert.ok(hitChecks(hitSample.replace("row.rect","other_rect")).length>0);
+  assert.ok(hitChecks(hitSample.replace("shipment_id,in_preview","shipment_id,false")).length>0);
+  assert.ok(hitChecks(hitSample.replace("if hover_enabled","if true")).length>0);
+  const manualSample="fn show(){let cells=crate::composite_reception::reception_item_row();let freight=crate::composite_reception::reception_freight_row_controls();if cells.remove_clicked{}if freight.amount_clicked{}let rect=freight.amount_rect;}";
+  const manualHits=source=>auditComposite(source,"manual_workspace.rs").filter(hit=>hit.rule.startsWith("workflow native geometry"));
+  assert.equal(manualHits(manualSample).length,0);
+  assert.ok(manualHits(manualSample.replace("freight.amount_rect","rect")).length>0);
+  assert.ok(manualHits(manualSample.replace("freight.amount_clicked","true")).length>0);
+  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",48);
 }
 
 function selfTest(){

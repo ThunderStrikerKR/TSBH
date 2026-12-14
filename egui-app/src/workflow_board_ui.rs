@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::{preview_store::WorkingReception, theme, typography};
 use std::collections::{HashMap,HashSet};
 use crate::workflow_board::{BoardSnapshot, GroupRow, ShipmentRow};
-use crate::composite_workflow::workflow_widget_id;
+use crate::composite_workflow::{workflow_widget_id,WorkflowShipmentTarget};
 
 
 use crate::ui_effects::{ORDER_PREVIEW_ENTER as HOVER_ENTER,ORDER_PREVIEW_EXIT as HOVER_EXIT,
@@ -289,47 +289,12 @@ fn stage_name(step:usize,notice:bool)->&'static str{
     else {["주문 확인 완료","운임 적용","계좌 안내 완료","입금 확인 완료"]
         [step.min(3)]}
 }
-/// Keep the expanded shipment detail inset; the compact header and action
-/// bands alone are full width. The shared inline table owns its border;
-/// the symmetric detail padding is the only separation from the bands.
-/// Neither selected nor hover preview changes the surrounding card's fixed geometry.
-fn workflow_details<R>(
-    ui:&mut Ui,body:impl FnOnce(&mut Ui)->R
-)->R{
-    ui.add_space(theme::WORKFLOW_CARD_PADDING_Y);
-    let result=ui.horizontal(|row|{
-        crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::ExplicitHorizontal);
-        row.add_space(theme::WORKFLOW_CARD_PADDING_X);
-        let width=(row.available_width()-theme::WORKFLOW_CARD_PADDING_X).max(0.0);
-        row.vertical(|details|{
-            details.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-            crate::ui_layout::apply_spacing_role(details,crate::ui_layout::SpacingRole::WorkflowDetail);
-            body(details)
-        }).inner
-    }).inner;
-    ui.add_space(theme::WORKFLOW_CARD_PADDING_Y);
-    result
-}
 /// Like order-history detail, keep each product independently visible.
 fn shipment_product_summary(products:&[String])->String{
     if products.is_empty(){"◆ 상품 확인".to_owned()}
     else{format!("◆ {}",products.join("\n◆ "))}
 }
 
-/// Native shipment rows share the SAME linked-preview fill, ink and inset
-/// border as the source tokens, recipient values and item cells.
-/// Orange remains reserved for an explicitly committed workflow selection.
-/// The highlight is paint-only: no row height, width or scroll geometry changes.
-fn shipment_row_fill(chosen:bool,previewed:bool)->egui::Color32{
-    if chosen {
-        // A confirmed choice must never be overwritten by a hover preview.
-        theme::workflow_selected_row_fill()
-    }else if previewed {
-        theme::linked_preview_palette().fill
-    }else {
-        theme::surface_palette(theme::SurfaceRole::WorkflowDetailRow,theme::VisualState::Normal).fill
-    }
-}
 #[cfg(test)]
 fn shipment_line(
     ui:&mut Ui,name:&str,products:&[String],chosen:bool,previewed:bool
@@ -340,7 +305,7 @@ fn shipment_line_with_freight(
     ui:&mut Ui,name:&str,products:&[String],chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
 )->egui::Response{
     crate::composite_workflow::workflow_shipment_row(
-        ui,name,&shipment_product_summary(products),shipment_row_fill(chosen,previewed),
+        ui,name,&shipment_product_summary(products),
         chosen,previewed,freight,freight_emphasis
     )
 }
@@ -416,8 +381,7 @@ fn group_frame(
         }
         crate::ui_effects::disclosure_body(ui,
             workflow_widget_id("workflow-group-disclosure",&group.id,false),open||in_preview,in_preview,|ui|{
-            workflow_details(ui,|ui|{
-                crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
+            crate::composite_workflow::workflow_details(ui,|ui|{
             for ship in &group.shipments{
                 // Orange means committed selection ONLY on the base card.
                 // Blue means the temporarily hovered row ONLY in the clone.
@@ -426,17 +390,12 @@ fn group_frame(
                     ==Some((ship.order_id.as_str(),ship.recipient_id.as_str()))) ||
                     (in_preview && previewed_id==Some(ship.id.as_str()));
                 let label=row(ui,ship,chosen,previewed,stage_emphasis && group.step==1);
-                let response=ui.interact(
-                    label.rect,Id::new(("workflow-shipment",ship.id.as_str(),in_preview)),
-                    egui::Sense::click()
+                let response=crate::composite_workflow::workflow_shipment_hit(
+                    ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},
+                    open||in_preview,chosen,previewed
                 );
-                #[cfg(test)]
-                crate::ui_test_support::record_control_response("workflow shipment row",&response,ui.clip_rect(),None);
                 if in_preview && response.hovered(){
                     *hovered_row=Some(ship.id.clone());
-                }
-                if open||in_preview{
-                    crate::composite_workflow::workflow_shipment_hover(ui,&response,chosen,previewed);
                 }
                 if (open||in_preview)&&response.clicked(){
                     event=Some(Event::SelectShipment(Selection{
@@ -445,7 +404,6 @@ fn group_frame(
                     }));
                 }
             }
-            });
             });
         });
     });
@@ -618,22 +576,19 @@ fn pending_frame(
         }
         crate::ui_effects::disclosure_body(ui,
             workflow_widget_id("workflow-pending-disclosure",&draft.id,false),open,in_preview,|ui|{
-            workflow_details(ui,|ui|{
-                crate::table::inline(ui,crate::table::InlineHeader::Shipment,|ui|{
+            crate::composite_workflow::workflow_details(ui,|ui|{
             if recipients.is_empty(){
                 let excerpt=draft.raw.lines().find(|s|!s.trim().is_empty())
                     .unwrap_or("새 발주서");
                 let summary=format!("원문: {excerpt}");
                 let response=crate::composite_workflow::workflow_shipment_row(
-                    ui,"수취인 확인",&summary,shipment_row_fill(false,false),
+                    ui,"수취인 확인",&summary,
                     false,false,None,false
                 );
-                let action=ui.interact(response.rect,
-                    Id::new(("pending-reception-row",draft.id.as_str(),0usize,in_preview)),
-                    egui::Sense::click());
-                #[cfg(test)]
-                crate::ui_test_support::record_control_response("pending shipment row",&action,ui.clip_rect(),None);
-                if open{crate::composite_workflow::workflow_shipment_hover(ui,&action,false,false);}
+                let action=crate::composite_workflow::workflow_shipment_hit(
+                    ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index:0usize,in_preview},
+                    open,false,false
+                );
                 if open&&action.hovered() {
                     *hovered_pending=Some(PendingTarget::order(&draft.id));
                 }
@@ -672,12 +627,10 @@ fn pending_frame(
                         else{values.join(" / ")}
                     }else{"—".to_owned()};
                     let response=shipment_line_with_freight(ui,name,&products,chosen,previewed,Some(&freight),false);
-                    let action=ui.interact(response.rect,
-                        Id::new(("pending-reception-row",draft.id.as_str(),index,in_preview)),
-                        egui::Sense::click());
-                    #[cfg(test)]
-                    crate::ui_test_support::record_control_response("pending shipment row",&action,ui.clip_rect(),None);
-                    if open{crate::composite_workflow::workflow_shipment_hover(ui,&action,chosen,previewed);}
+                    let action=crate::composite_workflow::workflow_shipment_hit(
+                        ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},
+                        open,chosen,previewed
+                    );
                     if open&&action.hovered(){
                         *hovered_pending=Some(
                             PendingTarget::recipient(&draft.id,recipient_id)
@@ -690,7 +643,6 @@ fn pending_frame(
                     }
                 }
             }
-            });
             });
         });
     });
@@ -1486,50 +1438,6 @@ mod pending_hover_navigation_tests{
         assert!(board.pending_preview().is_none());
         board.stop_preview();
         assert!(board.pending_order_hover.is_none());
-    }
-}
-
-#[cfg(test)]
-mod linked_highlight_palette_tests {
-    use super::*;
-    #[test]
-    fn preview_row_matches_linked_source_recipient_and_item_palette() {
-        assert_eq!(shipment_row_fill(false,true),theme::linked_preview_palette().fill);
-        assert_ne!(shipment_row_fill(true,true),theme::linked_preview_palette().fill);
-        assert_eq!(shipment_row_fill(false,false),theme::surface_palette(theme::SurfaceRole::WorkflowDetailRow,theme::VisualState::Normal).fill);
-        assert_eq!(crate::source_highlight::ACTIVE_BORDER_WIDTH,2.0);
-    }
-
-    #[test]
-    fn shared_selection_palette_preserves_selection_geometry_and_white_buttons() {
-        use egui::Color32;
-        assert_eq!(theme::selected_palette().border,Color32::from_rgb(245,158,11));
-        assert_eq!(crate::highlight::palette(crate::highlight::Role::Selected).stroke.unwrap().color,theme::selected_palette().border);
-        assert_eq!(theme::WORKFLOW_SELECTED_STRIPE,2.0);
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Selected).fill,theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill);
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill);
-        assert_ne!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill);
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::Workspace,theme::VisualState::Normal).fill,Color32::from_rgb(16,16,16));
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill,Color32::from_rgb(24,24,24));
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill,Color32::from_rgb(34,34,34));
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Normal).fill,Color32::from_rgb(41,41,41));
-        assert_eq!(shipment_row_fill(true,false),Color32::from_rgb(48,42,34));
-        let selected=crate::card::workflow_shipment_row_frame(shipment_row_fill(true,false),true);
-        let normal=crate::card::workflow_shipment_row_frame(shipment_row_fill(false,false),false);
-        assert_eq!(selected.fill,Color32::from_rgb(48,42,34));
-        assert_eq!(selected.stroke.color,Color32::TRANSPARENT);
-        assert_eq!(normal.stroke.color,theme::border_ink(theme::BorderRole::Divider));
-        assert_eq!(selected.stroke.width,normal.stroke.width);
-        assert_eq!(selected.inner_margin,normal.inner_margin);
-        assert_eq!(selected.corner_radius,normal.corner_radius);
-        assert_eq!(theme::workflow_text_ink(theme::WorkflowTextRole::SelectedRow),Color32::from_rgb(244,214,162));
-        assert_eq!(shipment_row_fill(true,true),shipment_row_fill(true,false));
-        assert_eq!(theme::ReviewTone::Action.palette(),(
-            theme::selected_palette().fill,Color32::from_rgb(245,158,11),
-            Color32::from_rgb(255,228,188),Color32::from_rgb(217,188,152)
-        ));
-        assert_eq!(theme::source_block_palette(theme::SourceBlockRole::ManualUnassigned).fill,Color32::from_rgb(214,214,214));
-        assert_eq!(theme::primary_action_colors().0,Color32::WHITE);
     }
 }
 
