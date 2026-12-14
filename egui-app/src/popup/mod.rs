@@ -307,7 +307,8 @@ impl ModalEditorWorkspace<'_> {
     pub(crate) fn toolbar_list_region<R>(&mut self,id:&str,area_height:f32,contents:impl FnOnce(&mut Ui)->R)->R{
         let height=modal_body_height_budget(
             area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
-        self.body_region(|host|crate::ui_layout::fixed_result_viewport(host,id,height,contents))
+        let (_,result)=self.body_region(|host|crate::ui_layout::fixed_result_viewport(host,id,height,contents));
+        result
     }
 
     pub(crate) fn disable(&mut self){self.ui.disable();}
