@@ -242,6 +242,12 @@ pub struct WorkingReception {
 }
 
 impl WorkingReception{
+    /// Only employee-selected directory IDs, never an AUTO quote projection.
+    pub(crate) fn has_explicit_sales_selection(&self)->bool{
+        [&self.business_id,&self.sales_channel_id].iter().any(|id|
+            id.as_deref().is_some_and(|id|!id.trim().is_empty()))
+    }
+
     pub(crate) fn attach_directory(&self,order:&mut Value){
         if let Some(id)=self.business_id.as_deref(){order["businessId"]=json!(id);}
         if let Some(id)=self.sales_channel_id.as_deref(){order["salesChannelId"]=json!(id);}

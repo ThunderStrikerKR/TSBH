@@ -327,6 +327,11 @@ pub fn prepare_cancellable(
     // merging, instead of repricing stale evidence from another dealer.
     let mut recognition_client=client.clone();
     recognition_client["orderType"]=json!(source.order_type);
+    // Match the first analysis and transactional replay: the selected
+    // directory must not reintroduce the dealer's old business preference.
+    if source.has_explicit_sales_selection(){
+        recognition_client["explicitSalesSelection"]=json!(true);
+    }
     let sender_review=crate::manual_workspace::current_recognition(source)
         .and_then(|v|v.get("senderReview"));
     // Match the ordinary reception reanalysis contract: absent first
@@ -563,6 +568,12 @@ mod manual_rebind_tests {
         assert_eq!(preview["linePrices"],json!([]));
         assert_eq!(preview["freightLines"],json!([]));
         assert_eq!(preview["clientId"],"new");
+        // Exercise the same reanalysis worker after an explicit channel
+        // choice, not merely the first analysis's request builder.
+        let mut selected=source.clone();
+        selected.sales_channel_id=Some("selected-channel".into());
+        let result=prepare(&PreviewGateway,&selected,"new").unwrap();
+        assert_eq!(result.recognition.unwrap()["explicitSalesSelection"],true);
     }
 
     #[test]
@@ -626,9 +637,14 @@ mod manual_rebind_tests {
         }
         fn execute(&self,op:ReadOperation,payload:Value)->Result<Value,String>{
             match op {
-                ReadOperation::AnalyzeOrder=>Ok(json!({
-                    "recipients":[],"candidates":[]
-                })),
+                ReadOperation::AnalyzeOrder=>{
+                    let mut evidence=json!({"recipients":[],"candidates":[]});
+                    // Test-only echo of the analyzer input.
+                    if payload["client"]["explicitSalesSelection"]==true{
+                        evidence["explicitSalesSelection"]=json!(true);
+                    }
+                    Ok(evidence)
+                },
                 ReadOperation::NewReception=>Ok(json!({"order":{
                     "id":payload["id"],"raw":"","clientId":payload["clientId"],
                     "orderType":payload["orderType"],"recipients":[]

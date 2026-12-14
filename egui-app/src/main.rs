@@ -4929,8 +4929,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             context.request_repaint_after(Duration::from_millis(260));
             return;
         }
-        let explicit_sales_selection=key.3.as_deref().is_some_and(|id|!id.trim().is_empty())||
-            key.4.as_deref().is_some_and(|id|!id.trim().is_empty());
         self.analysis_running_key=Some(key);
         self.auto_client_change=None;
         self.analysis_request = self.analysis_request.wrapping_add(1);
@@ -4943,6 +4941,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.analysis_pending = true;
         let association = self.active_id.as_deref()
             .and_then(|id| self.drafts.iter().find(|item| item.id == id));
+        let explicit_sales_selection=association.is_some_and(WorkingReception::has_explicit_sales_selection);
         // A persisted HWND is never trusted without a current verified
         // handle+title pair. A reused HWND cannot silently select a dealer.
         let chat_handle = association.and_then(|draft| {
