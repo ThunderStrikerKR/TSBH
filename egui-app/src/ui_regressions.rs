@@ -1987,6 +1987,22 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!((card.rect.bottom()-save.rect.bottom()-theme::SECTION_PADDING-theme::FRAME_STROKE_WIDTH).abs()<=1.0,
                         "save must align with card inner bottom");
                     assert!((save.rect.height()-theme::ACTION_PRIMARY_HEIGHT).abs()<=0.5);
+                    if frame==3{
+                        let header=samples.iter().find(|s|s.role=="settings card header").expect("settings header");
+                        let accent=samples.iter().find(|s|s.role=="section title accent").expect("shared title accent");
+                        let title=samples.iter().find(|s|s.role=="section title text").expect("shared title text");
+                        let badge=samples.iter().find(|s|s.role=="settings registered count").expect("registered count");
+                        assert!((header.rect.height()-theme::ACTION_STANDARD_HEIGHT).abs()<=0.5);
+                        assert!((accent.rect.width()-3.0).abs()<=0.5);
+                        assert!((accent.rect.height()-23.0).abs()<=0.5);
+                        assert!((title.rect.left()-accent.rect.right()-10.0).abs()<=1.0);
+                        assert!(badge.rect.left()>=title.rect.right(),"count overlaps title");
+                        assert!(header.rect.contains_rect(badge.rect),"count outside header");
+                        let label=format!("{count}개");
+                        assert!(crate::ui_test_support::painted_text_rects(&output,&label).iter()
+                            .any(|(ink,clip)|header.rect.contains_rect(*ink)&&clip.contains_rect(*ink)),
+                            "tab {tab}, count {count}: registered count must paint inside the header");
+                    }
                     if width==1400.0&&scale==1.0&&!read_only&&frame==3{
                         if let Some(expected)=registry_width{
                             assert!((card.rect.width()-expected).abs()<=1.0,"registry card width differs by tab {tab}");

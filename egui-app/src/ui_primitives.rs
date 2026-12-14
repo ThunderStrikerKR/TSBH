@@ -224,25 +224,41 @@ pub(crate) fn navigation_segment_child(
     child
 }
 
-/// Structural subheading, distinct from a card title or emphasized data.
-/// Allocate the accent and label within the same native row; never indent
-/// the form fields or change the section divider or inherited clip.
+/// Shared accent and typography owner. A settings card may append a
+/// muted registered-row count; modal structural groups never carry one.
+fn accented_title_content(row:&mut Ui,width:f32,title:&str,count:Option<usize>){
+    let accent_width=3.0_f32.min(width);
+    row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));
+    let (accent,_)=row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());
+    let _label=row.add(truncated_label(typography::structural_section_heading(title)));
+    row.painter().rect_filled(accent,0.0,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+    #[cfg(test)]
+    {
+        crate::ui_test_support::record_component_geometry("section title accent",accent,row.clip_rect(),None);
+        crate::ui_test_support::record_component_geometry("section title text",_label.rect,row.clip_rect(),None);
+    }
+    if let Some(count)=count{
+        let _count=row.add(truncated_label(typography::caption(&format!("{count}개"))));
+        #[cfg(test)]
+        crate::ui_test_support::record_component_geometry("settings registered count",_count.rect,row.clip_rect(),None);
+    }
+}
+
+/// Structural subheading; the full-width row and inherited clip are unchanged.
 pub(crate) fn section_title(ui:&mut Ui,title:&str){
     let width=ui.available_width().max(0.0);
     ui.shared_allocate_ui_with_layout(
         Vec2::new(width,23.0),Layout::left_to_right(Align::Center),|row|{
-            let accent_width=3.0_f32.min(width);
-            row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));
-            let (accent,_)=row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());
-            let _label=row.add(truncated_label(typography::structural_section_heading(title)));
-            row.painter().rect_filled(accent,0.0,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-            #[cfg(test)]
-            {
-                crate::ui_test_support::record_component_geometry("section title accent",accent,row.clip_rect(),None);
-                crate::ui_test_support::record_component_geometry("section title text",_label.rect,row.clip_rect(),None);
-            }
+            accented_title_content(row,width,title,None);
         }
     );
+}
+
+/// Inline card title inside the existing 34pt settings heading row.
+/// The caller reserves the trailing action before this content is laid out.
+pub(crate) fn settings_card_title(ui:&mut Ui,title:&str,count:Option<usize>){
+    let width=ui.available_width().max(0.0);
+    accented_title_content(ui,width,title,count);
 }
 
 /// Structural section divider: one 12/1/12pt allocation, separate from row rules.

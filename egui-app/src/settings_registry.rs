@@ -54,11 +54,11 @@ fn measured_action_width(ui:&Ui,role:Role)->f32{
     })
 }
 /// Existing add event is resolved before rendering the body.
-pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,body:impl FnOnce(&mut Ui,bool)->Option<bool>)->bool{
+pub(super) fn show(ui:&mut Ui,role:Role,editable:bool,count:usize,body:impl FnOnce(&mut Ui,bool)->Option<bool>)->bool{
     ui.scope(|ui|{
         super::settings_layout::card_surface(ui,|card|{
             let render_body=|form:&mut Ui|{
-                let added=super::settings_layout::card_header(form,role.title(),Some((role.add_label(),role==Role::Account||editable)));
+                let added=super::settings_layout::card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)));
                 if role==Role::Account{
                     crate::ui_layout::apply_spacing_role(form,crate::ui_layout::SpacingRole::AccountFields);
                 }

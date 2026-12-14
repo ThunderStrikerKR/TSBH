@@ -300,10 +300,9 @@ fn content(ui:&mut Ui,title:&str,help:HelpInfo){
     }
 }
 /// Top-level settings card title only; structural form groups use ModalSectionStack.
-pub fn card_heading(ui:&mut Ui,title:&str){
+pub fn card_heading(ui:&mut Ui,title:&str,count:Option<usize>){
     ui.horizontal(|heading|{
-        heading.spacing_mut().item_spacing.x=theme::SPACE_8;
-        heading.label(typography::section_heading(title));
+        crate::ui_primitives::settings_card_title(heading,title,count);
         icon(heading,title);
     });
 }

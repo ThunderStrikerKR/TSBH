@@ -518,7 +518,7 @@ fn account_table_columns()->[f32;4]{
 }
 
 fn card_section(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
-    settings_layout::card_header(ui,title,None);
+    settings_layout::card_header(ui,title,None,None);
     body(ui);
 }
 fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
@@ -893,7 +893,7 @@ impl SettingsView{
         settings_layout::card_surface(ui,|card|{
             let rows=slots.as_array_mut().expect("fixed price slots");
             let can_add=rows.iter().any(|row|row["active"]==false);
-            let added=settings_layout::card_header(card,"가격 단계 관리",Some(("＋ 가격 단계 추가",editable&&can_add)));
+            let added=settings_layout::card_header(card,"가격 단계 관리",None,Some(("＋ 가격 단계 추가",editable&&can_add)));
             card.add_enabled_ui(editable,|form|{
                 let delete_width=crate::button::registry_action_width(form,"삭제",ButtonRole::Danger,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
                 for (index,row) in rows.iter_mut().enumerate(){
@@ -939,7 +939,7 @@ impl SettingsView{
         let _=self.ensure_directory_usage(ui,gateway);
         let rows=canonical("dispatchLocations",self.draft.get("dispatchLocations")).as_array().cloned().unwrap_or_default();
         let mut open=None;
-        settings_registry::show(ui,settings_registry::Role::Dispatch,editable,|form,added|{
+        settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),|form,added|{
             if added{
                 open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
             }
@@ -1177,7 +1177,7 @@ impl SettingsView{
         let rows=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["businesses"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        settings_registry::show(ui,settings_registry::Role::Business,editable,|form,added|{
+        settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),|form,added|{
             let saved=settings(&self.source)["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
                     open=Some(BusinessModal::from_row(json!({"active":true}),false));
@@ -1412,7 +1412,7 @@ impl SettingsView{
         let locations=canonical("dispatchLocations",self.draft.get("dispatchLocations"));
         let ready=self.dispatch_usage["revision"].as_u64()==revision&&self.dispatch_usage["channels"].is_object();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        settings_registry::show(ui,settings_registry::Role::Channel,editable,|form,added|{
+        settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),|form,added|{
             let saved=settings(&self.source)["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
             let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
@@ -1570,7 +1570,7 @@ impl SettingsView{
     fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool)->bool{
         let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
         let mut open=None;let mut delete=None;let mut toggle=None;
-        settings_registry::show(ui,settings_registry::Role::Sender,editable,|form,added|{
+        settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),|form,added|{
                 if added{
                     open=Some(SenderModal::edit(json!({"active":true})));
                 }
@@ -1959,7 +1959,8 @@ impl SettingsView{
         }
     }
     fn show_accounts(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>)->bool{
-        settings_registry::show(ui,settings_registry::Role::Account,editable,|form,added|{
+        let count=self.draft["accounts"].as_array().map_or(0,Vec::len);
+        settings_registry::show(ui,settings_registry::Role::Account,editable,count,|form,added|{
                 let mut added_account=None;
                         if added{
                             let mut accounts=self.draft.get("accounts")

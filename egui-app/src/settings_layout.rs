@@ -55,15 +55,17 @@ pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
 }
 
 /// Single heading geometry for plain and actionable settings cards.
-pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool{
+pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool{
     crate::popup::modal_form_row_spacing(form);
     let width=form.available_width();
     let (_rect,added)=crate::ui_layout::fixed_row(form,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
-        Layout::left_to_right(Align::Center),|header|{
-            crate::settings_help::card_heading(header,title);
-            add.is_some_and(|(label,enabled)|header.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                crate::button::action(actions,label,theme::ButtonRole::Standard,enabled).clicked()
-            }).inner)
+        Layout::right_to_left(Align::Center),|header|{
+            let added=add.is_some_and(|(label,enabled)|
+                crate::button::action(header,label,theme::ButtonRole::Standard,enabled).clicked());
+            header.with_layout(Layout::left_to_right(Align::Center),|heading|{
+                crate::settings_help::card_heading(heading,title,count);
+            });
+            added
         });
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("settings card header",_rect,form.clip_rect(),None);

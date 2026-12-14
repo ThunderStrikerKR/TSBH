@@ -2767,7 +2767,7 @@ function settingsSectionSelfTest(){
 function auditSectionTitle(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=rule=>hits.push({line:1,rule:"section title ownership: "+rule});
-  const allowed={"typography.rs":1,"card/mod.rs":2,"settings_help.rs":1,"settings_layout.rs":1,
+  const allowed={"typography.rs":1,"card/mod.rs":2,"settings_layout.rs":1,
     "freight_manager.rs":3,"order_history_detail.rs":2,"daily_settlement_manager.rs":2,
     "automatic_message_manager.rs":6,"excel_manager.rs":1,"navigation.rs":1};
   const count=name=>v.filter(t=>t===name).length;
@@ -2777,6 +2777,9 @@ function auditSectionTitle(source,file){
   if(file==="ui_primitives.rs"){
     const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("renderer requires "+pattern);};
     expect("pub(crate) fn section_title(ui:&mut Ui,title:&str)");
+    expect("accented_title_content(row,width,title,None);");
+    expect("accented_title_content(ui,width,title,count);");
+    expect('row.add(truncated_label(typography::caption(&format!("{count}개"))))');
     expect("let accent_width=3.0_f32.min(width);");
     expect("row.spacing_mut().item_spacing.x=10.0_f32.min((width-accent_width).max(0.0));");
     expect("row.shared_allocate_exact_size(Vec2::new(accent_width,23.0),Sense::hover());");
@@ -2791,6 +2794,11 @@ function auditSectionTitle(source,file){
   for(let i=0;i<v.length;i++){
     if(v[i]==="heading"&&v[i-2]==="settings_help"&&v[i-1]==="::")
       flag("retired settings heading path");
+    if(v[i]==="settings_card_title"){
+      const valid=(file==="ui_primitives.rs"&&v[i-1]==="fn")||
+        (file==="settings_help.rs"&&scopes[i]==="card_heading"&&v[i-2]==="ui_primitives"&&v[i-1]==="::");
+      if(!valid)flag("settings accented title must use the shared card heading");
+    }
     if(v[i]==="card_heading"){
       const valid=(file==="settings_help.rs"&&v[i-1]==="fn")
         ||(v[i-2]==="settings_help"&&v[i-1]==="::"&&
@@ -3006,9 +3014,9 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     const footer=contractRange(layout,"fn card_save_footer(","fn card_header(");
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
-    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count"]);
-    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SPACE_12);}","pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool"]);
-    required(settings,["settings_layout::card_header(ui,title,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
+    required(registry,["card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)))","save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count"]);
+    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SPACE_12);}","pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool"]);
+    required(settings,["settings_registry::show(ui,settings_registry::Role::Account,editable,count,","settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),","settings_layout::card_header(ui,title,None,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
     const reservedRegistry=contractRange(source("table/mod.rs"),"fn registry_table_reserved_rows<","fn registry_table_inner<");
     required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)"]);
     forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
