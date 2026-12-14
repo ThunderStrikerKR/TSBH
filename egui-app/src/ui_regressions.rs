@@ -1699,7 +1699,7 @@ pub(crate) mod general_screen_geometry_tests {
                             "settings form {kind}, width {width}, scale {scale}: stack {:?} disagrees with independent rail {right}",stack.rect);
                         if let Some(status)=statuses.first(){
                             assert!(near(status.rect.left(),form.inner.left())&&near(status.rect.right(),right)
-                                &&near(status.rect.height(),theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
+                                &&near(status.rect.height(),24.0),
                                 "settings form {kind}: actual status {:?} disagrees with independent form bounds {right}",status.rect);
                             if form.inner.expand(0.5).contains_rect(status.rect)&&status.clip.expand(0.5).contains_rect(status.rect){
                                 reached_status=true;

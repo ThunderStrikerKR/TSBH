@@ -906,3 +906,7 @@
 - TUI-A06 MED / STATIC: management_table_container_style(210~216)은 scroll style 및 gap을 변경하지만 restore_management_table_spacing(206~208)은 gap만 복원. registry_table_inner(528)도 gap만 복원, management_readonly_table(1102,1173~1174)은 두 값 복원. 실제 동일 Ui 이후 후속 비표 widget/scroll에서 style 영향 검증 필요. 단일 style scope/명시 restore 소유권 후보, native IDs 및 toolbar 25pt 유지.
 - TUI-A07 REVIEW / STATIC: reserved_registry_chrome_keeps_real_rows_and_rail_separate(table/regression_tests.rs:773~845)는 7 count/4 DPI/2 width, row fill 및 경계 trace를 검사하지만 실제 handle paint/drag, wheel에 따른 final visible perimeter 교차, 실제 shape clip 및 frame stroke와 row rule 중첩을 독립 검증하지 않음. narrow case에서 420pt 전체 계약을 동일하게 assert하지 않는 점도 확인. 기존 테스트에 필요한 관측만 보강 후보. 308차 R06 deferred highlight/최종 viewport 교차는 유지. 310차 F01~03 및 별도 CI 결과 회수는 별도 업무.
 - 판정: 운영 중복/구조 공백 소스 확인, 검사기 합성 우회 3개 유형 재현(실제 운영 위반/실제 Windows 화면 아님). A01~07 OPEN, 수정 미승인. 본 감사 기록만 [skip ci]; 운영 코드/테스트/검사기/CI workflow 변경 없음. Work/신규 브랜치/수동 CI/추가 빌드 없음.
+
+### 309차 — 단일 행 상태 공간 정리 / 310차 작업 경계
+- 설정 편집 4종의 한 줄 상태 슬롯과 계좌/입출고지 이전 외부 오류 슬롯을 42pt 관리 표 행에서 분리, 공통 SPACE_24(24pt) 사용. 상태 유무와 무관한 최대 높이 예약 및 기존 잘림/전체 툴팁을 유지. 송하인 이전 및 이전 내부 상태의 다중 행 가능 42pt는 보존. 편집 팝업 예상 본문 예약 18pt 감소. 실제 native 렌더링 확인 필요.
+- 310차 TUI-A01~07의 표 전용 rail/clip/paint/style 소유권 감사와 305차 외부 form rail 예약 계약을 보존. scrollbar/mod.rs, popup/mod.rs, table/mod.rs 및 공통 42pt 표 행/10행 예약 변경 없음. 스크롤바 미발생 시 외부 form rail 폭 해제는 기존 항상 예약 정책과 충돌하므로 별도 승인 및 차수 조율 전 적용하지 않음. MAX-FORM source gate 및 상태 행 높이 회귀만 갱신. PATCHED / NOT_VERIFIED.

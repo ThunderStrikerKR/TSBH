@@ -108,6 +108,9 @@ impl InputAction{
     }
 }
 
+// Single-line settings status uses metadata text, not a 42pt registry row.
+// Reserve the same slot even when no message is displayed.
+const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;
 const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
 const FULFILLMENT_MIN_PANE_WIDTH:f32=112.0;
 
@@ -173,7 +176,7 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
 /// shrink or grow the window. Narrow widths include the responsive fallback
 /// before the window height is chosen.
 pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         // The grid can reduce the label width for native action minima.
         // Use its full preferred width here as a conservative value budget.
         let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);
@@ -207,7 +210,7 @@ fn detail_rows(editing:bool,count:usize)->(usize,f32){
 }
 
 pub(super) fn business_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         let extra=input_action_extra_height(body_width);
         [
             (9,9.0*theme::INPUT_HEIGHT+extra),
@@ -221,7 +224,7 @@ pub(super) fn business_editor_body_height(area:egui::Rect,width:f32,editing:bool
 }
 
 pub(super) fn channel_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|_|[
+    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|_|[
         field_rows(3), // include the custom platform input
         field_rows(3),
         detail_rows(editing,2),
@@ -234,7 +237,7 @@ fn sender_field_sections(body_width:f32)->[(usize,f32);3]{
 }
 pub(super) const SENDER_LOCATION_ROWS:usize=5;
 pub(super) fn sender_editor_body_height(area:egui::Rect,width:f32,editing:bool)->f32{
-    crate::popup::maximum_fixed_form_body_height(area,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,|body_width|{
+    crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         let [identity,address,contact]=sender_field_sections(body_width);
         [identity,address,contact,
             (1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
@@ -296,7 +299,7 @@ pub(super) fn editor_sections<'a,S>(
             crate::popup::modal_section_stack(form,Some(minimum),|sections|draw(sections,state))
         }).inner;
         let paint_status=|slot:&mut Ui|{
-            let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,status,status,ink);
+            let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,FORM_STATUS_LINE_HEIGHT,status,status,ink);
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry("settings editor status",_rect,slot.clip_rect(),None);
         };
@@ -328,7 +331,7 @@ impl TransferRole{
 // Reserve the maximum target branch (including duplicate selection and
 // status), independently of the currently selected registration tab.
 fn transfer_body_height(area:egui::Rect,width:f32,role:TransferRole)->f32{
-    let error_height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    let error_height=if matches!(role,TransferRole::Sender){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}else{FORM_STATUS_LINE_HEIGHT};
     crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{
         let field=theme::INPUT_HEIGHT;
         let gap=theme::SPACING;
@@ -473,7 +476,7 @@ pub(super) fn transfer_error(body:&mut Ui,error:Option<&str>,busy:bool){
     let width=body.available_width();
     let message=error.or(if busy{Some("처리 중…")}else{None});
     if message.is_some_and(|text|!text.trim().is_empty()){
-        crate::ui_layout::fixed_status_slot(body,width,theme::MANAGEMENT_COMPACT_ROW_HEIGHT,message,message,
+        crate::ui_layout::fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,
             if error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
             else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)});
     }
