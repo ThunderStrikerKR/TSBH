@@ -2782,13 +2782,15 @@ impl ManualWorkspace {
                                                             let remote=remote_value
                                                                 .and_then(|value|value["checked"].as_bool())
                                                                 .unwrap_or(false);
-                                                            let remote_ready=remote_value.is_some();
+                                                            let current_method=crate::indexed_fulfillment_method(quote_index.as_deref(),row);
+                                                            let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
+                                                            let remote_ready=remote_value.is_some()&&parcel_controls;
                                                             let freight=crate::composite_reception::reception_freight_row_controls(
                                                                 items_ui,"운임",
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                 Some(code=="020"),
                                                                 remote_ready.then_some(remote),
-                                                                true,can_mutate,can_mutate,can_mutate && row["quickDelivery"]!=true,true,
+                                                                parcel_controls,can_mutate,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
                                                                 (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {
@@ -2837,7 +2839,7 @@ impl ManualWorkspace {
                                                             items_ui.add_space(theme::SPACE_8);
                                                             let origin=text(row,"dispatchOrigin");
                                                             let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate)));
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&current_method.is_none())));
                                                             if let Some(checked)=quick{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));

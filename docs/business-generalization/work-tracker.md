@@ -2114,3 +2114,8 @@
 - 미확정 manual_classification 및 확정 workflow 운임 편집의 비택배 도서산간 적용 차단, 입력 원금 보존, 판매 경로에 의해 정해진 퀵 방식 변경 차단. 기존 state/order 근거 공유, 신규 정책 엔진 없음. 확정 화면의 Rust preview 인도 방식 투영으로 비택배 도서산간 조작 미노출 및 퀵 조작 비활성. legacy 기존 동작 유지. 합성 편집 검사 추가.
 - 기존 IsolatedDatabase 및 write_snapshot/validate_workflow/재개방을 이용한 합성 역사적 인도 대기 fixture의 완료/미확인 비용/명시 0원/확정 기록/복귀 거부/stale revision 검사 추가. 신규 판매 경로 활성화나 최초 접수 통합 검사가 아닌 저장 경계 검증용 fixture, 운영 DB 직접 변경 없음. 신규 CI 실행 결과 미확인.
 - SC-09 미확정 화면의 조건부 컨트롤/주소 참고 검증 및 REQUEST 물리 전달 경로, SC-10 전체 컴파일/검사, SC-11 신규 활성화/최초 접수 저장 검증 OPEN. 기존 구조/검사 폐지 없음, 신규 브랜치/Work/수동 CI 없음.
+
+#### 322차 SC-09 출고 요청 복사 및 미확정 운임 UI 연결 (2026-12-14 KST)
+- 기준 MAIN 8c37680f29d2b56b2dc039aa1015688be41daab7, 323차 병렬 변경 보존. 기존 read_shipments에 비택배 인도 대기 REQUEST 출고지의 요청문만 선택적으로 투영; 기존 주문 상세의 공통 버튼 및 클립보드 알림을 재사용. 출고지에 속한 상품/수량/수취인/연락처/필요한 배송주소/요청사항만, 방문 수령 주소 제외, 가격/송하인/타 출고지 상품 없음. DIRECT 및 완료 건은 요청문 미노출. 복사는 전달 확인이나 인도 완료 증거가 아님; 자동 발송 및 강제 추가 승인 단계 없음. 기존 담당자가 카카오톡 등으로 전달하고 인도 사실 확인 후 기존 완료 기능 사용. 합성 origin 분리/방문 수령/완료 차단 검사 추가.
+- 기존 native quote freightLines에 유효한 v2 인도 방식만 투영, 인덱스 재사용하여 미확정 접수/수동분류/읽기전용 미리보기의 비택배 도서산간/공장 택배 운임 문의 미노출, 확정된 판매 경로 퀵 조작 비활성. 기존 legacy 표시와 공통 컴포넌트 유지. 신규 가격 엔진/DB/설정 없음.
+- 직전 708665f4 CI 49259294147: terminology/performance PASS, layout/unused/navigation FAIL(egui UI 검사 ComponentGeometry.hit 비공개 접근 등 병렬 UI 범위), compile/interaction 취소. Rust output/SQLite 실행 결과 확인 중인 상태였음. 이번 커밋 실행 결과 미확인. 출고 요청 자동 전송은 미구현(수동 복사 방식), 최종 신규 활성화 및 신규 접수부터 저장까지 검증 미완료. SC-09 PATCH/PARTIAL, SC-10/11 OPEN. Work/신규 브랜치/수동 CI/운영 DB/기존 구조 폐지 없음.

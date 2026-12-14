@@ -68,6 +68,42 @@ pub fn party<'a>(state: &'a Value, order: &'a Value) -> Option<&'a Value> {
 /// Read-only shipment party and saved-freight projection. These values are
 /// resolved by Rust before React filters rows or compares editable drafts.
 /// No TypeScript dealer selection or freight fallback is required.
+/// Manual request text for a pending, frozen REQUEST location. Copying is
+/// not proof of transmission or completion. No price, sender or parcel queue.
+fn handover_request_text(ship:&Value,order:&Value,row:&Value,origin:&str)->Option<String>{
+    let snapshot=field(ship,"fulfillmentSnapshot");
+    let method=str_field(snapshot,"method");
+    if !flag(ship,"transferred")||flag(ship,"legacyArchived")||
+        has_value(field(order,"deletedAt"))||has_value(field(ship,"delivery"))||
+        !matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")||
+        str_field(field(snapshot,"dispatchModes"),origin)!="REQUEST"{return None;}
+    let label=super::sales_channel_policy::FULFILLMENT_METHODS.iter()
+        .find(|(code,_)|*code==method).map(|(_,label)|*label)?;
+    let mut lines=vec![format!("{label} 출고 요청"),format!("수취인: {}",str_field(row,"name"))];
+    for key in ["mobile","phone"]{
+        let number=str_field(row,key).trim();
+        if !number.is_empty()&&!lines.iter().any(|line|line==&format!("연락처: {number}")){
+            lines.push(format!("연락처: {number}"));
+        }
+    }
+    let address=str_field(row,"address").trim();
+    if method!="PICKUP"&&!address.is_empty(){lines.push(format!("주소: {address}"));}
+    let mut count=0;
+    for item in rows(field(row,"items")).iter().filter(|item|str_field(item,"origin")==origin){
+        let name=str_field(item,"name").trim();
+        let qty=field(item,"quantity").as_i64().filter(|n|*n>0)?;
+        if name.is_empty(){return None;}
+        let color=str_field(item,"color").trim();
+        let option=if color.is_empty(){String::new()}else{format!(" / {color}")};
+        lines.push(format!("{name}{option} {qty}개"));
+        count+=1;
+    }
+    if count==0{return None;}
+    let note=str_field(row,"note").trim();
+    if !note.is_empty(){lines.push(format!("요청사항: {note}"));}
+    Some(lines.join("\n"))
+}
+
 pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
     let state=req(payload,"state")?;
     let scope=payload.get("groupIds").map(|ids|ids.as_array()
@@ -87,13 +123,20 @@ pub(super) fn read_shipments(payload: &Value) -> Result<Value,String> {
                 .unwrap_or_else(||if !field(ship,"fulfillmentSnapshot").is_object()&&matches!(origin,"FACTORY"|"STORE"){field(recipient,"actualFreight").clone()}else{Value::Null});
             freight.insert(origin.to_string(),value);
         }
-        Some(json!({
+        let mut projection=json!({
             "shipmentId":field(ship,"id"),
             "client":super::order_edit::client(order,state),
             "actualFreight": Value::Object(freight),
             "undoAvailable":stages::read(ship).iter().any(|done|*done),
             "editPermissions":super::order_edit::edit_permissions(state,order,str_field(ship,"recipientId"))
-        }))
+        });
+        if field(ship,"fulfillmentSnapshot").is_object(){
+            let requests=row_origins(recipient).into_iter().filter_map(|origin|
+                handover_request_text(ship,order,recipient,origin).map(|text|(origin.to_owned(),json!(text))))
+                .collect::<serde_json::Map<String,Value>>();
+            projection["handoverRequests"]=Value::Object(requests);
+        }
+        Some(projection)
     }).collect::<Vec<_>>();
     Ok(json!({"shipments":result}))
 }
@@ -2433,4 +2476,21 @@ mod quick_delivery_workflow_tests{
         assert_eq!(fee_total(&ship,&row,&order),Some(0));
         assert_eq!(freight_effect(&ship,&row,&order).unwrap()["amounts"]["FACTORY"],25000);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn handover_request_copy_uses_only_pending_requested_origin_items(){
+    let mut ship=json!({"transferred":true,"fulfillmentSnapshot":{"method":"PICKUP",
+        "dispatchModes":{"FACTORY":"REQUEST","STORE":"DIRECT"}}});
+    let order=json!({});
+    let row=json!({"name":"가상 수취인","address":"가상 배송 주소","phone":"010-0000-0000",
+        "items":[{"name":"요청 상품","origin":"FACTORY","quantity":2,"unitPrice":10000},
+                 {"name":"직접 상품","origin":"STORE","quantity":1}]});
+    let request=handover_request_text(&ship,&order,&row,"FACTORY").unwrap();
+    assert!(request.contains("요청 상품 2개"));
+    assert!(!request.contains("직접 상품")&&!request.contains("가상 배송 주소")&&!request.contains("10000"));
+    assert!(handover_request_text(&ship,&order,&row,"STORE").is_none());
+    ship["delivery"]=json!({"at":"2026-12-14"});
+    assert!(handover_request_text(&ship,&order,&row,"FACTORY").is_none());
 }

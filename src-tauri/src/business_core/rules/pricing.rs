@@ -371,7 +371,8 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
             }));
         }
     }
-    let freight_lines=rows(field(&freight,"bundles")).iter().map(|bundle|json!({
+    let freight_lines=rows(field(&freight,"bundles")).iter().map(|bundle|{
+        let mut line=json!({
         "recipientId":field(bundle,"recipientId"),
         "origin":field(bundle,"origin"),
         "appliedCharge":field(bundle,"appliedCharge"),
@@ -379,7 +380,12 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         "billingReason":field(bundle,"billingReason"),
         "freightCode":field(bundle,"freightCode"),
         "source":field(bundle,"source"),
-    })).collect::<Vec<_>>();
+        });
+        if let Some(policy)=current.as_ref(){
+            line["fulfillmentMethod"]=json!(policy.fulfillment_method);
+        }
+        line
+    }).collect::<Vec<_>>();
     Ok(json!({
         "order":order,"totals":amounts,"linePrices":lines,
         "freightLines":freight_lines

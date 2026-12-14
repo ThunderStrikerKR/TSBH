@@ -876,6 +876,17 @@ impl ExcelManager{
                                         let key=format!("handover:{sid}:{origin}");
                                         let actual=ship["actualFreight"][origin].as_i64();
                                         ui.push_id(&key,|ui|{
+                                            if mode=="REQUEST"&&ship["delivery"].is_null(){
+                                                let request=rows(&snapshot.shipments["shipments"]).iter()
+                                                    .find(|read|text(read,"shipmentId")==sid)
+                                                    .and_then(|read|read["handoverRequests"][origin].as_str());
+                                                if crate::button::action_with_min_width(ui,&format!("{} 출고 요청 복사",origin_name(state,origin)),
+                                                    theme::ButtonRole::Standard,request.is_some(),width).clicked(){
+                                                    if let Some(request)=request{
+                                                        crate::floating_notice::copy_text(ui.ctx(),"clipboard.copy","출고 요청",Ok(request.to_owned()));
+                                                    }
+                                                }
+                                            }
                                             let mode=if mode=="REQUEST"{"출고 요청"}else{"직접 처리"};
                                             let caption=format!("{name} / {} ({mode}) 출고 운임: {}",origin_name(state,origin),
                                                 actual.map(crate::display_format::display_won).unwrap_or_else(||"미확인".into()));

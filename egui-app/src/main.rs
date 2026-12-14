@@ -879,6 +879,10 @@ pub(crate) fn indexed_quote(quote:&serde_json::Value)->Arc<QuoteDisplayIndex>{
     })
 }
 fn clear_quote_display_cache(){QUOTE_DISPLAY_CACHE.with(|cache|cache.borrow_mut().clear());}
+pub(crate) fn indexed_fulfillment_method<'a>(quote:Option<&'a QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<&'a str>{
+    quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?
+        ["fulfillmentMethod"].as_str()
+}
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
     if recipient["quickDelivery"]==true{return false;}
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
@@ -9196,12 +9200,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 let fee=indexed_billable_freight(quote_index.as_deref(),row);
                                                 let collect=row["freightCode"].as_str()
                                                     .map(|code|code=="020").unwrap_or(false);
-                                                let remote=row["remoteDelivery"]["checked"].as_bool();
+                                                let parcel_controls=indexed_fulfillment_method(quote_index.as_deref(),row)
+                                                    .is_none_or(|method|method=="PARCEL");
+                                                let remote=row["remoteDelivery"]["checked"].as_bool().filter(|_|parcel_controls);
                                                 let _=crate::composite_reception::reception_freight_row_controls(
                                                     contents,"운임",
                                                     fee,
                                                     Some(collect),remote,
-                                                    origin==Some("FACTORY"),false,false,false,true,
+                                                    parcel_controls&&origin==Some("FACTORY"),false,false,false,parcel_controls,
                                                     indexed_freight_exempt(quote_index.as_deref(),row)
                                                 );
                                                 contents.add_space(theme::SPACE_8);
@@ -9684,7 +9690,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     recipient,result
                                                 )
                                             );
-                                        let remote=remote_result.and_then(|result|
+                                        let current_method=indexed_fulfillment_method(quote_index.as_deref(),recipient);
+                                        let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
+                                        let remote=remote_result.filter(|_|parcel_controls).and_then(|result|
                                             result["checked"].as_bool()
                                         );
                                         let origin=recipient.get("dispatchOrigin")
@@ -9701,7 +9709,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // not to the scrollable freight and item content.
                                         let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                             items_ui,"운임",line_fee,cod,remote,
-                                            true,editable,editable,editable && recipient["quickDelivery"]!=true,true,
+                                            parcel_controls,editable,editable,parcel_controls && editable && recipient["quickDelivery"]!=true,parcel_controls,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                 self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                 self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
@@ -9760,7 +9768,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         items_ui.add_space(theme::SPACE_8);
                                         let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable)));
+                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&current_method.is_none())));
                                         if let Some(checked)=quick{
                                             inline_command=Some((InlineTarget{
                                                 recipient_id:recipient_id.to_owned(),item_id:None,field:"quickDelivery"
