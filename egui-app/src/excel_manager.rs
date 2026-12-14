@@ -24,12 +24,24 @@ fn find<'a>(array:&'a Value,id:&str)->Option<&'a Value>{
 }
 fn management_delivery_summary(state:&Value,order:&Value)->String{
     let (mut parcel,mut quick)=(0,0);
+    let mut handover=std::collections::BTreeMap::<&str,usize>::new();
     for ship in rows(&state["workflow"]["shipments"]).iter().filter(|s|
         text(s,"orderId")==text(order,"id")&&s["legacyArchived"]!=true){
-        if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true ||
+        if ship["fulfillmentSnapshot"].is_object(){
+            let method=text(&ship["fulfillmentSnapshot"],"method");
+            let label=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+                .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+            *handover.entry(label).or_default()+=1;
+        }else if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true ||
             find(&order["recipients"],text(ship,"recipientId")).is_some_and(|r|r["quickDelivery"]==true){
             quick+=1;
         }else{parcel+=1;}
+    }
+    if !handover.is_empty(){
+        let mut labels=handover.into_iter().map(|(label,count)|format!("{label} {count}건")).collect::<Vec<_>>();
+        if parcel>0{labels.push(format!("택배 {parcel}건"));}
+        if quick>0{labels.push(format!("퀵 배송 {quick}건"));}
+        return labels.join(", ");
     }
     match (parcel,quick){
         (0,q) if q>0=>format!("퀵 배송 {q}건"),
@@ -608,7 +620,7 @@ impl ExcelManager{
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
                         "record_direct_dispatch"=>"운송장번호와 출고 운임을 저장했습니다.",
-                        "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
+                        "complete_delivery"=>"상품 인도 완료 기록을 저장했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
                     self.queue_cache.invalidate();self.history_cache.invalidate();
@@ -784,7 +796,12 @@ impl ExcelManager{
             text(s,"orderId")==id && s["transferred"]==true && s["legacyArchived"]!=true &&
             s["quickSnapshot"].is_object() && text(s,"quickDriverPhone").is_empty());
         let quick_sent=rows(&state["workflow"]["shipments"]).iter().any(|s|text(s,"orderId")==id && s["legacyArchived"]!=true && !text(s,"quickDriverPhone").is_empty());
-        let (_parcel_writable,restore_writable)=management_permissions(writable,quick_sent,entry.is_some(),quick_pending.is_some());
+        let handover_ships=rows(&state["workflow"]["shipments"]).iter().filter(|s|
+            text(s,"orderId")==id&&s["transferred"]==true&&s["legacyArchived"]!=true&&s["fulfillmentSnapshot"].is_object())
+            .collect::<Vec<_>>();
+        let handover_pending=handover_ships.iter().copied().find(|s|s["delivery"].is_null());
+        let handover_done=handover_ships.iter().any(|s|s["delivery"].is_object());
+        let (_parcel_writable,restore_writable)=management_permissions(writable,quick_sent||handover_done,entry.is_some(),quick_pending.is_some()||handover_pending.is_some());
         let ship_ids=rows(&state["workflow"]["shipments"]).iter().filter(|s|text(s,"orderId")==id)
             .map(|s|text(s,"id")).collect::<BTreeSet<_>>();
         let has_tracking=rows(&state["workflow"]["shipments"]).iter().any(|s|ship_ids.contains(text(s,"id"))&&
@@ -800,6 +817,8 @@ impl ExcelManager{
         let mut request_entry=None;
         let mut logistics=None;
         let mut complete=None;
+        let mut handover_complete=None;
+        let mut handover_cost=None;
         let mut draft=self.direct_draft.clone();
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"excel-order-management-backdrop",false);
@@ -841,8 +860,43 @@ impl ExcelManager{
                             let _=crate::ui_primitives::section_divider_with_top_gap(
                                 ui,theme::SECTION_DIVIDER_GAP
                             );
-                            if entry.is_none()&&quick_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
+                            if entry.is_none()&&quick_pending.is_none()&&handover_pending.is_none(){ui.label("현재 주문 상태에서는 접수 화면으로 되돌릴 수 없습니다.");}
                             let width=ui.available_width();
+                            for ship in &handover_ships{
+                                let sid=text(ship,"id");
+                                let name=find(&order["recipients"],text(ship,"recipientId")).map(|r|text(r,"name")).unwrap_or("");
+                                let method=text(&ship["fulfillmentSnapshot"],"method");
+                                let label=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+                                    .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+                                if let Some(modes)=ship["fulfillmentSnapshot"]["dispatchModes"].as_object(){
+                                    for (origin,mode) in modes{
+                                        let key=format!("handover:{sid}:{origin}");
+                                        let actual=ship["actualFreight"][origin].as_i64();
+                                        ui.push_id(&key,|ui|{
+                                            let mode=if mode=="REQUEST"{"출고 요청"}else{"직접 처리"};
+                                            let caption=format!("{name} / {} ({mode}) 실제 운임: {}",origin_name(state,origin),
+                                                actual.map(crate::display_format::display_won).unwrap_or_else(||"미확인".into()));
+                                            if crate::button::action_with_min_width(ui,&caption,theme::ButtonRole::Standard,writable,width).clicked(){
+                                                draft=Some((key.clone(),String::new(),actual.map(|n|n.to_string()).unwrap_or_default()));
+                                            }
+                                            if let Some((_,_,actual))=draft.as_mut().filter(|(k,_,_)|k==&key){
+                                                ui.label(typography::caption("실제 출고 운임 (원)"));
+                                                crate::input::compact_text_field(ui,actual,width,writable);
+                                                let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
+                                                if crate::button::action_with_min_width(ui,"실제 운임 저장",theme::ButtonRole::Primary,writable&&value.is_some(),width).clicked(){
+                                                    handover_cost=Some((sid.to_owned(),origin.clone(),json!(value)));
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                                if ship["delivery"].is_null(){
+                                    ui.push_id(("handover-complete",sid),|ui|{
+                                        if crate::button::action_with_min_width(ui,&format!("{name} / {label} 실제 인도 완료 확인"),
+                                            theme::ButtonRole::Standard,writable,width).clicked(){handover_complete=Some(sid.to_owned());}
+                                    });
+                                }else{ui.label(typography::caption(&format!("{name} / {label} 인도 완료")));}
+                            }
                             for direct in &direct_entries{
                                 let origin=text(&direct.queue,"origin");
                                 let label=if origin=="STORE"&&direct_entries.len()==1{"매장 발송 확인".to_owned()}
@@ -954,6 +1008,16 @@ impl ExcelManager{
                 self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
                     revision,"record_direct_dispatch",&shipment,&queue,&origin,value));
             }
+        }else if let Some((shipment,origin,value))=handover_cost{
+            if let Some(revision)=state["revision"].as_u64(){
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
+                    revision,"record_actual_freight",&shipment,"",&origin,value));
+            }
+        }else if let Some(shipment)=handover_complete{
+            if let Some(revision)=state["revision"].as_u64(){
+                self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
+                    revision,"complete_delivery",&shipment,"","",json!({"handoverConfirmed":true})));
+            }
         }else if let Some(shipment)=complete{
             if let Some(revision)=state["revision"].as_u64(){
                 self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(
@@ -968,7 +1032,7 @@ impl ExcelManager{
         else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
         else if let (Some(action),Some(entry))=(action,entry){self.start_order_management(ctx,entry,action);}
         else if action==Some("restore_queued_order"){
-            if let (Some(ship),Some(revision))=(quick_pending,state["revision"].as_u64()){
+            if let (Some(ship),Some(revision))=(quick_pending.or(handover_pending),state["revision"].as_u64()){
                 let shipment=text(ship,"id").to_owned();
                 self.task("workflow",ctx.clone(),move|gateway|gateway.mutate_excel_workflow(revision,"restore_queued_order",&shipment,"","",Value::Null));
             }

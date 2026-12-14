@@ -597,7 +597,10 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                     None=>"퀵 운임 미확인".to_owned()
                 }
             }else if freight=="운임 미확인"{freight.clone()}else{format!("운임 {freight}")};
-            let tracking_label=if quick{
+            let handover=shipment.is_some_and(|s|s["fulfillmentSnapshot"].is_object());
+            let tracking_label=if handover{
+                if shipment.is_some_and(|s|s["delivery"].is_object()){"인도 완료".to_owned()}else{"인도 대기".to_owned()}
+            }else if quick{
                 let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
                 if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}
             }else if tracking=="운송장 미확인"{tracking.clone()}else{format!("송장 {tracking}")};
@@ -637,7 +640,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
                             });
                         }
                     }
-                    if crate::button::action_with_min_width(actions,if quick{"기사 연락처"}else{"운송장 복사"},
+                    if !handover&&crate::button::action_with_min_width(actions,if quick{"기사 연락처"}else{"운송장 복사"},
                         theme::ButtonRole::Standard,
                         shipment.is_some_and(|s|if quick{s["transferred"]==true}else{tracking!="운송장 미확인"}),
                         action_width

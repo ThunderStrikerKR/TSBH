@@ -52,6 +52,26 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
         (!flag(recipient,"quickDelivery") || !flag(s,"transferred")){
         return Err("처리 완료된 퀵 배송 건에만 기사 전화번호를 저장할 수 있습니다.".into());
     }
+    if let Some(snapshot)=s.get("fulfillmentSnapshot"){
+        let method=str_field(snapshot,"method");
+        let terms=super::sales_channel_decision::current_order_terms(state,order,
+            super::workflow::party(state,order).unwrap_or(&Value::Null))?;
+        let origins=rows(field(recipient,"items")).iter().map(|i|str_field(i,"origin"))
+            .collect::<HashSet<_>>();
+        let modes=field(snapshot,"dispatchModes");
+        if !flag(s,"transferred")||flag(recipient,"quickDelivery")||
+            !matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")||
+            !terms.is_some_and(|(_,m,_)|m==method)||
+            origins.is_empty()||modes.as_object().is_none_or(|m|m.len()!=origins.len())||
+            origins.iter().any(|o|!matches!(str_field(modes,o),"DIRECT"|"REQUEST"))||
+            ["total","subtotal","shipping","vat"].iter().any(|k|safe(field(snapshot,k)).is_none())||
+            rows(field(w,"queue")).iter().any(|q|str_field(q,"shipmentId")==str_field(s,"id")&&str_field(q,"status")!="CANCELLED"){
+            return Err("상품 인도 기록과 확정 판매 경로가 일치하지 않습니다.".into());
+        }
+        if has_value(field(s,"delivery"))&&str_field(field(s,"delivery"),"fulfillmentMethod")!=method{
+            return Err("상품 인도 완료 기록이 일치하지 않습니다.".into());
+        }
+    }
     let group = find_by_id(field(w,"groups"),str_field(s,"groupId"));
     let step = field(s,"step").as_i64();
     if str_field(order,"orderType") == "RETAIL" &&
@@ -294,6 +314,10 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                     if !has_evidence {
                         return Err("출고 운임의 수정 근거를 확인하세요.".into());
                     }
+                }
+                if field(old,"fulfillmentSnapshot").is_object() && flag(current,"transferred") &&
+                    field(old,"fulfillmentSnapshot")!=field(current,"fulfillmentSnapshot") && !history_delete{
+                    return Err("최초 상품 인도 기록은 보존해야 합니다.".into());
                 }
                 if has_value(field(old,"delivery")) &&
                     field(old,"delivery") != field(current,"delivery") && !history_delete {

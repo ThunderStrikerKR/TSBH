@@ -69,6 +69,11 @@ pub(super) fn status(state:&Value,order_id:&str)->String{
         }else{"처리 중"}.into()
     }
     if ships.iter().any(|s|!flag(s,"transferred")){return "처리 중".into()}
+    if ships.iter().all(|s|field(s,"fulfillmentSnapshot").is_object()){
+        return if ships.iter().all(|s|field(s,"delivery").is_object()){
+            "상품 인도 완료"
+        }else{"상품 인도 대기"}.into();
+    }
     let quick=|s:&Value| flag(field(field(s,"quickSnapshot"),"recipient"),"quickDelivery") ||
         order.is_some_and(|o|find_by_id(field(o,"recipients"),str_field(s,"recipientId")).is_some_and(|r|flag(r,"quickDelivery")));
     let quick_pending=ships.iter().any(|s|quick(s)&&str_field(s,"quickDriverPhone").is_empty());
@@ -447,6 +452,17 @@ fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->(String,b
             .and_then(Value::as_str).filter(|name|!name.trim().is_empty())
             .or_else(||recipient.map(|r|str_field(r,"name")).filter(|name|!name.trim().is_empty()))
             .unwrap_or("수취인");
+        if field(ship,"fulfillmentSnapshot").is_object(){
+            let method=str_field(field(ship,"fulfillmentSnapshot"),"method");
+            let label=super::sales_channel_policy::FULFILLMENT_METHODS.iter()
+                .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+            let complete=field(ship,"delivery").is_object();
+            let line=format!("{recipient_name} {label} {}",if complete{"인도 완료"}else{"인도 대기"});
+            ready|=complete;
+            entries.push(json!({"label":&line,"message":if complete{line.as_str()}else{""}}));
+            lines.push(line);
+            continue;
+        }
         let quick=flag(field(field(ship,"quickSnapshot"),"recipient"),"quickDelivery") ||
             recipient.is_some_and(|r|flag(r,"quickDelivery"));
         if quick{
