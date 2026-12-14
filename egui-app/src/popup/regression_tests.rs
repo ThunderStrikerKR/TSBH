@@ -655,7 +655,7 @@ mod modal_editor_workspace_geometry_tests {
                 ui.set_width(500.0);
                 let left=ui.cursor().left();
                 let width=ui.available_width();
-                let measured=modal_plain_body_region(ui,|body|{
+                let measured=modal_plain_body_region(ui,theme::MODAL_MASTER_CONTENT_INSET,|body|{
                     (body.cursor().left(),body.available_width())
                 }).inner;
                 assert!((measured.0-left-theme::MODAL_MASTER_CONTENT_INSET).abs()<=0.5);

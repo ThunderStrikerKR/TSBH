@@ -227,13 +227,8 @@ pub(crate) fn management_table_cells<const N:usize>(
     })
 }
 
-fn management_table_row_fill(index:usize)->Color32{
-    if index%2==0{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill}
-    else{theme::MANAGEMENT_TABLE_ALTERNATE_FILL}
-}
-
 pub(crate) fn paint_management_table_row_background(painter:&egui::Painter,rect:Rect,index:usize){
-    painter.rect_filled(rect,0.0,management_table_row_fill(index));
+    painter.rect_filled(rect,0.0,theme::management_table_row_fill(index));
 }
 
 /// Interactive table rows retain the standard alternating background when idle.

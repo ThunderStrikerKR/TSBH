@@ -130,7 +130,7 @@ const tableOwnerContracts = {
     paint_management_table_row_rule:1,paint_shipment_detail_surface:1,body_column_region:1},
   "table/mod.rs:header_columns":{master_header_begin:1,management_table_column_rules:1,header_finish:1},
   "table/mod.rs:management_table_column_rules":{management_master_column_rules:1},
-  "table/mod.rs:paint_management_table_row_background":{management_table_row_fill:1,".rect_filled":1},
+  "table/mod.rs:paint_management_table_row_background":{"theme::management_table_row_fill":1,".rect_filled":1},
   "table/mod.rs:paint_management_table_row_rule":{"theme::paint_management_table_rule":1},
   "table/mod.rs:management_master_column_rules":{"theme::paint_management_table_rule":1},
   "table/mod.rs:fixed_rows":{fixed_rows_snapshot:1},
@@ -2800,9 +2800,28 @@ function settingsSectionSelfTest(){
       ui.scope_builder(builder,|form|{modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
         let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});result}).inner}
-    pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}`;
+    pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}
+    const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;
+    fn fixed_form_editor_window(){
+      let right_chrome_reserve=theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT;
+      let content_width=width+right_chrome_reserve;
+      frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;
+    }
+    fn body_region(){
+      let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};
+      modal_plain_body_region(self.ui,right,contents);
+    }
+    fn modal_labeled_row_with_width(){
+      line.spacing_mut().item_spacing.x=theme::SPACE_12;
+      line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
+      form_field_label_sized(line,label,width);
+      line.spacing_mut().item_spacing.x=theme::SPACE_8;
+      control(line)
+    } `;
   const ownerAudit=s=>auditSettingsSectionContracts(s,"popup/mod.rs",true);
-  assert.equal(ownerAudit(owner).length,0);
+  assert.deepEqual(ownerAudit(owner),[]);
+  assert.ok(ownerAudit(owner.replace("frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;","")).length>0);
+  assert.ok(ownerAudit(owner.replace("line.spacing_mut().item_spacing.x=theme::SPACE_12;","line.spacing_mut().item_spacing.x=theme::SPACE_8;")).length>0);
   assert.ok(ownerAudit(owner.replace("let content_width=bounds.width();","let content_width=999.0;")).length>0);
   assert.ok(ownerAudit(owner.replace("Fixed,content_width);","Fixed,divider.available_width());")).length>0);
   assert.ok(ownerAudit(owner.replace("group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);","")).length>0);
@@ -3351,8 +3370,8 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   ]);
   check("input/mod.rs","reception_recipient_inline_cell_editor",[
     ["let parent_clip=ui.clip_rect();",1],
-    ["ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));",1],
-    ["ui.set_clip_rect(parent_clip);",1],
+    ["ui.restrict_shared_clip(visible.intersect(cell));",1],
+    ["ui.use_owner_pane_clip(parent_clip);",1],
     ["let role=states.resolve();",1],
     ["if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}",1],
     ["edit.frame(false).text_color(ink)",1],
@@ -3398,7 +3417,7 @@ function registryInputMutationSelfTest(sources){
   const adapter="crate::highlight_native::fixed_text_edit_geometry(\n        &mut placed,|placed|edit.show(placed))";
   const mutations=[
     ["recipient parent clip bypass","input/mod.rs","reception_recipient_inline_cell_editor",
-      "ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));","ui.set_clip_rect(parent_clip);"],
+      "ui.restrict_shared_clip(visible.intersect(cell));","ui.use_owner_pane_clip(parent_clip);"],
     ["recipient read clip dropped","main.rs","details_and_freight",
       "contents,response.rect,response.interact_rect,&mut editor.cell.text","contents,response.rect,response.rect,&mut editor.cell.text"],
     ["hidden recipient drop","manual_workspace.rs","show",

@@ -858,3 +858,8 @@
 ### 307차 — 설정 편집 팝업 공통 라벨 그리드 (Q1 승인)
 - 기준 MAIN 6d7aec33c270366ab5a6e7249c76b8c75c4c6bdc. 상세 관리 80pt와 정보 구획 128pt의 차이로 컨트롤 시작점이 48pt 어긋남. 설정 editor_sections에서 공통 section stack 진입 시 native 상세 명령/주소 검색 버튼 최소 폭 중 큰 값으로 폼 전체 label budget을 1회 계산. 기본 128pt, 좁은 화면은 전체 폼 동일 축소, 간격 12pt. egui 0.33.3 UiStack 조상 태그로 하위 폼에 전달(전역 상태 없음). 기존 modal_labeled_row_with_width의 호출자 선호 폭은 이 범위에서 무시되며 독립 팝업·이전 폼은 기존 동작 유지. 상세 명령 버튼 176pt 선호 폭 및 업무 권한/데이터/저장 불변.
 - 기존 실제 설정 폼 회귀에서 4개 역할의 모든 label 경계, 정상 폭 128pt, 컨트롤 시작점 및 입출고지 상세 버튼과 첫 입력의 동일 시작점 검사. 기존 구조 계약에 grid owner와 소비 경로 반영. PATCHED / NOT_VERIFIED. 기존 자동 CI 및 Windows 화면 검증 필요. 신규 브랜치/Work/수동 CI 없음.
+
+### 308차 TUI-R07 CI 차단 원인 교정 1차
+
+- CI 49197449534 실제 로그: layout settingsSectionSelfTest owner fixture 7 != 0, unused/test build E0432 card/regression_tests.rs removed rail API + E0282 popup/regression_tests.rs old modal_plain_body_region arity, design-ownership 3건(raw clip 2, public raw color 1). 기존 card regression은 수동 scroll_bar_rect 없이 실제 native inner_rect에서 rail 측정하도록 이전; 팝업 fixture에 기존 대칭 right inset 명시. self-test positive owner fixture에 후속 차수에서 이미 요구한 7개 계약을 반영하며 기존 생산 검사를 완화하지 않음; mutation 2개 추가.
+- input recipient editor raw clip 두 곳을 기존 SharedUiClipExt restrict/owner restore로 교체, 정적 계약과 mutation 동기화. 표 교차색 #202020 토큰을 private로 전환하고 의미별 row palette 함수를 theme에 소유, 기존 색과 geometry 유지. 다른 차수 변경 보존. 업무 output CI는 별도 영역(독립 출력 28 pass/3 fail, 통합 dispatcher 579 pass/1 fail/3 ignored); 이번 TUI 범위에서 업무 판단 및 기대값 변경 금지. 실제 후속 자동 CI 및 Windows native 검증 필요. 신규 브랜치/Work/수동 CI 없음. PATCHED / NOT_VERIFIED.

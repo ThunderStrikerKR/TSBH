@@ -1,5 +1,5 @@
 //! Shared native input construction, formatting and exact-cell editing.
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
+use crate::ui_layout::geometry::{SharedPainterClipExt as _,SharedUiClipExt as _};
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use crate::ui_layout::geometry::UiWidthPolicyExt as _;
@@ -1095,7 +1095,7 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     // The read response belongs to the original scroll child. The overlay
     // is rendered by its parent; retain its clip and full cell geometry.
     let parent_clip=ui.clip_rect();
-    ui.set_clip_rect(parent_clip.intersect(visible).intersect(cell));
+    ui.restrict_shared_clip(visible.intersect(cell));
     let RecipientEditorState(states)=active.into();
     let role=states.resolve();
     if let Some(role)=role{crate::highlight::field_background(ui,cell,role,true);}
@@ -1109,7 +1109,7 @@ pub(crate) fn reception_recipient_inline_cell_editor(
     let response=reception_text_editor_at_click(ui,cell,edit,request_focus,click_at);
     if let Some(before)=before{normalize_phone_edit(ui,value,&before,before_cursor,&response);}
     if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}
-    ui.set_clip_rect(parent_clip);
+    ui.use_owner_pane_clip(parent_clip);
     response
 }
 

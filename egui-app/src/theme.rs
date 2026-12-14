@@ -20,9 +20,12 @@ const PANEL: Color32 = Color32::from_rgb(24, 24, 24);
 // Never use INPUT/RAISED (fields/buttons) as a table zebra fill.
 const TABLE_ROW_ALT_BG: Color32 = Color32::from_rgb(30, 30, 30);
 // Table-only contrast. Do not recolor modal sections or general dividers.
-pub(crate) const MANAGEMENT_TABLE_ALTERNATE_FILL:Color32=Color32::from_rgb(32,32,32);
+const MANAGEMENT_TABLE_ALTERNATE_FILL:Color32=Color32::from_rgb(32,32,32);
 const MANAGEMENT_TABLE_ROW_RULE:Color32=Color32::from_rgb(54,54,54);
 const MANAGEMENT_TABLE_COLUMN_RULE:Color32=Color32::from_rgb(57,57,57);
+pub(crate) const fn management_table_row_fill(index:usize)->Color32{
+    if index%2==0{PANEL}else{MANAGEMENT_TABLE_ALTERNATE_FILL}
+}
 const INPUT: Color32 = Color32::from_rgb(34, 34, 34);
 // Strong disabled styling shared by management select and action controls.
 // Avoid changing the approved enabled #292929 field / #303030 button roles.

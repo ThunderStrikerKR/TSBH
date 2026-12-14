@@ -26,7 +26,6 @@ use crate::card::*;
 
 // Shared table primitives used by reception and other composite widgets.
 use crate::table::{management_table_container_style};
-use crate::table::{management_table_scroll_track_rect};
 
 use crate::table::{virtual_fixed_rows,management_sticky_table_header};
 
@@ -88,11 +87,9 @@ mod shared_card_scroll_rendering_tests {
                         let toolbar=body.allocate_exact_size(
                             Vec2::new(w,theme::INPUT_HEIGHT),Sense::hover()).0;
                         let layout=management_sticky_table_header(body,0.0);
-                        let rail=management_table_scroll_track_rect(body,240.0);
                         let scrolled=virtual_fixed_rows(
                             egui::ScrollArea::vertical()
                                 .id_salt("shared-card-scroll-regression")
-                                .scroll_bar_rect(rail)
                                 .vertical_scroll_offset(offset)
                                 .max_height(240.0).auto_shrink([false,false]),
                             body,layout.table_width,42.0,count,
@@ -115,6 +112,8 @@ mod shared_card_scroll_rendering_tests {
                         body.add_space(12.0);
                         let footer=body.allocate_exact_size(
                             Vec2::new(w,theme::INPUT_HEIGHT),Sense::hover()).0;
+                        let rail=Rect::from_min_max(scrolled.inner_rect.min,
+                            egui::pos2(layout.header_rect.right(),scrolled.inner_rect.bottom()));
                         (toolbar,layout,rail,scrolled.inner_rect,
                             scrolled.state.offset.y,scrolled.inner,footer)
                     });
