@@ -1992,6 +1992,10 @@ pub(crate) mod general_screen_geometry_tests {
                             assert!((card.rect.width()-expected).abs()<=1.0,"registry card width differs by tab {tab}");
                         }else{registry_width=Some(card.rect.width());}
                         heights.insert(count,card.rect.height());
+                        let viewport=samples.iter().find(|s|s.role=="reserved registry viewport")
+                            .expect("actual reserved registry viewport");
+                        assert!((viewport.rect.height()-10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
+                            "tab {tab}, count {count}: ten-row viewport must remain reserved: {:?}",viewport.rect);
                     }
                     if tab==7{
                         assert!(registry.is_empty(),"detail list must not render old row buttons");
@@ -2069,11 +2073,11 @@ pub(crate) mod general_screen_geometry_tests {
                 }
             }
             let height=|count|*heights.get(&count).expect("real registry height sample");
-            let row=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-            // Empty list has one row of space; a full list caps at ten.
-            assert!((height(2)-height(0)-row).abs()<=2.0,"tab {tab}: empty card did not shrink");
-            assert!((height(10)-height(2)-8.0*row).abs()<=2.0,"tab {tab}: card height not driven by rows");
-            assert!((height(11)-height(10)).abs()<=2.0,"tab {tab}: overflow exceeded cap");
+            // The approved viewport budget is not driven by real row count.
+            for count in [2,10,11]{
+                assert!((height(count)-height(0)).abs()<=2.0,
+                    "tab {tab}, count {count}: card must preserve the empty-list height");
+            }
         }
         assert_dispatch_fulfillment_registry_content();
     }

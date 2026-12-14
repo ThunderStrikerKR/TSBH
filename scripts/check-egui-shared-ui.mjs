@@ -1223,8 +1223,8 @@ const compositeContracts = {
   "settings_registry.rs:show":{"settings_layout::card_surface":1,"settings_layout::card_header":1,"settings_layout::card_save_footer":1},
   "settings_layout.rs:card_surface":{"card::measured_management_section_card":1,".apply_shared_width":1},
   "settings_layout.rs:card_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
-  "settings_registry.rs:rows":{"table::registry_table_capped_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
-  "settings_registry.rs:detail_rows":{"table::registry_table_capped_rows":1,"table::registry_detail_row":1},
+  "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
+  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
   "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
   "settings_layout.rs:detail_actions":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
@@ -1303,7 +1303,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::card_heading","table::registry_table",
-  "table::registry_table_min_rows","table::registry_table_capped_rows","table::registry_actions",
+  "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
   "table::registry_detail_row","table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form",
@@ -1409,6 +1409,7 @@ export function auditComposite(source,file,requireCalls=false,review=null){
     if(match(i,"settings_layout::detail_actions")&&scope!=="settings_view.rs:show_dispatch_modal")
       flag(i,"detail actions must be owned by the reviewed editor composition");
     // Settings page dimensions belong to the two page roles only.
+    if(v[i]==="registry_table_capped_rows")flag(i,"retired content-shrinking settings registry viewport");
     if(/^SETTINGS_.*CARD_MAX_WIDTH$/.test(v[i]))flag(i,"retired tab-specific settings card width");
     if(["SETTINGS_FORM_MAX_WIDTH","SETTINGS_REGISTRY_MAX_WIDTH"].includes(v[i])&&
       file!=="theme.rs"&&scope!=="settings_layout.rs:page_width")
@@ -1418,9 +1419,9 @@ export function auditComposite(source,file,requireCalls=false,review=null){
       flag(i,"settings form width belongs to shared page/card owner: "+scope);
     if(scope==="settings_registry.rs:show"&&match(i,".apply_shared_width"))
       flag(i,"registry width belongs to shared page role");
-    if(file==="settings_registry.rs"&&match(i,"table::registry_table_capped_rows")){
+    if(file==="settings_registry.rs"&&match(i,"table::registry_table_reserved_rows")){
       const args=callPrefix(v,pairs,open,6).args;
-      if(args[4]!=="MAX_VISIBLE_ROWS"||args[5]!=="count")flag(i,"registry viewport must cap actual row count");
+      if(args[4]!=="VISIBLE_ROWS"||args[5]!=="count")flag(i,"registry viewport must reserve ten rows independently of real row count");
     }
     if(file==="settings_view.rs"&&match(i,"card::measured_management_section_card"))
       flag(i,"settings card frame must use shared card_surface");
@@ -3005,10 +3006,12 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     const footer=contractRange(layout,"fn card_save_footer(","fn card_header(");
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
-    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","MAX_VISIBLE_ROWS:usize=10","MAX_VISIBLE_ROWS,count"]);
+    required(registry,["save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count"]);
     required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SPACE_12);}","pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool"]);
     required(settings,["settings_layout::card_header(ui,title,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
-    required(source("table/mod.rs"),["let height=count.clamp(1,max_rows.max(1)) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;"]);
+    const reservedRegistry=contractRange(source("table/mod.rs"),"fn registry_table_reserved_rows<","fn registry_table_inner<");
+    required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)"]);
+    forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);

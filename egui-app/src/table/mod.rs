@@ -393,15 +393,18 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     registry_table_inner(ui,id,labels,columns,height,true,false,count,count.max(minimum_rows),None,selected,draw)
 }
 
-/// Fit real registry rows up to a maximum; keep one row of empty-state space.
-/// No placeholder rows are painted. Overflow uses the existing native rail.
-pub(crate) fn registry_table_capped_rows<const N:usize>(
+/// Reserve the configured viewport independently of the data count.
+/// Paint only real rows; unused space belongs to the card, not a placeholder grid.
+pub(crate) fn registry_table_reserved_rows<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    max_rows:usize,count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
+    reserved_rows:usize,count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
-    let height=count.clamp(1,max_rows.max(1)) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)
+    let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    let viewport=registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("reserved registry viewport",viewport,ui.clip_rect(),None);
+    viewport
 }
 
 fn registry_table_inner<const N:usize>(
@@ -470,7 +473,7 @@ fn registry_table_inner<const N:usize>(
             frame_body.max.y=if display_count==0{layout.header_rect.bottom()}
                 else{(frame_body.top()+content_height).min(frame_body.bottom())};
         }
-        // Return the actual capped viewport for card/footer allocation.
+        // Return the actual reserved viewport for stable card/footer allocation.
         (frame_body,output.inner_rect)
     });
     ui.spacing_mut().item_spacing.y=spacing;

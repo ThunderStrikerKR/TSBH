@@ -795,3 +795,10 @@
 
 - 기준 MAIN 937fbefd0a9f20a3f56fa4d0f1208c75ac9630f3. 설정 사업자/입출고지/송하인/판매 경로 편집 및 3개 이전 팝업은 새 공통 fixed_form_editor_window로만 진입. 기존 native Window/scrollbar 및 16pt 본문 유격/30pt 예약 유지. 기존 오른쪽 content inset 12pt를 body rail에 제공하고 frame 오른쪽 padding 12→3pt(1pt stroke + 4pt outer margin + 3pt padding = 8pt), 기존 window content width +9pt로 동일 외곽 폭 보존. header/footer는 기존 폭을 유지하며 body만 21pt 회복. 음수 여백/clip 확대/가짜 rail 없음. 기타 modal 및 일반/표 scrollbar 변경 없음.
 - 공통 sized form label fitting caption 오른쪽 정렬, overflow 기존 시작점/tooltip 유지, modal label→control gap 12pt, control 간 기존 8pt, pair minimum/action label reservation 동기화. 기존 입력 내부/소제목/독립 체크박스/표 역할 보존. 기존 디자인 규격 및 실제 native geometry 검사에 설정 rail/header/footer 좌표, 사업자 label paint/12pt gap, 필수 rail paint 회수(조기 break 차단) 및 기존 30pt detector fixture 정합화. 기존 shared UI 소유권 계약에 새 공통 진입 강제. 생산 업무 데이터/저장/검증 로직 및 workflow 변경 없음. PATCHED / NOT_VERIFIED, native CI와 실제 Windows 화면 및 rail drag 확인 필요. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 308차 정정 — 기존 설정 10행 예약 계약 복원
+
+- 사용자 재지시: 기존 10행 공간 확보를 임의 삭제하지 말 것. 53f8632에서 도입한 실데이터 수 기반 축소 및 해당 축소 요구 테스트를 폐기한다. 위 308차 설정 페이지 구성 통합 기록 중 높이 변경 부분은 이 정정으로 무효. 기존 10행 예약 정책은 유지해야 할 승인된 디자인 계약이었다.
+- `settings_registry::VISIBLE_ROWS=10`, `table::registry_table_reserved_rows` 복원. 데이터 0/2/10/11건과 관계없이 목록 viewport 420pt(42pt×10), 실제 등록 행만 그림, 초과 데이터 스크롤, 저장 버튼 카드 우측 하단 유지. 공통 카드 헤더/스택 및 너비 정책은 이번 정정 범위에서 유지.
+- 기존 native registry regression에 실제 예약 viewport 420pt 및 카드 높이 불변 검증, 기존 CT-04 source contract에 고정 예약 및 count 기반 축소 금지 추가. 기존 버튼/클리핑/업무 테스트 유지. 사용자 명시 승인된 디자인 계약을 변경하는 개선 제안은 기존 계약과 충돌 여부를 먼저 공개하고 별도 승인받기 전 구현하지 않는다.
+- 운임 마스터 비교: `management_master_table_frame`과 설정 `section_frame`은 공통 Section 표면 및 12pt inset, 표는 공통 36pt 헤더/42pt 행. 운임은 작업공간 채움 및 36pt 도구줄, 설정은 1140pt 목록 상한 및 34pt 제목+추가 버튼, 10행 예약과 저장 footer. 역할이 다르므로 운임 카드 전체 높이/요약 카드 복제 금지. 계좌의 과도한 폭/열 분배는 별도 개선 대상으로 남김. PATCHED / NOT_VERIFIED. Work/새 브랜치/수동 CI 없음.
