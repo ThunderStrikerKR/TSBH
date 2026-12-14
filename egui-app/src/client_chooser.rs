@@ -263,12 +263,9 @@ impl ClientChooser {
                             let height=(results_panel.available_height()-theme::SPACE_8)
                                 .max(1.0)
                                 .min(theme::CLIENT_CHOOSER_RESULTS_MAX_HEIGHT);
-                            let scroll_track=crate::table::management_table_scroll_track_rect(
-                                results_panel,height
-                            );
                             let mut first_row_left=None;
                             let output=crate::table::fixed_rows(
-                results_panel,crate::table::Viewport{width:table_width,height:height,rail:Some(scroll_track)},
+                results_panel,crate::table::Viewport{width:table_width,height:height},
                 "egui-all-clients-scroll",theme::MANAGEMENT_CLIENT_ROW_HEIGHT,clients.len(),
                 |table,visible_rows|{
                                     crate::table::management_table_row_body(table,table_width);
@@ -329,7 +326,7 @@ impl ClientChooser {
                                 ctx.request_repaint();
                             }
                             
-            (output.inner_rect,())
+            (output.geometry,())
         });
 
                         }

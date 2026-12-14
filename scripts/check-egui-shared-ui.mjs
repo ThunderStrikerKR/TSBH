@@ -134,8 +134,9 @@ const tableOwnerContracts = {
   "table/mod.rs:paint_management_table_row_rule":{"theme::paint_management_table_rule":1},
   "table/mod.rs:management_master_column_rules":{"theme::paint_management_table_rule":1},
   "table/mod.rs:fixed_rows":{fixed_rows_snapshot:1},
-  "table/mod.rs:fixed_rows_snapshot":{viewport_scroll:1,virtual_fixed_rows:1,"ScrollCapture::begin":1,".finish":1},
-  "table/mod.rs:variable_rows_snapshot":{viewport_scroll:1,management_table_row_body:1,strict_viewport_clip:1,".restrict_shared_clip":1,"ScrollCapture::begin":1,".finish":1},
+  "table/mod.rs:fixed_rows_snapshot":{fixed_rows_with_minimum_height:1},
+  "table/mod.rs:fixed_rows_with_minimum_height":{viewport_scroll:1,virtual_fixed_rows:1,"ScrollCapture::begin":1,".finish":1,"TableScrollOutput::measured":1},
+  "table/mod.rs:variable_rows_snapshot":{viewport_scroll:1,management_table_row_body:1,strict_viewport_clip:1,".restrict_shared_clip":1,"ScrollCapture::begin":1,".finish":1,"TableScrollOutput::measured":1},
   "table/mod.rs:viewport_scroll":{management_fixed_table_scroll_area:1},
 };
 const tableOnlyCalls = new Set(["show","fixed_rows","fixed_rows_snapshot","fixed_row","fixed_row_rect",
@@ -376,7 +377,6 @@ const retiredControlAliases = {
     "management_table_column_rules",
     "paint_management_table_row_background",
     "paint_management_table_row_rule",
-    "management_table_scroll_track_rect",
     "management_readonly_table",
     "icon_action_button",
     "management_date_segment",
@@ -1728,9 +1728,9 @@ function selfTest(){
   assert.equal(missing(fixed,"table/mod.rs",tableScope).length,0);
   assert.equal(missing(fixed.replace("paint_management_table_row_rule();",""),"table/mod.rs",tableScope).length,1);
   assert.equal(missing(fixed.replace("management_table_cells();","fake::management_table_cells();"),"table/mod.rs",tableScope).length,1);
-  assert.equal(missing("fn show(){TableGeometry::new(l,b,c).paint(ui);}","table/mod.rs","table/mod.rs:show").length,0);
-  assert.equal(missing("fn show(){} fn unrelated(){TableGeometry::new(l,b,c).paint(ui);}","table/mod.rs","table/mod.rs:show").length,2);
-  assert.equal(missing("fn show(){TableGeometry::new(l,b,c);}","table/mod.rs","table/mod.rs:show").length,1);
+  assert.equal(missing("fn show(){TableGeometry::new(l,b).paint(ui);}","table/mod.rs","table/mod.rs:show").length,0);
+  assert.equal(missing("fn show(){} fn unrelated(){TableGeometry::new(l,b).paint(ui);}","table/mod.rs","table/mod.rs:show").length,2);
+  assert.equal(missing("fn show(){TableGeometry::new(l,b);}","table/mod.rs","table/mod.rs:show").length,1);
   assert.equal(missing("fn finish(){paint_frame(ui,outline_bounds(h,b));}","table/mod.rs","table/mod.rs:finish").length,0);
   assert.equal(missing("fn finish(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:finish").length,1);
   assert.equal(missing("fn new(){outline_bounds(h,b);}","table/mod.rs","table/mod.rs:new").length,0);
@@ -3056,12 +3056,16 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,tone,draw)"]);
     forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
     const tableSource=source("table/mod.rs");
-    forbidden(tableSource,["ListContentRows","include_bottom_rail"]);
+    forbidden(tableSource,["ListContentRows","include_bottom_rail","management_table_scroll_track_rect","management_table_scroll_track_geometry","viewport.rail","layout.table_width>layout.header_content_rect.width()"]);
+    required(tableSource,["let outer_bottom=(ui.cursor().top()-ui.spacing().item_spacing.y).max(inner_rect.bottom());","body.paint_bottom.unwrap_or(body.outer_bottom)","body.paint_bottom.unwrap_or(body.inner_rect.bottom())","let geometry=TableBody::measured(ui,native.inner_rect);"]);
+    for(const screen of ["client_chooser.rs","client_manager.rs","daily_settlement_manager.rs","excel_manager.rs","freight_manager.rs","order_history_manager.rs","product_manager.rs"]){
+      forbidden(source(screen),["management_table_scroll_track_rect(","rail:Some(scroll_track)"]);
+    }
     for(const screen of ["product_manager.rs","freight_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
       forbidden(source(screen),["paint_management_interactive_row_background("]);
     }
     required(tableSource,["row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
-    required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
+    required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);

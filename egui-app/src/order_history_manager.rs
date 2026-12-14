@@ -1188,8 +1188,6 @@ impl OrderHistoryManager {
                 section.ctx(),"history.query",toolbar_rect
             );
             crate::table::show(section,crate::table::Header::Sticky(MIN_WIDTH),|section,table_header|{
-            let viewport=table_header.viewport_width;
-            let gutter=table_header.scrollbar_gutter;
             let table_width=table_header.table_width;
             let head_rect=table_header.header_rect;
             let header_content_rect=table_header.header_content_rect;
@@ -1247,10 +1245,6 @@ impl OrderHistoryManager {
             let scroll_max_height=crate::scrollbar::management_single_list_scroll_height(
                 section,card_min_height,0.0
             );
-            let scroll_bounds=section.available_rect_before_wrap();
-            let scroll_track=crate::table::management_table_scroll_track_rect(
-                section,scroll_max_height
-            );
             // Mixed fixed parent rows and auto-height shipment details need
             // prefix offsets. A fixed-height virtual grid would clip wrapped
             // products and could paint the next shipment on top.
@@ -1273,7 +1267,7 @@ impl OrderHistoryManager {
                 }
             };
             let output=crate::table::variable_rows_snapshot(
-                section,crate::table::Viewport{width:table_width,height:scroll_max_height,rail:Some(scroll_track)},
+                section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "order-history-table-rows","history-variable-rows",&offsets,snapshot.is_some(),Some(&scroll_keys),|visible,origin,range|{
                             for line_index in range {
                                 let line=lines[line_index];
@@ -1313,14 +1307,7 @@ impl OrderHistoryManager {
                             }
                 });
             if notice.is_some(){
-                let notice_rect=Rect::from_min_size(
-                    scroll_bounds.min,
-                    Vec2::new(
-                        (viewport-gutter).max(1.0).min(scroll_bounds.width()),
-                        scroll_max_height.min(scroll_bounds.height())
-                            .max(ROW_HEIGHT)
-                    )
-                );
+                let notice_rect=output.geometry.data_rect(table_header);
                 crate::status_notice::management_body_state_overlay(section,notice_rect,notice);
             }
             #[cfg(test)]
@@ -1387,7 +1374,7 @@ impl OrderHistoryManager {
                 else{self.management_order_id=Some(order_id);}
             }
 
-            (output.inner_rect,())
+            (output.geometry,())
         });
         });
     }

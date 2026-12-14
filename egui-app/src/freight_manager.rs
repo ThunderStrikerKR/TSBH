@@ -1575,12 +1575,9 @@ impl FreightManager {
             let scroll_max_height=crate::scrollbar::management_single_list_scroll_height(
                 section,card_min_height,0.0
             );
-            let scroll_track=crate::table::management_table_scroll_track_rect(
-                section,scroll_max_height
-            );
             let mut first_row_left=None;
             let scroll_output=crate::table::fixed_rows(
-                section,crate::table::Viewport{width:table_width,height:scroll_max_height,rail:Some(scroll_track)},
+                section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "freight-assignment-rows",theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,filtered.len(),
                 |table,visible_rows|{
                     crate::table::management_table_row_body(table,table_width);
@@ -1837,7 +1834,7 @@ impl FreightManager {
             // or the single bulk Apply button above. Do not render a second
             // save footer, a redundant 'reset drafts' action, or guidance text.
 
-            (scroll_output.inner_rect,())
+            (scroll_output.geometry,())
         });
         });
     }
@@ -1941,14 +1938,10 @@ impl FreightManager {
                 section,card_min_height,0.0
             );
             // Footer reservation determines viewport height, not rail offset.
-            // Every management table uses the same 7pt extension.
-            let scroll_track=crate::table::management_table_scroll_track_rect(
-                section,scroll_max_height
-            );
             let by_group=group_product_labels(products);
             let mut first_row_left=None;
             let scroll_output=crate::table::fixed_rows(
-                section,crate::table::Viewport{width:table_width,height:scroll_max_height,rail:Some(scroll_track)},
+                section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "freight-group-rates-rows",theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,ordered.len(),
                 |table,visible_rows|{
                     crate::table::management_table_row_body(table,table_width);
@@ -2042,17 +2035,11 @@ impl FreightManager {
                 };
                 // Keep the master header and scrollbar geometry invariant:
                 // empty/search states do not allocate a row below the table.
-                let available=egui::Rect::from_min_size(
-                    scroll_track.min,egui::vec2(
-                        (rate_layout.viewport_width-rate_layout.scrollbar_gutter)
-                            .min(scroll_track.width()).max(1.0),
-                        scroll_max_height
-                    )
-                ).intersect(section.clip_rect());
+                let available=scroll_output.geometry.data_rect(rate_layout).intersect(section.clip_rect());
                 crate::status_notice::management_body_state_overlay(section,available,Some(caption));
             }
 
-            (scroll_output.inner_rect,())
+            (scroll_output.geometry,())
         });
         });
     }
@@ -2503,13 +2490,9 @@ fn freight_history_table<const N:usize>(
         // Only for deliberately enabled MULTI-card archived history.
         ui.ctx().content_rect().height()*theme::MANAGEMENT_TABLE_VIEWPORT_FRACTION
     };
-    // The rail itself always uses the same common 7pt extension.
-    let scroll_track=crate::table::management_table_scroll_track_rect(
-        ui,scroll_max_height
-    );
     let mut first_row_left=None;
     let scroll=crate::table::fixed_rows(
-                ui,crate::table::Viewport{width:width,height:scroll_max_height,rail:Some(scroll_track)},
+                ui,crate::table::Viewport{width:width,height:scroll_max_height},
                 id,theme::FREIGHT_ASSIGNMENT_ROW_HEIGHT,total_rows,
                 |table,visible_rows|{
             crate::table::management_table_row_body(table,width);
@@ -2581,18 +2564,12 @@ fn freight_history_table<const N:usize>(
         if let Some(message)=empty_message {
             // D-type state paints in the body, with no extra title/footer
             // allocation that could raise or lower the fixed header.
-            let body=egui::Rect::from_min_size(
-                scroll_track.min,egui::vec2(
-                    (layout.viewport_width-layout.scrollbar_gutter)
-                        .min(scroll_track.width()).max(0.0),
-                    scroll_max_height
-                )
-            ).intersect(ui.clip_rect());
+            let body=scroll.geometry.data_rect(layout).intersect(ui.clip_rect());
             crate::status_notice::management_body_state_overlay(ui,body,Some(message));
         }
     }
 
-            (scroll.inner_rect,())
+            (scroll.geometry,())
         });
 }
 

@@ -347,14 +347,7 @@ fn table_state_message(
 }
 /// Pure visible-body geometry. Scrollbar allocation is excluded on the right,
 /// and all painting clips to the card rather than creating layout rows.
-fn table_state_body_rect(
-    scroll_track:Rect,viewport_width:f32,gutter:f32,
-    scroll_height:f32,clip:Rect,
-)->Option<Rect>{
-    let width=(viewport_width-gutter).min(scroll_track.width()).max(0.0);
-    let body=Rect::from_min_size(
-        scroll_track.min,Vec2::new(width,scroll_height.max(0.0))
-    );
+fn table_state_body_rect(body:Rect,clip:Rect)->Option<Rect>{
     let visible=body.intersect(clip);
     if visible.width()>0.0&&visible.height()>0.0 {Some(visible)}
     else{None}
@@ -387,13 +380,9 @@ fn table<const N:usize>(
             ),
     };
     // No 36pt empty-state footer: the caption is painted inside the body.
-    // Rail extension still uses the same shared master scroll policy.
-    let scroll_track=crate::table::management_table_scroll_track_rect(
-        ui,scroll_max_height
-    );
     let mut left=None;
     let output=crate::table::fixed_rows_snapshot(
-                ui,crate::table::Viewport{width:width,height:scroll_max_height,rail:Some(scroll_track)},
+                ui,crate::table::Viewport{width:width,height:scroll_max_height},
                 id,HEIGHT,rows,ready,Some(scroll_keys),
                 |body,range|{
             let first=range.start;
@@ -451,7 +440,7 @@ fn table<const N:usize>(
             ui,heads[0],header_text_rect,&mut checked,enabled,
             (id,"select-all")
         ).changed(){
-            return (output.inner_rect,Some(checked));
+            return (output.geometry,Some(checked));
         }
     }
     if let Some(message)=empty_message.filter(|_|rows==0){
@@ -459,14 +448,13 @@ fn table<const N:usize>(
         // Center inside the DATA viewport (scrollbar gutter excluded), like
         // Order History, and clip to the actual master card.
         if let Some(visible)=table_state_body_rect(
-            scroll_track,layout.viewport_width,layout.scrollbar_gutter,
-            scroll_max_height,ui.clip_rect()
+            output.geometry.data_rect(layout),ui.clip_rect()
         ){
             crate::status_notice::management_body_state_overlay(ui,visible,Some(message));
         }
     }
 
-            (output.inner_rect,None)
+            (output.geometry,None)
         })
 }
 #[derive(Default)]
@@ -1592,12 +1580,12 @@ mod table_state_tests {
     #[test]
     fn empty_status_centers_inside_table_body_not_between_toolbar_and_header() {
         let track=Rect::from_min_size(
-            egui::pos2(32.0,136.0),Vec2::new(600.0,400.0)
+            egui::pos2(32.0,136.0),Vec2::new(590.0,400.0)
         );
         let clip=Rect::from_min_max(
             egui::pos2(16.0,30.0),egui::pos2(632.0,536.0)
         );
-        let body=table_state_body_rect(track,600.0,10.0,400.0,clip)
+        let body=table_state_body_rect(track,clip)
             .expect("visible body");
         assert!((body.top()-136.0).abs()<0.01);
         assert!((body.right()-622.0).abs()<0.01);
@@ -1608,18 +1596,18 @@ mod table_state_tests {
     #[test]
     fn empty_status_is_clipped_inside_actual_card_and_can_be_absent() {
         let track=Rect::from_min_size(
-            egui::pos2(32.0,136.0),Vec2::new(600.0,400.0)
+            egui::pos2(32.0,136.0),Vec2::new(590.0,400.0)
         );
         let clipped=Rect::from_min_max(
             egui::pos2(32.0,150.0),egui::pos2(420.0,260.0)
         );
-        let visible=table_state_body_rect(track,600.0,10.0,400.0,clipped)
+        let visible=table_state_body_rect(track,clipped)
             .expect("clipped body");
         assert_eq!(visible,clipped);
         let outside=Rect::from_min_max(
             egui::pos2(0.0,0.0),egui::pos2(10.0,10.0)
         );
-        assert!(table_state_body_rect(track,600.0,10.0,400.0,outside).is_none());
+        assert!(table_state_body_rect(track,outside).is_none());
     }
 }
 

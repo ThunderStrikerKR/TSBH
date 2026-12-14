@@ -28,7 +28,7 @@ use crate::input::{reception_recipient_text_edit,reception_freight_money_readonl
 use crate::table::{management_client_column_widths,management_client_column_edges,reception_item_columns,reception_item_text_clip,reception_item_value_origin,management_table_container_style,management_table_row_body};
 use crate::table::{management_readonly_table_content_width,management_readonly_table_row_advance};
 use crate::table::{management_table_data_width};
-use crate::table::{virtual_fixed_rows,management_fixed_table_scroll_area,management_table_scroll_track_geometry,management_remaining_predivider_gap};
+use crate::table::{virtual_fixed_rows,management_fixed_table_scroll_area,management_remaining_predivider_gap};
 
 #[cfg(test)]
 mod management_table_container_style_tests{
@@ -516,27 +516,49 @@ mod management_toolbar_geometry_tests {
 
     #[test]
     fn management_table_scroll_policy_is_identical_for_every_table(){
-        let bounds=Rect::from_min_size(
-            egui::pos2(16.0,300.0),Vec2::new(800.0,484.0)
-        );
-        let rows_bottom=bounds.bottom();
-        let rail=management_table_scroll_track_geometry(bounds,bounds.height());
         assert_eq!(theme::MANAGEMENT_TABLE_SCROLL_RAIL_EXTENSION,0.0);
         assert_eq!(theme::MANAGEMENT_TABLE_SCROLL_TRACK_BOTTOM_INSET,0.0);
-        assert_eq!(rail.top(),bounds.top()); // no gap under the header
-        assert_eq!(rail.bottom(),rows_bottom);
-        assert_eq!(rail.bottom(),784.0);
-
-        // Neither a list's footer nor a master card's 12pt lower inset
-        // changes the shared rail offset. The scroll viewport is unchanged.
-        for height in [120.0,400.0,484.0,1200.0] {
-            let track=management_table_scroll_track_geometry(bounds,height);
-            let viewport_bottom=(bounds.top()+height).min(bounds.bottom());
-            assert_eq!(track.bottom(),viewport_bottom);
+        // Assert native allocation and actual frame paint, not a mock track.
+        for scale in [1.0,1.25,1.5,2.0]{
+            for (width,minimum,horizontal) in [(600.0,350.0,false),(280.0,350.0,true)]{
+                let ctx=test_context();ctx.set_pixels_per_point(scale);
+                for count in [0,1,10,11,100]{
+                    for frame_index in 0..3{
+                        let mut actual=None;
+                        let output=ctx.run(egui::RawInput{
+                            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,900.0))),
+                            ..Default::default()},|ctx|{
+                            egui::CentralPanel::default().show(ctx,|root|{
+                                root.allocate_ui_with_layout(Vec2::new(width,500.0),Layout::top_down(Align::Min),|ui|{
+                                    ui.set_width(width);ui.set_max_width(width);
+                                    management_table_container_style(ui);
+                                    crate::table::show(ui,crate::table::Header::List(minimum),|ui,layout|{
+                                        let result=crate::table::fixed_rows(ui,crate::table::Viewport{
+                                            width:layout.table_width,height:240.0
+                                        },"actual-native-table-body",42.0,count,|body,range|{
+                                            for _ in range{body.allocate_exact_size(Vec2::new(layout.table_width,42.0),Sense::hover());}
+                                        });
+                                        let allocated_bottom=ui.cursor().top()-ui.spacing().item_spacing.y;
+                                        actual=Some((result.inner_rect,allocated_bottom,layout.header_rect));
+                                        (result.geometry,())
+                                    });
+                                });
+                            });
+                        });
+                        if frame_index<2{continue;}
+                        let (inner,outer_bottom,header)=actual.expect("native table body");
+                        let bar=outer_bottom-inner.bottom();
+                        assert!((bar-if horizontal{10.0}else{0.0}).abs()<=0.5,
+                            "native rail height at scale {scale}, count {count}: {bar}");
+                        let expected=Rect::from_min_max(header.min,egui::pos2(header.right(),outer_bottom));
+                        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r)
+                            if r.stroke.color==theme::border_ink(theme::BorderRole::Standard)&&r.stroke.width>0.0
+                            &&(r.rect.min-expected.min).length()<=0.5&&(r.rect.max-expected.max).length()<=0.5)),
+                            "perimeter must follow native outer allocation {expected:?}");
+                    }
+                }
+            }
         }
-        let tiny=management_table_scroll_track_geometry(bounds,1.0);
-        assert!(tiny.height()>=1.0);
-        assert!(tiny.top()>=bounds.top());
     }
 
     #[test]

@@ -843,3 +843,9 @@
 - 송하인/사업자/판매 경로를 입출고지와 동일한 공통 detail_rows 기반 전체 행 클릭 목록으로 전환. 전용 버튼 열 및 화살표 없음. 데이터 열 각각 4/3/4개. 계좌 직접 편집과 기존 공통 표 레이아웃/10행 예약 보존.
 - 기존 레코드 편집창의 상세 관리 구획으로 삭제/사용 중지·재개/송하인 연결 이전 이동. 신규 등록에는 표시하지 않음. 사업자·판매 경로에 이전 기능을 추가하지 않음. 기존 저장 및 송하인 이전 흐름 유지. 원본 draft 및 revision 일치 사용량으로 명령 권한 재평가, 읽기 전용·처리 중·미적용 수정 상태 차단.
 - 기존 정적 공통 UI 검사 및 native 행 클릭/열 수/팝업 구획 회귀 갱신. 308차 최신 표 owner 변경 기준 합성. 기존 CI 장애 포함 실제 컴파일, 회귀 및 Windows 검증 미확인. 신규 브랜치/Work/수동 CI/추가 빌드 없음. PATCHED / NOT_VERIFIED.
+
+### 308차 TUI-R03~04 네이티브 스크롤 영역 측정 및 사전 레일 제거 (Q1 승인)
+
+- egui 0.33.3 ScrollArea::end가 실제 outer_rect로 parent cursor를 advance하는 구현 확인. 공통 fixed/variable native scroll 반환 직후 TableBody가 inner_rect와 parent cursor에서 item spacing만 제외한 outer bottom을 측정. TableGeometry는 실제 할당 경계를 사용하며 content-width 비교로 하단 레일 높이를 추정하지 않음. 레일 구분선은 실제 inner bottom, 외곽은 실제 outer bottom. painter 상속 clip 유지. TableScrollOutput은 native 상태/ID/offset/내용 크기 보존.
+- 기존 Viewport::rail 및 사전 레일 계산 함수 2개, 9개 호출 경로 제거. 빈 상태 메시지도 실제 inner 데이터 영역(기존 header gutter 제외) 사용. 일일결산의 분리된 슬롯 내에서 즉시 측정. 설정 short registry 실제 행만 paint하는 정책과 420pt 예약 분리 보존. 기존 0pt rail extension, 10pt rail, 모든 표/카드/열/색상/여백 및 scroll snapshot/reveal/virtualization 유지.
+- 기존 수식 단위검사를 실제 native allocation 및 perimeter paint 검증으로 전환(0/1/10/11/100건, 2폭, 100/125/150/200%). 기존 마스터 trace도 실제 inner rect 기반으로 이전. 실제 스크롤바 handle paint/interaction, R06 하이라이트, 기존 CI 장애는 별도 검증 필요. 동시 변경 0fa1064 기준 재적용하여 다른 차수 변경 보존. Work/신규 브랜치/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.

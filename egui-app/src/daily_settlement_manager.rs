@@ -238,9 +238,8 @@ fn report_table<const N:usize>(
     let slot_width=ui.available_width();
     let (_,scroll)=crate::ui_layout::fixed_row(ui,Vec2::new(slot_width,scroll_max_height),
         egui::Layout::top_down(egui::Align::Min),|body|{
-    let scroll_track=crate::table::management_table_scroll_track_rect(body,scroll_max_height);
     crate::table::fixed_rows_snapshot(
-                body,crate::table::Viewport{width:width,height:scroll_max_height,rail:Some(scroll_track)},
+                body,crate::table::Viewport{width:width,height:scroll_max_height},
                 id,ROW_HEIGHT,indices.len(),ready,Some(scroll_keys),
                 |list,visible_rows|{
             crate::table::management_table_row_body(list,width);
@@ -294,7 +293,7 @@ fn report_table<const N:usize>(
                 ()
             });
     
-            (scroll.inner_rect,())
+            (scroll.geometry,())
         });
 
 }

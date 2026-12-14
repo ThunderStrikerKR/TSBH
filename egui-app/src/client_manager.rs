@@ -509,13 +509,10 @@ impl ClientManager {
             );
             let mut chosen=None;
             let mut first_row_left=None;
-            let scroll_track=crate::table::management_table_scroll_track_rect(
-                section,scroll_max_height
-            );
             let clients=self.state.get("clients").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let scroll_keys=|i:usize|crate::scrollbar::row_key(field(&clients[rows[i]],"id"));
             let scroll_output=crate::table::fixed_rows_snapshot(
-                section,crate::table::Viewport{width:table_width,height:scroll_max_height,rail:Some(scroll_track)},
+                section,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "client-management-table-rows",theme::MANAGEMENT_CLIENT_ROW_HEIGHT,rows.len(),
                 self.ready&&!self.search_job.pending()&&self.state.is_object(),Some(&scroll_keys),
                 |table,visible_rows|{
@@ -582,7 +579,7 @@ impl ClientManager {
             
             if !self.excel.blocks_navigation(){if let Some(client)=chosen{self.begin(client);}}
 
-            (scroll_output.inner_rect,())
+            (scroll_output.geometry,())
         });
         });
         });

@@ -1637,14 +1637,11 @@ impl ProductManager {
                 panel,card_min_height,0.0
             );
             // The shared component owns the 7pt rail extension.
-            let scroll_track=crate::table::management_table_scroll_track_rect(
-                panel,scroll_max_height
-            );
             let mut row_left=None;
             let products=&self.products;
             let scroll_keys=|i:usize|crate::scrollbar::row_key(field(&products[ordered[i]],"id"));
             let scroll_output=crate::table::fixed_rows_snapshot(
-                panel,crate::table::Viewport{width:table_width,height:scroll_max_height,rail:Some(scroll_track)},
+                panel,crate::table::Viewport{width:table_width,height:scroll_max_height},
                 "egui-product-price-grid",theme::PRODUCT_TABLE_ROW_HEIGHT,ordered.len(),
                 self.catalog.is_some()&&!self.result.pending()&&self.next_query.is_none(),Some(&scroll_keys),
                 |table,visible_rows|{
@@ -2060,19 +2057,12 @@ impl ProductManager {
             }else{None};
             // Paint inside the preallocated body. An empty search result
             // must not add a row or change scrollbar/table geometry.
-            let body_rect=Rect::from_min_size(
-                scroll_track.min,
-                Vec2::new(
-                    (layout.viewport_width-layout.scrollbar_gutter)
-                        .min(scroll_track.width()).max(0.0),
-                    scroll_max_height
-                )
-            );
+            let body_rect=scroll_output.geometry.data_rect(layout);
             crate::status_notice::management_body_state_overlay(
                 panel,body_rect,empty_state
             );
 
-            (scroll_output.inner_rect,())
+            (scroll_output.geometry,())
         });
         });
         // Capture focus after the entire grid (including a later cell's

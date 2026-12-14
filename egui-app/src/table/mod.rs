@@ -90,6 +90,47 @@ fn paint_frame_with_painter(painter:&egui::Painter,bounds:Rect){
     }
 }
 
+/// Native body allocation, captured immediately when egui finishes its scroll.
+/// A short registry may paint less than it reserves.
+#[derive(Clone,Copy,Debug)]
+pub(crate) struct TableBody{
+    inner_rect:Rect,
+    outer_bottom:f32,
+    paint_bottom:Option<f32>,
+}
+impl TableBody{
+    fn measured(ui:&Ui,inner_rect:Rect)->Self{
+        // egui 0.33.3 advances the parent cursor after its actual outer_rect.
+        // Remove item spacing; do not predict a rail from column width.
+        let outer_bottom=(ui.cursor().top()-ui.spacing().item_spacing.y).max(inner_rect.bottom());
+        Self{inner_rect,outer_bottom,paint_bottom:None}
+    }
+    fn shorten(mut self,bottom:f32)->Self{
+        self.paint_bottom=Some(bottom.min(self.inner_rect.bottom()));
+        self
+    }
+    pub(crate) fn data_rect(self,layout:ManagementTableHeader)->Rect{
+        Rect::from_min_max(self.inner_rect.min,egui::pos2(
+            self.inner_rect.right().min(layout.header_content_rect.right()),
+            self.inner_rect.bottom()))
+    }
+}
+/// Retain native IDs, offsets, content extent and result unchanged.
+pub(crate) struct TableScrollOutput<R>{
+    native:egui::containers::scroll_area::ScrollAreaOutput<R>,
+    pub(crate) geometry:TableBody,
+}
+impl<R> std::ops::Deref for TableScrollOutput<R>{
+    type Target=egui::containers::scroll_area::ScrollAreaOutput<R>;
+    fn deref(&self)->&Self::Target{&self.native}
+}
+impl<R> TableScrollOutput<R>{
+    fn measured(ui:&Ui,native:egui::containers::scroll_area::ScrollAreaOutput<R>)->Self{
+        let geometry=TableBody::measured(ui,native.inner_rect);
+        Self{native,geometry}
+    }
+}
+
 /// The measured native viewport is the single source of truth for the
 /// frame and the fixed separator. The right gutter is never a data column.
 #[derive(Clone,Copy,Debug)]
@@ -100,21 +141,17 @@ struct TableGeometry{
 }
 
 impl TableGeometry{
-    fn new(layout:ManagementTableHeader,body:Rect,clip:Rect)->Self{
+    fn new(layout:ManagementTableHeader,body:TableBody)->Self{
         let header=layout.header_rect;
-        let mut frame=outline_bounds(header,body);
-        // A horizontal native rail lives below inner_rect, inside the frame.
-        // Both rails are reserved by management_fixed_table_scroll_area.
-        if layout.table_width>layout.header_content_rect.width()+0.01{
-            frame.max.y=(frame.bottom()+layout.scrollbar_gutter).min(clip.bottom())
-                .max(header.bottom());
-        }
+        let frame=Rect::from_min_max(header.min,egui::pos2(header.right(),
+            body.paint_bottom.unwrap_or(body.outer_bottom).max(header.bottom())));
+        let data_bottom=body.paint_bottom.unwrap_or(body.inner_rect.bottom());
         let x=layout.header_content_rect.right();
         let half=theme::FRAME_STROKE_WIDTH*0.5;
         let separator=(layout.scrollbar_gutter>0.0&&x>frame.left()+half&&x<frame.right()-half)
             .then(||Rect::from_min_max(
                 egui::pos2(x-half,header.top()+theme::FRAME_STROKE_WIDTH),
-                egui::pos2(x+half,body.bottom().max(header.bottom()))
+                egui::pos2(x+half,data_bottom.max(header.bottom()))
             ));
         Self{frame,separator,header_bottom:header.bottom()}
     }
@@ -287,7 +324,7 @@ pub(crate) enum Header{
 
 pub(crate) fn show<R>(
     ui:&mut Ui,header:Header,
-    draw:impl FnOnce(&mut Ui,ManagementTableHeader)->(Rect,R),
+    draw:impl FnOnce(&mut Ui,ManagementTableHeader)->(TableBody,R),
 )->R{
     let layout=match header{
         Header::Sticky(width)=>management_sticky_table_header(ui,width),
@@ -301,7 +338,14 @@ pub(crate) fn show<R>(
     // Draw directly on the existing UI; do not allocate a scope or alter
     // persistent widget IDs, the scroll salt, or keyboard focus.
     let (body,result)=draw(ui,layout);
-    TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);
+    #[cfg(test)]
+    {
+        crate::ui_test_support::record("scroll rail",Rect::from_min_max(
+            body.inner_rect.min,egui::pos2(layout.header_rect.right(),body.inner_rect.bottom())));
+        crate::ui_test_support::record("table native outer",Rect::from_min_max(
+            body.inner_rect.min,egui::pos2(layout.header_rect.right(),body.outer_bottom)));
+    }
+    TableGeometry::new(layout,body).paint(ui);
     result
 }
 
@@ -443,7 +487,7 @@ fn registry_table_inner<const N:usize>(
         // row budget must not collapse to the parent's remaining height.
         let viewport_height=if reserve_rows{height.max(1.0)}
             else{height.min(ui.available_height()).max(1.0)};
-        let viewport=crate::table::Viewport{width:layout.table_width,height:viewport_height,rail:None};
+        let viewport=crate::table::Viewport{width:layout.table_width,height:viewport_height};
         let output=fixed_rows_with_minimum_height(ui,viewport,id,
             theme::MANAGEMENT_COMPACT_ROW_HEIGHT,display_count,true,None,
             if reserve_rows{viewport_height}else{theme::MANAGEMENT_COMPACT_ROW_HEIGHT},reveal,|body,visible|{
@@ -478,11 +522,11 @@ fn registry_table_inner<const N:usize>(
                     typography::management_table_header_galley(ui,labels[i]),None);
             }
         });
-        let mut frame_body=output.inner_rect;
-        if short_content{
-            frame_body.max.y=if display_count==0{layout.header_rect.bottom()}
-                else{(frame_body.top()+content_height).min(frame_body.bottom())};
-        }
+        let frame_body=if short_content{
+            let bottom=if display_count==0{layout.header_rect.bottom()}
+                else{output.inner_rect.top()+content_height};
+            output.geometry.shorten(bottom)
+        }else{output.geometry};
         // Return the actual reserved viewport for stable card/footer allocation.
         (frame_body,output.inner_rect)
     });
@@ -623,14 +667,9 @@ pub(crate) fn inline<R>(
 pub(crate) struct Viewport {
     pub(crate) width:f32,
     pub(crate) height:f32,
-    pub(crate) rail:Option<Rect>,
 }
 fn viewport_scroll(ui:&Ui,viewport:Viewport,id:impl std::hash::Hash)->egui::ScrollArea{
     let scroll=management_fixed_table_scroll_area(ui,viewport.width);
-    // Native scrollbars are measured against the actual inner viewport.
-    // A caller's requested rail is only a layout/trace hint, not an override
-    // of the native track (especially when both axes are active).
-    let _=viewport.rail;
     // Keep one shared compact row even in nested scroll layouts, where
     // egui may report no remaining height. The native 64pt default would
     // unnecessarily expand a single-row report; zero would collapse it.
@@ -641,14 +680,14 @@ fn viewport_scroll(ui:&Ui,viewport:Viewport,id:impl std::hash::Hash)->egui::Scro
 pub(crate) fn fixed_rows<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
     row_height:f32,count:usize,draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
-)->egui::containers::scroll_area::ScrollAreaOutput<R>{
+)->TableScrollOutput<R>{
     fixed_rows_snapshot(ui,viewport,id,row_height,count,true,None,draw)
 }
 pub(crate) fn fixed_rows_snapshot<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
     row_height:f32,count:usize,ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
     draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
-)->egui::containers::scroll_area::ScrollAreaOutput<R>{
+)->TableScrollOutput<R>{
     fixed_rows_with_minimum_height(ui,viewport,id,row_height,count,ready,keys,
         theme::MANAGEMENT_COMPACT_ROW_HEIGHT,None,draw)
 }
@@ -656,7 +695,7 @@ fn fixed_rows_with_minimum_height<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,
     row_height:f32,count:usize,ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
     min_height:f32,reveal:Option<usize>,draw:impl FnOnce(&mut Ui,std::ops::Range<usize>)->R,
-)->egui::containers::scroll_area::ScrollAreaOutput<R>{
+)->TableScrollOutput<R>{
     let rows=keys.map(|keys|crate::scrollbar::ScrollRows{count,key:keys,
         geometry:crate::scrollbar::RowGeometry::Fixed(row_height)});
     let scroll=viewport_scroll(ui,viewport,&id).min_scrolled_height(min_height);
@@ -668,14 +707,15 @@ fn fixed_rows_with_minimum_height<R>(
         scroll.scroll_offset(egui::vec2(0.0,offset))
     }else{scroll};
     let output=virtual_fixed_rows(scroll,ui,viewport.width,row_height,count,draw);
-    capture.finish(ui,&output,rows);
+    let output=TableScrollOutput::measured(ui,output);
+    capture.finish(ui,&output.native,rows);
     output
 }
 pub(crate) fn variable_rows_snapshot<R>(
     ui:&mut Ui,viewport:Viewport,id:impl std::hash::Hash,rows_id:impl std::hash::Hash,
     offsets:&[f32],ready:bool,keys:Option<&dyn Fn(usize)->Option<egui::Id>>,
     draw:impl FnOnce(&mut Ui,egui::Pos2,std::ops::Range<usize>)->R,
-)->egui::containers::scroll_area::ScrollAreaOutput<R>{
+)->TableScrollOutput<R>{
     debug_assert!(!offsets.is_empty());
     let count=offsets.len().saturating_sub(1);
     let rows=keys.map(|keys|crate::scrollbar::ScrollRows{count,key:keys,
@@ -702,7 +742,8 @@ pub(crate) fn variable_rows_snapshot<R>(
             draw(visible,origin,first..last)
         }).inner
     });
-    capture.finish(ui,&output,rows);
+    let output=TableScrollOutput::measured(ui,output);
+    capture.finish(ui,&output.native,rows);
     output
 }
 pub(crate) fn fixed_row_rect(origin:egui::Pos2,index:usize,first:usize,width:f32,height:f32)->Rect{
@@ -921,34 +962,6 @@ pub(crate) fn management_fixed_table_scroll_area(ui:&Ui,content_width:f32)->egui
     })
 }
 
-/// Requested viewport bounds for management-table layout and test traces.
-/// Native scrollbars use their actual viewport, never an extended rail.
-pub(crate) fn management_table_scroll_track_rect(
-    ui:&Ui,scroll_height:f32
-)->Rect {
-    let track=management_table_scroll_track_geometry(
-        ui.available_rect_before_wrap(),scroll_height
-    );
-    #[cfg(test)]
-    crate::ui_test_support::record("scroll rail",track);
-    track
-}
-
-/// Requested rail coincides with the body viewport: no independent bottom
-/// extension or inset. The native scroll area handles horizontal reservation.
-fn management_table_scroll_track_geometry(
-    bounds:Rect,scroll_height:f32
-)->Rect {
-    debug_assert!(scroll_height.is_finite()&&scroll_height>=0.0);
-    let rows_bottom=(bounds.top()+scroll_height).min(bounds.bottom());
-    let track_bottom=rows_bottom.max(bounds.top());
-    let track_top=bounds.top();
-    Rect::from_min_max(
-        egui::pos2(bounds.left(),track_top),
-        egui::pos2(bounds.right(),track_bottom)
-    )
-}
-
 /// One measured vertical transition for every fixed-header management table.
 ///
 /// Call with `item_spacing.y == 0` *from the toolbar allocation onward*.
@@ -1108,7 +1121,7 @@ pub(crate) fn management_readonly_table(
     let row_height=management_readonly_table_row_advance();
     let mut row_left=None;
     let output=crate::table::fixed_rows(
-        ui,crate::table::Viewport{width:layout.table_width,height:max_height,rail:None},
+        ui,crate::table::Viewport{width:layout.table_width,height:max_height},
         id,row_height,rows.len(),
         |body,range|{
             let origin=body.max_rect().min;
@@ -1159,7 +1172,7 @@ pub(crate) fn management_readonly_table(
         }
     });
     
-            (output.inner_rect,())
+            (output.geometry,())
         });
 
     ui.spacing_mut().scroll=original_scroll;
