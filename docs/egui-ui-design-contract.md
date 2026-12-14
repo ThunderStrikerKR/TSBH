@@ -974,3 +974,7 @@
 - R04: 주소 확인 중 상태의 남은 공간을 공통 fixed_status_slot으로 사용하여 실제 동일 typography와 overflow tooltip 정책 적용. 극소폭, 실제 tooltip hover 및 타 소비 화면 runtime은 미검증.
 - R05: owner 21개 본문, geometry prelude 및 실제 검색/상세 폭·높이 전달 인자 검사. 기존 12개 및 추가 9개 변조 실제 소스 재검사 모두 탐지. 전체 CI 및 일반 의미론적 우회 불가능성 보장 아님.
 - R06: 기존 modal fixture를 width-aware budget으로 갱신, 실제 AddressSearchPopup::show를 synthetic 후보로 렌더링하고 결과 클릭→상세 포커스/입력→IME Enter 차단→다시 검색→재선택 draft 보존을 검사하는 native 회귀 추가. 실제 DB/서비스 요청 없음이 기대되는 테스트이며 아직 실행되지 않음. Windows 실화면/컴파일/실제 tooltip hover/성능 실측 잔여. 타 차수 별도 gate 3건 및 output 실패 미수정. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI 없음.
+
+### 309차 FORM-GRID-V01 구현 (Q1, 309차 직접 담당)
+- 최신 main 기준 공통 root grid/section/row owner 확장. 128pt 선호 라벨/우측 정렬, 24pt gap, 1pt #363636 수직선(11pt/12pt 배치). 비그리드 독립 폼 12pt 유지. 실제 field row geometry 수집 후 인접 run 단위로 section에서 paint, 별도 hit/공간 할당 없음. 7종 설정 편집/이전 경로에 공유 적용. 311차 주소 및 310차 표/rail 소스 미변경.
+- 최대 콘텐츠 높이 예산의 좁은 폭 계산도 같은 24pt 토큰으로 동기화. 기존 보수적인 128pt 선호 라벨 폭 예산은 유지하므로 실제 좁은 화면에서 예약 여유가 남을 수 있음. 기존 24pt status, 5/10행, rail 유격 및 업무 로직 유지. 기존 static gate와 mutation/실제 geometry 회귀 확장, 4 DPI 구성. 실제 컴파일/Windows 화면 확인 필요. PATCHED / NOT_VERIFIED. Work/신규 브랜치/수동 CI 없음.

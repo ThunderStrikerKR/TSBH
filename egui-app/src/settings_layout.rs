@@ -179,7 +179,7 @@ pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         // The grid can reduce the label width for native action minima.
         // Use its full preferred width here as a conservative value budget.
-        let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);
+        let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);
         let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};
         let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);
         let checkbox_height=(choices as f32*theme::SPACE_24
@@ -199,7 +199,7 @@ pub(super) fn dispatch_editor_body_height(area:egui::Rect,width:f32,editing:bool
 /// The input/action owner switches to stacked rows when the value column
 /// is too narrow. Use the preferred full label budget conservatively.
 fn input_action_extra_height(body_width:f32)->f32{
-    let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);
+    let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);
     if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{
         theme::ACTION_STANDARD_HEIGHT+theme::SPACING
     }else{0.0}

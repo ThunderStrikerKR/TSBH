@@ -2581,16 +2581,16 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(code,"let right_chrome_reserve=theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT;");
       expect(code,"let content_width=width+right_chrome_reserve;");
       expect(code,"let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};");
-      expect(code,"line.spacing_mut().item_spacing.x=theme::SPACE_12;line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;");
-      expect(code,"form_field_label_sized(line,label,width);line.spacing_mut().item_spacing.x=theme::SPACE_8;control(line)");
+      expect(code,"line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;");
+      expect(code,"let label_rect=form_field_label_sized(line,label,width).rect;line.spacing_mut().item_spacing.x=theme::SPACE_8;(control(line),label_rect)");
       if(!partial){
       expect(code,'const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";');
       expect(code,"ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())");
       expect(entry,'let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");');
       expect(entry,"let builder=if modal_label_grid_width(ui).is_some(){builder}else{");
-      expect(entry,"let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::SPACE_12-minimum).max(1.0));");
+      expect(entry,"let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::MODAL_FORM_GRID_GAP-minimum).max(1.0));");
       expect(code,'let width=modal_label_grid_width(ui).expect("modal grid row requires section stack");modal_labeled_row_with_width(ui,label,width,control)');
-      expect(entry,"builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))");
+      expect(entry,"builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width).with_tag_value(MODAL_LABEL_GRID_ROWS_TAG,ModalGridRows::default()))");
       expect(entry,"ui.scope_builder(builder,|form|{");
       expect(code,"let owner_width=modal_label_grid_width(ui);");
       expect(code,"let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));");
@@ -2866,8 +2866,8 @@ function settingsSectionSelfTest(){
       let builder=egui::UiBuilder::new();
       let builder=if modal_label_grid_width(ui).is_some(){builder}else{
         let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::SPACE_12-minimum).max(1.0));
-        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))
+        let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min((ui.available_width()-theme::MODAL_FORM_GRID_GAP-minimum).max(1.0));
+        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width).with_tag_value(MODAL_LABEL_GRID_ROWS_TAG,ModalGridRows::default()))
       };
       ui.scope_builder(builder,|form|{modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
@@ -2884,16 +2884,16 @@ function settingsSectionSelfTest(){
       modal_plain_body_region(self.ui,right,contents);
     }
     fn modal_labeled_row_with_width(){
-      line.spacing_mut().item_spacing.x=theme::SPACE_12;
+      line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};
       line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
-      form_field_label_sized(line,label,width);
+      let label_rect=form_field_label_sized(line,label,width).rect;
       line.spacing_mut().item_spacing.x=theme::SPACE_8;
-      control(line)
+      (control(line),label_rect)
     } `;
   const ownerAudit=s=>auditSettingsSectionContracts(s,"popup/mod.rs",true);
   assert.deepEqual(ownerAudit(owner),[]);
   assert.ok(ownerAudit(owner.replace("frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;","")).length>0);
-  assert.ok(ownerAudit(owner.replace("line.spacing_mut().item_spacing.x=theme::SPACE_12;","line.spacing_mut().item_spacing.x=theme::SPACE_8;")).length>0);
+  assert.ok(ownerAudit(owner.replace("theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12}","theme::SPACE_8}else{theme::SPACE_12}")).length>0);
   assert.ok(ownerAudit(owner.replace("let content_width=bounds.width();","let content_width=999.0;")).length>0);
   assert.ok(ownerAudit(owner.replace("Fixed,content_width);","Fixed,divider.available_width());")).length>0);
   assert.ok(ownerAudit(owner.replace("group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);","")).length>0);
@@ -2917,8 +2917,8 @@ function auditMaximumFormHeight(source,file){
   };
   const roles=["dispatch","business","channel","sender"];
   const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
-  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs"].includes(file)){
-    if(v.some(x=>ownerNames.has(x)))flag("unreviewed maximum-height API consumer");
+  if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs"].includes(file)){
+    if(v.some(x=>ownerNames.has(x)||["paint_form_grid_divider","paint_modal_grid_dividers","MODAL_FORM_GRID_GAP"].includes(x)))flag("unreviewed maximum-height or form-grid API consumer");
     return hits;
   }
   if(file==="settings_view.rs"){
@@ -2956,15 +2956,25 @@ function auditMaximumFormHeight(source,file){
     expect(scope("transfer_error"),"fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,");
     exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
     exact("detail_rows","{field_rows(if editing{count}else{0})}");
-    exact("input_action_extra_height","{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::ACTION_STANDARD_HEIGHT+theme::SPACING}else{0.0}}");
-    exact("dispatch_editor_body_height", "{crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::SPACE_12).max(0.0);let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);let checkbox_height=(choices as f32*theme::SPACE_24+choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);let address_height=if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::INPUT_HEIGHT+theme::SPACING+theme::ACTION_STANDARD_HEIGHT}else{theme::INPUT_HEIGHT};[(4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},]})}");
+    exact("input_action_extra_height","{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::ACTION_STANDARD_HEIGHT+theme::SPACING}else{0.0}}");
+    exact("dispatch_editor_body_height", "{crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{let value_width=(body_width-theme::MODAL_FORM_WIDE_LABEL_WIDTH-theme::MODAL_FORM_GRID_GAP).max(0.0);let columns=if value_width>=2.0*FULFILLMENT_MIN_PANE_WIDTH+theme::SPACE_8{2}else{1};let choices=bando_data_access::DISPATCH_FULFILLMENT_METHODS.len().div_ceil(columns);let checkbox_height=(choices as f32*theme::SPACE_24+choices.saturating_sub(1) as f32*theme::SPACE_4).max(theme::INPUT_HEIGHT);let address_height=if value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH{theme::INPUT_HEIGHT+theme::SPACING+theme::ACTION_STANDARD_HEIGHT}else{theme::INPUT_HEIGHT};[(4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},]})}");
     exact("business_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{let extra=input_action_extra_height(body_width);[(9,9.0*theme::INPUT_HEIGHT+extra),(6,6.0*theme::INPUT_HEIGHT+extra),field_rows(2),detail_rows(editing,2),]})}");
     exact("channel_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|_|[field_rows(3),field_rows(3),detail_rows(editing,2),])}");
     exact("sender_field_sections","{[field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(body_width)),field_rows(2)]}");
     exact("sender_editor_body_height","{crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{let [identity,address,contact]=sender_field_sections(body_width);[identity,address,contact,(1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),detail_rows(editing,3)]})}");
     exact("transfer_body_height","{ let error_height=if matches!(role,TransferRole::Sender){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}else{FORM_STATUS_LINE_HEIGHT}; crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{ let field=theme::INPUT_HEIGHT; let gap=theme::SPACING; let status=theme::MANAGEMENT_COMPACT_ROW_HEIGHT; let tabs=crate::button::action_style(theme::ButtonRole::ManagementTab,true,false).0 +2.0*f32::from(theme::NAVIGATION_STRIP_INSET); let choice_rows=if matches!(role,TransferRole::Dispatch){5} else if body_width-2.0*theme::SPACE_12>=2.0*214.0+theme::SPACE_24{2}else{3}; let choice_height=field+choice_rows as f32*field+2.0*theme::SPACE_12+status; let (target,[identity,address,contact])=match role{ TransferRole::Dispatch=>(field_rows(1),[(0,0.0);3]), TransferRole::Account=>((6,tabs+4.0*field+status),[(0,0.0);3]), TransferRole::Sender=>((1,tabs),sender_field_sections(body_width)), }; [(1,2.0*field+gap),(3,choice_height),target,identity,address,contact] }) }");
   }
+  if(file==="theme.rs"){
+    expect(code,"pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;");
+    exact("paint_form_grid_divider","{painter.rect_filled(rect,0.0,Color32::from_gray(54));}");
+  }
   if(file==="popup/mod.rs"){
+    expect(scope("section"),"paint_modal_grid_dividers(group,&spans)");
+    expect(scope("modal_labeled_row_with_width"),"rows.lock().expect(\"form rows\").push(span)");
+    expect(scope("modal_labeled_row_with_width"),"line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};");
+    expect(scope("paint_modal_grid_dividers"),"let x=run.left()+theme::MODAL_FORM_GRID_GAP*0.5-theme::SOFT_DIVIDER_WIDTH;");
+    expect(scope("paint_modal_grid_dividers"),"theme::paint_form_grid_divider(ui.painter(),rect);");
+    expect(code,"paint_form_grid_divider",1);
     expect(code,"maximum_fixed_form_body_height",1);
     exact("modal_available_body_height","{let fixed=2.0*theme::MODAL_PANEL_PADDING_Y+2.0*theme::FRAME_STROKE_WIDTH+theme::MODAL_HEADER_HEIGHT+theme::MODAL_MASTER_WORKSPACE_GAP+if has_footer{modal_workspace_footer_reserve()}else{0.0};(work_area_height-fixed).max(1.0)}");
     exact("maximum_fixed_form_body_height","{let host_width=width+theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT-theme::MODAL_MASTER_CONTENT_INSET;let body_width=crate::scrollbar::fixed_form_content_width(host_width);let mut required=status_height;let mut started=false;for (rows,combined_height) in sections(body_width){if rows==0{continue;}if started{required+=theme::SECTION_DIVIDER_HEIGHT;}started=true;required+=theme::MODAL_SECTION_TITLE_HEIGHT+combined_height+rows as f32*theme::SPACING;}required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))}");
@@ -2975,7 +2985,7 @@ function auditMaximumFormHeight(source,file){
 }
 
 function maximumFormHeightSelfTest(root){
-  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs"];
+  const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs"];
   const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8")]));
   for(const [file,source] of sources)assert.deepEqual(auditMaximumFormHeight(source,file),[],file);
   const mutations=[
@@ -2992,6 +3002,13 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","TransferRole::Account=>((6,tabs+4.0*field+status),[(0,0.0);3])","TransferRole::Account=>((5,tabs+3.0*field+status),[(0,0.0);3])"],
     ["popup/mod.rs","required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))","required.ceil().max(1.0).min(460.0).min(modal_available_body_height(area.height(),true))"],
     ["popup/mod.rs","combined_height+rows as f32*theme::SPACING","combined_height"],
+    ["theme.rs","pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;","pub const MODAL_FORM_GRID_GAP:f32=SPACE_12;"],
+    ["theme.rs","painter.rect_filled(rect,0.0,Color32::from_gray(54));","painter.rect_filled(rect,0.0,Color32::from_gray(80));"],
+    ["popup/mod.rs","paint_modal_grid_dividers(group,&spans);",""],
+    ["popup/mod.rs","let x=run.left()+theme::MODAL_FORM_GRID_GAP*0.5-theme::SOFT_DIVIDER_WIDTH;","let x=run.left()+theme::MODAL_FORM_GRID_GAP;"],
+    ["popup/mod.rs","rows.lock().expect(\"form rows\").push(span);",""],
+    ["popup/mod.rs","theme::paint_form_grid_divider(ui.painter(),rect);",""],
+
   ];
   for(const [file,before,after] of mutations){
     const source=sources.get(file);

@@ -1481,7 +1481,7 @@ pub(crate) mod general_screen_geometry_tests {
         // Tall logical work areas distinguish insufficient reservations from
         // legitimate overflow. Change conditional content in the same window.
         for kind in 0..=6{
-            for (width,scale) in [(1000.0,1.0),(620.0,1.25)]{
+            for (width,scale) in [(1000.0,1.0),(620.0,1.25),(1000.0,1.5),(1000.0,2.0)]{
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
                 let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
@@ -1507,6 +1507,25 @@ pub(crate) mod general_screen_geometry_tests {
                             .and_then(|s|s.form).expect("real settings form");
                         assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
                             "form {kind}/{width}/{expanded}: outer rail despite ample workspace");
+                        let labels=samples.iter().filter(|s|s.role=="form label"&&s.form.is_some()).collect::<Vec<_>>();
+                        let dividers=samples.iter().filter(|s|s.role=="editor grid divider").collect::<Vec<_>>();
+                        assert!(!labels.is_empty()&&!dividers.is_empty(),"form {kind} requires actual grid dividers");
+                        for divider in &dividers{
+                            assert!((divider.rect.width()-1.0).abs()<=0.5);
+                            assert!(form.inner.expand(0.5).contains_rect(divider.rect));
+                            assert!(divider.clip.expand(0.5).contains_rect(divider.rect));
+                            assert!(labels.iter().any(|label|
+                                (divider.rect.left()-label.rect.right()-11.0).abs()<=0.5
+                                &&divider.rect.top()<=label.rect.top()+0.5
+                                &&divider.rect.bottom()>=label.rect.bottom()-0.5));
+                        }
+                        for label in &labels{
+                            assert_eq!(dividers.iter().filter(|divider|
+                                (divider.rect.left()-label.rect.right()-11.0).abs()<=0.5
+                                &&divider.rect.top()<=label.rect.top()+0.5
+                                &&divider.rect.bottom()>=label.rect.bottom()-0.5).count(),1,
+                                "each actual field belongs to exactly one divider run");
+                        }
                         let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=form.outer.top()+0.5)
                             .expect("fixed header").rect;
                         let footer=samples.iter().rev().find(|s|s.role=="popup").expect("fixed footer").rect;
@@ -1600,8 +1619,8 @@ pub(crate) mod general_screen_geometry_tests {
                             "native fitting label must be right aligned");
                         assert!(samples.iter().any(|s|s.role=="input"&&s.form.is_some()
                             &&(s.rect.center().y-label.rect.center().y).abs()<=0.5
-                            &&(s.rect.left()-label.rect.right()-12.0).abs()<=0.5),
-                            "native name input must start 12pt after its label");
+                            &&(s.rect.left()-label.rect.right()-24.0).abs()<=0.5),
+                            "native name input must start 24pt after its label");
                     }
                     // Diagnose the original overflowing native control before
                     // its geometry can cause a secondary section-rule failure.
@@ -1623,7 +1642,7 @@ pub(crate) mod general_screen_geometry_tests {
                         for input in samples.iter().filter(|s|s.form.is_some()&&matches!(s.role,"input"|"dropdown")){
                             // Adjacent controls may follow the leading field; no control may
                             // start to the left of the shared value column.
-                            assert!(input.rect.left()>=first.right()+12.0-0.5,
+                            assert!(input.rect.left()>=first.right()+24.0-0.5,
                                 "native editor control precedes shared value column");
                         }
                     }

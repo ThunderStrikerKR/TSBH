@@ -529,6 +529,7 @@ pub const MODAL_SECTION_HEADER_RULE_GAP: f32 = SECTION_DIVIDER_GAP;
 pub const MODAL_FORM_LABEL_WIDTH: f32 = 80.0;
 // Wide form label role for localized captions such as 주 사용 입금계좌.
 pub const MODAL_FORM_WIDE_LABEL_WIDTH:f32=128.0;
+pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;
 pub const MODAL_PANEL_PADDING_X: f32 = SPACE_12;
 pub const MODAL_PANEL_PADDING_Y: f32 = SPACE_12;
 pub const MODAL_DECISION_MAX_WIDTH: f32 = 560.0;
@@ -1269,6 +1270,11 @@ pub(crate) fn paint_management_table_rule(painter:&egui::Painter,rect:egui::Rect
 /// Shared solid divider surface for horizontal and vertical rules.
 pub(crate) fn paint_soft_rule(painter:&egui::Painter,rect:egui::Rect){
     painter.rect_filled(rect,0.0,DIVIDER);
+}
+
+/// Semantic form-column separation; independent of the table palette.
+pub(crate) fn paint_form_grid_divider(painter:&egui::Painter,rect:egui::Rect){
+    painter.rect_filled(rect,0.0,Color32::from_gray(54));
 }
 
 /// One soft horizontal rule. The reserved rectangle and painted surface
