@@ -3174,7 +3174,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_view.rs","show_account_rows",[
     ['for (column,key) in ["bank","number","holder"].into_iter().enumerate()',1],
     ["account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number)",1],
-    ["highlights.paint_registry_inputs(ui.ctx());",1],["highlight::field_outline(",0]
+    ["highlights.paint_registry_inputs(ui.ctx(),account_viewport);",1],["highlight::field_outline(",0]
   ]);
   check("account_fields.rs","edit_registry_cell",[
     ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))",1]
@@ -3192,9 +3192,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["let column=registry_grid_column(cells,index);",1],
     ["let rect=crate::ui_layout::geometry::aligned_rect(column);",1],
     [".shrink(",0],[".shrink2(",0],
-    ["if response.enabled()&&rect.intersects(clip){highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.id,response.hovered()));}",1],
+    ["if response.enabled()&&clip.is_positive(){highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.id,response.hovered()));}",1],
     ["response.clone()",0],
-    ["let clip=ui.clip_rect().intersect(column);",1],
+    ["let clip=ui.clip_rect().intersect(rect);",1],
     ["typography::registry_input_text_margin((cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8)",1],
     ["control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,|editor|draw(editor,rect.width(),margin))",1]
   ]);
@@ -3202,7 +3202,11 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("table/mod.rs","paint_registry_inputs",[
     ["crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);",1],
     ["let focused=if ctx.input(|input|input.focused){ctx.memory(|memory|memory.focused())}else{None};",1],
-    ["focused:focused==Some(id),hovered,..Default::default()",1]
+    ["focused:focused==Some(id),hovered,..Default::default()",1],
+    ["let clip=rect.intersect(painter.clip_rect()).intersect(viewport);",1],
+    ["if !clip.is_positive(){continue;}",1],
+    ["let painter=painter.with_shared_clip(clip);",1],
+    ["let hovered=hovered&&pointer.is_some_and(|pos|clip.contains(pos));",1]
   ]);
   check("typography.rs","registry_input_text_margin",[
     ["input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1],
@@ -3387,6 +3391,12 @@ function registryInputMutationSelfTest(sources){
       "paint_manual_assignment_recommendation(fields,response.interact_rect,hovered)","paint_manual_assignment_recommendation(fields,response.rect,hovered)"],
     ["registry inset restored","table/mod.rs","registry_edit_cell",
       "let rect=crate::ui_layout::geometry::aligned_rect(column);","let rect=crate::ui_layout::geometry::aligned_rect(column.shrink(3.0));"],
+    ["registry final viewport bypass","table/mod.rs","paint_registry_inputs",
+      "let clip=rect.intersect(painter.clip_rect()).intersect(viewport);",
+      "let clip=rect.intersect(painter.clip_rect());"],
+    ["registry hidden hover bypass","table/mod.rs","paint_registry_inputs",
+      "let hovered=hovered&&pointer.is_some_and(|pos|clip.contains(pos));",
+      "let hovered=hovered;"],
     ["registry rounded outline","table/mod.rs","paint_registry_inputs",
       "crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);",
       "crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::Control,role);"],
@@ -3398,7 +3408,7 @@ function registryInputMutationSelfTest(sources){
     ["registry margin overwritten","typography.rs","registry_input_text_margin",
       "margin.right+=trailing;","margin.right+=trailing; margin.left=5;"],
     ["registry deferred paint missing","settings_view.rs","show_account_rows",
-      "highlights.paint_registry_inputs(ui.ctx());","drop(highlights);"],
+      "highlights.paint_registry_inputs(ui.ctx(),account_viewport);","drop(highlights);"],
     ["message double outline","automatic_message_manager.rs","message_editor_surface",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{",
       "let editor=crate::input::template_editor_surface(ui,width,|surface|{crate::highlight::paint_outline(ui.painter(),rect,geometry,role);"],

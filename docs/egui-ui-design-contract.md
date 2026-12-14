@@ -849,3 +849,8 @@
 - egui 0.33.3 ScrollArea::end가 실제 outer_rect로 parent cursor를 advance하는 구현 확인. 공통 fixed/variable native scroll 반환 직후 TableBody가 inner_rect와 parent cursor에서 item spacing만 제외한 outer bottom을 측정. TableGeometry는 실제 할당 경계를 사용하며 content-width 비교로 하단 레일 높이를 추정하지 않음. 레일 구분선은 실제 inner bottom, 외곽은 실제 outer bottom. painter 상속 clip 유지. TableScrollOutput은 native 상태/ID/offset/내용 크기 보존.
 - 기존 Viewport::rail 및 사전 레일 계산 함수 2개, 9개 호출 경로 제거. 빈 상태 메시지도 실제 inner 데이터 영역(기존 header gutter 제외) 사용. 일일결산의 분리된 슬롯 내에서 즉시 측정. 설정 short registry 실제 행만 paint하는 정책과 420pt 예약 분리 보존. 기존 0pt rail extension, 10pt rail, 모든 표/카드/열/색상/여백 및 scroll snapshot/reveal/virtualization 유지.
 - 기존 수식 단위검사를 실제 native allocation 및 perimeter paint 검증으로 전환(0/1/10/11/100건, 2폭, 100/125/150/200%). 기존 마스터 trace도 실제 inner rect 기반으로 이전. 실제 스크롤바 handle paint/interaction, R06 하이라이트, 기존 CI 장애는 별도 검증 필요. 동시 변경 0fa1064 기준 재적용하여 다른 차수 변경 보존. Work/신규 브랜치/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.
+
+### 308차 TUI-R06 계좌 셀 하이라이트 최종 뷰포트 계약 (Q1 승인)
+
+- 기존 2pt Inside, 직각/파란색, 전체 grid cell 및 native editor hit/ID/입력 방식 유지. 소스상 정렬된 cell rect와 원래 column clip을 별도로 사용하던 경로를 통일. 지연 outline은 provisional child clip뿐 아니라 실제 ScrollArea 반환 viewport와 교차하고, 양의 면적 및 최종 포인터 포함 여부를 검사. 잘린 셀 자체를 축소해 새 테두리를 그리지 않음. 스크롤 레일/헤더/인접 행으로 outline이 나가는 위험 및 stale hover 제거. 실제 오류 재현은 CI 후 확인 필요.
+- 기존 실제 account paint 검사에서 expected clip을 다시 교차하여 초과 paint를 은폐할 수 있던 검증 제거. 실제 reserved registry viewport를 별도 근거로 사용, outline paint clip 포함 관계 검증. 기존 2행/4 DPI/두 셀 동시 focus-hover/장문 편집/비활성 검사 유지. 11/100행, 100/125/150/200%, 좁은 작업공간, native wheel 및 일부 보이는 셀 hover/focus, read-only 검증을 기존 UI 회귀 모듈에 추가. 정적 계약 및 mutation case 갱신. 실제 CI 미회수, R07 전체 검증 잔여. Work/신규 브랜치/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.

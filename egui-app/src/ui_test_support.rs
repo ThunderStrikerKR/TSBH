@@ -522,6 +522,9 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
             _=>0,
         }
     }
+    let final_viewport=samples.iter().find(|s|s.role=="reserved registry viewport")
+        .expect("actual account viewport");
+    let final_viewport=final_viewport.rect.intersect(final_viewport.clip).intersect(screen);
     let cells=samples.iter().filter(|s|s.role=="registry input cell");
     let mut targets=Vec::new();
     let mut checked_rows=Vec::new();
@@ -529,7 +532,7 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
         let rows=samples.iter().filter(|s|s.role=="registry grid row"&&s.rect.contains(cell.rect.center())).collect::<Vec<_>>();
         assert_eq!(rows.len(),1,"registry input must belong to one grid row");
         let row=rows[0];
-        let viewport=row.clip.intersect(screen);
+        let viewport=row.clip.intersect(final_viewport);
         if !row.rect.intersect(viewport).is_positive(){continue;}
         let rules=samples.iter().filter(|s|s.role=="table column divider"
             &&(s.rect.top()-row.rect.top()).abs()<=0.5
@@ -644,7 +647,10 @@ pub(crate) fn assert_registry_input_highlights(output:&egui::FullOutput,
             // The viewport may cut a partially visible row, but the painter
             // must never clip more than that independent cell/viewport.
             assert_rect_geometry("registry highlight visible bounds",
-                actual.intersect(paint_clip).intersect(clip),visible,0.5);
+                actual.intersect(paint_clip),visible,0.5);
+            // Do not mask an over-wide painter clip by intersecting the
+            // expected viewport a second time in the assertion.
+            assert_rect_inside("registry highlight paint clip",paint_clip,clip,0.5);
         }
     }
     for &id in active{

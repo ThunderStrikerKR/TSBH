@@ -2348,6 +2348,79 @@ pub(crate) mod general_screen_geometry_tests {
             }
         }
     }
+    #[test]
+    fn actual_account_registry_highlights_follow_native_scroll_boundaries(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,
+            registry_input_targets,assert_registry_input_highlights};
+        for (width,scale,count,read_only) in [(1400.0,1.0,11,false),(1400.0,2.0,100,false),
+            (520.0,1.25,100,false),(520.0,1.5,11,true)]{
+            let ctx=test_context();
+            let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+            let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(
+                Arc::clone(&gateway),ctx.clone(),2,count,read_only);
+            let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1600.0,1000.0));
+            let work=Rect::from_min_size(egui::pos2(16.0,16.0),egui::vec2(width,950.0));
+            let mut draw=|events:Vec<egui::Event>|{
+                let mut raw=egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.1),
+                    predicted_dt:0.1,events,..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+                let output=ctx.run(raw,|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|root|{
+                        let mut host=root.new_child(egui::UiBuilder::new()
+                            .id_salt("account-scroll-highlight-page").max_rect(work).layout(Layout::top_down(Align::Min)));
+                        host.set_clip_rect(work);host.set_width(work.width());
+                        page.show_page(&mut host,Arc::clone(&gateway));
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                (output,samples)
+            };
+            for _ in 0..4{let _=draw(vec![egui::Event::PointerGone]);}
+            let (output,samples)=draw(vec![egui::Event::PointerGone]);
+            let before=registry_input_targets(&samples,screen,&output);
+            assert_registry_input_highlights(&output,&before,&[]);
+            let &(first,first_clip,first_id,_)=before.first().expect("initial account editor");
+            let pointer=first.intersect(first_clip).center();
+            // Non-row-aligned vertical movement and a narrow horizontal
+            // movement exercise partial cells, not merely fitting lists.
+            let _=draw(vec![egui::Event::PointerMoved(pointer)]);
+            let _=draw(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,
+                delta:egui::vec2(if width<1000.0{-93.0}else{0.0},-63.0),modifiers:egui::Modifiers::NONE}]);
+            for _ in 0..12{let _=draw(vec![]);}
+            let (output,samples)=draw(vec![egui::Event::PointerGone]);
+            let targets=registry_input_targets(&samples,screen,&output);
+            assert_registry_input_highlights(&output,&targets,&[]);
+            assert!(!targets.iter().any(|(r,_,id,_)|*id==first_id&&(r.top()-first.top()).abs()<=0.5),
+                "vertical native scrolling must move or hide the original row");
+            if width<1000.0{
+                let first_visible=targets.iter().map(|(r,_,_,_)|r.left()).fold(f32::INFINITY,f32::min);
+                assert!(first_visible<first.left()-0.5,
+                    "narrow fixture must scroll the native table horizontally");
+            }
+            let partial=targets.iter().copied().find(|(r,c,_,_)|
+                !c.expand(0.5).contains_rect(*r)&&c.width()>4.0&&c.height()>4.0)
+                .expect("non-row-aligned scroll must expose a partially clipped editor");
+            let (cell,clip,id,enabled)=partial;
+            assert_eq!(enabled,!read_only);
+            let point=cell.intersect(clip).center();
+            let _=draw(vec![egui::Event::PointerMoved(point)]);
+            let (hover,samples)=draw(vec![egui::Event::PointerMoved(point)]);
+            let targets=registry_input_targets(&samples,screen,&hover);
+            assert_registry_input_highlights(&hover,&targets,if enabled{std::slice::from_ref(&id)}else{&[]});
+            if enabled{
+                ctx.memory_mut(|memory|memory.request_focus(id));
+                let (focus,samples)=draw(vec![egui::Event::PointerGone]);
+                let targets=registry_input_targets(&samples,screen,&focus);
+                assert!(ctx.memory(|memory|memory.has_focus(id)),"partially visible editor must receive native focus");
+                assert_registry_input_highlights(&focus,&targets,&[id]);
+                ctx.memory_mut(|memory|memory.surrender_focus(id));
+            }
+            let (idle,samples)=draw(vec![egui::Event::PointerGone]);
+            let targets=registry_input_targets(&samples,screen,&idle);
+            assert_registry_input_highlights(&idle,&targets,&[]);
+        }
+    }
     fn screen_trace(name:&str,tab:usize,loaded:bool,screen:Vec2,work:Rect)->Vec<Sample>{
         screen_trace_at_scale(name,tab,loaded,screen,work,1.0)
     }

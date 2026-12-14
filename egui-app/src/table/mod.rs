@@ -1965,12 +1965,20 @@ pub(crate) struct RegistryInputHighlights{
     cells:Vec<(egui::Painter,Rect,egui::Id,bool)>,
 }
 impl RegistryInputHighlights{
-    pub(crate) fn paint_registry_inputs(self,ctx:&egui::Context){
+    pub(crate) fn paint_registry_inputs(self,ctx:&egui::Context,viewport:Rect){
         if self.cells.is_empty(){return;}
         // Match Response::has_focus at paint time: the window must have
         // keyboard focus, and the final widget focus can change during a row.
         let focused=if ctx.input(|input|input.focused){ctx.memory(|memory|memory.focused())}else{None};
+        let pointer=ctx.input(|input|input.pointer.hover_pos());
         for (painter,rect,id,hovered) in self.cells{
+            // A scroll's final inner_rect may differ from its provisional
+            // child clip while native rails settle. Keep the full cell
+            // outline, but never paint it into a rail or outside the viewport.
+            let clip=rect.intersect(painter.clip_rect()).intersect(viewport);
+            if !clip.is_positive(){continue;}
+            let painter=painter.with_shared_clip(clip);
+            let hovered=hovered&&pointer.is_some_and(|pos|clip.contains(pos));
             if let Some(role)=(crate::highlight::States{
                 focused:focused==Some(id),hovered,..Default::default()
             }).resolve(){
@@ -1986,7 +1994,7 @@ pub(crate) fn registry_edit_cell(ui:&mut Ui,cells:&[Rect],index:usize,id:impl st
     let cell=cells[index];
     let column=registry_grid_column(cells,index);
     let rect=crate::ui_layout::geometry::aligned_rect(column);
-    let clip=ui.clip_rect().intersect(column);
+    let clip=ui.clip_rect().intersect(rect);
     let margin=typography::registry_input_text_margin(
         (cell.left()-column.left()).round() as i8,(column.right()-cell.right()).round() as i8);
     #[cfg(test)]
@@ -1994,7 +2002,7 @@ pub(crate) fn registry_edit_cell(ui:&mut Ui,cells:&[Rect],index:usize,id:impl st
     let enabled=ui.is_enabled();
     let response=control_cell(ui,id,rect,clip,egui::Layout::left_to_right(Align::Center),enabled,true,
         |editor|draw(editor,rect.width(),margin));
-    if response.enabled()&&rect.intersects(clip){
+    if response.enabled()&&clip.is_positive(){
         highlights.cells.push((ui.painter().with_shared_clip(clip),rect,response.id,response.hovered()));
     }
     response
