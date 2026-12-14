@@ -36,7 +36,7 @@ fn safe(value:&Value)->Option<i64>{value.as_i64().filter(|n|(0..=9_007_199_254_7
 mod sales_channel_decision;
 #[cfg(test)]
 pub mod native_rules {
-    pub use crate::sales_channel_decision::reception_sales_channel_decision;
+    pub use crate::sales_channel_decision::{reception_sales_channel_decision,is_current_order,validate_first_confirmation_terms};
 }
 // Exercise the exact Rust reception boundary used in the Windows Tauri app.
 #[cfg(test)]

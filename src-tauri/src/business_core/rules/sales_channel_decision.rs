@@ -99,6 +99,27 @@ pub fn payment_method<'a>(state:&Value,order:&Value,client:&'a Value)->Result<&'
     }
 }
 
+/// Reuse the same first-confirmation evidence check in the independent
+/// SQLite receipt boundary, not just the host's preflight command.
+pub fn validate_first_confirmation_terms(state:&Value,order:&Value,draft:&Value,party:&Value)->Result<Option<Value>,String>{
+    let expected_terms=confirmation_terms(state,draft,party)?;
+    if order.pointer("/confirmationSnapshot/salesChannelTerms")!=expected_terms.as_ref(){
+        return Err("최초 확정 판매 경로의 거래 유형 / 인도 방식 / 운임 기준이 일치하지 않습니다.".into());
+    }
+    if expected_terms.is_some(){
+        let expected_payment=payment_method(state,draft,party)?;
+        if str_field(field(order,"clientSnapshot"),"payment")!=expected_payment||
+            (expected_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C")&&
+                flag(field(order,"clientSnapshot"),"shippingFeeExcluded")){
+            return Err("최초 확정 결제 조건을 확인하세요.".into());
+        }
+    }
+    if expected_terms.is_some()&&order.pointer("/confirmationSnapshot/data/salesChannelId")!=order.get("salesChannelId"){
+        return Err("최초 확정 판매 경로가 현재 주문과 일치하지 않습니다.".into());
+    }
+    Ok(expected_terms)
+}
+
 /// Whole-reception attribution; payment accounts and supplier origins
 /// are not evidence of the seller. Unresolved legacy drafts remain editable.
 pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)->Value{

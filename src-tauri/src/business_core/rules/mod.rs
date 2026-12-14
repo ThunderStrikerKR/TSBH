@@ -204,7 +204,7 @@ mod workflow_stages;
 mod workflow_issues;
 mod workflow_preview;
 mod validation;
-pub use validation::validate_first_confirmation_terms;
+pub use sales_channel_decision::validate_first_confirmation_terms;
 mod order_save;
 mod history;
 

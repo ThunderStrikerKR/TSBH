@@ -61,7 +61,7 @@ pub mod native_rules {
         resolve_reception_sales_channel, validate_first_confirmation_terms,
     };
     pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
-    pub use super::rules::sales_channel_decision::reception_sales_channel_decision;
+    pub use super::rules::sales_channel_decision::{reception_sales_channel_decision,is_current_order};
     pub use super::rules::{sales_channel_decision,sales_channel_policy,sender_profile,amount_freight};
 }
 // Share the catalog search adapter with the egui query bridge.

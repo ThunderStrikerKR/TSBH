@@ -636,28 +636,6 @@ fn truthy(value:&Value)->bool {
         _=>true
     }
 }
-/// Reuse the same first-confirmation evidence check in the independent
-/// SQLite receipt boundary, not just the host's preflight command.
-pub fn validate_first_confirmation_terms(state:&Value,order:&Value,draft:&Value)->Result<Option<Value>,String>{
-    let party=super::workflow::party(state,draft).unwrap_or(&Value::Null);
-    let expected_terms=super::sales_channel_decision::confirmation_terms(state,draft,party)?;
-    if order.pointer("/confirmationSnapshot/salesChannelTerms")!=expected_terms.as_ref(){
-        return Err("최초 확정 판매 경로의 거래 유형 / 인도 방식 / 운임 기준이 일치하지 않습니다.".into());
-    }
-    if expected_terms.is_some(){
-        let expected_payment=super::sales_channel_decision::payment_method(state,draft,party)?;
-        if str_field(field(order,"clientSnapshot"),"payment")!=expected_payment||
-            (expected_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C")&&
-                flag(field(order,"clientSnapshot"),"shippingFeeExcluded")){
-            return Err("최초 확정 결제 조건을 확인하세요.".into());
-        }
-    }
-    if expected_terms.is_some()&&order.pointer("/confirmationSnapshot/data/salesChannelId")!=order.get("salesChannelId"){
-        return Err("최초 확정 판매 경로가 현재 주문과 일치하지 않습니다.".into());
-    }
-    Ok(expected_terms)
-}
-
 pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),String> {
     for order in rows(field(state,"orders")) {
         let previous=find_by_id(field(before,"orders"),str_field(order,"id"));
@@ -695,7 +673,8 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         let mut draft=order.clone();
         draft["confirmedAt"]=Value::Null;
         draft["pricesLocked"]=serde_json::json!(false);
-        let expected_terms=validate_first_confirmation_terms(state,order,&draft)?;
+        let party=super::workflow::party(state,&draft).unwrap_or(&Value::Null);
+        let expected_terms=super::sales_channel_decision::validate_first_confirmation_terms(state,order,&draft,party)?;
         let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,&draft);
         if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
             return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());

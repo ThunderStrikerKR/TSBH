@@ -118,7 +118,7 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
     // The common attribution decision deliberately skips frozen orders.
     // Reuse a temporary first-confirmation input, never the live order.
     let b2b=matches!(order["orderType"].as_str(),Some("AGENCY"|"DEALER"));
-    let current=bando_data_access::native_rules::sales_channel_decision::is_current_order(next,order);
+    let current=bando_data_access::native_rules::is_current_order(next,order);
     let mut draft=Value::Null;
     if b2b||current{
         draft=order.clone();
@@ -128,7 +128,11 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
     if current{
         // Independent SQLite admission must reject a missing or forged
         // frozen policy even if the caller omitted UI preflight.
-        bando_data_access::native_rules::validate_first_confirmation_terms(next,order,&draft)?;
+        let party=if b2b{
+            list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
+                .ok_or("확정 주문의 거래처를 확인하세요.")?
+        }else{&order["clientSnapshot"]};
+        bando_data_access::native_rules::validate_first_confirmation_terms(next,order,&draft,party)?;
     }
     if b2b{
         let client=list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
