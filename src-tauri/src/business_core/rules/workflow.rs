@@ -1359,6 +1359,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // handover mode. No sender or parcel export belongs here.
                 let client=party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
                 let terms=super::sales_channel_decision::current_order_terms(&state,&order,client)?;
+                let current_quick=terms.as_ref().is_some_and(|(_,method,_)|method=="QUICK");
                 if let Some((_,method,_))=terms.filter(|(_,method,_)|!matches!(method.as_str(),"PARCEL"|"QUICK")){
                     let totals=shipment_totals(&state,&ship_id)?;
                     if ["total","subtotal","shipping","vat"].iter().any(|key|safe(field(&totals,key)).is_none()){
@@ -1377,16 +1378,22 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // client as an independent shipment sender fallback.
                 party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
                 let origins=row_origins(&row);
-                if origins.iter().any(|origin|!super::reconciliation::has_frozen_delivery_sender(&order,&row,origin)){
+                if !current_quick&&origins.iter().any(|origin|!super::reconciliation::has_frozen_delivery_sender(&order,&row,origin)){
                     return Err("최초 확정된 출고지별 송하인 정보가 없습니다.".into());
                 }
                 let sender_for_origin=|origin:&str|super::reconciliation::sender_for_delivery(
                     &state,&order,&state["workflow"]["shipments"][si],&row,origin);
                 // Resolve before mutating state; each queue entry owns its sender.
-                let senders=origins.iter().map(|origin|((*origin).to_owned(),sender_for_origin(origin)))
-                    .collect::<std::collections::BTreeMap<_,_>>();
-                let sender=origins.first().and_then(|origin|senders.get(*origin)).cloned()
-                    .unwrap_or_else(||super::reconciliation::sender_for_transfer(&state,&order,&state["workflow"]["shipments"][si]));
+                // New quick dispatch does not use parcel sender profiles.
+                // Preserve the quick snapshot shape and legacy quick behavior.
+                let senders=if current_quick{std::collections::BTreeMap::new()}else{
+                    origins.iter().map(|origin|((*origin).to_owned(),sender_for_origin(origin)))
+                        .collect::<std::collections::BTreeMap<_,_>>()
+                };
+                let sender=if current_quick{json!({})}else{
+                    origins.first().and_then(|origin|senders.get(*origin)).cloned()
+                        .unwrap_or_else(||super::reconciliation::sender_for_transfer(&state,&order,&state["workflow"]["shipments"][si]))
+                };
                 let totals=shipment_totals(&state,&ship_id)?;
                 // The original processGroup persists RETAIL queue snapshots
                 // even when their outside-payment accounting fields are null.

@@ -36,7 +36,7 @@ pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
 
 /// Existing first-confirmation snapshot owns only the terms still needed
 /// by later steps. Price/VAT/sender results already have their own fields.
-pub(super) fn current_order_terms(state:&Value,order:&Value,client:&Value)
+pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
     ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
     use super::sales_channel_policy::{TransactionType,FULFILLMENT_METHODS,parse_freight};
     if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
@@ -88,7 +88,7 @@ pub(super) fn confirmation_terms(state:&Value,order:&Value,client:&Value)->Resul
 
 /// Reuse existing dealer payment terms. A consumer sale never creates a
 /// customer-credit approval, even if the compatibility shell says POSTPAID.
-pub(super) fn payment_method<'a>(state:&Value,order:&Value,client:&'a Value)->Result<&'a str,String>{
+pub fn payment_method<'a>(state:&Value,order:&Value,client:&'a Value)->Result<&'a str,String>{
     use super::sales_channel_policy::TransactionType;
     let payment=str_field(client,"payment");
     match current_order_terms(state,order,client)?.map(|(transaction,_,_)|transaction){

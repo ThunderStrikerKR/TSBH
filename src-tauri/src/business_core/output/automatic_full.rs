@@ -147,12 +147,22 @@ fn archived_product_provisional_notice_is_not_generated(){
     assert!(provisional_notice(&state,&item).is_empty());
     assert_eq!(state["settings"]["provisionalProductNotices"]["p"],"상품 확인 안내");
 }
-fn price_issues(view:&Value,client:&Value,account:Option<&Value>,
-    amounts:&[(Value,Value)])->Result<Vec<String>,String>{
+fn price_issues(state:&Value,view:&Value,client:&Value,account:Option<&Value>,
+    amounts:&[(Value,Value)],workflow_issues:&Value)->Result<Vec<String>,String>{
     let mut issues=Vec::new();
-    if string(client,"id").is_empty(){issues.push("거래처 선택 필요".into());}
-    let order_issues=rules::execute("order_issues",json!({"order":view}))?;
-    for issue in rows(&order_issues,"issues").iter().filter(|i|
+    let terms=rules::sales_channel_decision::current_order_terms(state,view,client)?;
+    let consumer=terms.as_ref().is_some_and(|(transaction,_,_)|
+        *transaction==rules::sales_channel_policy::TransactionType::B2C);
+    let client_selected=consumer||!string(client,"id").is_empty();
+    if !client_selected{issues.push("거래처 선택 필요".into());}
+    // Current receipts already have state-aware workflow issues, including
+    // the pickup address exemption. Do not reintroduce parcel-only review.
+    let legacy_issues;
+    let order_issues=if terms.is_some(){workflow_issues}else{
+        legacy_issues=rules::execute("order_issues",json!({"order":view}))?;
+        &legacy_issues
+    };
+    for issue in rows(order_issues,"issues").iter().filter(|i|
         string(i,"severity")=="ACTION"&&
         opt_i64(i,"blockingStage").is_some_and(|n|n<=1)){
         let label=if !string(issue,"itemId").is_empty(){
@@ -173,7 +183,7 @@ fn price_issues(view:&Value,client:&Value,account:Option<&Value>,
         string(i,"variantId").is_empty()){
         issues.push("제품명이 확인되지 않습니다.".into());
     }
-    if !string(client,"id").is_empty() &&
+    if client_selected &&
         items.iter().any(|i|i.get("unitPrice").is_none_or(Value::is_null)){
         issues.push("판매가 확인 필요".into());
     }
@@ -249,7 +259,9 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
     Ok(json!({
         "mode":"payment","settings":state["settings"],
         "recipients":recipients,"total":totals,
-        "clientSelected":!string(&client,"id").is_empty(),
+        "clientSelected":!string(&client,"id").is_empty()||
+            rules::sales_channel_decision::current_order_terms(state,view,&client)?
+                .is_some_and(|(transaction,_,_)|transaction==rules::sales_channel_policy::TransactionType::B2C),
         "account":account.unwrap_or(&Value::Null),
         "includeLinks":include_links
     }))
@@ -404,7 +416,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     let payment_with_links=payment(&payment_data,&settings)?;
     payment_data["includeLinks"]=json!(false);
     let payment_without_links=payment(&payment_data,&settings)?;
-    let issues=price_issues(&view,&client,account,&amounts)?;
+    let issues=price_issues(state,&view,&client,account,&amounts,&wf)?;
     let greeting=render(&settings,"paymentGreeting",&Value::Null)?;
     let payment_body=|value:&Value|{
         let pay=string(value,"payment");
@@ -566,6 +578,29 @@ mod automatic_preview_cache_tests{
         let parcel=payment_notice(&p).unwrap();
         assert!(string(&parcel,"payment").contains("운임 : 착불"));
         assert!(!string(&parcel,"payment").contains("퀵 운임"));
+    }
+    #[test]
+    fn consumer_payment_preview_reuses_current_workflow_review(){
+        let p=fixture();
+        let state=&p["state"];
+        let mut view=state["orders"][0].clone();
+        view["orderType"]=json!("RETAIL");
+        view["clientId"]=json!("");
+        view["salesChannelId"]=json!("channel");
+        view["confirmedAt"]=json!("2026-12-14");
+        view["pricesLocked"]=json!(true);
+        view["confirmationSnapshot"]=json!({"data":{"salesChannelId":"channel"},
+            "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PICKUP","freight":null}});
+        view["recipients"][0]["address"]=json!("");
+        let client=json!({"id":"","payment":"PREPAID"});
+        let account=&state["settings"]["accounts"][0];
+        let amounts=vec![(json!({"id":"s"}),json!({"shipping":0,"total":11000}))];
+        let reviewed=json!({"issues":[]});
+        let issues=price_issues(state,&view,&client,Some(account),&amounts,&reviewed).unwrap();
+        assert!(!issues.iter().any(|s|s.contains("거래처 선택")||s.contains("주소")));
+        view["recipients"][0]["items"][0]["unitPrice"]=Value::Null;
+        let issues=price_issues(state,&view,&client,Some(account),&amounts,&reviewed).unwrap();
+        assert!(issues.iter().any(|s|s.contains("판매가 확인")));
     }
     #[test]
     fn automatic_preview_cache_link_variants_preserve_payment_signature(){

@@ -189,8 +189,13 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         let client = &row["client"];
         let snapshot_payment = order.get("clientSnapshot").and_then(|c|c.get("payment"))
             .and_then(Value::as_str);
-        let payment = snapshot_payment.unwrap_or_else(||s(client,"payment"));
-        let terms = if s(order,"orderType")=="RETAIL" { "소매" } else {
+        let frozen_client=order.get("clientSnapshot").filter(|v|v.is_object()).unwrap_or(client);
+        let current=super::super::rules::sales_channel_decision::current_order_terms(state,order,frozen_client)?.is_some();
+        let payment=if current{
+            super::super::rules::sales_channel_decision::payment_method(state,order,frozen_client)?
+        }else{snapshot_payment.unwrap_or_else(||s(client,"payment"))};
+        let legacy_retail=s(order,"orderType")=="RETAIL"&&!current;
+        let terms = if legacy_retail { "소매" } else {
             match payment { "POSTPAID"=>"후불", "PREPAID"=>"선입금", _=>"미확인" }
         };
         let shipment_ids: HashSet<&str> = list(row,"shipmentIds").iter().filter_map(Value::as_str).collect();
@@ -212,7 +217,7 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         let (freight_value, complete) = freight(&shipments,row)?;
         let bill = &row["billing"];
         let total = bill.get("total").and_then(safe);
-        let outstanding = if shipment_ids.is_empty() || terms=="소매" {
+        let outstanding = if shipment_ids.is_empty() || legacy_retail {
             None
         } else if let Some(total) = total {
             Some(total.saturating_sub(recognized).max(0))
@@ -233,7 +238,7 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
             "paidAllocated":paid,"paymentApproved":approved,"outstanding":outstanding,
             "freightCost":if complete {Some(freight_value)} else {None},
             "freightComplete":complete,
-            "cashEvidenceMissing":s(order,"orderType")!="RETAIL" && order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
+            "cashEvidenceMissing":!legacy_retail && order.get("paid").and_then(Value::as_bool)==Some(true) && paid==0,
             "legacyDate":legacy,
             "shipmentIds":row["shipmentIds"]
         }));
@@ -332,6 +337,28 @@ mod tests {
         assert_eq!(report["billedKnown"],100);
         assert_eq!(report["outstandingKnown"],50);
         assert_eq!(report["paidCash"],40);
+    }
+    #[test]
+    fn current_consumer_settlement_uses_payment_evidence_not_retail_shell(){
+        let mut order=json!({"id":"o","orderType":"RETAIL","directShipmentVersion":1,
+            "salesChannelId":"c","confirmedAt":"2026-12-14","pricesLocked":true,
+            "clientSnapshot":{"payment":"POSTPAID"},
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},
+                "salesChannelTerms":{"transactionType":"B2C","fulfillmentMethod":"PICKUP","freight":null}}});
+        let mut state=json!({"workflow":{"payments":[],"confirmations":[]}});
+        let report=|state:&Value,order:&Value|prepare(state,"2026-12-14",&json!([{
+            "order":order,"shipmentIds":["s"],"billing":{"total":1000}
+        }])).unwrap()["orderRows"][0].clone();
+        assert_eq!(report(&state,&order)["paymentTerms"],"선입금");
+        assert_eq!(report(&state,&order)["outstanding"],1000);
+        state["workflow"]["payments"]=json!([{"id":"p","paidAt":"2026-12-14T00:00:00Z","amount":400,
+            "allocations":[{"shipmentId":"s","amount":400}]}]);
+        assert_eq!(report(&state,&order)["outstanding"],600);
+        state["workflow"]["confirmations"]=json!([{"id":"c","allocations":[{"shipmentId":"s","amount":1000}]}]);
+        assert_eq!(report(&state,&order)["outstanding"],0);
+        order.as_object_mut().unwrap().remove("confirmationSnapshot");
+        assert_eq!(report(&state,&order)["paymentTerms"],"소매");
+        assert!(report(&state,&order)["outstanding"].is_null());
     }
     #[test]
     fn missing_shipment_does_not_confirm_partial_actual_freight() {
