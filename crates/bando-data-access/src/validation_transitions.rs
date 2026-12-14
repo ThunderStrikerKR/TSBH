@@ -448,11 +448,24 @@ mod tests{
             "businessProfiles":[{"id":"b","name":"가상 사업자","active":true}],
             "salesChannels":channels.clone()},
             "aliases":[],"queue":[],"exports":[],"workflow":{"shipments":[]}});
-        let historical=json!({"id":"old","orderType":"DEALER","salesChannelId":"legacy",
-            "confirmedAt":"2026-11-01","pricesLocked":true,
-            "confirmationSnapshot":{"data":{"salesChannelId":"legacy"}}});
         conn.execute("INSERT INTO app_state VALUES (1,?1)",[root.to_string()]).unwrap();
-        conn.execute("INSERT INTO core_orders VALUES ('old',0,?1)",[historical.to_string()]).unwrap();
+        // All historical reception shapes must remain byte-equivalent in the
+        // relational read projection, including the distinct old retail flow.
+        use crate::rules::sales_channel_policy::{classify_legacy_order,LegacyOrderKind};
+        for (position,(id,kind,marker,expected)) in [
+            ("agency","AGENCY",None,LegacyOrderKind::Agency),
+            ("dealer","DEALER",None,LegacyOrderKind::Dealer),
+            ("retail","RETAIL",None,LegacyOrderKind::HistoricalRetail),
+            ("direct","RETAIL",Some(1),LegacyOrderKind::DirectShipmentV1),
+        ].into_iter().enumerate(){
+            let mut historical=json!({"id":id,"orderType":kind,"salesChannelId":"legacy",
+                "confirmedAt":"2026-11-01","pricesLocked":true,
+                "confirmationSnapshot":{"data":{"salesChannelId":"legacy"}}});
+            if let Some(version)=marker{historical["directShipmentVersion"]=json!(version);}
+            assert_eq!(classify_legacy_order(&historical).unwrap(),expected);
+            conn.execute("INSERT INTO core_orders VALUES (?1,?2,?3)",
+                rusqlite::params![id,position as i64,historical.to_string()]).unwrap();
+        }
         let before=crate::read_v2_snapshot(&conn).unwrap();
         let mut converted=legacy.clone();
         converted["policy"]=json!({"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
@@ -471,6 +484,19 @@ mod tests{
         assert_eq!(saved["revision"],8);
         assert_eq!(saved["orders"],before["orders"]);
         assert_eq!(saved["workflow"],before["workflow"]);
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
+        // A visible/selected working copy is protected before activation,
+        // and stale settings CAS cannot overwrite a more recent staging edit.
+        let mut edited=staged.clone();
+        edited[1]["policy"]["fulfillmentMethod"]=json!("OTHER");
+        let working=json!({"id":"draft","salesChannelId":"staged","businessId":"b"});
+        let error=crate::patch_settings_v2_with_working_refs(&mut conn,false,
+            &json!({"salesChannels":edited.clone()}),&json!({"salesChannels":staged.clone()}),
+            &[working]).unwrap_err();
+        assert!(error.contains("미확정 주문"));
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
+        assert!(crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":edited}),&json!({"salesChannels":[]})).is_err());
         assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
         let mut activated=staged.clone();activated[1]["active"]=json!(true);
         assert!(crate::patch_settings_v2(&mut conn,false,
