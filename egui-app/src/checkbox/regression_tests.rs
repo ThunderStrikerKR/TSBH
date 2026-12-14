@@ -175,7 +175,7 @@ mod shared_checkbox_rendered_geometry_tests{
                 let bounds=ui.min_rect();
                 let mut empty:[bool;0]=[];
                 assert_eq!(checkbox::compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),&[]),(1,0.0,0.0));
-                checkbox::compact_choice_group(ui,&mut empty,&[],true);
+                checkbox::compact_choice_group(ui,"empty",&mut empty,&[],true);
                 assert_eq!(ui.cursor(),before);
                 assert_eq!(ui.min_rect(),bounds);
             });
@@ -193,7 +193,7 @@ mod shared_checkbox_rendered_geometry_tests{
                         ui.scope(|form|{
                             form.apply_shared_width(CardWidthPolicy::Fixed,width);
                             expected=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels);
-                            checkbox::compact_choice_group(form,&mut selected,&labels,enabled);
+                            checkbox::compact_choice_group(form,"geometry-choices",&mut selected,&labels,enabled);
                         });
                     });
                 });
@@ -256,7 +256,7 @@ mod shared_checkbox_rendered_geometry_tests{
                             form.style_mut().wrap_mode=Some(egui::TextWrapMode::Extend);
                             bounds=form.available_rect_before_wrap();
                             budget=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels);
-                            checkbox::compact_choice_group(form,&mut selected,&labels,enabled);
+                            checkbox::compact_choice_group(form,"geometry-choices",&mut selected,&labels,enabled);
                             assert_eq!(form.style().wrap_mode,Some(egui::TextWrapMode::Extend));
                         });
                     });
@@ -284,6 +284,81 @@ mod shared_checkbox_rendered_geometry_tests{
                 assert_eq!(selected,[checked;3]);
             }
         }
+    }
+
+    #[test]
+    fn compact_choice_native_ids_and_focus_survive_column_changes(){
+        use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
+        let labels=["택배","직접 배송","방문 수령"];
+        let mut selected=[false;3];
+        let draw=|width:f32,selected:&mut [bool;3],events:Vec<egui::Event>|{
+            let mut columns=0;
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                begin_component_geometry();
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.scope(|form|{
+                        form.apply_shared_width(CardWidthPolicy::Fixed,width);
+                        columns=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels).0;
+                        checkbox::compact_choice_group(form,"focus-choices",selected,&labels,true);
+                    });
+                });
+            });
+            let samples=finish_component_geometry(screen);
+            let ids=labels.map(|label|{
+                let ink=painted_text_rects(&output,label);
+                samples.iter().find(|sample|sample.role=="checkbox"&&ink.iter().any(|(rect,_)|
+                    sample.rect.expand(0.5).contains_rect(*rect))).and_then(|sample|sample.control_id())
+                    .expect("native checkbox response ID")
+            });
+            assert_ne!(ids[0],ids[1]);assert_ne!(ids[1],ids[2]);assert_ne!(ids[0],ids[2]);
+            (columns,ids)
+        };
+        let (columns,ids)=draw(380.0,&mut selected,vec![]);
+        assert_eq!(columns,2);
+        ctx.memory_mut(|memory|memory.request_focus(ids[1]));
+        assert_eq!(draw(96.0,&mut selected,vec![]),(1,ids));
+        assert!(ctx.memory(|memory|memory.has_focus(ids[1])));
+        let space=|pressed|egui::Event::Key{key:egui::Key::Space,physical_key:None,pressed,
+            repeat:false,modifiers:egui::Modifiers::NONE};
+        assert_eq!(draw(96.0,&mut selected,vec![space(true)]),(1,ids));
+        assert_eq!(selected,[false,true,false]);
+        assert_eq!(draw(380.0,&mut selected,vec![space(false)]),(2,ids));
+        assert!(ctx.memory(|memory|memory.has_focus(ids[1])));
+        assert_eq!(selected,[false,true,false]);
+    }
+
+    #[test]
+    fn checkbox_list_native_identity_follows_domain_key_not_row_order(){
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(500.0,400.0));
+        let mut selected=[false;3];
+        let draw=|order:&[usize],selected:&mut [bool;3],events:Vec<egui::Event>|{
+            let mut ids=[None;3];
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    for &key in order{
+                        let response=checkbox::checkbox_list_row(ui,("recipient",key),
+                            &mut selected[key],"합성 수취인",true,36.0);
+                        ids[key]=Some(response.id);
+                    }
+                });
+            });
+            ids
+        };
+        let ids=draw(&[0,1,2],&mut selected,vec![]);
+        assert_ne!(ids[0],ids[1]);assert_ne!(ids[1],ids[2]);assert_ne!(ids[0],ids[2]);
+        let focus=ids[1].unwrap();
+        ctx.memory_mut(|memory|memory.request_focus(focus));
+        let shifted=draw(&[2,1],&mut selected,vec![]);
+        assert_eq!(shifted,[None,ids[1],ids[2]]);
+        assert!(ctx.memory(|memory|memory.has_focus(focus)));
+        let key=egui::Event::Key{key:egui::Key::Space,physical_key:None,pressed:true,
+            repeat:false,modifiers:egui::Modifiers::NONE};
+        assert_eq!(draw(&[1,2],&mut selected,vec![key]),shifted);
+        assert_eq!(selected,[false,true,false]);
     }
 
     #[test]

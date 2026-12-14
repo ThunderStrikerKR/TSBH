@@ -140,9 +140,12 @@ pub(crate) fn compact_choice_layout(ctx:&egui::Context,style:&egui::Style,
 
 /// Two compact, left-aligned columns instead of dividing the whole value
 /// area. All selection storage remains in the caller's original order.
-pub(crate) fn compact_choice_group(ui:&mut Ui,selected:&mut [bool],labels:&[&str],enabled:bool){
+/// Supply a distinct stable group salt. Indices identify fixed-order choices;
+/// dynamic/reordered domain lists use checkbox_list_row with domain keys.
+pub(crate) fn compact_choice_group(ui:&mut Ui,id:impl std::hash::Hash,selected:&mut [bool],labels:&[&str],enabled:bool){
     assert_eq!(selected.len(),labels.len());
     if labels.is_empty(){return;}
+    let group_id=ui.make_persistent_id(("compact-choice-group",id));
     let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);
     compact_group(ui,|group|{
         group.apply_shared_width(CardWidthPolicy::Fixed,width);
@@ -150,7 +153,10 @@ pub(crate) fn compact_choice_group(ui:&mut Ui,selected:&mut [bool],labels:&[&str
         group.style_mut().wrap_mode=Some(egui::TextWrapMode::Wrap);
         let draw=|pane:&mut Ui,selected:&mut [bool],start:usize,step:usize|{
             for index in (start..labels.len()).step_by(step){
-                pane.push_id(index,|cell|checkbox(cell,&mut selected[index],labels[index],enabled));
+                // Global child identity excludes the responsive column parent
+                // and its transient auto-ID salt. Native checkbox owns focus.
+                pane.scope_builder(egui::UiBuilder::new().id(group_id.with(index)),
+                    |cell|checkbox(cell,&mut selected[index],labels[index],enabled));
             }
         };
         if columns==2{
@@ -170,11 +176,12 @@ pub(crate) fn checkbox_list_row(
     ui:&mut Ui,id:impl std::hash::Hash,
     checked:&mut bool,label:&str,enabled:bool,height:f32
 )->Response{
+    let row_id=ui.make_persistent_id(("checkbox-list-row",id));
     ui.shared_allocate_ui_with_layout(
         Vec2::new(ui.available_width(),height),
         Layout::left_to_right(Align::Center),
         |row|{
-            row.push_id(id,|cell|{
+            row.scope_builder(egui::UiBuilder::new().id(row_id),|cell|{
                 checkbox(cell,checked,label,enabled)
             }).inner
         }

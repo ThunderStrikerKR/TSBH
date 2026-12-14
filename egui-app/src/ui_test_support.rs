@@ -433,6 +433,9 @@ pub(crate) struct ComponentGeometry{
     pub registry:Option<RegistryActionGeometry>,
     pub form:Option<FormViewportGeometry>,
 }
+impl ComponentGeometry{
+    pub(crate) fn control_id(&self)->Option<egui::Id>{self.hit.map(|hit|hit.id)}
+}
 #[derive(Clone,Copy,Debug)]
 pub(crate) struct FormViewportGeometry{
     pub outer:Rect,

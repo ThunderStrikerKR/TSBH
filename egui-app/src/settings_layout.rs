@@ -159,7 +159,7 @@ pub(super) fn business_lookup_controls(
 pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
     let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
     crate::popup::modal_grid_row(ui,"상품 인도 방식",|line|{
-        crate::checkbox::compact_choice_group(line,selected,&labels,true);
+        crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);
     });
 }
 
