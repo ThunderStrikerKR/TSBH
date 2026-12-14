@@ -30,12 +30,90 @@ pub fn legacy_sender_row(settings:&Value)->Value{
 pub fn legacy_sender(settings:&Value)->Option<&Value>{
     settings["senderProfiles"].as_array()?.iter().find(|row|row["legacyDefault"]==true)
 }
+/// Existing persisted-address binding contract, shared with settings CAS.
+pub fn official_address_bound(info:&Value,address:&str,code:&str)->bool{
+    info.is_object()&&!address.is_empty()&&code.len()==5&&code.bytes().all(|b|b.is_ascii_digit())&&
+        info["verifiedAddress"].as_str()==Some(address)&&info["postcode"].as_str()==Some(code)&&
+        ["roadAddress","verifiedAt"].iter().all(|key|info[*key].as_str().is_some_and(|v|!v.trim().is_empty()))&&
+        ["roadAddressManagementNo","buildingManagementNo"].iter().any(|key|
+            info[*key].as_str().is_some_and(|v|!v.trim().is_empty()))
+}
+fn proof_error()->String{"기존 공식 주소 검증 정보가 일치하지 않습니다. 송하인 주소를 확인하세요.".into()}
+
+/// Only the base is official; the suffix remains employee input.
+fn combined_proof(row:&Value)->Result<Value,String>{
+    let info=&row["officialAddress"];
+    if info.is_null(){return Ok(Value::Null);}
+    let address=sender_address(row);
+    let code=field(row,"postcode");
+    if official_address_bound(info,&address,&code){return Ok(info.clone());}
+    let base=field(row,"address");
+    if official_address_bound(info,&base,&code)&&info["matchedAddress"].as_str()==Some(base.as_str())
+        &&info["detailAddress"].as_str()==Some(""){
+        let mut combined=info.clone();
+        combined["verifiedAddress"]=json!(address);
+        combined["detailAddress"]=json!(field(row,"detailAddress").trim());
+        return Ok(combined);
+    }
+    Err(proof_error())
+}
+
+fn merge_import_proof(source:&Value,target:&mut Value)->Result<(),String>{
+    let old=combined_proof(source)?;
+    let registered=combined_proof(target)?;
+    if old.is_null(){return Ok(());}
+    if !registered.is_null(){
+        for key in ["postcode","roadAddress","matchedAddress","detailAddress","roadAddressManagementNo","buildingManagementNo","roadCode"]{
+            let a=old[key].as_str().unwrap_or("");
+            let b=registered[key].as_str().unwrap_or("");
+            if !a.is_empty()&&!b.is_empty()&&a!=b{return Err(proof_error());}
+        }
+        if !["roadAddressManagementNo","buildingManagementNo"].iter().any(|key|
+            old[*key].as_str().is_some_and(|id|!id.is_empty()&&registered[*key].as_str()==Some(id))){
+            return Err(proof_error());
+        }
+        return Ok(());
+    }
+    if old["verifiedAddress"].as_str()!=Some(sender_address(target).as_str())||
+        old["postcode"].as_str()!=target["postcode"].as_str(){return Err(proof_error());}
+    let mut proof=old;
+    let base=field(target,"address");
+    let detail=field(target,"detailAddress");
+    if !detail.trim().is_empty(){
+        if proof["matchedAddress"].as_str()!=Some(base.as_str())||
+            proof["detailAddress"].as_str()!=Some(detail.trim()){return Err(proof_error());}
+        proof["verifiedAddress"]=json!(base);
+        proof["detailAddress"]=json!("");
+    }
+    target["officialAddress"]=proof;
+    combined_proof(target)?;
+    Ok(())
+}
+
+/// First link only. Use the authoritative before-image at save, not the UI
+/// projection, and do not resurrect a stale proof after a real address edit.
+pub fn preserve_legacy_sender_import(before:&Value,after:&mut Value)->Result<(),String>{
+    if legacy_sender(before).is_some()||legacy_sender(after).is_none(){return Ok(());}
+    let legacy=legacy_sender_row(before);
+    let rows=after["senderProfiles"].as_array_mut().ok_or("송하인 목록 형식 오류")?;
+    if rows.iter().filter(|r|r["legacyDefault"]==true).count()!=1{return Err("기존 기본 송하인 연결은 하나만 유지할 수 있습니다.".into());}
+    let row=rows.iter_mut().find(|r|r["legacyDefault"]==true).ok_or("등록 송하인을 선택하세요.")?;
+    if row["active"]==false||sender_identity(row)!=sender_identity(&legacy){return Err("기존 정보와 일치하는 사용 중인 송하인을 선택하세요.".into());}
+    if let Some(previous)=before["senderProfiles"].as_array().into_iter().flatten().find(|r|r["id"]==row["id"]){
+        if previous["active"]==false||sender_identity(previous)!=sender_identity(row){return Err("기존 정보와 일치하는 사용 중인 송하인을 선택하세요.".into());}
+        merge_import_proof(previous,row)?;
+    }
+    merge_import_proof(&legacy,row)?;
+    Ok(())
+}
+
 pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
     let mut rows=settings["senderProfiles"].as_array().into_iter().flatten().filter(|row|row["legacyDefault"]==true);
     let Some(sender)=rows.next() else{return Ok(false);};
     if rows.next().is_some(){return Err("기존 기본 송하인 연결은 하나만 유지할 수 있습니다.".into());}
     if sender["active"]==false{return Err("기존 기본 송하인은 사용 중지할 수 없습니다.".into());}
     let sender=sender.clone();
+    let next=combined_proof(&sender)?;
     let address=format!("{} {}",sender["address"].as_str().unwrap_or("").trim(),sender["detailAddress"].as_str().unwrap_or("").trim()).trim().to_owned();
     let mut changed=false;
     for (key,field) in [("senderName","name"),("senderPostcode","postcode"),("senderPhone","phone"),("senderMobile","mobile")]{
@@ -43,18 +121,6 @@ pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
         if settings[key]!=next{settings[key]=next;changed=true;}
     }
     if settings["senderAddress"]!=address{settings["senderAddress"]=serde_json::json!(address);changed=true;}
-    let official=&sender["officialAddress"];
-    let next=if official.is_object()&&official["postcode"]==settings["senderPostcode"]{
-        if official["verifiedAddress"]==settings["senderAddress"]{official.clone()}
-        else if official["verifiedAddress"]==sender["address"]&&official["matchedAddress"]==sender["address"]
-            &&official["detailAddress"].as_str()==Some("")&&sender["address"].as_str().is_some_and(|v|!v.trim().is_empty()){
-            // Only the base is official; the suffix remains employee input.
-            let mut combined=official.clone();
-            combined["verifiedAddress"]=settings["senderAddress"].clone();
-            combined["detailAddress"]=serde_json::json!(sender["detailAddress"].as_str().unwrap_or("").trim());
-            combined
-        }else{Value::Null}
-    }else{Value::Null};
     if settings["senderOfficialAddress"]!=next{settings["senderOfficialAddress"]=next;changed=true;}
     Ok(changed)
 }
@@ -112,6 +178,7 @@ pub fn prepare_legacy_sender_import(settings:&Value, selected_id:Option<&str>, n
     }
     let mut next=settings.clone();
     next["senderProfiles"]=json!(rows);
+    preserve_legacy_sender_import(settings,&mut next)?;
     project_legacy_sender(&mut next)?;
     Ok(next)
 }
@@ -150,6 +217,43 @@ mod tests{
         settings["senderProfiles"][0]["active"]=json!(false);
         assert!(prepare_legacy_sender_import(&settings,None,"s2").is_err());
         assert!(prepare_legacy_sender_import(&settings,Some("s1"),"").is_err());
+    }
+    fn proof()->Value{json!({"postcode":"12345","verifiedAddress":"가상로 1 101호",
+        "matchedAddress":"가상로 1","roadAddress":"가상로 1","detailAddress":"101호",
+        "roadAddressManagementNo":"synthetic-road","roadCode":"synthetic-code",
+        "verifiedAt":"2026-12-14T00:00:00Z","dataDate":"20261214"})}
+    fn existing()->Value{let mut s=old();s["senderProfiles"]=json!([{"id":"s1","name":"가상 사업자",
+        "address":"가상로 1","detailAddress":"101호","postcode":"12345","phone":"02-1234-5678","active":true}]);s}
+    #[test]
+    fn import_preserves_legacy_proof_and_keeps_detail_unverified(){
+        let mut settings=existing();settings["senderOfficialAddress"]=proof();
+        let next=prepare_legacy_sender_import(&settings,Some("s1"),"").unwrap();
+        assert_eq!(next["senderOfficialAddress"],proof());
+        assert_eq!(next["senderProfiles"][0]["officialAddress"]["verifiedAddress"],"가상로 1");
+        assert_eq!(next["senderProfiles"][0]["officialAddress"]["detailAddress"],"");
+        assert_eq!(next["senderProfiles"][0]["detailAddress"],"101호");
+        let mut direct=settings.clone();direct["senderProfiles"][0]["legacyDefault"]=json!(true);
+        preserve_legacy_sender_import(&settings,&mut direct).unwrap();
+        project_legacy_sender(&mut direct).unwrap();
+        assert_eq!(direct,next);
+        assert!(!project_legacy_sender(&mut direct).unwrap());
+    }
+    #[test]
+    fn import_preserves_registered_proof_and_rejects_conflicting_or_invalid_evidence(){
+        let mut s=existing();let mut base=proof();base["verifiedAddress"]=json!("가상로 1");base["detailAddress"]=json!("");
+        s["senderProfiles"][0]["officialAddress"]=base.clone();
+        let linked=prepare_legacy_sender_import(&s,Some("s1"),"").unwrap();
+        assert_eq!(linked["senderProfiles"][0]["officialAddress"],base);
+        assert_eq!(linked["senderOfficialAddress"],proof());
+        s["senderOfficialAddress"]=proof();
+        assert!(prepare_legacy_sender_import(&s,Some("s1"),"").is_ok());
+        s["senderOfficialAddress"]["roadAddressManagementNo"]=json!("different");
+        assert!(prepare_legacy_sender_import(&s,Some("s1"),"").is_err());
+        s["senderOfficialAddress"]=proof();s["senderOfficialAddress"]["postcode"]=json!("99999");
+        assert!(prepare_legacy_sender_import(&s,Some("s1"),"").is_err());
+        let mut invalid=existing();invalid["senderOfficialAddress"]=proof();
+        invalid["senderOfficialAddress"]["detailAddress"]=json!("102호");
+        assert!(prepare_legacy_sender_import(&invalid,Some("s1"),"").is_err());
     }
     #[test]
     fn profile_resolution_never_borrows_unrelated_sender(){

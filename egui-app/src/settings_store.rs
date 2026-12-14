@@ -202,6 +202,9 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         if value.is_null(){entries.remove(key);}
         else{entries.insert(key.clone(),value.clone());}
     }
+    if let Some(before)=prior_sender_settings.as_ref(){
+        bando_data_access::native_rules::sender_profile::preserve_legacy_sender_import(before,&mut settings)?;
+    }
     bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         bando_data_access::validate_sender_transition(before,&settings,&json!([]))?;
@@ -293,12 +296,22 @@ fn patch_business(changes:Value,expected:Value)->Result<Value,String>{
 // per-field CAS and business-directory validation. Never scan old rows.
 fn verify_sender_changes(changes:&mut Value,expected:&Value)->Result<Option<String>,String>{
     let mut notice=None;
+    // Reuse only the exact persisted proof on a reviewed first link.
+    let trusted_import=if bando_data_access::legacy_sender(expected).is_none(){
+        if let Some(row)=bando_data_access::legacy_sender(changes){
+            let id=row["id"].as_str().ok_or("송하인 ID를 확인하세요.")?;
+            let existing=expected["senderProfiles"].as_array().into_iter().flatten().any(|r|r["id"].as_str()==Some(id));
+            let checked=bando_data_access::native_rules::sender_profile::prepare_legacy_sender_import(expected,existing.then_some(id),id)?;
+            bando_data_access::legacy_sender(&checked).cloned()
+        }else{None}
+    }else{None};
     if let Some(senders)=changes.get_mut("senderProfiles").and_then(Value::as_array_mut){
         let previous=expected["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         for sender in senders{
             let id=sender["id"].as_str().unwrap_or("");
             if id.is_empty(){continue;}
             let old=previous.iter().find(|row|row["id"].as_str()==Some(id)).unwrap_or(&Value::Null);
+            if trusted_import.as_ref().is_some_and(|r|["id","address","detailAddress","postcode","officialAddress"].iter().all(|key|r[*key]==sender[*key])){continue;}
             if let Some(message)=crate::address_service::verify_master_address(old,sender)?{
                 if notice.is_none(){notice=Some(message);}
             }

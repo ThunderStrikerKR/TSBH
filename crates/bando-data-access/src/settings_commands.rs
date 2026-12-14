@@ -19,12 +19,7 @@ pub fn reconcile_sender_address_metadata(settings:&mut Value,changes:&Map<String
     if let Some(info)=info{
         let code=settings["senderPostcode"].as_str().unwrap_or("");
         let address=settings["senderAddress"].as_str().unwrap_or("");
-        let valid=info.is_object()&&!address.is_empty()&&code.len()==5&&code.bytes().all(|b|b.is_ascii_digit())&&
-            info["verifiedAddress"].as_str()==Some(address)&&info["postcode"].as_str()==Some(code)&&
-            ["roadAddress","verifiedAt"].iter().all(|key|
-                info[*key].as_str().is_some_and(|v|!v.trim().is_empty()))&&
-            ["roadAddressManagementNo","buildingManagementNo"].iter().any(|key|
-                info[*key].as_str().is_some_and(|v|!v.trim().is_empty()));
+        let valid=crate::rules::sender_profile::official_address_bound(info,address,code);
         if !valid{
             if changes.get("senderOfficialAddress").is_some_and(|v|!v.is_null()){
                 return Err("공식 주소 정보와 현재 주소 또는 우편번호가 일치하지 않습니다.".into());
@@ -306,6 +301,9 @@ fn apply_settings_changes_with_working_refs(
             if updated.is_null(){settings.remove(field);}
             else{settings.insert(field.clone(),updated.clone());}
         }
+    }
+    if let Some(before)=prior_sender_settings.as_ref(){
+        crate::rules::sender_profile::preserve_legacy_sender_import(before,&mut state["settings"])?;
     }
     reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
     if let Some(before)=prior_sender_settings.as_ref(){
