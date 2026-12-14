@@ -74,8 +74,16 @@ pub(super) fn is_current_order(state:&Value,order:&Value)->bool{
 
 /// The old two-stage route represents an externally paid legacy receipt.
 /// A v2 channel is not proof of payment and must not inherit this shortcut.
-pub(super) fn legacy_direct_payment(state:&Value,order:&Value)->bool{
+pub fn legacy_direct_payment(state:&Value,order:&Value)->bool{
     !is_current_order(state,order)&&super::direct_shipment_policy::enabled(order)
+}
+
+/// Keep the confirmation writer and the independent persistence validator
+/// on the same narrow evidence projection.
+pub(super) fn confirmation_terms(state:&Value,order:&Value,client:&Value)->Result<Option<Value>,String>{
+    Ok(current_reception_policy(state,order,client)?.map(|p|p.to_value()).transpose()?
+        .map(|p|json!({"transactionType":p["transactionType"],
+            "fulfillmentMethod":p["fulfillmentMethod"],"freight":p["freight"]})))
 }
 
 /// Reuse existing dealer payment terms. A consumer sale never creates a

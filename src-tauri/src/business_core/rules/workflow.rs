@@ -842,11 +842,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                         set(&mut selected_order,"clientSnapshot",client.clone())?;
                     }
                 }
-                let channel_terms=super::sales_channel_decision::current_reception_policy(&state,&selected_order,&client)?
-                    .map(|p|p.to_value()).transpose()?.map(|p|json!({
-                        "transactionType":p["transactionType"],"fulfillmentMethod":p["fulfillmentMethod"],
-                        "freight":p["freight"]
-                    }));
+                let channel_terms=super::sales_channel_decision::confirmation_terms(&state,&selected_order,&client)?;
                 if channel_terms.is_some(){
                     set(&mut client,"payment",json!(payment))?;
                     if payment=="PREPAID"&&channel_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C"){
@@ -1244,6 +1240,17 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let (_index,oi,ri)=shipment_indices(&state,&ship_id)?;
                 let order=state["orders"][oi].clone();
                 let row=order["recipients"][ri].clone();
+                // Never route an unconnected non-parcel fulfillment through
+                // the old parcel queue. Keep the existing activation lock.
+                let client=party(&state,&order).unwrap_or(&Value::Null);
+                if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(&state,&order,client)?{
+                    if method!="PARCEL" && !(method=="QUICK"&&flag(&row,"quickDelivery")){
+                        return Err("선택한 인도 방식의 출고 처리가 아직 연결되지 않았습니다.".into());
+                    }
+                    if method=="PARCEL"&&flag(&row,"quickDelivery"){
+                        return Err("판매 경로의 인도 방식과 배송 건을 확인하세요.".into());
+                    }
+                }
                 let mut modes=std::collections::BTreeMap::new();
                 for origin in row_origins(&row){
                     let mode=super::shipping::dispatch_mode(&state,origin)

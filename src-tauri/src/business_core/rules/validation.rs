@@ -54,7 +54,8 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
     }
     let group = find_by_id(field(w,"groups"),str_field(s,"groupId"));
     let step = field(s,"step").as_i64();
-    if str_field(order,"orderType") == "RETAIL" {
+    if str_field(order,"orderType") == "RETAIL" &&
+        !super::sales_channel_decision::is_current_order(state,order) {
         let has_payment = rows(field(w,"payments")).iter().any(|p|
             rows(field(p,"allocations")).iter().any(|a| str_field(a,"shipmentId")==str_field(s,"id")));
         let has_confirmation = rows(field(w,"confirmations")).iter().any(|c|
@@ -646,6 +647,19 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         let mut draft=order.clone();
         draft["confirmedAt"]=Value::Null;
         draft["pricesLocked"]=serde_json::json!(false);
+        let party=super::workflow::party(state,&draft).unwrap_or(&Value::Null);
+        let expected_terms=super::sales_channel_decision::confirmation_terms(state,&draft,party)?;
+        if order.pointer("/confirmationSnapshot/salesChannelTerms")!=expected_terms.as_ref(){
+            return Err("최초 확정 판매 경로의 거래 유형 / 인도 방식 / 운임 기준이 일치하지 않습니다.".into());
+        }
+        if expected_terms.is_some(){
+            let expected_payment=super::sales_channel_decision::payment_method(state,&draft,party)?;
+            if str_field(field(order,"clientSnapshot"),"payment")!=expected_payment||
+                (expected_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C")&&
+                    flag(field(order,"clientSnapshot"),"shippingFeeExcluded")){
+                return Err("최초 확정 결제 조건을 확인하세요.".into());
+            }
+        }
         let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,&draft);
         if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
             return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());
@@ -654,10 +668,16 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         if field(order,"senderSnapshot")!=&expected_sender{
             return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
         }
-        if order_type=="RETAIL"&&field(order,"clientSnapshot")!=&
-            super::reconciliation::directory_company_party(state,&draft).unwrap_or_else(||
-                if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)}){
-            return Err("소매 주문의 사업자 정보를 확인하세요.".into());
+        if order_type=="RETAIL"{
+            let mut expected=super::reconciliation::directory_company_party(state,&draft).unwrap_or_else(||
+                if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)});
+            if expected_terms.as_ref().is_some_and(|p|p["transactionType"]=="B2C"){
+                expected["payment"]=serde_json::json!("PREPAID");
+                expected["shippingFeeExcluded"]=serde_json::json!(false);
+            }
+            if field(order,"clientSnapshot")!=&expected{
+                return Err("소매 주문의 사업자 정보를 확인하세요.".into());
+            }
         }
         if order_type=="RETAIL"{
             let problems=retail_issues(order,state);

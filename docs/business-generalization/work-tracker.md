@@ -2078,3 +2078,7 @@
 #### 320차 SC-08 판매 경로 목록 표시 순서 / PATCH (2026-12-14 KST)
 - 사용자 Q1. 최신 MAIN ea656092d8c96371f5d9d149c56e789ee4d19d12 기준(321차 변경 보존). 판매 경로 기존 목록에 접수창 표시 상태 및 위로/아래로 이동을 기존 공통 표/버튼/액션 예약에 연결. 전체 배열의 순서만 교환, 기존 draft/CAS/저장 및 접수 버튼 목록 소비 순서 재사용. 새 순번/관리 레코드/팝업 없음. 경계 버튼 비활성, 이동 클릭과 상세 팝업의 hit 영역 분리. 기존 명칭/정책/노출/ID/기록 변경 없음. 기존 10행 유지, 폭 및 실제 포인터 검수 미실행. SC-08 PATCH/PARTIAL/OPEN.
 - 이전 f7a82296 Native CI 49248346762에서 performance 및 layout/Windows/Ubuntu unused/terminology PASS 확인. output 진행 중, 다른 compile/interaction 일부 취소, 최신 UI/업무 실행 미확인. 신규 활성화 제한, 기존 구조 삭제/운영 DB/새 브랜치/Work/수동 CI 없음.
+
+#### 320차 SC-09 실제 업무 소비자 정합성 / PATCH (2026-12-14 KST)
+- 사용자 Q1. 기준 MAIN 8262b2d640b22a5f3e748b7507dc9a3b8dadbe0f. 기존 legacy 2단계 외부결제 경로와 신규 v2의 결제 승인 결정이 workflow reducer/board preview/자동 메시지/영속 validation에서 불일치하던 호출부를 연결. 기존 legacy 의미 보존, 신규 정책은 기존 4단계 처리, 신규 B2C 운임 면제 미상속/금액별 무료 운임 표시 및 등록 출고지 projection 연결. 기존 최초 확정 근거 생성과 독립 저장 validator의 동일 projection 공유, 신규 결제 근거 검증. 비택배의 미연결 업무가 택배 큐로 넘어가지 않도록 실행 경계에서 차단(퀵 기존 플래그 일치만 기존 경로 재사용). 실제 비택배 인도 방식 실행, 출고지 capability/결제 증거 및 기타 기존 호출자 동등성, 실사용 테스트는 남아 있음. 실제 활성화 제한 유지. 기존 구조 삭제/운영 DB/새 브랜치/Work/수동 CI 없음.
+- 이전 f7a82296 Native CI 49248346762 output 151511853775 로그에서 격리 Rust 규칙 55/55, reception boundary 24/24 PASS, performance PASS, 통합 603 PASS/1 FAIL/3 ignored, 출력 28 PASS/3 FAIL. 이전 입금 재안내/출력 오류 잔여. 신규 SC-08/09 PATCH/PARTIAL/OPEN, 검증 대기.

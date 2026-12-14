@@ -385,7 +385,7 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             // Preserve the actual effective VAT choice in the presentation
             // projection even for legacy rows inheriting order.applyVat.
             display_recipient["vatOverride"]=field(native_ship,"vatIncluded").clone();
-            if crate::gateway::rules::is_direct_shipment(order){
+            if crate::gateway::rules::legacy_direct_payment(state,order){
                 display_recipient["_directShipment"]=json!(true);
             }
             if let Some(row)=rows(field(&shipment_read,"shipments")).iter()
@@ -410,9 +410,8 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
                         (origin.clone(),value.as_i64())).collect())
                     .unwrap_or_default(),
                 freight_exempt:field(native_ship,"billingReasons").as_object()
-                    .is_some_and(|reasons|if crate::gateway::rules::is_direct_shipment(order){
-                        !reasons.is_empty() && reasons.values().all(|v|v.as_str()==Some("DIRECT_EXEMPT"))
-                    }else{reasons.values().any(|v|v.as_str()==Some("EXEMPT"))}),
+                    .is_some_and(|reasons|reasons.values().any(|v|v.as_str()==Some("EXEMPT"))||
+                        (!reasons.is_empty()&&reasons.values().all(|v|v.as_str()==Some("DIRECT_EXEMPT")))),
                 freight_editing_blocked:field(native_ship,"freightEditingBlocked")
                     .as_bool().unwrap_or(false),
                 collect:text(native_ship,"freightCode")=="020",

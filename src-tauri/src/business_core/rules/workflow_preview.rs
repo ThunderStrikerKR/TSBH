@@ -94,18 +94,25 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 .ok_or("배송 건의 발주서 / 수취인 / 거래처 연결을 확인하세요.")?;
             let vat = super::pricing::vat_applies(order, recipient);
             let freight_code = workflow::shipment_freight_code(order, recipient);
-            let excluded = workflow::party(state, order)
-                .is_some_and(|client| flag(client, "shippingFeeExcluded")) && !flag(recipient,"quickDelivery");
+            let client=workflow::party(state,order).unwrap_or(&Value::Null);
+            let current=super::sales_channel_decision::current_order_terms(state,order,client)?;
+            let excluded=(if current.is_some(){
+                super::shipping::reception_client_exempt(order,state,client)?
+            }else{flag(client,"shippingFeeExcluded")}) && !flag(recipient,"quickDelivery");
             let remote = super::remote_delivery::resolve_shipment(recipient,ship,order)?;
             let mut display_charges = serde_json::Map::new();
             let mut billing_reasons = serde_json::Map::new();
             for item in rows(field(recipient, "items")) {
                 let origin = str_field(item, "origin");
-                if !["FACTORY", "STORE"].contains(&origin) { continue; }
+                if !["FACTORY", "STORE"].contains(&origin) &&
+                    !(current.is_some()&&super::shipping::registered_dispatch_location(state,origin)){continue;}
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(ship,"charges"),origin)),recipient,ship,order);
                 let (amount,reason)=super::shipping::billing_charge(applied,excluded,freight_code);
-                let reason=if super::direct_shipment_policy::enabled(order) && !flag(recipient,"quickDelivery") && reason=="CHARGED" && amount==Some(0){
+                let amount_policy=current.as_ref().is_some_and(|(_,_,freight)|
+                    matches!(freight,Some(super::sales_channel_policy::FreightPolicy::RegisteredTariff(_))));
+                let reason=if (super::sales_channel_decision::legacy_direct_payment(state,order)||amount_policy)
+                    && !flag(recipient,"quickDelivery") && reason=="CHARGED" && amount==Some(0){
                     "DIRECT_EXEMPT"
                 }else{reason};
                 display_charges.insert(origin.to_string(),json!(if flag(recipient,"quickDelivery"){applied}else{amount}));
@@ -151,7 +158,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
         let step=super::workflow_stages::prefix(stage_validity);
         let needs_notice = workflow_issues::notice_pending(state, group_id)?;
         if needs_notice{stage_validity[2]=false;stage_validity[3]=false;}
-        let next_step = if super::direct_shipment_policy::enabled(first_order) && step>=2 {5}
+        let next_step = if super::sales_channel_decision::legacy_direct_payment(state,first_order) && step>=2 {5}
             else if needs_notice && step >= 2 { 3 } else { step + 1 };
         let blockers = if next_step <= 4 {
             workflow_issues::stage_issues(state, group_id, next_step)?
