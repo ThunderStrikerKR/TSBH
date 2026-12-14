@@ -240,11 +240,7 @@ impl ModelGroupManager {
                         body_height,visible.len(),
                         |i|visible[i].0==selected_id,|row,cells,i,rect|{
                             let (id,g)=visible[i];
-                            let selected=self.selected==*id;
                             let response=crate::table::registry_row_hit(row,rect,row.make_persistent_id(id),!busy&&!self.editor_open);
-                            if response.hovered()&&!selected&&!busy{
-                                crate::table::paint_management_interactive_row_background(row.painter(),rect,i,true);
-                            }
                             let rep=products.get(text(g,"representativeProductId"))
                                 .filter(|p|catalog_query_bridge::registered_product(p))
                                 .map(|p|text(p,"name")).unwrap_or(if text(g,"representativeColor").is_empty()

@@ -113,7 +113,9 @@ const tableOwnerContracts = {
   "table/mod.rs:finish_inline":{finish:1},
   "table/mod.rs:finish":{outline_bounds:1,paint_frame:1},
   "table/mod.rs:new":{outline_bounds:1},
-  "table/mod.rs:paint":{paint_frame:1,".rect_filled":1},
+  "table/mod.rs:paint":{paint_frame:1,paint_rail_separator:1},
+  "table/mod.rs:paint_rail_separator":{".rect_filled":1},
+  "table/mod.rs:row_scope":{".restrict_shared_clip":1},
   "table/mod.rs:paint_frame":{".rect_stroke":1,".with_shared_clip":1},
   "table/mod.rs:strict_viewport_clip":{".intersect":1},
   "table/mod.rs:virtual_fixed_rows":{strict_viewport_clip:1,".restrict_shared_clip":1},
@@ -122,10 +124,10 @@ const tableOwnerContracts = {
   "table/mod.rs:master_header_begin":{header_begin:1},
   "table/mod.rs:fixed_row":{row_scope:1,management_table_cells:1,
     paint_management_table_row_background:1,management_table_column_rules:1,
-    paint_management_table_row_rule:1,".restrict_shared_clip":1},
+    paint_management_table_row_rule:1,body_column_region:1},
   "table/mod.rs:history_row":{row_scope:1,management_table_cells:1,
     paint_management_table_row_background:1,management_table_column_rules:1,
-    paint_management_table_row_rule:1,paint_shipment_detail_surface:1},
+    paint_management_table_row_rule:1,paint_shipment_detail_surface:1,body_column_region:1},
   "table/mod.rs:header_columns":{master_header_begin:1,management_table_column_rules:1,header_finish:1},
   "table/mod.rs:management_table_column_rules":{management_master_column_rules:1},
   "table/mod.rs:paint_management_table_row_background":{management_table_row_fill:1,".rect_filled":1},
@@ -1716,7 +1718,7 @@ function selfTest(){
   assert.equal(missing(inner,"table/mod.rs",innerScope).length,0);
   assert.equal(missing(inner.replace("table::fixed_row();",""),"table/mod.rs",innerScope).length,1);
   const tableScope="table/mod.rs:fixed_row";
-  const fixed="fn fixed_row(){row_scope();row.restrict_shared_clip(r);management_table_cells();paint_management_table_row_background();management_table_column_rules();paint_management_table_row_rule();}";
+  const fixed="fn fixed_row(){row_scope();management_table_cells();paint_management_table_row_background();body_column_region(r);management_table_column_rules();paint_management_table_row_rule();}";
   assert.equal(missing(fixed,"table/mod.rs",tableScope).length,0);
   assert.equal(missing(fixed.replace("paint_management_table_row_rule();",""),"table/mod.rs",tableScope).length,1);
   assert.equal(missing(fixed.replace("management_table_cells();","fake::management_table_cells();"),"table/mod.rs",tableScope).length,1);
@@ -3040,6 +3042,10 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
     const tableSource=source("table/mod.rs");
     forbidden(tableSource,["ListContentRows","include_bottom_rail"]);
+    for(const screen of ["product_manager.rs","freight_manager.rs","alias_manager.rs","brand_manager.rs","model_group_manager.rs"]){
+      forbidden(source(screen),["paint_management_interactive_row_background("]);
+    }
+    required(tableSource,["row.restrict_shared_clip(rect);","let grid=body_column_region(rect);","management_table_column_rules(row,body_column_region(rect),&cells,gap);","management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);","paint_rail_separator(&painter,separator,frame,header.bottom());"]);
     required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);

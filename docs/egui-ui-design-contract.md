@@ -832,3 +832,9 @@
 
 - 기준 MAIN 815ba3d30b03a628eae94f541e5625acbeb34f50. 입출고지 명칭/주소/출고 처리 방식/상품 인도 방식 4개 데이터 열만 유지. 기존 32pt 화살표 열 및 retired registry_detail_row renderer/API 제거. 기존 공통 registry_row_hit로 한 행 전체에 하나의 hit target 유지, 동일 detail ID/권한/팝업/저장 흐름 보존. 308차의 RowTone hover 계약 보존, 별도 cursor 스타일 변경 및 타 목록 이관은 이번 범위 아님.
 - 기존 native registry 검증은 4개 데이터 열 전체 클릭, 4열 실제 경계, 빈 공간 무반응, 읽기 전용 차단, 상품 인도 방식 overflow tooltip 및 원본 row 연결을 유지. 기존 shared UI contract 및 API inventory 정합화, retired chevron renderer 재도입과 빈 열 포함 heading 구성을 검사. PATCHED / NOT_VERIFIED. 기존 자동 CI 및 Windows 화면 확인 전 종결 금지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 308차 TUI-R01~07 1차 중복 paint 및 클리핑 통합 (Q1 승인)
+
+- 기준 main ad1e0a1의 입출고지 화살표 제거 및 업무 이벤트 보존. 상품 일반/선택, 배송 그룹, 조합 이력은 `RowTone::Interactive`로 행 배경 1회 렌더링. 별칭/브랜드/모델군의 기존 registry 선택/호버 위에 재도색하던 호출도 제거(기존 선택 판단 보존). 거래처 전용 복합 행은 독립 클릭 반응이 있어 기존 공통 interactive painter 사용 유지.
+- `row_scope`가 상속 clip과 실제 row rect를 교차하여 단일 행 clip 소유. fixed/read-only 중복 제한 제거. history 펼침의 전체 row rect 및 기존 업무 hit 유지. 공통 `body_column_region`으로 fixed/history/read-only/client body 구분선의 마지막 1pt 제외. native 및 reception inline 레일의 header band/perimeter 중첩 분리 helper 공유.
+- 기존 UI gate의 owner 계약 갱신 및 화면 콜백에서 배경 재도색 호출 금지, 기존 native 표 회귀에 row clip과 단일 paint 검증 추가. 기존 셀 하이라이트 전체 셀/2pt Inside, 10행 420pt, 너비/열배분/색상/여백 보존. R03 실제 native rail 외곽 측정 및 R04 사용되지 않는 rail 전달 제거, R06 경계별 실제 상호작용 검증은 후속 잔여. R02/R05도 전체 실행 검증 필요. R07 부분 적용. 기존 CI self-test 및 E0282 장애 미해결. 신규 브랜치/Work/수동 CI/이미지 없음. PATCHED / NOT_VERIFIED.

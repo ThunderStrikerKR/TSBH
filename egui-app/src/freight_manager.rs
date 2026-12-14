@@ -1961,11 +1961,7 @@ impl FreightManager {
                         #[cfg(test)]
                         crate::ui_test_support::record("data row",row_rect);
                         first_row_left.get_or_insert(row_rect.left());
-                        crate::table::fixed_row(table,("freight-rate-row",id),row_rect,index,&widths,theme::FREIGHT_ASSIGNMENT_COL_GAP,crate::table::RowTone::Alternating,|row,cells|{
-                        if editor.is_none()&&!*create_group_open{
-                            crate::table::paint_management_interactive_row_background(
-                                row.painter(),row_rect,index,row.rect_contains_pointer(row_rect));
-                        }
+                        crate::table::fixed_row(table,("freight-rate-row",id),row_rect,index,&widths,theme::FREIGHT_ASSIGNMENT_COL_GAP,crate::table::RowTone::Interactive(editor.is_none()&&!*create_group_open),|row,cells|{
                         // Name owns its own column. Membership is
                                 // shown separately from the rate rule and
                                 // matches the registered product assignments.
@@ -2339,18 +2335,13 @@ impl FreightManager {
                 theme::FREIGHT_COMBINATION_HISTORY_COL_WIDTHS,
                 [1.0,0.0,0.0,0.0],ordered.len(),Some(sort),
                 if single_list{Some(card_min_height)}else{None},
-                true,
+                true,exception.is_none(),
                 if combinations.is_empty(){
                     Some("등록된 배송 조합이 없습니다.")
                 }else{None},
                 |row,cells,index|{
                     let record=ordered[index];
                     let id=text(record,"id");
-                    if exception.is_none(){
-                        let rect=cells.iter().copied().reduce(|a,b|a.union(b)).unwrap_or(egui::Rect::NOTHING);
-                        crate::table::paint_management_interactive_row_background(
-                            row.painter(),rect,index,row.rect_contains_pointer(rect));
-                    }
                     crate::table::management_shortened_data_cell(
                             row,cells[0],text(record,"description"),text(record,"description"),typography::ManagementTableCellRole::Text,
                             egui::Align2::LEFT_CENTER,("freight-history-cell",(id,0)),crate::table::ManagementCellInset::SymmetricSix
@@ -2419,7 +2410,7 @@ impl FreightManager {
                              "기존 개당 기준","사용자 참고 메모","버전"],
                             theme::FREIGHT_GROUP_HISTORY_COL_WIDTHS,
                             [0.10,0.0,0.55,0.0,0.35,0.0],history.len(),None,
-                            None,false,None,
+                            None,false,false,None,
                             |row,cells,index|{
                                 let old=&history[index];
                                 let at=text(old,"at");
@@ -2491,7 +2482,7 @@ fn freight_history_table<const N:usize>(
     ui:&mut Ui,id:&str,titles:[&str;N],bases:[f32;N],shares:[f32;N],
     total_rows:usize,mut sort:Option<&mut Option<HistorySort>>,
     single_list_card_min_height:Option<f32>,
-    follows_master_toolbar:bool,empty_message:Option<&str>,
+    follows_master_toolbar:bool,interactive:bool,empty_message:Option<&str>,
     mut render_row:impl FnMut(&mut Ui,&[egui::Rect;N],usize),
 ){
     let old_spacing=crate::table::management_table_container_style(ui);
@@ -2529,7 +2520,7 @@ fn freight_history_table<const N:usize>(
                 #[cfg(test)]
                 crate::ui_test_support::record("data row",row_rect);
                 first_row_left.get_or_insert(row_rect.left());
-                crate::table::fixed_row(table,(id,index),row_rect,index,&widths,theme::FREIGHT_ASSIGNMENT_COL_GAP,crate::table::RowTone::Alternating,|row,cells|{
+                crate::table::fixed_row(table,(id,index),row_rect,index,&widths,theme::FREIGHT_ASSIGNMENT_COL_GAP,crate::table::RowTone::Interactive(interactive),|row,cells|{
                         render_row(row,&cells,index);
                         
                     }

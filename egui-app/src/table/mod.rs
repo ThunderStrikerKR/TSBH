@@ -121,19 +121,7 @@ impl TableGeometry{
     fn paint(self,ui:&Ui){
         if let Some(rect)=self.separator{
             let clip=self.frame.intersect(ui.clip_rect());
-            // The horizontal header band and perimeter own their intersections.
-            // Paint the rail separator only in the intervening open regions.
-            let segments=[
-                Rect::from_min_max(rect.min,egui::pos2(rect.right(),
-                    rect.bottom().min(self.header_bottom-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT))),
-                Rect::from_min_max(egui::pos2(rect.left(),rect.top().max(self.header_bottom)),
-                    egui::pos2(rect.right(),rect.bottom().min(self.frame.bottom()-theme::FRAME_STROKE_WIDTH))),
-            ];
-            for segment in segments.into_iter().filter(|r|r.is_positive()){
-                ui.painter().with_shared_clip(clip).rect_filled(segment,0.0,theme::border_ink(theme::BorderRole::Standard));
-                #[cfg(test)]
-                crate::ui_test_support::record("table rail separator paint",segment);
-            }
+            paint_rail_separator(&ui.painter().with_shared_clip(clip),rect,self.frame,self.header_bottom);
             #[cfg(test)]
             crate::ui_test_support::record("table scrollbar separator",rect);
         }
@@ -142,6 +130,21 @@ impl TableGeometry{
         crate::ui_test_support::record("table perimeter",self.frame);
         #[cfg(test)]
         crate::ui_test_support::record_component_geometry("table",self.frame,ui.clip_rect(),None);
+    }
+}
+
+/// Both native and docked inline rails use the same disjoint edge paint.
+fn paint_rail_separator(painter:&egui::Painter,rect:Rect,frame:Rect,header_bottom:f32){
+    let segments=[
+        Rect::from_min_max(rect.min,egui::pos2(rect.right(),
+            rect.bottom().min(header_bottom-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT))),
+        Rect::from_min_max(egui::pos2(rect.left(),rect.top().max(header_bottom)),
+            egui::pos2(rect.right(),rect.bottom().min(frame.bottom()-theme::FRAME_STROKE_WIDTH))),
+    ];
+    for segment in segments.into_iter().filter(|r|r.is_positive()){
+        painter.rect_filled(segment,0.0,theme::border_ink(theme::BorderRole::Standard));
+        #[cfg(test)]
+        crate::ui_test_support::record("table rail separator paint",segment);
     }
 }
 
@@ -257,6 +260,13 @@ pub(crate) fn management_master_column_rules(
             ),theme::TableRule::Column);
         }
     }
+}
+
+/// The horizontal rule owns the last point of a body row. Header text
+/// already excludes its dedicated two-point bottom band.
+pub(crate) fn body_column_region(rect:Rect)->Rect{
+    Rect::from_min_max(rect.min,egui::pos2(rect.right(),
+        (rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top())))
 }
 
 /// Header and body use the same cell edges and inter-column midpoint.
@@ -572,7 +582,7 @@ impl ReceptionInlineRail{
             egui::pos2(left+half,frame.bottom())
         );
         if self.width>0.0 && left>frame.left(){
-            painter.rect_filled(separator,0.0,theme::border_ink(theme::BorderRole::Standard));
+            paint_rail_separator(&painter,separator,frame,header.bottom());
         }
         paint_frame_with_painter(&painter,frame);
         #[cfg(test)]
@@ -704,10 +714,13 @@ pub(crate) fn row_scope<R>(
     ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,draw:impl FnOnce(&mut Ui)->R,
 )->egui::InnerResponse<R>{
     ui.scope_builder(egui::UiBuilder::new().id_salt(id).aligned_max_rect(crate::ui_layout::geometry::aligned_rect(rect))
-        .layout(egui::Layout::top_down(egui::Align::Min)),draw)
+        .layout(egui::Layout::top_down(egui::Align::Min)),|row|{
+            row.restrict_shared_clip(rect);
+            draw(row)
+        })
 }
 #[derive(Clone,Copy)]
-pub(crate) enum RowTone{Alternating,SelectedIf(bool)}
+pub(crate) enum RowTone{Alternating,Interactive(bool),SelectedIf(bool)}
 /// Interaction and structural edge ownership are independent.
 pub(crate) struct RowPresentation{tone:RowTone,frame_owns_bottom:bool}
 impl From<RowTone> for RowPresentation{
@@ -719,21 +732,19 @@ pub(crate) fn fixed_row<const N:usize>(
 ){
     let RowPresentation{tone,frame_owns_bottom}=presentation.into();
     row_scope(ui,id,rect,|row|{
-        row.restrict_shared_clip(row.clip_rect().intersect(rect));
         row.shared_allocate_exact_size(rect.size(),egui::Sense::hover());
         #[cfg(test)]
         crate::ui_test_support::record_highlight_target("table row",rect,row.clip_rect());
         let selected=matches!(tone,RowTone::SelectedIf(true));
         if selected{
             crate::highlight::paint_fill(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-        }else if matches!(tone,RowTone::SelectedIf(false))&&row.rect_contains_pointer(rect){
+        }else if matches!(tone,RowTone::SelectedIf(false)|RowTone::Interactive(true))&&row.is_enabled()&&row.rect_contains_pointer(rect){
             crate::highlight::paint_fill(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
         }else{paint_management_table_row_background(row.painter(),rect,index);}
         let cells=management_table_cells(rect.min,widths,rect.height(),gap);
         draw(row,cells);
         // A horizontal edge owns the last point of every grid intersection.
-        let grid=Rect::from_min_max(rect.min,egui::pos2(rect.right(),
-            (rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top())));
+        let grid=body_column_region(rect);
         management_table_column_rules(row,grid,&cells,gap);
         if selected{
             // The selected bottom edge replaces the ordinary horizontal rule.
@@ -827,7 +838,7 @@ pub(crate) fn history_row<const N:usize>(
         draw(row);
         if detail.is_none(){
             let cells=management_table_cells(rect.min,widths,rect.height(),gap);
-            management_table_column_rules(row,rect,&cells,gap);
+            management_table_column_rules(row,body_column_region(rect),&cells,gap);
         }
         overlay(row);
     });
@@ -1109,7 +1120,6 @@ pub(crate) fn management_readonly_table(
                 let row_rect=fixed_row_rect(origin,index,first,layout.table_width,row_height);
                 row_left.get_or_insert(row_rect.left());
                 row_scope(body,index,row_rect,|row|{
-                    row.restrict_shared_clip(row.clip_rect().intersect(row_rect));
                     row.shared_allocate_exact_size(row_rect.size(),Sense::hover());
                     paint_management_table_row_background(row.painter(),row_rect,index);
                     let mut x=row_rect.left();
@@ -1124,7 +1134,7 @@ pub(crate) fn management_readonly_table(
                             if right_aligned.contains(&column){egui::Align2::RIGHT_CENTER}else{egui::Align2::LEFT_CENTER},
                             (index,column),false);
                     }
-                    management_table_column_rules(row,row_rect,&columns,theme::SPACE_8);
+                    management_table_column_rules(row,body_column_region(row_rect),&columns,theme::SPACE_8);
                     paint_management_table_row_rule(row.painter(),row_rect);
                     #[cfg(test)]
                     crate::ui_test_support::record("readonly data row",row_rect);

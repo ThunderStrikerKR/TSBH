@@ -821,6 +821,42 @@ mod shared_table_rendered_geometry_tests{
         }
     }
     #[test]
+    fn row_scope_clips_every_body_and_interactive_rows_paint_once(){
+        fn count_fill(shape:&egui::Shape,rect:Rect,colors:&[egui::Color32])->usize{
+            match shape{
+                egui::Shape::Rect(r) if colors.contains(&r.fill)&&
+                    (r.rect.min-rect.min).length()<=0.5&&(r.rect.max-rect.max).length()<=0.5=>1,
+                egui::Shape::Vec(shapes)=>shapes.iter().map(|s|count_fill(s,rect,colors)).sum(),
+                _=>0,
+            }
+        }
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(800.0,500.0));
+        let rect=Rect::from_min_size(egui::pos2(40.0,40.0),Vec2::new(308.0,42.0));
+        let colors=[egui::Color32::from_gray(24),theme::hover_palette().row_fill];
+        for scale in [1.0,1.25,1.5,2.0]{
+            ctx.set_pixels_per_point(scale);
+            for enabled in [false,true]{
+                for frame in 0..3{
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),
+                        events:vec![egui::Event::PointerMoved(rect.center())],..Default::default()},|ctx|{
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            crate::table::fixed_row(ui,"single-row-paint",rect,0,&[44.0,256.0],8.0,
+                                crate::table::RowTone::Interactive(enabled),|row,_|{
+                                    assert!(rect.expand(0.5).contains_rect(row.clip_rect()));
+                                });
+                        });
+                    });
+                    if frame==2{
+                        assert_eq!(output.shapes.iter().map(|s|count_fill(&s.shape,rect,&colors)).sum::<usize>(),1);
+                        let expected=[if enabled{colors[1]}else{colors[0]}];
+                        assert_eq!(output.shapes.iter().map(|s|count_fill(&s.shape,rect,&expected)).sum::<usize>(),1);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn registry_action_minimum_preserves_data_columns(){
         let ctx=test_context();
         for scale in [1.0_f32,1.25,1.5,1.75,2.0]{

@@ -200,11 +200,7 @@ impl BrandManager {
                     let brand=&brands[i];
                     let id=field(brand,"id");
                     let enabled=!busy&&!self.editor_open;
-                    let selected=self.form.editing.as_deref()==Some(id);
                     let hit=crate::table::registry_row_hit(row,rect,row.make_persistent_id(id),enabled);
-                    if hit.hovered()&&!selected&&enabled{
-                        crate::table::paint_management_interactive_row_background(row.painter(),rect,i,true);
-                    }
                     let aliases=rows(&brand["aliases"]).iter().filter_map(Value::as_str)
                         .map(str::to_owned).collect::<Vec<_>>();
                     crate::table::registry_cell(row,cells[0],field(brand,"name"),Role::Text,false,(id,0));

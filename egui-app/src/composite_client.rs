@@ -371,7 +371,7 @@ pub fn management_row_with_tags(
         crate::table::paint_tag_blocks(ui,cell,tags,(row_id,"search-tags"));
         edges.push(rect.left()+base_width);
     }
-    management_master_column_rules(ui,rect,edges);
+    management_master_column_rules(ui,crate::table::body_column_region(rect),edges);
     if let Some(role)=role{
         crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,role);
     }else{

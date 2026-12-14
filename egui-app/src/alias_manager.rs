@@ -236,11 +236,7 @@ impl AliasManager {
                 |row,cells,i,rect|{
                     let item=&aliases[i];let id=field(item,"id");
                     let enabled=!busy&&!self.editor_open;
-                    let selected=self.form.editing.as_deref()==Some(id);
                     let hit=crate::table::registry_row_hit(row,rect,row.make_persistent_id(id),enabled);
-                    if hit.hovered()&&!selected&&enabled{
-                        crate::table::paint_management_interactive_row_background(row.painter(),rect,i,true);
-                    }
                     let target=products.get(field(item,"productId"))
                         .map(|p|display_model(field(p,"name"))).unwrap_or_else(||"과거 상품".into());
                     let scope=if field(item,"clientId").is_empty(){"회사 공통"}

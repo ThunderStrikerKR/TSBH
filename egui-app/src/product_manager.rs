@@ -258,11 +258,11 @@ fn product_grid_widths(base:&[f32],data_width:f32,selecting:bool)->Vec<f32>{
         _=>unreachable!("registered price slot count"),
     }
 }
-fn product_grid_row(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,widths:&[f32],draw:impl FnOnce(&mut Ui,&[Rect])){
+fn product_grid_row(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,widths:&[f32],tone:crate::table::RowTone,draw:impl FnOnce(&mut Ui,&[Rect])){
     match widths.len(){
-        6=>crate::table::fixed_row(ui,id,rect,index,<&[f32;6]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
-        7=>crate::table::fixed_row(ui,id,rect,index,<&[f32;7]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
-        8=>crate::table::fixed_row(ui,id,rect,index,<&[f32;8]>::try_from(widths).unwrap(),theme::SPACE_8,crate::table::RowTone::Alternating,|row,cells|draw(row,&cells)),
+        6=>crate::table::fixed_row(ui,id,rect,index,<&[f32;6]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
+        7=>crate::table::fixed_row(ui,id,rect,index,<&[f32;7]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
+        8=>crate::table::fixed_row(ui,id,rect,index,<&[f32;8]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
         _=>unreachable!("registered price slot count"),
     }
 }
@@ -1687,28 +1687,25 @@ impl ProductManager {
                             });
                             continue;
                         }
+                        let allowed=selecting && selection_ready && !saving && table.is_enabled()
+                            && if self.reference_selection{
+                                selectable_reference_product(product_id,self.reference_eligible.as_ref(),
+                                    &self.reference_membership,&self.reference_excluded)
+                            }else{
+                                selectable_order_product(product)
+                                    && rows(&product["variants"]).first().is_some_and(|v|!field(v,"id").is_empty())
+                            };
                         product_grid_row(table,("product-table-fixed-row",product_id),row_rect,row_index,
-                            &widths,|row,cells|{
+                            &widths,crate::table::RowTone::Interactive(allowed||(!selecting&&!saving)),|row,cells|{
                         let row_clip=row.clip_rect();
                                 let variants=rows(&product["variants"]);
                                 let link=if selecting && selection_ready
                                     && self.selection_detail_ids.iter().any(|id|id==product_id){
                                     variants.first().map(|v|field(v,"url")).filter(|url|!url.is_empty())
                                 }else{None};
-                                let allowed=selecting && selection_ready && !saving && row.is_enabled()
-                                    && if self.reference_selection{
-                                        selectable_reference_product(product_id,self.reference_eligible.as_ref(),
-                                            &self.reference_membership,&self.reference_excluded)
-                                    }else{
-                                        selectable_order_product(product)
-                                            && variants.first().is_some_and(|v|!field(v,"id").is_empty())
-                                    };
                                 let mut choose_row=false;
                                 // Keep nested option controls and external links independent.
                                 if allowed{
-                                    crate::table::paint_management_interactive_row_background(
-                                        row.painter(),row_rect,row_index,row.rect_contains_pointer(row_rect)
-                                    );
                                     for (column,cell) in cells.iter().enumerate(){
                                         if (column==1&&variants.len()>1)||(column==5&&link.is_some()){continue;}
                                         let hit=cell.expand2(Vec2::new(theme::SPACE_8/2.0,0.0))
@@ -1722,9 +1719,6 @@ impl ProductManager {
                                 }
                                 // Preserve management browsing and price editing.
                                 if !selecting&&!saving{
-                                    crate::table::paint_management_interactive_row_background(
-                                        row.painter(),row_rect,row_index,row.rect_contains_pointer(row_rect)
-                                    );
                                     let has_variant_menu=rows(&product["variants"]).len()>1;
                                     let has_price_editor=self.price_mode&&!rows(&product["variants"]).is_empty();
                                     for (column,cell) in cells.iter().enumerate(){
