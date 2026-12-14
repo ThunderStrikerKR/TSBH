@@ -134,6 +134,25 @@ mod integrated_contracts {
             assert!(execute("rules","apply_workflow_action",json!({"state":state,"action":"advance_group",
                 "groupId":gid,"eventId":"unpaid","now":at})).is_err());
             if consumer{
+                // The actual egui confirmation button records approval, not
+                // a bank receipt. Check its separate path on the same stage-3
+                // state without replacing the explicit bank-payment regression.
+                let approved=action(&state,"confirm_group_payment","button-approval",json!({
+                    "confirmationId":"button-confirmation"
+                }));
+                assert_eq!(approved["workflow"]["shipments"][0]["step"],4);
+                assert_eq!(approved["workflow"]["payments"],json!([]));
+                assert_eq!(approved["workflow"]["confirmations"][0]["allocations"],
+                    json!([{"shipmentId":sid,"amount":expected}]));
+                let transferred=action(&approved,"process_group","button-transfer",json!({}));
+                assert_eq!(transferred["workflow"]["queue"].as_array().unwrap().len(),1);
+                rules("validate_workflow",json!({"before":state,"state":transferred}));
+                let history=rules("list_order_history",json!({"state":transferred,"query":"","date":"2026-12-14"}));
+                let report=run("output","prepare_settlement",json!({"state":transferred,"date":"2026-12-14","historyRows":history}));
+                assert_eq!(report["approvedPaymentKnown"],expected);
+                assert_eq!(report["paidCash"],0);
+                assert_eq!(report["outstandingKnown"],0);
+                assert_eq!(transferred["orders"][0]["confirmationSnapshot"],frozen);
                 let mut two=state.clone();
                 let mut other=two["orders"][0].clone();
                 other["id"]=json!("another-order");
