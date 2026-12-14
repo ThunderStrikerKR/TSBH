@@ -1,4 +1,5 @@
-//! Settings-only composition. Business state and gateway calls stay in SettingsView.
+//! Settings composition and the shared address input/action role.
+//! Business state and gateway calls stay in the consuming screens.
 use crate::{theme,typography};
 use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
 use eframe::egui::{self,Align,Context,Layout,Ui,Vec2};
@@ -140,18 +141,33 @@ fn input_action_controls(
 }
 
 pub(super) fn address_search_controls(
-    ui:&mut Ui,label:&str,row:FieldRow,preferred_input:f32,
-    input:impl FnOnce(&mut Ui,f32)->egui::Response,
+    ui:&mut Ui,label:&str,row:FieldRow,value:&mut String,required:bool,
 )->(bool,bool){
-    let (field,button)=input_action_controls(ui,label,row,preferred_input,InputAction::AddressSearch,input);
+    let (field,button)=input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,
+        |slot,width|crate::input::flexible_text_field_with_required(slot,value,width,"",required));
     (field.changed(),button.clicked())
 }
 
+/// Postal-code search owns its shorter input budget; it is not a full address.
+pub(super) fn postcode_search_controls(ui:&mut Ui,row:FieldRow,value:&mut String)->(bool,bool){
+    let (field,button)=input_action_controls(ui,"우편번호",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,
+        InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,""));
+    (field.changed(),button.clicked())
+}
+
+/// The client editor shares the address role, while retaining its wide label family.
+pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut String)->(bool,bool){
+    address_search_controls(ui,"주소",FieldRow::WidePage,value,false)
+}
+
 pub(super) fn business_lookup_controls(
-    ui:&mut Ui,input:impl FnOnce(&mut Ui,f32)->egui::Response,
+    ui:&mut Ui,number:&mut String,editable:bool,required:bool,
 )->egui::Response{
     input_action_controls(ui,"사업자등록번호",FieldRow::Editor,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
-        InputAction::BusinessLookup,input).1
+        InputAction::BusinessLookup,|line,width|{
+            line.add_enabled_ui(editable,|line|
+                crate::input::fixed_hyphen_field(line,number,width,crate::input::FixedHyphenPattern::BusinessNumber,required)).inner
+        }).1
 }
 
 /// Capability choices share the existing modal label, responsive pair and

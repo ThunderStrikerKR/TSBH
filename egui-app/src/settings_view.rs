@@ -383,15 +383,13 @@ fn address_search_field(ui:&mut Ui,row:&mut Value,label:&str)->bool{
 }
 fn address_search_field_with_required(ui:&mut Ui,row:&mut Value,label:&str,required:bool)->bool{
     let mut address=field(row,"address");
-    let (changed,open)=settings_layout::address_search_controls(ui,label,FieldRow::Editor,
-        f32::INFINITY,|slot,width|crate::input::flexible_text_field_with_required(slot,&mut address,width,"",required));
+    let (changed,open)=settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required);
     if changed{row["address"]=json!(address);if let Some(o)=row.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}}
     open
 }
 fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str,row_role:FieldRow)->bool{
     let mut code=field(row,key);
-    let (changed,open)=settings_layout::address_search_controls(ui,"우편번호",row_role,
-        theme::SETTINGS_SENDER_POSTCODE_WIDTH,|slot,width|crate::input::flexible_text_field(slot,&mut code,width,""));
+    let (changed,open)=settings_layout::postcode_search_controls(ui,row_role,&mut code);
     if changed{
         row[key]=json!(code);
         if let Some(o)=row.as_object_mut(){o.remove(if key=="senderPostcode"{"senderOfficialAddress"}else{"officialAddress"});}
@@ -1303,10 +1301,8 @@ impl SettingsView{
                                 sections.section("사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
-                                    let lookup_action=settings_layout::business_lookup_controls(ui,|line,width|{
-                                        line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::fixed_hyphen_field(line,&mut number,width,crate::input::FixedHyphenPattern::BusinessNumber,modal.needs_attention("registrationNo"))).inner
-                                    });
+                                    let lookup_action=settings_layout::business_lookup_controls(ui,&mut number,
+                                        !modal.number_locked,modal.needs_attention("registrationNo"));
                                     let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
                                         modal.row["registrationNo"]=json!(number);

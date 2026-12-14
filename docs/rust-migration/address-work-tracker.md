@@ -1142,3 +1142,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 314차 IHC 표현 소유권 전수 후보 조사 및 검색 행 표현 이전 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 314차 IHC 표현 소유권 전수 후보 조사 및 검색 행 표현 이전 절. 26 owner/1,136 API 항목 및 Rust 120개(51+69) 소스 회수/후보 대조 완료, 모든 동작 경로/권한 회수 완료 아님. E01 검색 입력/상태 native field/힌트/폭/버튼 문구/상태 색상 owner 이전, 기존 업무/IME/측정 계약 유지. E02~E06 OPEN. V8 변조30/30+23/23 PASS, 변경 범위 위반0, 313차 병행 검사 보존. 이전 CI FAIL/compile 취소. 이번 전체 Node/Python/Rust/자동 CI/Windows 미검증. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 314차 IHC-E02 입력 행 표현 소유권 통합 1차 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md의 314차 IHC-E02 절. G03의 거래처 독립 주소 버튼/입력 폭 산식을 제거하고 기존 설정 measured input/action owner 재사용. 주소/우편번호/사업자조회 native field/폭/버튼/필수/잠금 표현 소유, 업무 값/무효화/조회/저장 유지. 일반 입력 행의 역할별 통합과 실제 거래처/설정 렌더 검증 잔여. 기존 313차 변경 보존, 변조5/5 및 IHC23/23 직접 검사, 변경 범위 신규 위반0; 기존 설정 label 위반 유지. 전체 Node/Python/Rust/자동 CI/Windows 미검증. E02 PATCHED/PARTIAL, E03~06 OPEN, P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.

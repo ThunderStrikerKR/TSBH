@@ -621,12 +621,7 @@ impl ClientManager {
         crate::ui_primitives::section_divider(ui);
         crate::ui_primitives::section_title(ui,"주소 / 전화번호");
         let mut address=field(draft,"address").to_owned();
-        let (changed,open)=client_form_row(ui,"주소",|line|{
-            let width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-            let response=crate::input::flexible_text_field(line,&mut address,(line.available_width()-width-theme::SPACE_8).max(1.0),"");
-            let open=crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),width).clicked();
-            (response.changed(),open)
-        });
+        let (changed,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address);
         if changed{
             draft["address"]=json!(address);
             if let Some(o)=draft.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}
