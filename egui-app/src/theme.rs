@@ -19,6 +19,10 @@ const PANEL: Color32 = Color32::from_rgb(24, 24, 24);
 // Shared surface level 2.5: subtle alternate rows inside PANEL lists.
 // Never use INPUT/RAISED (fields/buttons) as a table zebra fill.
 const TABLE_ROW_ALT_BG: Color32 = Color32::from_rgb(30, 30, 30);
+// Table-only contrast. Do not recolor modal sections or general dividers.
+pub(crate) const MANAGEMENT_TABLE_ALTERNATE_FILL:Color32=Color32::from_rgb(32,32,32);
+const MANAGEMENT_TABLE_ROW_RULE:Color32=Color32::from_rgb(54,54,54);
+const MANAGEMENT_TABLE_COLUMN_RULE:Color32=Color32::from_rgb(57,57,57);
 const INPUT: Color32 = Color32::from_rgb(34, 34, 34);
 // Strong disabled styling shared by management select and action controls.
 // Avoid changing the approved enabled #292929 field / #303030 button roles.
@@ -1068,7 +1072,7 @@ mod shared_visual_role_contract_tests{
 /// Call inside its ScrollArea before egui::Grid::striped(true); do not
 /// globally change faint_bg_color because other egui widgets also use it.
 pub fn apply_table_row_colors(ui:&mut Ui) {
-    ui.style_mut().visuals.faint_bg_color = TABLE_ROW_ALT_BG;
+    ui.style_mut().visuals.faint_bg_color = MANAGEMENT_TABLE_ALTERNATE_FILL;
 }
 
 pub fn install(ctx: &egui::Context) {
@@ -1241,6 +1245,14 @@ fn review_action_and_one_touch_share_orange_palette(){
     assert_eq!(detail,Color32::from_rgb(217,188,152));
     assert_ne!(detail,text);
     assert_ne!(background,PANEL);
+}
+
+/// The table grid uses its own subdued structural inks; other sections retain DIVIDER.
+#[derive(Clone,Copy)]
+pub(crate) enum TableRule{Row,Column}
+pub(crate) fn paint_management_table_rule(painter:&egui::Painter,rect:egui::Rect,rule:TableRule){
+    let ink=match rule{TableRule::Row=>MANAGEMENT_TABLE_ROW_RULE,TableRule::Column=>MANAGEMENT_TABLE_COLUMN_RULE};
+    painter.rect_filled(rect,0.0,ink);
 }
 
 /// Shared solid divider surface for horizontal and vertical rules.

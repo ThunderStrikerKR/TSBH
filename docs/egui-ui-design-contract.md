@@ -819,3 +819,11 @@
 
 - 기존 `MANAGEMENT_HEADER_CONTENT_GAP=SPACE_12` 계약을 이번 승인으로 `SPACE_24`로 변경. 공통 `management_page_header` 및 `management_primary_card_top_offset`에서 동일 토큰을 이미 사용하므로 화면별 추가 여백이나 별도 보정은 도입하지 않음. 제목 단독 페이지도 공통 헤더 종료 간격 24pt 적용. 요약/필터가 있는 페이지에서는 헤더와 첫 콘텐츠 사이가 변경되며, 기존 보정 로직에 따른 최종 카드 위치는 실제 측정 대상.
 - 기존 정적 토큰 계약을 24pt로 갱신. 기존 네이티브 헤더 간격 검증은 같은 토큰 참조를 유지. 설정 10행 예약(420pt), 너비/열 배분, 카드 내부 및 카드 사이 12pt, 제목-탭 8pt, 구분선 12pt, 요약-본문 12pt, 저장 위치 정책, 제목 및 수량 표시는 변경하지 않음. 실제 Windows 렌더링/자동 CI 미검증. Work/새 브랜치/수동 CI/이미지 생성 없음. PATCHED / NOT_VERIFIED.
+
+### 308차 TUI-01~07 공통 표 개선 (Q1 승인)
+
+- `ListContentRows` 별도 헤더 제거. 실제 데이터가 적을 때만 기존 painted frame 높이를 줄이고 예약 viewport 420pt는 그대로 반환. 공통 TableGeometry가 헤더 및 실제 표 높이에 맞는 10pt 레일 경계를 소유. 헤더 하단 2pt 띠/외곽선과 레일 구분선의 paint 교차를 분리. 가로 스크롤 필요 상태는 기존 native both-axis 경로 유지.
+- 설정의 직접 편집/행별 버튼 목록은 Alternating, 실제 행 클릭을 지원하는 입출고지는 권한이 있을 때만 행 hover. 기존 계좌 42pt 전체 셀/2pt Inside/직각 outline과 focus/hover 판정, 입력 기능 및 저장 경로 불변. 배송 그룹 편성의 선택 우선순위 불변.
+- 표 전용 교차색 #202020, 가로선 #363636, 세로선 #393939. 기본 행 #181818, 헤더 #292929, 외곽 #505050, 하단 띠 #6A6A6A 유지. 일반 PANEL/DIVIDER/ModalSection 토큰 변경 없음. fixed_row에서 마지막 1pt는 수평 경계가 소유하며, fitting registry의 실제 마지막 행은 공통 perimeter가 하단선 소유. 다른 가변/인라인 표의 전체 경계 중복 및 overflow 마지막 visible row에 대한 독립적 검증은 추가 필요.
+- 기존 grid 기반 계좌 테스트의 세로선 paint 범위를 수평 경계 제외 1pt로 갱신, 셀 크기 및 기존 허용 오차 불변. 기존 table regression 모듈에 0/1/2/9/10/11/100건, 100/125/150/200%, 두 폭에서 native paint 검사 추가. 정적 owner/token 계약 동기화. 10행 예약, 열 배분, 카드 폭, 헤더 36pt/행 42pt, 카드 여백 12pt, 헤더 이후 24pt, 모든 업무 이벤트 유지. 신규 workflow/브랜치/Work/이미지/수동 CI 없음.
+- 현재 공통 UI self-test 및 popup test compile 등 직전 CI 장애가 남아 있으며, 본 변경의 실제 CI/Windows 검증 미완. PATCHED / NOT_VERIFIED. 오래된 마스터 SSOT 문서의 7pt rail extension 등은 과거 기록이며 현재 0pt native geometry를 변경하지 않음.

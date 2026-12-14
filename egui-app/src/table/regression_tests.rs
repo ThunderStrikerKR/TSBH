@@ -748,6 +748,79 @@ mod shared_table_rendered_geometry_tests{
         }
     }
     #[test]
+    fn reserved_registry_chrome_keeps_real_rows_and_rail_separate(){
+        // Actual table paint, not a second mock grid. The zero/short cases
+        // reserve ten rows without filling their unused space.
+        fn collect(shape:&egui::Shape,out:&mut Vec<(Rect,egui::Color32)>){
+            match shape{
+                egui::Shape::Rect(r) if r.stroke.width==0.0&&r.fill.a()>0=>out.push((r.rect,r.fill)),
+                egui::Shape::Vec(shapes)=>for shape in shapes{collect(shape,out);},
+                _=>{}
+            }
+        }
+        for scale in [1.0,1.25,1.5,2.0]{
+            for width in [640.0,280.0]{
+                for count in [0,1,2,9,10,11,100]{
+                    let ctx=test_context();ctx.set_pixels_per_point(scale);
+                    let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1000.0,800.0));
+                    for frame_index in 0..3{
+                        let mut viewport=Rect::NOTHING;
+                        let mut rows=Vec::new();
+                        TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                        let output=ctx.run(egui::RawInput{screen_rect:Some(screen),
+                            events:vec![egui::Event::PointerMoved(egui::pos2(60.0,70.0))],
+                            ..Default::default()},|ctx|{
+                            egui::CentralPanel::default().show(ctx,|ui|{
+                                ui.allocate_ui_with_layout(Vec2::new(width,600.0),Layout::top_down(Align::Min),|slot|{
+                                    slot.set_width(width);slot.set_max_width(width);
+                                    viewport=crate::table::registry_table_reserved_rows(slot,"reserved-chrome",
+                                        ["name","action"],[240.0,100.0],10,count,None,
+                                        |_|crate::table::RowTone::Alternating,
+                                        |_,_,index,rect|rows.push((index,rect)));
+                                });
+                            });
+                        });
+                        let trace=TRACE.with(|trace|trace.borrow_mut().take()).unwrap();
+                        if frame_index<2{continue;}
+                        let get=|role|trace.iter().find(|(name,_)|*name==role).unwrap().1;
+                        let header=get("table header");let frame=get("table perimeter");
+                        let separator=get("table scrollbar separator");
+                        assert_geometry_value("reserved table","rail boundary",separator.center().x,header.right()-10.0,0.5);
+                        assert!(separator.bottom()<=frame.bottom()+0.5);
+                        for (_,segment) in trace.iter().filter(|(name,_)|*name=="table rail separator paint"){
+                            assert!(segment.bottom()<=header.bottom()-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT+0.5||
+                                segment.top()>=header.bottom()-0.5);
+                        }
+                        let mut painted=Vec::new();for s in &output.shapes{collect(&s.shape,&mut painted);}
+                        if width==640.0{
+                            assert_geometry_value("reserved table","viewport height",viewport.height(),420.0,0.5);
+                            let bottom=header.bottom()+count.min(10) as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+                            assert_geometry_value("reserved table","real frame bottom",frame.bottom(),bottom,0.5);
+                            if count<=10{
+                                assert_eq!(rows.len(),count);
+                                for &(index,row) in &rows{
+                                    let expected=if index%2==0{egui::Color32::from_gray(24)}
+                                        else{egui::Color32::from_gray(32)};
+                                    assert!(painted.iter().any(|(r,c)|*c==expected&&
+                                        (r.min-row.min).length()<=0.5&&(r.max-row.max).length()<=0.5),
+                                        "real row must retain its stripe even under the pointer");
+                                    let rule=Rect::from_min_max(egui::pos2(row.left(),row.bottom()-theme::SOFT_DIVIDER_WIDTH),row.max);
+                                    let hits=painted.iter().filter(|(r,c)|*c==egui::Color32::from_gray(54)&&
+                                        (r.min-rule.min).length()<=0.5&&(r.max-rule.max).length()<=0.5).count();
+                                    assert_eq!(hits,usize::from(index+1<count),"final row boundary belongs to the perimeter");
+                                }
+                            }
+                        }
+                        assert!(rows.iter().all(|(index,_)|*index<count));
+                        assert!(!painted.iter().any(|(r,c)|*c==theme::hover_palette().row_fill&&
+                            rows.iter().any(|(_,row)|(r.min-row.min).length()<=0.5&&(r.max-row.max).length()<=0.5)),
+                            "a cell/action list must not show whole-row hover");
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn registry_action_minimum_preserves_data_columns(){
         let ctx=test_context();
         for scale in [1.0_f32,1.25,1.5,1.75,2.0]{

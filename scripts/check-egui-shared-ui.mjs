@@ -107,7 +107,7 @@ const tableOwnerContracts = {
   "table/mod.rs:show":{"TableGeometry::new":1,".paint":1},
   "table/mod.rs:registry_table":{registry_table_inner:1},
   "table/mod.rs:registry_table_min_rows":{registry_table_inner:1,".max":1},
-  "table/mod.rs:registry_table_inner":{show:1,management_table_cells:1,header_columns:1,heading:1,fixed_rows:1,fixed_row_rect:1,fixed_row:1},
+  "table/mod.rs:registry_table_inner":{show:1,management_table_cells:1,header_columns:1,heading:1,fixed_rows_with_minimum_height:1,fixed_row_rect:1,fixed_row:1},
   "table/mod.rs:registry_cell":{paint_management_text_cell:1},
   "table/mod.rs:inline":{finish_inline:1},
   "table/mod.rs:finish_inline":{finish:1},
@@ -129,8 +129,8 @@ const tableOwnerContracts = {
   "table/mod.rs:header_columns":{master_header_begin:1,management_table_column_rules:1,header_finish:1},
   "table/mod.rs:management_table_column_rules":{management_master_column_rules:1},
   "table/mod.rs:paint_management_table_row_background":{management_table_row_fill:1,".rect_filled":1},
-  "table/mod.rs:paint_management_table_row_rule":{"theme::paint_soft_rule":1},
-  "table/mod.rs:management_master_column_rules":{"theme::paint_soft_rule":1},
+  "table/mod.rs:paint_management_table_row_rule":{"theme::paint_management_table_rule":1},
+  "table/mod.rs:management_master_column_rules":{"theme::paint_management_table_rule":1},
   "table/mod.rs:fixed_rows":{fixed_rows_snapshot:1},
   "table/mod.rs:fixed_rows_snapshot":{viewport_scroll:1,virtual_fixed_rows:1,"ScrollCapture::begin":1,".finish":1},
   "table/mod.rs:variable_rows_snapshot":{viewport_scroll:1,management_table_row_body:1,strict_viewport_clip:1,".restrict_shared_clip":1,"ScrollCapture::begin":1,".finish":1},
@@ -1707,7 +1707,7 @@ function selfTest(){
   assert.equal(missing("fn registry_table(){fake::registry_table_inner();}","table/mod.rs",registryScope).length,1);
   assert.equal(missing("fn registry_table_min_rows(){registry_table_inner(n.max(m));}","table/mod.rs",minimumScope).length,0);
   assert.equal(missing("fn registry_table_min_rows(){registry_table_inner(n);}","table/mod.rs",minimumScope).length,1);
-  const inner="fn registry_table_inner(){table::show();table::management_table_cells();table::header_columns();table::heading();table::fixed_rows();table::fixed_row_rect();table::fixed_row();}";
+  const inner="fn registry_table_inner(){table::show();table::management_table_cells();table::header_columns();table::heading();fixed_rows_with_minimum_height();table::fixed_row_rect();table::fixed_row();}";
   assert.equal(missing(inner,"table/mod.rs",innerScope).length,0);
   assert.equal(missing(inner.replace("table::fixed_row();",""),"table/mod.rs",innerScope).length,1);
   const tableScope="table/mod.rs:fixed_row";
@@ -1862,6 +1862,9 @@ export function designTokenViolations(source,file){
       "FREIGHT_SUMMARY_PADDING_Y : f32 = SPACE_12",
       "PANEL_GAP : f32 = SPACE_6",
       "MANAGEMENT_TITLE_TOP_INSET : f32 = SPACE_12",
+      "MANAGEMENT_TABLE_ALTERNATE_FILL : Color32 = Color32 :: from_rgb ( 32 , 32 , 32 )",
+      "MANAGEMENT_TABLE_ROW_RULE : Color32 = Color32 :: from_rgb ( 54 , 54 , 54 )",
+      "MANAGEMENT_TABLE_COLUMN_RULE : Color32 = Color32 :: from_rgb ( 57 , 57 , 57 )",
       "MANAGEMENT_TITLE_TAB_GAP : f32 = SPACE_8",
       "MANAGEMENT_HEADER_CONTENT_GAP : f32 = SPACE_24",
       "MANAGEMENT_AUXILIARY_BODY_GAP : f32 = SPACE_12",
@@ -1885,6 +1888,7 @@ export function designTokenViolations(source,file){
     "manual_workspace.rs":["highlight :: Role :: DropHovered","highlight :: Role :: DropTarget"]
   };
   const hits=(required[file]||[]).filter(pattern=>!code.includes(pattern)).map(pattern=>"missing common token: "+pattern);
+  if(file!=="theme.rs"&&file!=="table/mod.rs"&&/\b(?:MANAGEMENT_TABLE_ALTERNATE_FILL|MANAGEMENT_TABLE_ROW_RULE|MANAGEMENT_TABLE_COLUMN_RULE|paint_management_table_rule)\b/.test(code))hits.push("table grid ink outside shared table owner");
   if(file!=="typography.rs"&&code.includes("const WORKFLOW_VAT_FONT_SIZE"))hits.push("workflow VAT font belongs to typography");
   if(code.includes("theme :: WORKFLOW_VAT_FONT_SIZE"))hits.push("retired VAT font token path");
   return hits;
@@ -3022,12 +3026,15 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     const footer=contractRange(layout,"fn card_save_footer(","fn card_header(");
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
-    required(registry,["card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)))","save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count"]);
+    required(registry,["card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)))","save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count","VISIBLE_ROWS,count,reveal,|_|table::RowTone::Alternating","|_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating}"]);
     required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SETTINGS_CARD_STACK_GAP);}","pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool"]);
     required(settings,["settings_registry::show(ui,settings_registry::Role::Account,editable,count,","settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),","settings_layout::card_header(ui,title,None,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
     const reservedRegistry=contractRange(source("table/mod.rs"),"fn registry_table_reserved_rows<","fn registry_table_inner<");
-    required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)"]);
+    required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,tone,draw)"]);
     forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
+    const tableSource=source("table/mod.rs");
+    forbidden(tableSource,["ListContentRows","include_bottom_rail"]);
+    required(tableSource,["frame_owns_bottom:fitting&&index+1==display_count","else if !frame_owns_bottom{paint_management_table_row_rule(row.painter(),rect);}", "management_table_column_rules(row,grid,&cells,gap);","TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);","theme::TableRule::Row","theme::TableRule::Column"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
     required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);

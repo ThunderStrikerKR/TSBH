@@ -533,7 +533,7 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
         if !row.rect.intersect(viewport).is_positive(){continue;}
         let rules=samples.iter().filter(|s|s.role=="table column divider"
             &&(s.rect.top()-row.rect.top()).abs()<=0.5
-            &&(s.rect.bottom()-row.rect.bottom()).abs()<=0.5
+            &&(s.rect.bottom()-(row.rect.bottom()-theme::SOFT_DIVIDER_WIDTH)).abs()<=0.5
             &&row.rect.contains(s.rect.center())).collect::<Vec<_>>();
         assert_eq!(rules.len(),3,"four account columns must have three actual grid boundaries");
         // Each row has three editors but a single set of structural rules.

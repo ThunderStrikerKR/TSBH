@@ -87,7 +87,7 @@ pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,l
     assert!(role!=Role::Dispatch,"detail registries do not reserve row buttons");
     let width=measured_action_width(ui,role);
     let columns=columns.with_registry_action_minimum(width,role.action_order().len());
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|false,
+    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,reveal,|_|table::RowTone::Alternating,
         |row,cells,index,rect|{
             let action_row=RowActions{role,width,cell:cells[N-1],
                 #[cfg(test)]
@@ -103,7 +103,8 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
     columns:table::RegistryColumns<N>,count:usize,enabled:bool,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,bool))->Rect{
     assert!(role==Role::Dispatch,"only the reviewed detail role may use this entry");
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,|_|false,
+    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,
+        |_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating},
         |row,cells,index,rect|{
             let clicked=table::registry_detail_row(row,rect,cells[N-1],row.id().with("detail"),enabled).clicked();
             #[cfg(test)]

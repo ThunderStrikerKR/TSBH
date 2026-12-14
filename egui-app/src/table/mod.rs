@@ -106,31 +106,44 @@ fn paint_frame_with_painter(painter:&egui::Painter,bounds:Rect){
 struct TableGeometry{
     frame:Rect,
     separator:Option<Rect>,
+    header_bottom:f32,
 }
 
 impl TableGeometry{
-    fn new(layout:ManagementTableHeader,body:Rect,clip:Rect,include_bottom_rail:bool)->Self{
+    fn new(layout:ManagementTableHeader,body:Rect,clip:Rect)->Self{
         let header=layout.header_rect;
         let mut frame=outline_bounds(header,body);
         // A horizontal native rail lives below inner_rect, inside the frame.
         // Both rails are reserved by management_fixed_table_scroll_area.
-        if include_bottom_rail&&layout.table_width>layout.header_content_rect.width()+0.01{
+        if layout.table_width>layout.header_content_rect.width()+0.01{
             frame.max.y=(frame.bottom()+layout.scrollbar_gutter).min(clip.bottom())
                 .max(header.bottom());
         }
         let x=layout.header_content_rect.right();
         let half=theme::FRAME_STROKE_WIDTH*0.5;
-        let separator=(include_bottom_rail&&layout.scrollbar_gutter>0.0&&x>frame.left()+half&&x<frame.right()-half)
+        let separator=(layout.scrollbar_gutter>0.0&&x>frame.left()+half&&x<frame.right()-half)
             .then(||Rect::from_min_max(
                 egui::pos2(x-half,header.top()+theme::FRAME_STROKE_WIDTH),
                 egui::pos2(x+half,body.bottom().max(header.bottom()))
             ));
-        Self{frame,separator}
+        Self{frame,separator,header_bottom:header.bottom()}
     }
     fn paint(self,ui:&Ui){
         if let Some(rect)=self.separator{
             let clip=self.frame.intersect(ui.clip_rect());
-            ui.painter().with_shared_clip(clip).rect_filled(rect,0.0,theme::border_ink(theme::BorderRole::Standard));
+            // The horizontal header band and perimeter own their intersections.
+            // Paint the rail separator only in the intervening open regions.
+            let segments=[
+                Rect::from_min_max(rect.min,egui::pos2(rect.right(),
+                    rect.bottom().min(self.header_bottom-theme::MANAGEMENT_TABLE_HEADER_OUTLINE_HEIGHT))),
+                Rect::from_min_max(egui::pos2(rect.left(),rect.top().max(self.header_bottom)),
+                    egui::pos2(rect.right(),rect.bottom().min(self.frame.bottom()-theme::FRAME_STROKE_WIDTH))),
+            ];
+            for segment in segments.into_iter().filter(|r|r.is_positive()){
+                ui.painter().with_shared_clip(clip).rect_filled(segment,0.0,theme::border_ink(theme::BorderRole::Standard));
+                #[cfg(test)]
+                crate::ui_test_support::record("table rail separator paint",segment);
+            }
             #[cfg(test)]
             crate::ui_test_support::record("table scrollbar separator",rect);
         }
@@ -185,7 +198,8 @@ pub(crate) fn management_table_cells<const N:usize>(
 }
 
 fn management_table_row_fill(index:usize)->Color32{
-    theme::surface_palette(if index%2==0{theme::SurfaceRole::Panel}else{theme::SurfaceRole::AlternateRow},theme::VisualState::Normal).fill
+    if index%2==0{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill}
+    else{theme::MANAGEMENT_TABLE_ALTERNATE_FILL}
 }
 
 pub(crate) fn paint_management_table_row_background(painter:&egui::Painter,rect:Rect,index:usize){
@@ -203,9 +217,9 @@ pub(crate) fn paint_management_interactive_row_background(painter:&egui::Painter
 /// Do not center a stroke on the boundary: clipping would halve its width.
 pub(crate) fn paint_management_table_row_rule(painter:&egui::Painter,rect:Rect){
     let top=(rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top());
-    theme::paint_soft_rule(painter,Rect::from_min_max(
+    theme::paint_management_table_rule(painter,Rect::from_min_max(
         egui::pos2(rect.left(),top),rect.right_bottom()
-    ));
+    ),theme::TableRule::Row);
 }
 
 /// Fixed and variable row viewports share the minimum-width and zero-gap
@@ -248,9 +262,9 @@ pub(crate) fn management_master_column_rules(
             Rect::from_min_max(egui::pos2(x-0.5,region.top()),egui::pos2(x+0.5,region.bottom())),clip,None);
         if x>clip.left() && x<clip.right() {
             let half=theme::SOFT_DIVIDER_WIDTH/2.0;
-            theme::paint_soft_rule(&painter,Rect::from_min_max(
+            theme::paint_management_table_rule(&painter,Rect::from_min_max(
                 egui::pos2(x-half,region.top()),egui::pos2(x+half,region.bottom())
-            ));
+            ),theme::TableRule::Column);
         }
     }
 }
@@ -267,8 +281,6 @@ pub(crate) fn management_table_column_rules(ui:&Ui,region:Rect,cells:&[Rect],gap
 pub(crate) enum Header{
     Sticky(f32),
     List(f32),
-    /// Fitting registry list: frame ends at actual content; reserve gutter width without painting its separator.
-    ListContentRows(f32),
     WithoutToolbar(f32),
     AvailableWidth(f32),
 }
@@ -277,10 +289,9 @@ pub(crate) fn show<R>(
     ui:&mut Ui,header:Header,
     draw:impl FnOnce(&mut Ui,ManagementTableHeader)->(Rect,R),
 )->R{
-    let include_bottom_rail=!matches!(&header,Header::ListContentRows(_));
     let layout=match header{
         Header::Sticky(width)=>management_sticky_table_header(ui,width),
-        Header::List(width)|Header::ListContentRows(width)=>management_list_table_header(ui,width),
+        Header::List(width)=>management_list_table_header(ui,width),
         Header::WithoutToolbar(width)=>management_sticky_table_header_without_toolbar(ui,width),
         Header::AvailableWidth(width)=>{
             let viewport=ui.available_width().max(1.0);
@@ -290,7 +301,7 @@ pub(crate) fn show<R>(
     // Draw directly on the existing UI; do not allocate a scope or alter
     // persistent widget IDs, the scroll salt, or keyboard focus.
     let (body,result)=draw(ui,layout);
-    TableGeometry::new(layout,body,ui.clip_rect(),include_bottom_rail).paint(ui);
+    TableGeometry::new(layout,body,ui.clip_rect()).paint(ui);
     result
 }
 
@@ -378,7 +389,7 @@ pub(crate) fn registry_table<const N:usize>(
     height:f32,count:usize,selected:impl Fn(usize)->bool,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
-    registry_table_inner(ui,id,labels,columns,height,false,false,count,count,None,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,false,false,count,count,None,|index|RowTone::SelectedIf(selected(index)),draw)
 }
 
 /// A worksheet reserves a fixed number of row slots even before data exists.
@@ -390,18 +401,18 @@ pub(crate) fn registry_table_min_rows<const N:usize>(
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=minimum_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    registry_table_inner(ui,id,labels,columns,height,true,false,count,count.max(minimum_rows),None,selected,draw)
+    registry_table_inner(ui,id,labels,columns,height,true,false,count,count.max(minimum_rows),None,|index|RowTone::SelectedIf(selected(index)),draw)
 }
 
 /// Reserve the configured viewport independently of the data count.
 /// Paint only real rows; unused space belongs to the card, not a placeholder grid.
 pub(crate) fn registry_table_reserved_rows<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    reserved_rows:usize,count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
+    reserved_rows:usize,count:usize,reveal:Option<usize>,tone:impl Fn(usize)->RowTone,
     draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    let viewport=registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw);
+    let viewport=registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,tone,draw);
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("reserved registry viewport",viewport,ui.clip_rect(),None);
     viewport
@@ -409,7 +420,7 @@ pub(crate) fn registry_table_reserved_rows<const N:usize>(
 
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
-    height:f32,reserve_rows:bool,real_rows_only:bool,count:usize,display_count:usize,reveal:Option<usize>,selected:impl Fn(usize)->bool,
+    height:f32,reserve_rows:bool,real_rows_only:bool,count:usize,display_count:usize,reveal:Option<usize>,tone:impl Fn(usize)->RowTone,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
 )->Rect{
     let gap=theme::SPACE_8;
@@ -419,16 +430,13 @@ fn registry_table_inner<const N:usize>(
     // With no placeholder rows, the physical viewport and painted table
     // have different extents until the real rows fill the reserved budget.
     let content_height=display_count as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    // Reserved registry space is not scrollable data. A fitting list keeps
-    // the gutter width but does not draw its separator. Narrow tables retain
-    // the native both-axis rail/frame policy, even with only a few real rows.
+    // Reserve ten rows for settings, but paint only real content when it fits.
+    // The common rail separator belongs to the painted frame in every state.
     let viewport_width=ui.available_rect_before_wrap().intersect(ui.clip_rect()).width().max(1.0);
     let horizontal=minimum>(viewport_width-ui.spacing().scroll.allocated_width()).max(1.0)+0.01;
     let fitting=real_rows_only&&!horizontal&&content_height<=height;
     let short_content=fitting&&content_height<height;
-    let header=if fitting{crate::table::Header::ListContentRows(minimum)}
-        else{crate::table::Header::List(minimum)};
-    let inner=crate::table::show(ui,header,|ui,layout|{
+    let inner=crate::table::show(ui,crate::table::Header::List(minimum),|ui,layout|{
         let widths=columns.widths(layout.table_width,gap);
         let mut row_left=None;
         // A minimum-row worksheet lives in a scrollable parent. Its own
@@ -446,9 +454,11 @@ fn registry_table_inner<const N:usize>(
                     theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
                 row_left.get_or_insert(rect.left());
                 let real=index<count;
-                let tone=if real{crate::table::RowTone::SelectedIf(selected(index))}
-                    else{crate::table::RowTone::Alternating};
-                crate::table::fixed_row(body,index,rect,index,&widths,gap,tone,|row,cells|{
+                let presentation=RowPresentation{
+                    tone:if real{tone(index)}else{RowTone::Alternating},
+                    frame_owns_bottom:fitting&&index+1==display_count,
+                };
+                crate::table::fixed_row(body,index,rect,index,&widths,gap,presentation,|row,cells|{
                     if real{
                         #[cfg(test)]
                         crate::ui_test_support::record_component_geometry("registry grid row",rect,row.clip_rect(),None);
@@ -708,10 +718,16 @@ pub(crate) fn row_scope<R>(
 }
 #[derive(Clone,Copy)]
 pub(crate) enum RowTone{Alternating,SelectedIf(bool)}
+/// Interaction and structural edge ownership are independent.
+pub(crate) struct RowPresentation{tone:RowTone,frame_owns_bottom:bool}
+impl From<RowTone> for RowPresentation{
+    fn from(tone:RowTone)->Self{Self{tone,frame_owns_bottom:false}}
+}
 pub(crate) fn fixed_row<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,
-    widths:&[f32;N],gap:f32,tone:RowTone,draw:impl FnOnce(&mut Ui,[Rect;N]),
+    widths:&[f32;N],gap:f32,presentation:impl Into<RowPresentation>,draw:impl FnOnce(&mut Ui,[Rect;N]),
 ){
+    let RowPresentation{tone,frame_owns_bottom}=presentation.into();
     row_scope(ui,id,rect,|row|{
         row.restrict_shared_clip(row.clip_rect().intersect(rect));
         row.shared_allocate_exact_size(rect.size(),egui::Sense::hover());
@@ -725,12 +741,15 @@ pub(crate) fn fixed_row<const N:usize>(
         }else{paint_management_table_row_background(row.painter(),rect,index);}
         let cells=management_table_cells(rect.min,widths,rect.height(),gap);
         draw(row,cells);
-        management_table_column_rules(row,rect,&cells,gap);
+        // A horizontal edge owns the last point of every grid intersection.
+        let grid=Rect::from_min_max(rect.min,egui::pos2(rect.right(),
+            (rect.bottom()-theme::SOFT_DIVIDER_WIDTH).max(rect.top())));
+        management_table_column_rules(row,grid,&cells,gap);
         if selected{
             // The selected bottom edge replaces the ordinary horizontal rule.
             // Column rules remain structural and retain their exact positions.
             crate::highlight::paint_outline(row.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-        }else{
+        }else if !frame_owns_bottom{
             paint_management_table_row_rule(row.painter(),rect);
         }
     });
