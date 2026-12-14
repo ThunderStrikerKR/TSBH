@@ -1182,3 +1182,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 318차 F04 / A04-D02 반영 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 318차 F04/D02 절. 319차 history fixture 복구 보존 및 기존 composite selftest 재검증. 송하인/금액별 운임 popup 외부 scroll 제거/10행 목표/안전 높이 제한을 기존 table owner에 연결. 알림/일반 설정/계좌 유지. V8 조합/primitive/content-sizing 신규 위반0/변조4 검출, Rust fixture/전체 CI/Windows 미검증. F04/D02 PATCHED/SCOPED_STATIC_VERIFIED, P2/P3 PARTIAL/P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 318차 A05 표현 소유권 및 우회 감사 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 318차 A05 절. 기준 459e4b32566e4fc4caeda13062710f7a5dc7edf8, 실제 생산 파일5개 대표 메모리 변조12: 기존 정상/위반 대조6 검출, G01 역할 매핑/G02 편집 반영/G03 toolbar callback/G04 제목 실행/G05 알림 제목 중복/G06 hover-click 결과 소비의 대표 변조6 신규 정적 진단0. 현재 운영 결함/전체 CI 우회 입증 아님. G01~06 OPEN/후속 최소 보강 승인 대기, A05 범위 정적 감사 완료. D02 exact 2898723 layout151482626046 PASS(failures0, advisories5, state-layout 신규0), unused Win/Linux 성공, output151482627219 별도 테스트4 실패, 나머지 실제 CI/Windows 미종결. A06~08 OPEN, P2/P3 PARTIAL/P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED. 운영/검사 변경0, 문서만 [skip ci], Work/새 브랜치/수동 CI/추가 빌드 없음.
