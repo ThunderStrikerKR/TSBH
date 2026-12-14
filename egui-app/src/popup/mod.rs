@@ -826,6 +826,9 @@ pub(crate) fn maximum_fixed_form_body_height<const N:usize>(
         started=true;
         required+=theme::MODAL_SECTION_TITLE_HEIGHT+combined_height+rows as f32*theme::SPACING;
     }
+    // The form body uses normal row spacing between the section stack and
+    // its sibling status slot. Section row counts do not include that gap.
+    if started&&status_height>0.0{required+=theme::SPACING;}
     required.ceil().max(1.0).min(modal_available_body_height(area.height(),true))
 }
 

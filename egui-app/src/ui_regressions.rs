@@ -1506,7 +1506,8 @@ pub(crate) mod general_screen_geometry_tests {
                         let form=samples.iter().find(|s|s.role=="stable form viewport")
                             .and_then(|s|s.form).expect("real settings form");
                         assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
-                            "form {kind}/{width}/{expanded}: outer rail despite ample workspace");
+                            "form {kind}/{width}/{scale}/{expanded}: outer rail despite ample workspace; outer={:?} inner={:?}, sections/status={:?}",
+                            form.outer,form.inner,samples.iter().filter(|s|matches!(s.role,"editor section group"|"editor section stack"|"settings editor status")).map(|s|(s.role,s.rect,s.clip)).collect::<Vec<_>>());
                         let labels=samples.iter().filter(|s|s.role=="form label"&&s.form.is_some()).collect::<Vec<_>>();
                         let dividers=samples.iter().filter(|s|s.role=="editor grid divider").collect::<Vec<_>>();
                         assert!(!labels.is_empty()&&!dividers.is_empty(),"form {kind} requires actual grid dividers");

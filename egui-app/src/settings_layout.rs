@@ -185,7 +185,9 @@ pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
 /// Reserve the maximum branch from the same measured value/action widths.
 fn input_action_extra_height(value_width:f32,button_width:f32)->f32{
     if input_action_is_stacked(value_width,button_width){
-        theme::ACTION_STANDARD_HEIGHT+theme::SPACING
+        // The native Standard button inherits the form row's 36pt
+        // interaction minimum even though its role minimum is 34pt.
+        theme::ACTION_STANDARD_HEIGHT.max(theme::INPUT_HEIGHT)+theme::SPACING
     }else{0.0}
 }
 fn field_rows(count:usize)->(usize,f32){(count,count as f32*theme::INPUT_HEIGHT)}
@@ -529,7 +531,7 @@ mod maximum_settings_form_height_tests{
                 for button_width in [address,lookup]{
                     let extra=input_action_extra_height(value,button_width);
                     assert_eq!(extra,if input_action_is_stacked(value,button_width){
-                        theme::ACTION_STANDARD_HEIGHT+theme::SPACING
+                        44.0 // independent native row minimum (36) plus gap (8)
                     }else{0.0});
                 }
             }
@@ -544,6 +546,11 @@ mod maximum_settings_form_height_tests{
         let _=ctx.run(egui::RawInput::default(),|ctx|{
         let tall=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,1500.0));
         let short=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,550.0));
+        // Independent arithmetic: title 23 + field 36 + title gap 8,
+        // sibling gap 8 + status 24. No arbitrary safety margin.
+        assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,24.0,|_|[(1,36.0)]),99.0);
+        assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,0.0,|_|[(1,36.0)]),67.0);
+        assert_eq!(crate::popup::maximum_fixed_form_body_height(tall,560.0,24.0,|_|[(0,0.0)]),24.0);
         for height in [dispatch_editor_body_height,business_editor_body_height,channel_editor_body_height,sender_editor_body_height]{
             let create=height(ctx,tall,560.0,false);
             let edit=height(ctx,tall,560.0,true);
