@@ -1201,7 +1201,7 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
 // Distribution contract: a developer-published, immutable full archive and
 // ordered daily archives. The manifest is published last. No user credentials,
 // no arbitrary download URL, and no assumption that an asset already exists.
-const RELEASE:&str="https://github.com/ThunderStrikerKR/TSBH/releases/download/address-data-v1/";
+const RELEASE:&str="https://github.com/ThunderStrikerKR/asterism-public-data/releases/download/address-data-v1/";
 const MAX_ARCHIVE:u64=2_000_000_000;
 const MAX_EXTRACT:u64=8_000_000_000;
 static SYNC_LOCK:Mutex<()>=Mutex::new(());

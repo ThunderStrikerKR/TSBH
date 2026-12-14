@@ -5,7 +5,7 @@ use eframe::egui::{Context,Id};
 use serde_json::{Value,Map};
 use std::{io::Read,sync::Arc};
 
-const DATA_URL:&str="https://raw.githubusercontent.com/ThunderStrikerKR/TSBH/main/egui-app/resources/holidays.json";
+const DATA_URL:&str="https://raw.githubusercontent.com/ThunderStrikerKR/asterism-public-data/main/data/holidays.json";
 const MAX_BYTES:u64=2*1024*1024;
 fn cache_id()->Id{Id::new("official-holiday-display-data")}
 fn day_key(date:NaiveDate)->String{date.format("%Y-%m-%d").to_string()}
