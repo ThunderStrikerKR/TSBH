@@ -403,10 +403,19 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
 
     if current{
         // The writer must independently reject a missing frozen policy.
-        let mut invalid=confirmed.clone();
-        invalid["orders"][0]["confirmationSnapshot"].as_object_mut().unwrap().remove("salesChannelTerms");
-        assert!(write_snapshot(&mut conn,invalid,saved["revision"].as_u64().unwrap(),true).is_err());
-        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        for wrong in ["missing","method","payment"]{
+            let mut invalid=confirmed.clone();
+            let order=&mut invalid["orders"][0];
+            match wrong{
+                "missing"=>{order["confirmationSnapshot"].as_object_mut().unwrap().remove("salesChannelTerms");}
+                "method"=>{order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!(if pickup{"PARCEL"}else{"PICKUP"});}
+                _=>{order["clientSnapshot"]["payment"]=json!(if consumer||dealer_delivery{"POSTPAID"}else{"PREPAID"});}
+            }
+            let error=write_snapshot(&mut conn,invalid,saved["revision"].as_u64().unwrap(),true)
+                .expect_err("invalid first confirmation must not enter SQLite");
+            assert!(error.contains(if wrong=="payment"{"최초 확정 결제 조건"}else{"최초 확정 판매 경로"}),"{wrong}: {error}");
+            assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        }
     }
     let committed=write_snapshot(
         &mut conn,confirmed,saved["revision"].as_u64().unwrap(),true

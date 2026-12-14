@@ -115,14 +115,24 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
             && list(event, "shipmentIds").iter().filter_map(Value::as_str).any(|id| shipment_ids.contains(id))
     });
     if !has_event { return Err("주문 확인 완료 기록이 없습니다.".into()); }
-    // The common B2B decision deliberately skips frozen orders. Reuse it
-    // against a temporary first-confirmation input, never the live order.
-    if matches!(order["orderType"].as_str(),Some("AGENCY"|"DEALER")){
-        let client=list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
-            .ok_or("확정 주문의 거래처를 확인하세요.")?;
-        let mut draft=order.clone();
+    // The common attribution decision deliberately skips frozen orders.
+    // Reuse a temporary first-confirmation input, never the live order.
+    let b2b=matches!(order["orderType"].as_str(),Some("AGENCY"|"DEALER"));
+    let current=bando_data_access::native_rules::sales_channel_decision::is_current_order(next,order);
+    let mut draft=Value::Null;
+    if b2b||current{
+        draft=order.clone();
         draft["confirmedAt"]=Value::Null;
         draft["pricesLocked"]=Value::Bool(false);
+    }
+    if current{
+        // Independent SQLite admission must reject a missing or forged
+        // frozen policy even if the caller omitted UI preflight.
+        bando_data_access::native_rules::validate_first_confirmation_terms(next,order,&draft)?;
+    }
+    if b2b{
+        let client=list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
+            .ok_or("확정 주문의 거래처를 확인하세요.")?;
         let decision=bando_data_access::native_rules::reception_sales_channel_decision(next,&draft,client);
         if !matches!(decision["status"].as_str(),Some("AUTO"|"MANUAL"))||
             order["businessId"]!=decision["businessId"]||order["salesChannelId"]!=decision["salesChannelId"]{
