@@ -70,7 +70,7 @@ jobs:
         # The dispatcher crate links bando-data-access as a dependency; its
         # private unit tests are not executed by the dispatcher test binary.
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && steps.rust_toolchain.outcome == 'success' && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib validation_transitions::tests:: -- --nocapture
+        run: 'cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib validation_transitions::tests:: -- --nocapture'
       - name: Verify supplied Hongcheon school order through native recognition
         if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml hongcheon_school_reception_keeps_two_phones_and_three_order_quantities -- --nocapture
