@@ -287,6 +287,7 @@ const retiredControlAliases = {
     "modal_flow_workspace_measured",
     "modal_workspace_footer_reserve",
     "modal_editor_workspace",
+    "fixed_form_editor_window",
     "ModalMasterLayout",
     "modal_master_layout",
     "ModalMasterWorkspace",
@@ -1149,7 +1150,7 @@ const compositeContracts = {
   "table/mod.rs:export_history_action_cell":{"control_cell":1},
   "table/mod.rs:history_order_action_cell":{"control_cell":1},
   "table/mod.rs:history_shipment_action_cell":{"control_cell":1},
-  "settings_view.rs:show_sender_modal":{"settings_layout::editor_sections":1,"ui_layout::fixed_result_viewport":1,"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
+  "settings_view.rs:show_sender_modal":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"ui_layout::fixed_result_viewport":1,"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
   "settings_layout.rs:sender_location_row":{"ui_layout::fixed_row":2,"checkbox::checkbox":1,"table::sender_location_owner_status":1},
   "ui_layout.rs:management_toolbar_slot":{"toolbar_slot":1},
   "ui_layout.rs:freight_assignment_toolbar_slot":{"toolbar_slot":1,"management_toolbar_trailing_rect":1,"apply_spacing_role":1},
@@ -1196,15 +1197,15 @@ const compositeContracts = {
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
-  "settings_view.rs:show_dispatch_modal":{"settings_layout::detail_actions":1,"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
+  "settings_view.rs:show_dispatch_modal":{"popup::fixed_form_editor_window":1,"settings_layout::detail_actions":1,"settings_layout::fulfillment_choices":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_error":1},
   "settings_view.rs:show_price_tiers":{"settings_layout::card_surface":1,"settings_layout::card_header":1,"settings_layout::card_save_footer":1},
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
-  "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::modal_editor_workspace":1,".footer":1},
-  "settings_view.rs:show_business_modal":{"settings_layout::editor_sections":1},
-  "settings_view.rs:show_channel_modal":{"settings_layout::editor_sections":1},
+  "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
+  "settings_view.rs:show_business_modal":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
+  "settings_view.rs:show_channel_modal":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
   "settings_layout.rs:address_search_controls":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:fulfillment_choices":{"popup::modal_labeled_row_with_width":1,"checkbox::compact_group":1,"popup::modal_body_pair_with_gap":1,"checkbox::checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
@@ -1309,7 +1310,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   ".with_registry_action_minimum","button::registry_action_width",".restrict_shared_clip",".set_clip_rect",".with_shared_clip",".set_width",".set_min_width",".set_max_width"];
 const fixedFormScopes=new Set(["settings_view.rs:show_business_modal","settings_view.rs:show_channel_modal",
   "settings_view.rs:show_dispatch_modal","settings_view.rs:show_sender_modal","settings_layout.rs:transfer_dialog"]);
-const fixedFormRawBans=[".body_region",".scroll_region","scrollbar::fixed_form_viewport","scrollbar::scroll_area",
+const fixedFormRawBans=["popup::modal_window","popup::modal_editor_workspace",".frame",".body_region",".scroll_region","scrollbar::fixed_form_viewport","scrollbar::scroll_area",
   "scrollbar::apply_management_scroll_role","theme::scroll_rail_geometry",".set_clip_rect",".restrict_shared_clip",
   ".set_width",".set_min_width",".set_max_width"];
 const compositeRawBans = {
@@ -1392,7 +1393,7 @@ export function auditComposite(source,file,requireCalls=false,review=null){
     // silently reusing the old generic viewport. Existing list/viewer roles
     // outside settings are not reclassified by this rule.
     if(file==="settings_view.rs"&&!fixedFormScopes.has(scope)
-      &&["modal_editor_workspace","modal_flow_workspace","modal_flow_workspace_measured"].some(name=>match(i,"popup::"+name)))
+      &&["fixed_form_editor_window","modal_editor_workspace","modal_flow_workspace","modal_flow_workspace_measured"].some(name=>match(i,"popup::"+name)))
       flag(i,"new settings modal requires an explicit reviewed body role: "+scope);
     if(v[i]==="fixed_form_viewport"&&!["scrollbar/mod.rs","popup/mod.rs"].includes(file)&&!testOnlyUiFile(file))
       flag(i,"fixed form viewport must be called through its popup owner: "+scope);
@@ -2509,12 +2510,19 @@ function auditSettingsSectionContracts(source,file,partial=false){
         expect(body,forbidden+"(",0);
       expect(entry,"let bounds=form.available_rect_before_wrap();let content_width=bounds.width();let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});");
       expect(entry,"modal_master_controlled_spacing(form);");
+      expect(code,"const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;");
+      expect(code,"frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;");
+      expect(code,"let right_chrome_reserve=theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT;");
+      expect(code,"let content_width=width+right_chrome_reserve;");
+      expect(code,"let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};");
+      expect(code,"line.spacing_mut().item_spacing.x=theme::SPACE_12;line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;");
+      expect(code,"form_field_label_sized(line,label,width);line.spacing_mut().item_spacing.x=theme::SPACE_8;control(line)");
     }catch(error){flag(0,error.message);}
     return hits;
   }
   if(file==="settings_layout.rs"){
     expect(code,"ModalSectionStack",5);expect(code,"modal_section_stack",2);
-    expect(code,"fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{preferred.min((ui.available_width()-theme::SPACE_8-action_min).max(1.0))}");
+    expect(code,"fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{preferred.min((ui.available_width()-theme::SPACE_12-action_min).max(1.0))}");
     expect(code,"let label_width=action_label_width(ui,label_width,button_width);");
     // The closed command owner alone chooses labels, order and semantic roles.
     try{
@@ -2858,9 +2866,10 @@ function sectionTitleSelfTest(){
 
 function enforcementPolicySelfTest(){
   const review=[];
-  const form="fn show_business_modal(){settings_layout::editor_sections(workspace,id,height,true,true,state,render);}";
+  const form="fn show_business_modal(){popup::fixed_form_editor_window(ctx,title,id,area,width,height,true,|workspace|{settings_layout::editor_sections(workspace,id,height,true,true,state,render);});}";
   const formHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_modal"));
   assert.equal(formHits(form).length,0);
+  assert.ok(formHits(form.replace("fixed_form_editor_window","modal_editor_workspace")).length>0);
   assert.ok(formHits(form.replace("editor_sections","scroll_region")).length>0);
   assert.ok(formHits(form.replace("settings_layout::","other::")).length>0);
   assert.ok(formHits(form.replace("render);","render);ui.set_clip_rect(rect);")).length>0);

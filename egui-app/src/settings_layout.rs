@@ -74,7 +74,7 @@ pub(super) fn card_header(form:&mut Ui,title:&str,add:Option<(&str,bool)>)->bool
 /// Keep the usual label width whenever possible, but reserve the measured
 /// native action minimum before any control in the row is allocated.
 fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{
-    preferred.min((ui.available_width()-theme::SPACE_8-action_min).max(1.0))
+    preferred.min((ui.available_width()-theme::SPACE_12-action_min).max(1.0))
 }
 
 /// Measure the native action before allocating the input. The action width is
@@ -205,11 +205,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
     let mut apply=None;
     let (title,backdrop,window,body,apply_label)=role.dialog();
     crate::popup::modal_backdrop(ctx,backdrop,false);
-    crate::popup::modal_window(ctx,title,window,area).fixed_size(egui::vec2(width,height+
-        theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-        .show(ctx,|ui|{
-            ui.apply_shared_width(CardWidthPolicy::Fixed,width);
-            let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+    let close=crate::popup::fixed_form_editor_window(ctx,title,window,area,width,height,!busy,|workspace|{
                 apply=workspace.fixed_form_region(body,height,render);
                 workspace.footer(|left|{
                     if crate::button::action(left,"취소",theme::ButtonRole::Standard,!busy).clicked(){cancel=true;}
@@ -217,8 +213,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
                     if !crate::button::action(right,apply_label,theme::ButtonRole::Primary,!busy&&apply.is_some()).clicked(){apply=None;}
                 });
             });
-            cancel|=close;
-        });
+    cancel|=close;
     (cancel,apply)
 }
 

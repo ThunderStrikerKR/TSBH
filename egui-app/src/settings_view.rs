@@ -1027,11 +1027,7 @@ impl SettingsView{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
             let height=crate::popup::modal_editor_body_max_height(area.height()).min(460.0);
             crate::popup::modal_backdrop(ctx,"dispatch-editor-backdrop",false);
-            crate::popup::modal_window(ctx,title,"dispatch-editor",area).fixed_size(egui::vec2(width,height+
-                theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-                .show(ctx,|ui|{
-                    ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                    let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+            let close=crate::popup::fixed_form_editor_window(ctx,title,"dispatch-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                     sections.section("입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
@@ -1127,7 +1123,6 @@ impl SettingsView{
                         });
                     });
                     cancel|=close;
-                });
         }
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_combined_selection(&mut modal.row,&result);modal.error=None;}
@@ -1247,11 +1242,7 @@ impl SettingsView{
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
         crate::popup::modal_backdrop(ctx,"business-editor-backdrop",false);
-        crate::popup::modal_window(ctx,title,"business-editor",area).fixed_size(egui::vec2(width,height+
-            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-            .show(ctx,|ui|{
-                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+        let close=crate::popup::fixed_form_editor_window(ctx,title,"business-editor",area,width,height,!busy,|workspace|{
                     settings_layout::editor_sections(workspace,"business-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                 sections.section("사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
@@ -1358,7 +1349,6 @@ impl SettingsView{
                     });
                 });
                 cancel|=close;
-            });
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){
                 let before=modal.row.get("address").cloned();
@@ -1481,11 +1471,7 @@ impl SettingsView{
         let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
         let height=crate::popup::modal_editor_body_max_height(area.height()).min(570.0);
         crate::popup::modal_backdrop(ctx,"channel-editor-backdrop",false);
-        crate::popup::modal_window(ctx,title,"channel-editor",area).fixed_size(egui::vec2(width,height+
-            theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-            .show(ctx,|ui|{
-                ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",true,|workspace|{
+        let close=crate::popup::fixed_form_editor_window(ctx,title,"channel-editor",area,width,height,true,|workspace|{
                     settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{
                             let before=modal.row.clone();
                             sections.section("판매 경로 정보",|ui|{
@@ -1549,7 +1535,6 @@ impl SettingsView{
                     });
                 });
                 cancel|=close;
-            });
         if cancel{return;}
         if apply{
             let mut row=modal.row.clone();let mut id=field(&row,"id");
@@ -1778,11 +1763,7 @@ impl SettingsView{
             let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
             let height=crate::popup::modal_editor_body_max_height(area.height()).min(690.0);
             crate::popup::modal_backdrop(ctx,"sender-editor-backdrop",false);
-            crate::popup::modal_window(ctx,title,"sender-editor",area).fixed_size(egui::vec2(width,height+
-                theme::MODAL_HEADER_HEIGHT+crate::popup::modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
-                .show(ctx,|ui|{
-                    ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
-                    let (close,_,_)=crate::popup::modal_editor_workspace(ui,title,"닫기",!busy,|workspace|{
+            let close=crate::popup::fixed_form_editor_window(ctx,title,"sender-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
                                         let old=modal.row.clone();
                                         self.sender_fields(sections,&mut modal.row);
@@ -1835,7 +1816,6 @@ impl SettingsView{
                         });
                     });
                     cancel|=close;
-                });
         }
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_sender_selection(&mut modal.row,&result);modal.notice="주소를 적용했습니다.".into();}

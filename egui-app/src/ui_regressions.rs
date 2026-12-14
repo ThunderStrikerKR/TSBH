@@ -1494,6 +1494,7 @@ pub(crate) mod general_screen_geometry_tests {
                 let mut reached_rules=Vec::new();
                 let needs_status=matches!(kind,0|1|2|3|7);
                 let mut reached_status=!needs_status;
+                let mut rail_verified=kind!=0||height>650.0;
                 for frame in 0..20{
                     let events=target.map_or_else(Vec::new,|pos|vec![
                         egui::Event::PointerMoved(pos),
@@ -1517,6 +1518,23 @@ pub(crate) mod general_screen_geometry_tests {
                     let forms=samples.iter().filter(|s|s.role=="stable form viewport").collect::<Vec<_>>();
                     assert_eq!(forms.len(),1,"settings form {kind} did not reach the common viewport");
                     let form=forms[0].form.expect("native form bounds");
+                    let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=form.outer.top()+0.5)
+                        .expect("native modal header").rect;
+                    assert!((form.outer.left()-header.left()-12.0).abs()<=0.5
+                        &&(form.outer.right()-header.right()-9.0).abs()<=0.5,
+                        "edge form must reclaim the right inset and frame padding without moving chrome");
+                    if kind==0&&frame==2{
+                        let painted=crate::ui_test_support::painted_text_rects(&_output,"상호명");
+                        let label=samples.iter().find(|s|s.role=="form label"&&painted.iter()
+                            .any(|(r,_)|s.rect.expand(0.5).contains_rect(*r))).expect("business name label");
+                        assert!(painted.iter().any(|(r,clip)|label.rect.expand(0.5).contains_rect(*r)
+                            &&clip.expand(0.5).contains_rect(*r)&&(r.right()-label.rect.right()).abs()<=0.5),
+                            "native fitting label must be right aligned");
+                        assert!(samples.iter().any(|s|s.role=="input"&&s.form.is_some()
+                            &&(s.rect.center().y-label.rect.center().y).abs()<=0.5
+                            &&(s.rect.left()-label.rect.right()-12.0).abs()<=0.5),
+                            "native name input must start 12pt after its label");
+                    }
                     // Diagnose the original overflowing native control before
                     // its geometry can cause a secondary section-rule failure.
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
@@ -1560,7 +1578,7 @@ pub(crate) mod general_screen_geometry_tests {
                         let right=(form.outer.right()-30.0).min(form.inner.right()-12.0);
                         // The real business editor, including optional sections, must
                         // paint a native rail with the approved clearance at settled scroll.
-                        if kind==0&&frame==19&&height<=650.0{
+                        if !rail_verified&&(form.outer.right()-form.inner.right()-18.0).abs()<=0.5{
                             fn collect_form_rails(shape:&egui::Shape,clip:Rect,inner:Rect,outer:Rect,out:&mut Vec<Rect>){
                                 match shape{
                                     egui::Shape::Rect(r) if (r.rect.width()-10.0).abs()<=1.0
@@ -1575,11 +1593,13 @@ pub(crate) mod general_screen_geometry_tests {
                             for shape in &_output.shapes{
                                 collect_form_rails(&shape.shape,shape.clip_rect,form.inner,form.outer,&mut rails);
                             }
-                            assert!(!rails.is_empty(),"overflowing business form must paint its native rail");
-                            for rail in rails{
-                                assert!(rail.left()-stack.rect.right()>=16.0-0.5,
-                                    "business form actual rail clearance: {rail:?} {:?}",stack.rect);
+                            for rail in &rails{
+                                assert!(rail.left()-stack.rect.right()>=16.0-0.5
+                                    &&(rail.right()-header.right()-5.0).abs()<=0.5
+                                    &&(form.outer.right()-rail.right()-4.0).abs()<=0.5,
+                                    "native edge rail must preserve clearance and chrome grid: {rail:?} {:?}",stack.rect);
                             }
+                            rail_verified=!rails.is_empty();
                         }
                         assert!(near(stack.rect.left(),form.inner.left())&&near(stack.rect.right(),right),
                             "settings form {kind}, width {width}, scale {scale}: stack {:?} disagrees with independent rail {right}",stack.rect);
@@ -1720,9 +1740,11 @@ pub(crate) mod general_screen_geometry_tests {
                     }
                     let current_footer=samples.iter().rev().find(|s|s.role=="popup")
                         .expect("fixed modal footer").rect;
+                    assert!((current_footer.left()-header.left()).abs()<=0.5
+                        &&(current_footer.right()-header.right()).abs()<=0.5,"modal footer must keep the header grid");
                     if let Some(old)=footer{assert_rect_geometry("fixed form footer",current_footer,old,0.5);}
                     else{footer=Some(current_footer);}
-                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v)&&reached_status{break;}
+                    if reached.iter().all(|v|*v)&&reached_rules.iter().all(|v|*v)&&reached_status&&rail_verified{break;}
                     // Drive the real outer native scrollbar; keep the pointer
                     // near the top-left, away from the nested sender list.
                     target=Some(egui::pos2(form.inner.left()+4.0,form.inner.top()+10.0));
@@ -1731,6 +1753,7 @@ pub(crate) mod general_screen_geometry_tests {
                     "settings form {kind}: some real inputs/actions cannot be reached by scrolling");
                 assert!(reached_rules.iter().all(|v|*v),"settings form {kind}: some section boundaries cannot be reached");
                 assert!(reached_status,"settings form {kind}: reserved validation status cannot be reached");
+                assert!(rail_verified,"overflowing business form did not verify native edge rail paint");
             }
         }
     }

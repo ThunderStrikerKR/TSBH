@@ -817,7 +817,7 @@ mod shared_component_screen_trace_tests{
     fn stable_form_detector_rejects_rail_overlap_and_horizontal_clip(){
         let outer=Rect::from_min_size(egui::pos2(20.0,20.0),egui::vec2(300.0,200.0));
         let inner=outer.with_max_x(outer.right()-18.0);
-        let rect=Rect::from_min_max(egui::pos2(30.0,30.0),egui::pos2(outer.right()-22.0,66.0));
+        let rect=Rect::from_min_max(egui::pos2(30.0,30.0),egui::pos2(outer.right()-30.0,66.0));
         let mut good=hit_sample("input","form",rect,egui::Order::Middle,true,false);
         good.clip=inner;good.form=Some(FormViewportGeometry{outer,inner});
         assert!(assert_form_control_bounds(&good,0.25));

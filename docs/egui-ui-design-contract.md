@@ -790,3 +790,8 @@
 
 - 사용자 Q1로 설정의 목록 조작/상태 및 폼 정보 위계 개선 승인. 우선 SUI-04/05/09/10의 공통 기반 구현: `settings_layout::card_surface` 및 optional-action `card_header`로 실제 모든 설정 카드 프레임 및 제목 높이 통일. 카드 사이 간격 `CardStack` 단일 소유, 기본/파일/시스템/조건부 송하인 레거시 경로 연결. 기존 추가/저장 권한과 업무 이벤트 보존. 기존 static composition 및 title gate에서 직접 프레임 및 개별 gap 재도입 차단. 신규 CI job 없음.
 - SUI-01/02/03: 계좌 직접편집 예외 유지, 입출고지 상세 편집 방식 기준으로 송하인/사업자/판매 경로 이전 설계. 행별 관리 권한, 이전 연결 및 저장 시점 검증 후 별도 적용 필요. SUI-06/07/08 정보 위계 세부 재편 미적용. 현재 폭 상한 및 카드 높이 실측 검증 미완료. SUI-09/10도 잔여 경로 검증 후 종결. Work/새 브랜치/수동 CI 없음. PATCHED / NOT_VERIFIED.
+
+### 307차 SGR-02 / FLA — 고정 폼 외곽 레일 및 라벨 정렬 (2026-12-14 KST, Q1 승인)
+
+- 기준 MAIN 937fbefd0a9f20a3f56fa4d0f1208c75ac9630f3. 설정 사업자/입출고지/송하인/판매 경로 편집 및 3개 이전 팝업은 새 공통 fixed_form_editor_window로만 진입. 기존 native Window/scrollbar 및 16pt 본문 유격/30pt 예약 유지. 기존 오른쪽 content inset 12pt를 body rail에 제공하고 frame 오른쪽 padding 12→3pt(1pt stroke + 4pt outer margin + 3pt padding = 8pt), 기존 window content width +9pt로 동일 외곽 폭 보존. header/footer는 기존 폭을 유지하며 body만 21pt 회복. 음수 여백/clip 확대/가짜 rail 없음. 기타 modal 및 일반/표 scrollbar 변경 없음.
+- 공통 sized form label fitting caption 오른쪽 정렬, overflow 기존 시작점/tooltip 유지, modal label→control gap 12pt, control 간 기존 8pt, pair minimum/action label reservation 동기화. 기존 입력 내부/소제목/독립 체크박스/표 역할 보존. 기존 디자인 규격 및 실제 native geometry 검사에 설정 rail/header/footer 좌표, 사업자 label paint/12pt gap, 필수 rail paint 회수(조기 break 차단) 및 기존 30pt detector fixture 정합화. 기존 shared UI 소유권 계약에 새 공통 진입 강제. 생산 업무 데이터/저장/검증 로직 및 workflow 변경 없음. PATCHED / NOT_VERIFIED, native CI와 실제 Windows 화면 및 rail drag 확인 필요. Work/새 브랜치/수동 CI/추가 빌드 없음.

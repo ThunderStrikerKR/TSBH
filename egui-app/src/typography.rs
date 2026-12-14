@@ -474,7 +474,7 @@ pub fn caption_with_state(text:&str,state:TextState)->RichText{
 }
 pub fn field_label(text: &str) -> RichText { render(text, Role::FieldLabel) }
 
-/// Shared field-label typography laid out for exact left-edge painting.
+/// Shared field-label typography; the form owner positions the measured galley.
 /// A fixed-width egui Label can otherwise center its glyphs inside the
 /// recipient label column, making short labels drift toward the input.
 pub fn field_label_galley(

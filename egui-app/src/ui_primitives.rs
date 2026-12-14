@@ -299,7 +299,9 @@ pub fn form_field_label_sized(ui:&mut Ui,label:&str,width:f32)->Response {
     let (rect,response)=ui.shared_allocate_exact_size(
         Vec2::new(width,theme::INPUT_HEIGHT),Sense::hover()
     );
-    let pos=egui::pos2(rect.left(),
+    // Right-align fitting captions. Overflow retains the readable prefix and
+    // existing full-caption hover instead of painting through the column.
+    let pos=egui::pos2((rect.right()-galley.size().x).max(rect.left()),
         rect.top()+typography::form_label_text_y(rect.height(),galley.size().y));
     let overflow=galley.size().x>rect.width()+0.5;
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).galley(pos,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));

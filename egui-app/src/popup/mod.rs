@@ -13,6 +13,9 @@ use crate::ui_primitives::{truncated_label,section_divider,form_field_label_size
 use crate::scrollbar::{scroll_area,ScrollAxes};
 
 const MODAL_EDGE_ACTION_SHIFT: f32 = theme::SPACE_8;
+// Keep the native 4pt outer rail margin and the 1pt frame stroke inside
+// the 8pt edge gutter. The released frame padding belongs to the body only.
+const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;
 const MODAL_MASTER_TOOLBAR_RULE_GAP: f32 = theme::SPACE_12;
 const MODAL_SECTION_RADIUS: u8 = theme::SECTION_RADIUS;
 const MODAL_BACKDROP_ALPHA: u8 = 144;
@@ -237,6 +240,7 @@ impl ModalEditorGeometry {
 pub(crate) struct ModalEditorWorkspace<'a> {
     ui:&'a mut Ui,
     geometry:ModalEditorGeometry,
+    right_chrome_reserve:f32,
 }
 impl ModalEditorWorkspace<'_> {
     pub(crate) fn header(&mut self,title:&str,close_label:&str,enabled:bool)->bool{
@@ -288,7 +292,8 @@ impl ModalEditorWorkspace<'_> {
     /// regions. Only the master owns the outer inset and structural gaps.
     pub(crate) fn body_region<R>(&mut self,contents:impl FnOnce(&mut Ui)->R)->R{
         self.before_body();
-        let body=modal_plain_body_region(self.ui,contents);
+        let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};
+        let body=modal_plain_body_region(self.ui,right,contents);
         self.geometry.body=Some(body.response.rect);
         body.inner
     }
@@ -328,7 +333,7 @@ impl ModalEditorWorkspace<'_> {
 
     pub(crate) fn footer_single<R>(&mut self,actions:impl FnOnce(&mut Ui)->R)->egui::InnerResponse<R>{
         self.before_footer();
-        let (response,rect)=modal_action_row_measured(self.ui,actions);
+        let (response,rect)=self.chrome(|ui|modal_action_row_measured(ui,actions));
         self.geometry.footer=Some(rect);
         response
     }
@@ -375,7 +380,19 @@ impl ModalEditorWorkspace<'_> {
         trailing:impl FnOnce(&mut Ui),
     ){
         self.before_footer();
-        self.geometry.footer=Some(modal_action_row_split_measured(self.ui,leading,trailing));
+        let rect=self.chrome(|ui|modal_action_row_split_measured(ui,leading,trailing));
+        self.geometry.footer=Some(rect);
+    }
+
+    // Only the edge-form window lends its right frame padding to the body.
+    // Header/footer retain their original chrome grid and interaction bounds.
+    fn chrome<R>(&mut self,draw:impl FnOnce(&mut Ui)->R)->R{
+        if self.right_chrome_reserve==0.0{return draw(self.ui);}
+        let width=(self.ui.available_width()-self.right_chrome_reserve).max(1.0);
+        self.ui.scope(|ui|{
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
+            draw(ui)
+        }).inner
     }
 }
 
@@ -390,7 +407,7 @@ pub(crate) fn modal_flow_workspace_measured<R>(
 )->(R,ModalEditorGeometry){
     ui.scope(|layout|{
         modal_master_controlled_spacing(layout);
-        let mut owner=ModalEditorWorkspace{ui:layout,geometry:ModalEditorGeometry::default()};
+        let mut owner=ModalEditorWorkspace{ui:layout,geometry:ModalEditorGeometry::default(),right_chrome_reserve:0.0};
         let value=contents(&mut owner);
         #[cfg(test)]
         for rect in [owner.geometry.header,owner.geometry.body,owner.geometry.footer].into_iter().flatten(){
@@ -408,9 +425,16 @@ pub(crate) fn modal_editor_workspace<R>(
     ui:&mut Ui,title:&str,close_label:&str,enabled:bool,
     contents:impl FnOnce(&mut ModalEditorWorkspace<'_>)->R,
 )->(bool,R,ModalEditorGeometry){
+    modal_editor_workspace_inner(ui,title,close_label,enabled,0.0,contents)
+}
+
+fn modal_editor_workspace_inner<R>(
+    ui:&mut Ui,title:&str,close_label:&str,enabled:bool,right_chrome_reserve:f32,
+    contents:impl FnOnce(&mut ModalEditorWorkspace<'_>)->R,
+)->(bool,R,ModalEditorGeometry){
     modal_master_controlled_spacing(ui);
     let (header,_)=ui.shared_allocate_exact_size(
-        Vec2::new(ui.available_width(),theme::MODAL_HEADER_HEIGHT),
+        Vec2::new((ui.available_width()-right_chrome_reserve).max(1.0),theme::MODAL_HEADER_HEIGHT),
         Sense::hover()
     );
     let close=modal_master_header_in_rect(
@@ -419,7 +443,7 @@ pub(crate) fn modal_editor_workspace<R>(
     let mut owner=ModalEditorWorkspace{
         ui,geometry:ModalEditorGeometry{
             header:Some(header),..Default::default()
-        },
+        },right_chrome_reserve,
     };
     let value=contents(&mut owner);
     #[cfg(test)]
@@ -427,6 +451,27 @@ pub(crate) fn modal_editor_workspace<R>(
         crate::ui_test_support::record_component_geometry("popup",rect,owner.ui.clip_rect(),None);
     }
     (close,value,owner.geometry)
+}
+
+/// Fixed form window: spend the existing right-side padding on the native
+/// scrollbar without changing outer window size, header or footer placement.
+pub(crate) fn fixed_form_editor_window(
+    ctx:&egui::Context,title:&str,id:&'static str,area:Rect,width:f32,height:f32,enabled:bool,
+    contents:impl FnOnce(&mut ModalEditorWorkspace<'_>),
+)->bool{
+    let right_chrome_reserve=theme::MODAL_PANEL_PADDING_X-FIXED_FORM_FRAME_RIGHT;
+    let content_width=width+right_chrome_reserve;
+    let mut frame=modal_frame();
+    frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;
+    let mut close=false;
+    modal_window(ctx,title,id,area).frame(frame).fixed_size(Vec2::new(content_width,height+
+        theme::MODAL_HEADER_HEIGHT+modal_workspace_footer_reserve()+theme::MODAL_MASTER_WORKSPACE_GAP))
+        .show(ctx,|ui|{
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
+            let (closed,_,_)=modal_editor_workspace_inner(ui,title,"닫기",enabled,right_chrome_reserve,contents);
+            close=closed;
+        });
+    close
 }
 
 /// Approved OCR modal geometry, now the default structural baseline for
@@ -930,11 +975,11 @@ pub(crate) fn show_management_menu<R>(
 /// Single plain-body inset for both decision and editor workspaces.
 /// Keep the actual content edges equal to the title/footer content grid.
 fn modal_plain_body_region<R>(
-    ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R
+    ui:&mut Ui,right_inset:f32,contents:impl FnOnce(&mut Ui)->R
 )->egui::InnerResponse<R>{
     let inset=theme::MODAL_MASTER_CONTENT_INSET;
-    let width=(ui.available_width()-2.0*inset).max(1.0);
-    Frame::NONE.inner_margin(egui::Margin::symmetric(inset as i8,0))
+    let width=(ui.available_width()-inset-right_inset).max(1.0);
+    Frame::NONE.inner_margin(egui::Margin{left:inset as i8,right:right_inset as i8,top:0,bottom:0})
         .show(ui,|content|{
             content.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
             modal_form_row_spacing(content);
@@ -1067,7 +1112,7 @@ impl DecisionWorkspace<'_>{
         let top=self.ui.cursor().top();
         let target=self.header_bottom.unwrap_or(top)+theme::MODAL_MASTER_WORKSPACE_GAP;
         self.ui.add_space((target-top).max(0.0));
-        let body=modal_plain_body_region(self.ui,contents);
+        let body=modal_plain_body_region(self.ui,theme::MODAL_MASTER_CONTENT_INSET,contents);
         self.body_bottom=Some(body.response.rect.bottom());
         body.inner
     }
@@ -1371,12 +1416,14 @@ pub(crate) fn modal_labeled_row_with_width<R>(
     ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R {
     ui.horizontal(|line|{
-        line.spacing_mut().item_spacing.x=theme::SPACE_8;
+        line.spacing_mut().item_spacing.x=theme::SPACE_12;
         line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
         // Leave room for the control on narrow windows; never turn the
         // label into a separate vertical row.
-        let width=label_width.min((line.available_width()-theme::SPACE_8-60.0).max(1.0));
+        let width=label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0));
         form_field_label_sized(line,label,width);
+        // The 12pt gap belongs only to the label/value pair.
+        line.spacing_mut().item_spacing.x=theme::SPACE_8;
         control(line)
     }).inner
 }
@@ -1421,7 +1468,7 @@ pub(crate) fn modal_body_pair_with_gap<S>(
 /// Keep labeled field pairs together when the viewport is too narrow for two columns.
 pub(crate) fn modal_form_pair<S>(ui:&mut Ui,state:&mut S,label_width:f32,
     left:impl FnOnce(&mut Ui,&mut S),right:impl FnOnce(&mut Ui,&mut S)){
-    let minimum=2.0*(label_width+theme::SPACE_8+100.0)+theme::SPACE_8;
+    let minimum=2.0*(label_width+theme::SPACE_12+100.0)+theme::SPACE_8;
     if ui.available_width()>=minimum{
         ui.columns(2,|cols|{left(&mut cols[0],state);right(&mut cols[1],state);});
     }else{

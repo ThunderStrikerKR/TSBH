@@ -658,6 +658,7 @@
     "module | # [ derive ( Clone , Debug , Default ) ] pub ( crate ) struct ModalEditorGeometry {",
     "module | pub ( crate ) fn decision_content < R > ( ui : & mut Ui , title : & str , cancel_label : & str , enabled : bool , body : impl FnOnce ( & mut Ui ) , actions : impl FnOnce ( & mut Ui ) -> R ) -> ( bool , R ) {",
     "module | pub ( crate ) fn decision_workspace < R > ( ui : & mut Ui , contents : impl FnOnce ( & mut DecisionWorkspace < ' _ > ) -> R ) -> R {",
+    "module | pub ( crate ) fn fixed_form_editor_window ( ctx : & egui :: Context , title : & str , id : & ' static str , area : Rect , width : f32 , height : f32 , enabled : bool , contents : impl FnOnce ( & mut ModalEditorWorkspace < ' _ > ) , ) -> bool {",
     "module | pub ( crate ) fn modal_action_row < R > ( ui : & mut Ui , actions : impl FnOnce ( & mut Ui ) -> R ) -> egui :: InnerResponse < R > {",
     "module | pub ( crate ) fn modal_backdrop ( ctx : & egui :: Context , id : & ' static str , nested : bool ) {",
     "module | pub ( crate ) fn modal_body_height_budget ( work_area_height : f32 , has_footer : bool ) -> f32 {",
