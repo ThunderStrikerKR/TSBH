@@ -1198,3 +1198,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 321차 A06~08 최초 화면 품질 실증 보강
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 321차 A06~08 절. 주소 실제 단계/정보 위계/clip, 알림 제목/metadata/action/body, 업무 카드 4경로 실제 pointer 결과 검증을 기존 test 및 기존 shipment_list_tests 선택 내 보강. 판매경로 실제 공통 조합 역할 매핑 확인, SC 병행 변경 보존. 생산 코드 불변, 정적 source 대조만 수행. 5ed90289 layout PASS, 전체 CI 미종결. A06 COVERAGE_PATCHED/PARTIAL, A07 OPEN/A08 BLOCKED, ASR visual FAIL 유지. 실제 Rust/Windows 미검증. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 321차 A07 실행 증거 회수
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 321차 A07 절. exact ea656092/49248732677 layout PASS(failures0, 기존 advisories5, 신규 state/content 위반0), performance PASS(320차 격리 harness 수정 증거 회수). 최신 output 실패 step/진행 중, Windows 실제 compile/manual-classification 미완료. A06 신규 native 결과 미확보, A07 OPEN/A08 BLOCKED, ASR visual FAIL 유지. 소스 변경 없이 증거만 기록, 추가 CI 실행 없음.
