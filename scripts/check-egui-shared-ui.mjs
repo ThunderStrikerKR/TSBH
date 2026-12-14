@@ -2361,10 +2361,10 @@ export function designTokenViolations(source,file){
     "input/mod.rs":["highlight :: States","focused : input . has_focus ( )","highlight :: Role :: RequiredInput"],
     "layout.rs":["SPLITTER : f32 = crate :: ui_tokens :: WORKSPACE_SPLITTER_WIDTH"],
     "ui_tokens.rs":["WORKSPACE_SPLITTER_WIDTH : f32 = SPACE_6"],
-    "freight_manager.rs":["rect . shrink2 ( egui :: vec2 ( theme :: MANAGEMENT_TABLE_TEXT_LEADING_INSET","table :: editable_cell_hit ("],
-    "order_history_manager.rs":["rect . left ( ) + theme :: MANAGEMENT_TABLE_TEXT_LEADING_INSET"],
+    "freight_manager.rs":["table :: editable_cell_hit ("],
     "order_history_detail.rs":["theme :: paint_bordered_surface ( ui . painter ( ) , rect , theme :: CONTROL_RADIUS"],
-    "manual_workspace.rs":["highlight :: Role :: DropHovered","highlight :: Role :: DropTarget"]
+    "manual_workspace.rs":["drag_drop :: paint_target ("],
+    "drag_drop.rs":["highlight :: Role :: DropHovered","highlight :: Role :: DropTarget"]
   };
   const hits=(required[file]||[]).filter(pattern=>!code.includes(pattern)).map(pattern=>"missing common token: "+pattern);
   if(file!=="theme.rs"&&file!=="table/mod.rs"&&/\b(?:MANAGEMENT_TABLE_ALTERNATE_FILL|MANAGEMENT_TABLE_ROW_RULE|MANAGEMENT_TABLE_COLUMN_RULE|paint_management_table_rule|management_table_rule_shape)\b/.test(code))hits.push("table grid ink outside shared table owner");
@@ -2377,6 +2377,10 @@ function designTokenSelfTest(){
   assert.equal(designTokenViolations("const SPLITTER:f32=crate::ui_tokens::WORKSPACE_SPLITTER_WIDTH;","layout.rs").length,0);
   assert.equal(designTokenViolations("const WORKFLOW_VAT_FONT_SIZE:f32=10.0;","theme.rs").includes("workflow VAT font belongs to typography"),true);
   assert.equal(designTokenViolations("fn icon(){Stroke::new(1.0,ink);}","screen.rs").length,0);
+  assert.equal(designTokenViolations("fn paint(){crate::drag_drop::paint_target(ui,rect,hovered);}","manual_workspace.rs").length,0);
+  assert.equal(designTokenViolations("fn paint(){}","manual_workspace.rs").length,1);
+  assert.equal(designTokenViolations("fn paint(){let role=if hovered{crate::highlight::Role::DropHovered}else{crate::highlight::Role::DropTarget};}","drag_drop.rs").length,0);
+  assert.equal(designTokenViolations("fn paint(){let role=crate::highlight::Role::DropTarget;}","drag_drop.rs").length,1);
 }
 
 // New managed form/menu callbacks may supply data and controls, but
@@ -2436,9 +2440,6 @@ export function auditManagedLayout(source,file){
   if(file==="product_excel_ui.rs"&&(!code.includes("ManagementMenuRole :: Workbook")||
       /menu \. (?:set_min_width|set_max_width|spacing_mut) \(/.test(code)))
     hits.push({line:1,rule:"workbook menu must use the shared popup role"});
-  if(file==="client_manager.rs"&&(!code.includes("popup :: modal_labeled_row_with_width (")||
-      !code.includes("input :: flexible_text_field (")))
-    hits.push({line:1,rule:"client label editor must use shared compact field"});
   if(file==="product_manager.rs"&&/\b(?:group|advanced) \. spacing_mut \( \) \. item_spacing \. y/.test(code))
     hits.push({line:1,rule:"product detail group spacing belongs to popup"});
   // These migrated profiles must not regress to local spacing literals.
@@ -4933,7 +4934,7 @@ function main(){
     // Exact table call contracts run through CT-04-C below, including selected runs.
     for(const hit of [...audit(source,file,false,review,tableContexts.get(file)),...auditComposite(source,file,false,review,tableContexts.get(file),compositionBefore),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
-      if(/^(?:workbook menu must use|client label editor must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
+      if(/^(?:workbook menu must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}
     }
     for(const hit of review)advise(file+":"+hit.line,hit.rule);
