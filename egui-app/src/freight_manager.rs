@@ -2330,7 +2330,7 @@ impl FreightManager {
         let mut cancel=false;
         crate::popup::modal_backdrop(ctx,"amount-tariff-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{
-            crate::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,|sections,editor|{
+            crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,|sections,editor|{
                 sections.section("운임 정책",|ui|{
                     crate::popup::modal_grid_row(ui,"무료배송 기준",|line|{
                         crate::input::money_field(line,&mut editor.threshold,enabled);

@@ -237,6 +237,61 @@ pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
     }
 }
 
+/// Explicit template selection only: never infer an old route from a channel
+/// name, platform, or product. No orders or registry rows are modified here.
+pub const LEGACY_TEMPLATES:[(&str,&str);3]=[
+    ("AGENCY","대리발송"),("DEALER","대리점 납품"),("DIRECT_SHIPMENT_V1","직접발송")
+];
+pub fn legacy_template_policy(key:&str)->Result<SalesChannelPolicy,String>{
+    let kind=match key{
+        "AGENCY"=>LegacyOrderKind::Agency,
+        "DEALER"=>LegacyOrderKind::Dealer,
+        "DIRECT_SHIPMENT_V1"=>LegacyOrderKind::DirectShipmentV1,
+        _=>return Err("이전할 기존 업무 경로를 선택하세요.".into()),
+    };
+    let defaults=migration_defaults(kind).ok_or("이전할 업무 정책이 없습니다.")?;
+    Ok(SalesChannelPolicy{
+        workflow:defaults.workflow,pricing:defaults.pricing,payment:defaults.payment,sender:defaults.sender,
+        freight:match defaults.freight{
+            MigrationFreight::DeliveryGroup=>FreightPolicy::DeliveryGroup,
+            MigrationFreight::RegisterLegacyDirectTariff=>FreightPolicy::RegisteredTariff(super::amount_freight::LEGACY_DIRECT_TARIFF_ID.into()),
+        },
+        vat:defaults.vat,
+    })
+}
+
+/// Stage a policy on the explicitly selected existing or new channel row.
+/// Preserve every other field. Existing explicit sender overrides need
+/// separate review: never discard them while applying a template.
+pub fn stage_legacy_channel(row:&Value,key:&str)->Result<Value,String>{
+    if !row.is_object(){return Err("판매 경로 형식 오류".into());}
+    let policy=legacy_template_policy(key)?.to_value()?;
+    if let Some(previous)=row.get("policy"){
+        if previous==&policy{return Ok(row.clone());}
+        return Err("이미 등록된 업무 정책을 이전 기능으로 덮어쓸 수 없습니다.".into());
+    }
+    let mut next=row.clone();
+    next["policy"]=policy;
+    read_channel_policy(&next)?;
+    Ok(next)
+}
+
+#[cfg(test)]
+#[test]
+fn stage_legacy_channel_is_explicit_non_destructive_and_idempotent(){
+    let old=json!({"id":"c","name":"임의 명칭","businessId":"b","platform":"B2B 접수","accountId":"a","active":true});
+    let next=stage_legacy_channel(&old,"AGENCY").unwrap();
+    assert!(old.get("policy").is_none());
+    for (key,value) in old.as_object().unwrap(){assert_eq!(&next[key],value);}
+    assert_eq!(stage_legacy_channel(&next,"AGENCY").unwrap(),next);
+    assert!(stage_legacy_channel(&next,"DEALER").is_err());
+    assert!(stage_legacy_channel(&old,"RETAIL").is_err());
+    let mut conflict=old.clone();conflict["senderId"]=json!("existing");
+    assert!(stage_legacy_channel(&conflict,"DEALER").is_err());
+    let direct=stage_legacy_channel(&old,"DIRECT_SHIPMENT_V1").unwrap();
+    assert_eq!(direct["policy"]["freight"]["tariffId"],super::amount_freight::LEGACY_DIRECT_TARIFF_ID);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

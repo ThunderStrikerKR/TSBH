@@ -212,7 +212,7 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
 pub(super) fn channel_editor_body_height(_ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|_|[
         field_rows(3), // include the custom platform input
-        field_rows(3),
+        field_rows(4), // include the explicit legacy template selection
         detail_rows(editing,2),
     ])
 }
@@ -294,7 +294,7 @@ pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Optio
 
 /// Only the section stack is available to the editor callback. Validation
 /// returns borrowed status data, not another raw layout callback.
-pub(super) fn editor_sections<'a,S>(
+pub(crate) fn editor_sections<'a,S>(
     workspace:&mut crate::popup::ModalEditorWorkspace<'_>,id:&str,height:f32,
     enabled:bool,status_enabled:bool,state:&'a mut S,
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>,&'a mut S)->(Option<&'a str>,egui::Color32),

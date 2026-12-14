@@ -179,7 +179,8 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     if let Some(channels)=changes.get("salesChannels"){
         if !channels.is_array(){return Err("판매 경로 목록 형식 오류".into());}
         let mut next=settings.clone();for (key,value) in changes{next[key]=value.clone();}
-        bando_data_access::validate_sales_channel_transition_with_working_refs(&json!({"settings":&settings}),&next,&working_refs)?;
+        let catalog=PreviewStore::read_catalog(&tx)?;
+        bando_data_access::validate_sales_channel_transition_with_working_refs(&json!({"settings":&settings,"shipping":catalog["shipping"]}),&next,&working_refs)?;
     }
     if let Some(profiles)=changes.get("businessProfiles"){
         bando_data_access::validate_business_profile_transition_with_working_refs(&json!({"settings":&settings}),profiles,&working_refs)?;
@@ -240,7 +241,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
             "clients":[]
         }))?;
     }
-    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations"]
+    if ["accounts","businessProfiles","senderProfiles","salesChannels","defaultBusinessId","dispatchLocations","priceTiers"]
         .iter().any(|key|changes.contains_key(*key)){
         bando_data_access::validate_business_directory(&settings)?;
     }

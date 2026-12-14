@@ -10,7 +10,7 @@ mod account_fields;
 #[path="settings_registry.rs"]
 mod settings_registry;
 #[path="settings_layout.rs"]
-mod settings_layout;
+pub(crate) mod settings_layout;
 use settings_layout::FieldRow;
 
 #[derive(Copy,Clone,Eq,PartialEq)]
@@ -82,7 +82,7 @@ struct AccountTransfer{
 struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
-struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>}
+struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum BusinessConfirmation{Unchecked,Stale,Matched,NotMatched}
 impl BusinessConfirmation{
@@ -1482,7 +1482,7 @@ impl SettingsView{
         settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),|form,added|{
             let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
-                    open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None});
+                    open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None,legacy_template:String::new()});
                 }
             settings_registry::detail_rows(form,settings_registry::Role::Channel,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
@@ -1500,7 +1500,7 @@ impl SettingsView{
                     if clicked{
                         let current=self.directory_detail(settings_registry::Role::Channel,row).current;
                         let platform=bando_data_access::sales_channel_platform_key(row);
-                        open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None});
+                        open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None,legacy_template:String::new()});
                     }
                 });
             if let Some(modal)=open{self.channel_modal=Some(modal);}
@@ -1574,6 +1574,24 @@ impl SettingsView{
                                 });
                                 if field(&modal.row,"accountId")!=account{modal.row["accountId"]=json!(account);}
                                 directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);
+                                use bando_data_access::native_rules::sales_channel_policy::LEGACY_TEMPLATES;
+                                crate::popup::modal_grid_row(ui,"기존 업무 경로",|line|{
+                                    if modal.row.get("policy").is_some(){
+                                        line.label(typography::body("등록 완료"));
+                                    }else{
+                                        let before=modal.legacy_template.clone();
+                                        let caption=LEGACY_TEMPLATES.iter().find(|(key,_)|*key==modal.legacy_template.as_str())
+                                            .map(|(_,label)|*label).unwrap_or("미지정");
+                                        let width=line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH);
+                                        crate::dropdown::management_dropdown(line,caption,width,true,|menu|{
+                                            crate::dropdown::management_dropdown_option(menu,&mut modal.legacy_template,String::new(),"미지정");
+                                            for (key,label) in LEGACY_TEMPLATES{
+                                                crate::dropdown::management_dropdown_option(menu,&mut modal.legacy_template,key.into(),label);
+                                            }
+                                        });
+                                        if before!=modal.legacy_template{modal.error=None;}
+                                    }
+                                });
                             });
                             if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){
                                 sections.section("상세 관리",|ui|{
@@ -1603,6 +1621,12 @@ impl SettingsView{
         if apply{
             let mut row=modal.row.clone();let mut id=field(&row,"id");
             row["name"]=json!(field(&row,"name").trim());
+            if !modal.legacy_template.is_empty(){
+                match bando_data_access::native_rules::sales_channel_policy::stage_legacy_channel(&row,&modal.legacy_template){
+                    Ok(staged)=>{row=staged;if id.is_empty(){row["active"]=json!(false);}}
+                    Err(error)=>{modal.error=Some(error);self.channel_modal=Some(modal);return;}
+                }
+            }
             if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
             let mut next=rows;
             if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
@@ -2600,7 +2624,7 @@ impl SettingsView {
             },
             1=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
             2=>self.sender_modal=Some(SenderModal::edit(self.draft["senderProfiles"][0].clone())),
-            3=>self.channel_modal=Some(ChannelModal{row:self.draft["salesChannels"][0].clone(),other_platform:false,business_locked:false,error:None}),
+            3=>self.channel_modal=Some(ChannelModal{row:self.draft["salesChannels"][0].clone(),other_platform:false,business_locked:false,error:None,legacy_template:String::new()}),
             4=>self.account_transfer=Some(AccountTransfer{source:"account-0".into(),revision:1,counts:Some([2,1,1]),
                 selected:[true;3],new_mode:true,input:json!({}),choice:String::new(),error:None,pending:None}),
             5=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,
