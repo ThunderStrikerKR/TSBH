@@ -3237,10 +3237,10 @@ function auditMaximumFormHeight(source,file){
     const body=scope("show_amount_tariff_editor");
     expect(code,"maximum_fixed_form_body_height",1);
     expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),420.0);");
-    expect(body,"let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(2,2.0*theme::INPUT_HEIGHT)]);");
+    expect(body,"let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT)]);");
     expect(body,'crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{');
     expect(body,'crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,');
-    expect(body,"modal_grid_row",2);
+    expect(body,"modal_grid_row",3);
     expect(body,"height",3);
     for(const name of ownerNames)if(name!=="maximum_fixed_form_body_height")expect(code,name,0);
   }
@@ -3341,7 +3341,7 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
     ["settings_layout.rs","field_rows(3), // account, default sender and potentially visible legacy catalog","field_rows(2), // account, default sender and potentially visible legacy catalog"],
     ["settings_layout.rs","field_rows(4), // include the explicit legacy template selection","field_rows(3), // include the explicit legacy template selection"],
-    ["freight_manager.rs","|_|[(2,2.0*theme::INPUT_HEIGHT)]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
+    ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT)]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
     ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
     ["settings_layout.rs","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_42;"],
     ["settings_layout.rs","fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,","fixed_status_slot(body,width,42.0,message,message,"],

@@ -506,19 +506,28 @@ fn rate_editor_generates_ranges_preserves_drafts_and_saves_only_active_counts(){
 }
 
 struct AmountTariffEditor {
+    id:Option<String>,
+    name:String,
     threshold:String,
     fee:String,
-    original:bando_data_access::native_rules::amount_freight::AmountTariff,
+    original:Option<bando_data_access::native_rules::amount_freight::AmountTariff>,
 }
 impl AmountTariffEditor {
-    fn new(original:bando_data_access::native_rules::amount_freight::AmountTariff)->Self{
-        Self{threshold:original.free_threshold.to_string(),fee:original.base_fee.to_string(),original}
+    fn new(id:&str,name:&str,original:bando_data_access::native_rules::amount_freight::AmountTariff)->Self{
+        Self{id:Some(id.into()),name:name.into(),threshold:original.free_threshold.to_string(),fee:original.base_fee.to_string(),original:Some(original)}
     }
+    fn create()->Self{Self{id:None,name:String::new(),threshold:String::new(),fee:String::new(),original:None}}
     fn rule(&self)->Option<Value>{
         let threshold=crate::input::parse_money_input(&self.threshold)?;
         let fee=crate::input::parse_money_input(&self.fee)?;
-        if threshold==self.original.free_threshold&&fee==self.original.base_fee{return None;}
+        if self.name.trim().is_empty()||self.original.is_some_and(|old|threshold==old.free_threshold&&fee==old.base_fee){return None;}
         Some(json!({"freeThreshold":threshold,"baseFee":fee}))
+    }
+    fn action(&self,rule:Value)->(String,Value){
+        match &self.id{
+            Some(id)=>("save_amount_tariff".into(),json!({"tariffId":id,"rule":rule})),
+            None=>("create_amount_tariff".into(),json!({"name":self.name.trim(),"rule":rule})),
+        }
     }
 }
 
@@ -894,7 +903,7 @@ impl FreightManager {
                             "edit_group"|"save_group_rule"|"save_product_rule"=>self.rate_editor=None,
                             "reset_product_freight_rule"=>self.product_reset_target=None,
                             "change_basis"=>{self.basis_target=None;self.rate_editor=None;},
-                            "save_amount_tariff"=>self.amount_editor=None,
+                            "save_amount_tariff"|"create_amount_tariff"=>self.amount_editor=None,
                             "revise_combination"=>self.exception_target=None,
                             _=>{}
                         }
@@ -914,7 +923,7 @@ impl FreightManager {
                 }
                 Ok(Err(error))=>{
                     let conflict=error.contains("다른 작업에서 데이터가 수정되었습니다.")||
-                        (self.write_action.as_deref()==Some("save_amount_tariff")&&error.contains("운임 기준 또는 배송 그룹 구성이 변경되었습니다."));
+                        (matches!(self.write_action.as_deref(),Some("save_amount_tariff"|"create_amount_tariff"))&&error.contains("운임 기준 또는 배송 그룹 구성이 변경되었습니다."));
                     self.error=Some(if conflict {
                         "다른 작업에서 운임 데이터가 수정되었습니다. 최신 값을 다시 불러옵니다. 현재 입력은 보존됩니다. 변경을 취소한 뒤 최신 기준에서 다시 편집하세요.".into()
                     }else{error});
@@ -2300,25 +2309,35 @@ impl FreightManager {
             use bando_data_access::native_rules::amount_freight::{
                 registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF,LEGACY_DIRECT_TARIFF_NAME
             };
-            let registered=registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID);
-            match registered{
-                Ok(record)=>{
-                    let tariff=record.unwrap_or(LEGACY_DIRECT_TARIFF);
-                    section.label(typography::body(LEGACY_DIRECT_TARIFF_NAME));
-                    section.label(typography::body(&format!("무료배송 기준  {} 이상",crate::display_format::display_won(tariff.free_threshold))));
-                    section.label(typography::body(&format!("기본 배송비  {}",crate::display_format::display_won(tariff.base_fee))));
-                    section.label(typography::caption(if record.is_some(){"판매 경로 적용 대기"}else{"미등록"}));
-                    section.horizontal(|row|{
-                        row.with_layout(egui::Layout::right_to_left(egui::Align::Center),|right|{
-                            if crate::button::action(right,if record.is_some(){"설정"}else{"기존 운임 등록"},
-                                theme::ButtonRole::Standard,enabled).clicked(){
-                                if record.is_some(){*amount_editor=Some(AmountTariffEditor::new(tariff));}
-                                else{*action=Some(("save_amount_tariff".into(),json!({})));}
-                            }
-                        });
-                    });
+            for record in rows(&shipping["amountTariffs"]){
+                let id=text(record,"id");
+                match registered_amount_tariff(shipping,id){
+                    Ok(Some(tariff))=>{
+                        let name=text(record,"name");
+                        section.label(typography::body(name));
+                        section.label(typography::body(&format!("무료배송 기준  {} 이상",crate::display_format::display_won(tariff.free_threshold))));
+                        section.label(typography::body(&format!("기본 배송비  {}",crate::display_format::display_won(tariff.base_fee))));
+                        if crate::button::action(section,"설정",theme::ButtonRole::Standard,enabled).clicked(){
+                            *amount_editor=Some(AmountTariffEditor::new(id,name,tariff));
+                        }
+                    }
+                    Ok(None)=>{}
+                    Err(error)=>{section.label(typography::body(&error));}
+                }
+            }
+            match registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID){
+                Ok(None)=>{
+                    section.label(typography::caption(&format!("{} / 무료배송 {} / 기본 배송비 {} (미등록)",LEGACY_DIRECT_TARIFF_NAME,
+                        crate::display_format::display_won(LEGACY_DIRECT_TARIFF.free_threshold),crate::display_format::display_won(LEGACY_DIRECT_TARIFF.base_fee))));
+                    if crate::button::action(section,"기존 운임 등록",theme::ButtonRole::Standard,enabled).clicked(){
+                        *action=Some(("save_amount_tariff".into(),json!({})));
+                    }
                 }
                 Err(error)=>{section.label(typography::body(&error));}
+                _=>{}
+            }
+            if crate::button::action(section,"신규 등록",theme::ButtonRole::Standard,enabled).clicked(){
+                *amount_editor=Some(AmountTariffEditor::create());
             }
         });
     }
@@ -2326,12 +2345,16 @@ impl FreightManager {
     fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
         enabled:bool,writing:bool,action:&mut Option<(String,Value)>)->bool{
         let width=crate::popup::modal_bounded_content_width(area.width(),420.0);
-        let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(2,2.0*theme::INPUT_HEIGHT)]);
+        let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT)]);
         let mut cancel=false;
         crate::popup::modal_backdrop(ctx,"amount-tariff-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{
             crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,|sections,editor|{
                 sections.section("운임 정책",|ui|{
+                    crate::popup::modal_grid_row(ui,"정책명",|line|{
+                        if editor.id.is_some(){line.label(typography::body(&editor.name));}
+                        else{let width=line.available_width();crate::input::flexible_text_field(line,&mut editor.name,width,"");}
+                    });
                     crate::popup::modal_grid_row(ui,"무료배송 기준",|line|{
                         crate::input::money_field(line,&mut editor.threshold,enabled);
                     });
@@ -2339,15 +2362,15 @@ impl FreightManager {
                         crate::input::money_field(line,&mut editor.fee,enabled);
                     });
                 });
-                let invalid=crate::input::parse_money_input(&editor.threshold).is_none()||crate::input::parse_money_input(&editor.fee).is_none();
-                (invalid.then_some("올바른 금액을 입력하세요."),theme::message_ink(theme::MessageInkRole::Danger))
+                let invalid=editor.name.trim().is_empty()||crate::input::parse_money_input(&editor.threshold).is_none()||crate::input::parse_money_input(&editor.fee).is_none();
+                (invalid.then_some("정책명과 올바른 금액을 입력하세요."),theme::message_ink(theme::MessageInkRole::Danger))
             });
             workspace.footer(|left|{
                 cancel=crate::button::action(left,"취소",theme::ButtonRole::Standard,!writing).clicked();
             },|right|{
                 let rule=editor.rule();
                 if crate::button::action(right,"저장",theme::ButtonRole::Primary,enabled&&rule.is_some()).clicked(){
-                    if let Some(rule)=rule{*action=Some(("save_amount_tariff".into(),json!({"rule":rule})));}
+                    if let Some(rule)=rule{*action=Some(editor.action(rule));}
                 }
             });
         });

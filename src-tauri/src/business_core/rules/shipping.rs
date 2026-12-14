@@ -706,10 +706,21 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             }
             Ok(json!({"shipping":shipping}))
         }
+        "create_amount_tariff" => {
+            let next=super::amount_freight::create_amount_tariff(req(payload,"shipping")?,
+                required_str(payload,"tariffId")?,required_str(payload,"name")?,req(payload,"rule")?,
+                required_str(payload,"versionId")?,required_str(payload,"now")?)?;
+            Ok(json!({"shipping":next}))
+        }
         "save_amount_tariff" => {
             let shipping=req(payload,"shipping")?;
-            let next=super::amount_freight::save_legacy_amount_tariff(shipping,field(payload,"rule"),
-                required_str(payload,"versionId")?,required_str(payload,"now")?)?;
+            let version=required_str(payload,"versionId")?;
+            let now=required_str(payload,"now")?;
+            let next=if payload.get("tariffId").is_some(){
+                super::amount_freight::save_amount_tariff(shipping,required_str(payload,"tariffId")?,req(payload,"rule")?,version,now)?
+            }else{
+                super::amount_freight::save_legacy_amount_tariff(shipping,field(payload,"rule"),version,now)?
+            };
             Ok(json!({"shipping":next}))
         }
         "save_group_rule" => {

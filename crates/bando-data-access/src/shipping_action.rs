@@ -93,7 +93,20 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             payload["assignments"]=Value::Object(assignments.clone());
             payload["versionIds"]=Value::Object(versions);
         }
+        "create_amount_tariff" => {
+            let name=required(data,"name")?.trim();
+            let rule=data.get("rule").ok_or("금액별 운임 설정을 입력하세요.")?;
+            crate::rules::amount_freight::AmountTariff::parse(rule)?;
+            payload["name"]=json!(name);
+            payload["tariffId"]=json!(unique("amount-tariff",0)?);
+            payload["rule"]=rule.clone();
+            payload["versionId"]=json!(unique("amount-rate",0)?);
+        }
         "save_amount_tariff" => {
+            if data.get("tariffId").is_some(){
+                payload["tariffId"]=json!(required(data,"tariffId")?);
+                if data.get("rule").is_none(){return Err("금액별 운임 설정을 입력하세요.".into());}
+            }
             if let Some(rule)=data.get("rule"){
                 crate::rules::amount_freight::AmountTariff::parse(rule)?;
                 payload["rule"]=rule.clone();

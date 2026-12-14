@@ -105,29 +105,43 @@ pub(super) fn save_legacy_amount_tariff(shipping:&Value,input:&Value,version_id:
     if !shipping.is_object(){return Err("운임 정보 형식 오류".into());}
     validate_amount_tariffs(shipping)?;
     let existing=registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID)?;
-    let tariff=match existing{
-        None=>{
-            if !input.is_null(){return Err("기존 소매 운임을 먼저 등록하세요.".into());}
-            LEGACY_DIRECT_TARIFF
-        }
-        Some(previous)=>{
-            if input.is_null(){return Ok(shipping.clone());}
-            let next=AmountTariff::parse(input)?;
-            if next==previous{return Ok(shipping.clone());}
-            next
-        }
-    };
+    if input.is_null(){
+        return if existing.is_some(){Ok(shipping.clone())}else{
+            create_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF_NAME,
+                &json!({"freeThreshold":LEGACY_DIRECT_TARIFF.free_threshold,"baseFee":LEGACY_DIRECT_TARIFF.base_fee}),version_id,at)
+        };
+    }
+    save_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID,input,version_id,at)
+}
+
+pub(super) fn create_amount_tariff(shipping:&Value,id:&str,name:&str,input:&Value,version_id:&str,at:&str)->Result<Value,String>{
+    if !shipping.is_object(){return Err("운임 정보 형식 오류".into());}
+    validate_amount_tariffs(shipping)?;
+    if id.is_empty()||id.trim()!=id||name.trim().is_empty(){return Err("금액별 운임 정책 식별 정보를 확인하세요.".into());}
+    if registered_amount_tariff(shipping,id)?.is_some(){return Err("이미 등록된 금액별 운임 정책입니다.".into());}
+    let tariff=AmountTariff::parse(input)?;
+    write_amount_tariff(shipping,id,Some(name.trim()),tariff,version_id,at)
+}
+pub(super) fn save_amount_tariff(shipping:&Value,id:&str,input:&Value,version_id:&str,at:&str)->Result<Value,String>{
+    if !shipping.is_object(){return Err("운임 정보 형식 오류".into());}
+    validate_amount_tariffs(shipping)?;
+    let previous=registered_amount_tariff(shipping,id)?.ok_or("등록된 금액별 운임 정책을 선택하세요.")?;
+    let tariff=AmountTariff::parse(input)?;
+    if tariff==previous{return Ok(shipping.clone());}
+    write_amount_tariff(shipping,id,None,tariff,version_id,at)
+}
+fn write_amount_tariff(shipping:&Value,id:&str,name:Option<&str>,tariff:AmountTariff,version_id:&str,at:&str)->Result<Value,String>{
     let mut next=shipping.clone();
     if next.get("amountTariffs").is_none(){next["amountTariffs"]=json!([]);}
     let records=next["amountTariffs"].as_array_mut().ok_or("금액별 운임 정책 목록 오류")?;
     let current=json!({"version":version_id,"at":at,
         "freeThreshold":tariff.free_threshold,"baseFee":tariff.base_fee});
-    if let Some(row)=records.iter_mut().find(|r|r["id"]==LEGACY_DIRECT_TARIFF_ID){
+    if let Some(row)=records.iter_mut().find(|r|r["id"].as_str()==Some(id)){
         let old=row["current"].clone();
         row["history"].as_array_mut().ok_or("금액별 운임 이력 오류")?.push(old);
         row["current"]=current;
     }else{
-        records.push(json!({"id":LEGACY_DIRECT_TARIFF_ID,"name":LEGACY_DIRECT_TARIFF_NAME,
+        records.push(json!({"id":id,"name":name.ok_or("금액별 운임 정책 이름을 입력하세요.")?,
             "current":current,"history":[]}));
     }
     validate_amount_tariff_transition(shipping,&next)?;
@@ -145,6 +159,24 @@ mod tests{
         for key in ["epoch","groups","productRules","combinations"]{assert_eq!(before[key],next[key]);}
         assert_eq!(save_legacy_amount_tariff(&next,&Value::Null,"v2","t2").unwrap(),next);
         for (subtotal,fee) in [(79_999,3000),(80_000,0),(80_001,0)]{assert_eq!(LEGACY_DIRECT_TARIFF.fee(subtotal),fee);}
+    }
+    #[test]
+    fn multiple_policies_edit_only_selected_id_and_preserve_legacy_and_history(){
+        let base=json!({"epoch":2,"groups":[{"id":"g"}],"productRules":{},"combinations":[]});
+        let legacy=save_legacy_amount_tariff(&base,&Value::Null,"v1","t1").unwrap();
+        let first=create_amount_tariff(&legacy,"a","정책 A",&json!({"freeThreshold":50000,"baseFee":2500}),"v2","t2").unwrap();
+        let second=create_amount_tariff(&first,"b","정책 B",&json!({"freeThreshold":100000,"baseFee":4000}),"v3","t3").unwrap();
+        let changed=save_amount_tariff(&second,"a",&json!({"freeThreshold":60000,"baseFee":2800}),"v4","t4").unwrap();
+        assert_eq!(changed["amountTariffs"][0],legacy["amountTariffs"][0]);
+        assert_eq!(changed["amountTariffs"][2],second["amountTariffs"][2]);
+        assert_eq!(changed["amountTariffs"][1]["history"],json!([second["amountTariffs"][1]["current"]]));
+        assert_eq!(registered_amount_tariff(&changed,"a").unwrap().unwrap().fee(59999),2800);
+        assert_eq!(registered_amount_tariff(&changed,"a").unwrap().unwrap().fee(60000),0);
+        assert_eq!(registered_amount_tariff(&changed,"b").unwrap().unwrap().fee(60000),4000);
+        assert_eq!(save_amount_tariff(&changed,"a",&json!({"freeThreshold":60000,"baseFee":2800}),"v5","t5").unwrap(),changed);
+        assert!(create_amount_tariff(&changed,"a","중복",&json!({"freeThreshold":0,"baseFee":0}),"v5","t5").is_err());
+        assert!(save_amount_tariff(&changed,"missing",&json!({"freeThreshold":0,"baseFee":0}),"v5","t5").is_err());
+        for key in ["epoch","groups","productRules","combinations"]{assert_eq!(changed[key],base[key]);}
     }
     #[test]
     fn changes_archive_exact_previous_version_and_reject_bypass(){
