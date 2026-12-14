@@ -1,11 +1,10 @@
 //! Shared, explicitly invoked address chooser. Owns only temporary UI state.
 //! The caller retains the edit draft and must validate the selection before
 //! applying it. The shared chooser never saves a business record.
-use crate::{button,highlight,input,overlay,popup,theme,typography,ui_layout};
+use crate::{button,input,overlay,popup,theme,ui_layout};
 use crate::latest_job::LatestJob;
 use crate::address_search::{self,Candidate,SearchResult,PAGE};
-use crate::ui_layout::geometry::SharedAllocationExt as _;
-use eframe::egui::{self,Align,Context,Id,Layout,Rect,Sense,Ui,Vec2};
+use eframe::egui::{self,Align,Context,Id,Rect,Ui,Vec2};
 use serde_json::Value;
 use std::time::{Duration,Instant};
 
@@ -13,9 +12,6 @@ const WINDOW:&str="shared-address-search";
 const DEBOUNCE:Duration=Duration::from_millis(150);
 const PREFERRED_HEIGHT:f32=620.0;
 const DETAIL_PREFERRED_HEIGHT:f32=300.0;
-const DETAIL_INPUT_MIN_WIDTH:f32=220.0;
-const SEARCH_BUTTON_WIDTH:f32=96.0;
-const POSTCODE_WIDTH:f32=76.0;
 const HINT:&str="도로명, 지번, 건물명, 우편번호 검색";
 
 pub(crate) enum Choice{Cancelled,Selected(Value)}
@@ -254,63 +250,21 @@ impl AddressSearchPopup{
     fn detail_controls(&mut self,ui:&mut Ui,detail_id:Id,ime_guard:bool)->bool{
         let Some((_,item))=self.selected.and_then(|i|self.items.get(i))else{return false};
         let Some(base)=self.form.address(item)else{return false};
-        let width=ui.available_width().max(1.0);
         let editable=!self.selection_locked();
         let required=self.detail_pending&&self.detail_address.trim().is_empty();
-        let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
         let metadata=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
         let status=if self.selection_locked(){format!("{postcode} / 선택 주소 확인 중…")}else{postcode.to_owned()};
-        let building=item.building.as_str();
-        let mut back=false;
-        ui_layout::fixed_row(ui,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
-            Layout::left_to_right(Align::Center),|row|{
-                row.spacing_mut().item_spacing.x=0.0;
-                let button_width=SEARCH_BUTTON_WIDTH.min((width/3.0).max(1.0));
-                let text_width=(width-button_width-theme::SPACE_8).max(1.0);
-                ui_layout::fixed_status_slot(row,text_width,theme::ACTION_STANDARD_HEIGHT,
-                    Some(&status),Some(&status),metadata);
-                row.add_space(theme::SPACE_8);
-                back=button::action_with_min_width(row,"다시 검색",theme::ButtonRole::Standard,
-                    editable&&!ime_guard,button_width).clicked();
-            });
-        ui.add_space(theme::SPACE_8);
-        let base_galley=ui.painter().layout(base.to_owned(),typography::body_font(),ink,width);
-        let base_width=base_galley.size().x.ceil();
-        let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+DETAIL_INPUT_MIN_WIDTH<=width{
-            ui_layout::fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),
-                Layout::left_to_right(Align::Center),|row|{
-                    row.spacing_mut().item_spacing.x=theme::SPACE_8;
-                    let (rect,_)=row.shared_allocate_exact_size(Vec2::new(base_width,theme::INPUT_HEIGHT),Sense::hover());
-                    let margin=typography::form_input_text_margin();
-                    let y=rect.center().y-base_galley.size().y*0.5+
-                        f32::from(margin.top-margin.bottom)*0.5;
-                    row.painter().galley(egui::pos2(rect.left(),y),base_galley,ink);
-                    let input_width=row.available_width().max(1.0);
-                    row.add_enabled_ui(editable,|row|
-                        input::suggestion_text_field_with_hint(row,&mut self.detail_address,input_width,
-                            detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
-                }).1
-        }else{
-            // A long base is never elided, truncated, or allowed to squeeze
-            // the editor. The compact detail viewport can scroll if needed.
-            let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
-            ui.painter().galley(rect.min,base_galley,ink);
-            ui.add_space(theme::SPACE_8);
-            ui.add_enabled_ui(editable,|row|{
-                let input_width=row.available_width().max(1.0);
-                input::suggestion_text_field_with_hint(row,&mut self.detail_address,input_width,
-                    detail_id,ime_guard,"상세주소를 입력하세요.",required)
-            }).inner
-        };
+        let back=ui_layout::search_status_row(ui,&status,metadata,Some(("다시 검색",editable&&!ime_guard)));
+        let response=ui_layout::search_detail_field(ui,base,item.building.as_str(),|row,width|{
+            row.add_enabled_ui(editable,|row|
+                input::suggestion_text_field_with_hint(row,&mut self.detail_address,width,
+                    detail_id,ime_guard,"상세주소를 입력하세요.",required)).inner
+        });
         if editable&&self.focus_detail{
             response.request_focus();
             response.scroll_to_me(None);
             self.focus_detail=false;
-        }
-        if !building.is_empty(){
-            ui.add_space(theme::SPACE_8);
-            paint_address_text(ui,building,typography::metadata_font(),metadata);
         }
         back
     }
@@ -381,9 +335,7 @@ impl AddressSearchPopup{
                         self.detail_controls(form,detail_id,guard));
                 }else{
                     master.body_region(|body|{
-                        ui_layout::fixed_row(body,Vec2::new(body.available_width(),body_height),
-                            Layout::top_down(Align::Min),|body|{
-                        let body_width=body.available_width();
+                        ui_layout::search_body(body,body_height,|body,list_height|{
                         let mut immediate=false;
                         let mut step=None;
                         let mut result_enter=false;
@@ -419,21 +371,15 @@ impl AddressSearchPopup{
                                 });
                             });
                         }
-                        let search_width=SEARCH_BUTTON_WIDTH.min((body.available_width()/3.0).max(1.0));
-                        let (_,())=ui_layout::fixed_row(body,Vec2::new(body_width,theme::INPUT_HEIGHT),
-                            Layout::left_to_right(Align::Center),|row|{
-                            row.spacing_mut().item_spacing.x=theme::SPACE_8;
-                            let input_width=(row.available_width()-search_width-theme::SPACE_8).max(1.0);
-                            let response=row.add_enabled_ui(!self.selection_locked(),|row|
-                                input::suggestion_text_field_with_hint(row,&mut self.query,input_width,
+                        immediate|=ui_layout::search_input_row(body,self,"검색",|row,state,width|{
+                            let response=row.add_enabled_ui(!state.selection_locked(),|row|
+                                input::suggestion_text_field_with_hint(row,&mut state.query,width,
                                     editor_id,guard,HINT,false)).inner;
-                            if self.focus_search{response.request_focus();self.focus_search=false;}
+                            if state.focus_search{response.request_focus();state.focus_search=false;}
                             if response.changed(){
-                                self.changed();step=None;result_enter=false;
+                                state.changed();step=None;result_enter=false;
                             }
-                            if button::action_with_min_width(row,"검색",theme::ButtonRole::Standard,
-                                !self.selection_locked()&&!self.query.trim().is_empty()&&!guard&&!self.job.pending(),search_width).clicked(){immediate=true;}
-                        });
+                        },|state|!state.selection_locked()&&!state.query.trim().is_empty()&&!guard&&!state.job.pending());
                         if immediate&&!guard{self.search_now(ctx);}
                         self.tick(ctx,guard);
                         // Poll after editing/invalidation so an old result
@@ -449,26 +395,12 @@ impl AddressSearchPopup{
                                 if let Some(target)=focused_result{self.select(target);}
                             }
                         }
-                        body.add_space(theme::SPACE_8);
                         let status=self.status();
-                        let status_width=body.available_width();
-                        ui_layout::fixed_row(body,Vec2::new(status_width,theme::ACTION_STANDARD_HEIGHT),
-                            Layout::left_to_right(Align::Center),|row|{
-                            row.spacing_mut().item_spacing.x=0.0;
-                            let more_width=SEARCH_BUTTON_WIDTH.min((status_width/3.0).max(1.0));
-                            let text_width=(row.available_width()-more_width-theme::SPACE_8).max(1.0);
-                            let ink=if self.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
-                                else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
-                            ui_layout::fixed_status_slot(row,text_width,theme::ACTION_STANDARD_HEIGHT,
-                                Some(&status),Some(&status),ink);
-                            row.add_space(theme::SPACE_8);
-                            if self.visible_count<self.items.len()&&button::action_with_min_width(row,"더 보기",
-                                theme::ButtonRole::Standard,!self.selection_locked()&&!self.job.pending()&&self.due.is_none(),
-                                more_width).clicked(){self.more(ctx);}
-                        });
-                        body.add_space(theme::SPACE_8);
-                        let list_height=(body_height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-
-                            2.0*theme::SPACE_8).max(1.0);
+                        let ink=if self.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
+                            else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
+                        let more=(self.visible_count<self.items.len()).then_some(("더 보기",
+                            !self.selection_locked()&&!self.job.pending()&&self.due.is_none()));
+                        if ui_layout::search_status_row(body,&status,ink,more){self.more(ctx);}
                         let epoch=self.list_epoch;
                         let enabled=self.results_ready()&&!guard;
                         let mut clicked=None;
@@ -479,7 +411,9 @@ impl AddressSearchPopup{
                                         let target=(index,form);
                                         let id=result_id(epoch,target);
                                         let selected=self.selected==Some(index)&&self.form==form;
-                                        let response=result_row(list,id,item,form,line==0,selected,enabled);
+                                        let address=format!("{}  {}",form.label(),form.address(item).unwrap_or(""));
+                                        let postcode=(line==0).then_some(if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()});
+                                        let response=ui_layout::search_result_row(list,id,&address,postcode,selected,enabled);
                                         if response.clicked()&&enabled{clicked=Some(target);}
                                         if self.cursor==Some(target)&&self.scroll_selected&&enabled{
                                             response.request_focus();
@@ -487,11 +421,10 @@ impl AddressSearchPopup{
                                             self.scroll_selected=false;
                                         }
                                     }
-                                    let metadata=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
                                     if !item.building.is_empty(){
-                                        paint_address_text(list,&format!("건물명  {}",item.building),typography::metadata_font(),metadata);
+                                        ui_layout::search_result_metadata(list,&format!("건물명  {}",item.building));
                                     }
-                                    if *score>=6{paint_address_text(list,"유사한 주소",typography::metadata_font(),metadata);}
+                                    if *score>=6{ui_layout::search_result_metadata(list,"유사한 주소");}
                                 }
                             });
                         });
@@ -516,50 +449,4 @@ impl AddressSearchPopup{
         else if detail_stage&&apply&&!ime_guard{self.choose(ctx);}
         None
     }
-}
-
-fn paint_address_text(ui:&mut Ui,value:&str,font:egui::FontId,ink:egui::Color32){
-    let width=ui.available_width().max(1.0);
-    let galley=ui.painter().layout(value.to_owned(),font,ink,width);
-    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,galley.size().y),Sense::hover());
-    ui.painter().galley(rect.min,galley,ink);
-}
-
-/// Each address form owns its actual text, hit target and keyboard ID.
-/// Building names and other candidate metadata never select an address.
-fn result_row(ui:&mut Ui,id:Id,item:&Candidate,form:AddressForm,
-    first:bool,selected:bool,enabled:bool)->egui::Response{
-    let width=ui.available_width().max(1.0);
-    let pad=theme::SPACE_8;
-    let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
-    let postcode_width=if first{POSTCODE_WIDTH.min((width/3.0).max(1.0))}else{0.0};
-    let address_width=(width-2.0*pad-if first{pad+postcode_width}else{0.0}).max(1.0);
-    let selection=highlight::palette(highlight::Role::Selected);
-    let main_ink=if selected{selection.ink.unwrap_or_else(||
-        theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))}
-        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-    let sub_ink=if selected{main_ink}else{
-        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
-    let address=ui.painter().layout(format!("{}  {}",form.label(),form.address(item).unwrap_or("")),
-        typography::body_font(),main_ink,address_width);
-    let postal=first.then(||ui.painter().layout(postcode.to_owned(),typography::metadata_font(),sub_ink,postcode_width));
-    let content_height=address.size().y.max(postal.as_ref().map_or(0.0,|g|g.size().y));
-    let height=(2.0*pad+content_height).max(theme::INPUT_HEIGHT);
-    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
-    let response=ui.interact(rect,id,if enabled{Sense::click()}else{Sense::hover()});
-    crate::table::paint_management_table_row_rule(ui.painter(),rect);
-    if selected{
-        highlight::paint(ui,rect,highlight::Geometry::TableRow,highlight::Role::Selected);
-    }else if enabled&&response.has_focus(){
-        highlight::paint_outline(ui.painter(),rect,highlight::Geometry::TableRow,highlight::Role::Focus);
-    }else if enabled&&response.hovered(){
-        highlight::paint(ui,rect,highlight::Geometry::TableRow,highlight::Role::RowHover);
-    }
-    let painter=ui.painter();
-    let y=rect.center().y-content_height*0.5;
-    painter.galley(egui::pos2(rect.left()+pad,y),address,main_ink);
-    if let Some(postal)=postal{
-        painter.galley(egui::pos2(rect.right()-pad-postal.size().x,y),postal,sub_ink);
-    }
-    response
 }

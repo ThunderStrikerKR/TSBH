@@ -243,6 +243,134 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
     trailing(&mut result,state);
 }
 
+
+const SEARCH_ACTION_WIDTH:f32=96.0;
+const SEARCH_POSTCODE_WIDTH:f32=76.0;
+const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;
+
+/// Fixed search body owns both toolbar gaps and the remaining list height.
+/// State may be updated between the search input, status, and result list.
+pub(crate) fn search_body<R>(ui:&mut Ui,height:f32,contents:impl FnOnce(&mut Ui,f32)->R)->R{
+    let list_height=(height-theme::INPUT_HEIGHT-theme::ACTION_STANDARD_HEIGHT-2.0*theme::SPACE_8).max(1.0);
+    fixed_row(ui,Vec2::new(ui.available_width(),height),Layout::top_down(Align::Min),|body|
+        contents(body,list_height)).1
+}
+
+/// Search and status toolbars reserve one identical trailing action slot.
+/// Native caption measurement prevents a short viewport from clipping labels.
+fn search_action_row<R>(ui:&mut Ui,height:f32,caption:&str,draw:impl FnOnce(&mut Ui,f32,f32)->R)->R{
+    let width=ui.available_width().max(1.0);
+    // Reserve the widest of the three supported captions even if the action
+    // is absent, so loading and pagination do not move the status text.
+    let button_width=["검색","더 보기","다시 검색"].into_iter().chain(std::iter::once(caption))
+        .map(|text|crate::button::registry_action_width(ui,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
+        .fold(0.0,f32::max);
+    let leading_width=(width-button_width-theme::SPACE_8).max(1.0);
+    let result=fixed_row(ui,Vec2::new(width,height),Layout::left_to_right(Align::Center),|row|{
+        row.spacing_mut().item_spacing.x=0.0;
+        draw(row,leading_width,button_width)
+    }).1;
+    ui.add_space(theme::SPACE_8);
+    result
+}
+
+/// Edit first, then evaluate the action against the updated state.
+pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,caption:&str,
+    edit:impl FnOnce(&mut Ui,&mut S,f32),enabled:impl FnOnce(&S)->bool)->bool{
+    search_action_row(ui,theme::INPUT_HEIGHT,caption,|row,leading,width|{
+        fixed_row(row,Vec2::new(leading,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|slot|
+            edit(slot,state,leading));
+        row.add_space(theme::SPACE_8);
+        crate::button::action_with_min_width(row,caption,theme::ButtonRole::Standard,enabled(state),width).clicked()
+    })
+}
+
+pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option<(&str,bool)>)->bool{
+    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,action.map_or("",|(caption,_)|caption),|row,leading,width|{
+        fixed_status_slot(row,leading,theme::ACTION_STANDARD_HEIGHT,Some(status),Some(status),ink);
+        row.add_space(theme::SPACE_8);
+        action.is_some_and(|(caption,enabled)|
+            crate::button::action_with_min_width(row,caption,theme::ButtonRole::Standard,enabled,width).clicked())
+    })
+}
+
+/// Keep the full base address readable; only pair it with the detail editor
+/// when the minimum input width fits. Metadata is not an interaction target.
+pub(crate) fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
+    input:impl FnOnce(&mut Ui,f32)->egui::Response)->egui::Response{
+    let width=ui.available_width().max(1.0);
+    let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+    let base_galley=ui.painter().layout(base.to_owned(),typography::body_font(),ink,width);
+    let base_width=base_galley.size().x.ceil();
+    let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+SEARCH_DETAIL_INPUT_MIN_WIDTH<=width{
+        fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|row|{
+            row.spacing_mut().item_spacing.x=theme::SPACE_8;
+            let (rect,_)=row.shared_allocate_exact_size(Vec2::new(base_width,theme::INPUT_HEIGHT),Sense::hover());
+            let margin=typography::form_input_text_margin();
+            let y=rect.center().y-base_galley.size().y*0.5+
+                f32::from(margin.top-margin.bottom)*0.5;
+            row.painter().galley(egui::pos2(rect.left(),y),base_galley,ink);
+            let input_width=row.available_width().max(1.0);
+            input(row,input_width)
+        }).1
+    }else{
+        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
+        ui.painter().galley(rect.min,base_galley,ink);
+        ui.add_space(theme::SPACE_8);
+        input(ui,width)
+    };
+    if !building.is_empty(){
+        ui.add_space(theme::SPACE_8);
+        search_result_metadata(ui,building);
+    }
+    response
+}
+
+pub(crate) fn search_result_metadata(ui:&mut Ui,value:&str){
+    let width=ui.available_width().max(1.0);
+    let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
+    let galley=ui.painter().layout(value.to_owned(),typography::metadata_font(),ink,width);
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,galley.size().y),Sense::hover());
+    ui.painter().galley(rect.min,galley,ink);
+}
+
+/// Each result owns its wrapped text, postal metadata and native hit target.
+/// The screen supplies only display data and selection/permission state.
+pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,postcode:Option<&str>,
+    selected:bool,enabled:bool)->egui::Response{
+    let width=ui.available_width().max(1.0);
+    let pad=theme::SPACE_8;
+    let postcode_width=if postcode.is_some(){SEARCH_POSTCODE_WIDTH.min((width/3.0).max(1.0))}else{0.0};
+    let address_width=(width-2.0*pad-if postcode.is_some(){pad+postcode_width}else{0.0}).max(1.0);
+    let selection=crate::highlight::palette(crate::highlight::Role::Selected);
+    let main_ink=if selected{selection.ink.unwrap_or_else(||
+        theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))}
+        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
+    let sub_ink=if selected{main_ink}else{
+        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
+    let address=ui.painter().layout(address.to_owned(),typography::body_font(),main_ink,address_width);
+    let postal=postcode.map(|text|ui.painter().layout(text.to_owned(),typography::metadata_font(),sub_ink,postcode_width));
+    let content_height=address.size().y.max(postal.as_ref().map_or(0.0,|g|g.size().y));
+    let height=(2.0*pad+content_height).max(theme::INPUT_HEIGHT);
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
+    let response=ui.interact(rect,id,if enabled{Sense::click()}else{Sense::hover()});
+    crate::table::paint_management_table_row_rule(ui.painter(),rect);
+    if selected{
+        crate::highlight::paint(ui,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
+    }else if enabled&&response.has_focus(){
+        crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Focus);
+    }else if enabled&&response.hovered(){
+        crate::highlight::paint(ui,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
+    }
+    let painter=ui.painter();
+    let y=rect.center().y-content_height*0.5;
+    painter.galley(egui::pos2(rect.left()+pad,y),address,main_ink);
+    if let Some(postal)=postal{
+        painter.galley(egui::pos2(rect.right()-pad-postal.size().x,y),postal,sub_ink);
+    }
+    response
+}
+
 /// Shared management page viewport; no reserved footer or detached actions.
 pub(crate) fn management_scroll_page<R>(ui:&mut Ui,id:impl std::hash::Hash,body:impl FnOnce(&mut Ui)->R)->R{
     let height=ui.available_height().max(1.0);

@@ -1205,6 +1205,8 @@ const compositeContracts = {
   "settings_view.rs:show_page":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_view.rs:show_basic":{"ui_layout::management_scroll_page":1,"settings_layout::page_width":1},
   "settings_layout.rs:page_width":{".apply_shared_width":1},
+  "address_search_popup.rs:show":{"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::fixed_result_viewport":1,"ui_layout::search_result_row":1,"ui_layout::search_result_metadata":2},
+  "address_search_popup.rs:detail_controls":{"ui_layout::search_status_row":1,"ui_layout::search_detail_field":1},
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
@@ -1295,6 +1297,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
+  "address_search_popup.rs:show","address_search_popup.rs:detail_controls",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
@@ -1386,6 +1389,8 @@ export function auditComposite(source,file,requireCalls=false,review=null){
   for(let i=0;i<v.length;i++){
     const scope=file+":"+scopes[i];
     const open=callOpen(v,pairs,i+3);
+    if(file==="address_search_popup.rs"&&[".spacing_mut",".add_space",".with_layout",".shared_allocate_exact_size",".painter",".interact","ui_layout::fixed_row","ui_layout::fixed_status_slot","button::action_with_min_width","table::paint_management_table_row_rule"].some(name=>match(i,name)))
+      flag(i,"address search layout must use the shared search roles: "+scope);
     if(dataCellScopes.has(scope)&&v[i]==="table"&&v[i+1]==="::"&&
       ["management_data_cell","management_status_cell","management_shortened_data_cell","management_category_cell","management_membership_cell"].includes(v[i+2])&&open>=0){
       const [row,cell]=callPrefix(v,pairs,open,2).args;

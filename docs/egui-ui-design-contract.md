@@ -869,3 +869,7 @@
 - 주소/우편번호 검색 및 사업자등록번호 조회의 실제 버튼 caption 최소폭/inline→stacked fallback/입력폭 계산을 input_action_controls 한 곳에서 소유. 주소 Windows 제한, 사업자 번호잠금/조회 notice/국세청 조회 트리거 및 데이터 변경 로직 유지. 기존 176pt 상세 명령, 외곽 rail, 10행 표, 업무 로직 및 독립 주소검색 팝업은 변경하지 않음.
 - 기존 source gate, API 목록 및 native regression을 갱신하여 이전 폼 label 정렬, 사업자 조회 버튼 inline/좁은 폭 stack 및 legacy row 사용 차단을 검사. PATCHED / NOT_VERIFIED. 기존 CI 및 Windows 실제 검증 필요. 신규 브랜치/Work/수동 CI 없음.
 - 동시 진행된 입출고지 최대 콘텐츠 높이 예약 정책(8308343)의 신규 공통 API/상수/검증을 보존하여 통합. 높이 예산 로직을 제거하지 않음.
+
+### 307차 SET-GRID-04 — 주소 검색 레이아웃 공통 소유권 (Q1 승인)
+- 기준 MAIN 60ec51f894cb711274a1376fb44c62ab0e4e2254. 기존 주소 검색/상세 확인 2단계, 실제 검색/검증/IME/키보드/선택 ID/데이터 저장 계약 유지. search body, input/status toolbar, wrapped base/detail pair 및 result row/metadata를 ui_layout 공통 합성 역할로 이전. 실제 버튼 caption 최소 폭과 동일한 예약 폭, 8pt toolbar gap 및 viewport height 예산을 공통화. 상세주소 220pt 최소 선호 폭, 우편번호 76pt 선호 폭 및 기존 hover/focus/selected 역할 보존. 128pt 일반 폼 grid 강제 적용 없음.
+- 화면 내부 raw spacing/paint/row allocation/button width 경로를 정적 계약에서 차단, 공통 API inventory 갱신. 10행 표, 일반 설정 폼 및 업무/DB 로직 수정 없음. 기존 CI 및 Windows 실화면은 미확인. PATCHED / NOT_VERIFIED.
