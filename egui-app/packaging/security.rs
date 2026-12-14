@@ -163,8 +163,13 @@ pub fn source_checkout(repo:&Path)->Result<String>{
 pub fn source_ci(repo:&Path,commit:&str)->Result<()>{
     same_checkout(repo,commit)?;
     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).user_agent("BANDO-HUB-packager").redirect(reqwest::redirect::Policy::none()).build()?;
-    let api="https://api.github.com/repos/ThunderStrikerKR/TSBH";
-    let get=|url:&str|->Result<Value>{Ok(client.get(url).header("Accept","application/vnd.github+json").send()?.error_for_status()?.json()?)};
+    let api="https://api.github.com/repos/ThunderStrikerKR/Asterism";
+    let token=std::env::var("ASTERISM_RELEASE_CI_TOKEN").ok().filter(|value|!value.is_empty());
+    let get=|url:&str|->Result<Value>{
+        let request=client.get(url).header("Accept","application/vnd.github+json");
+        let request=match &token{Some(token)=>request.bearer_auth(token),None=>request};
+        Ok(request.send()?.error_for_status()?.json()?)
+    };
     let runs=get(&format!("{api}/actions/runs?head_sha={commit}&per_page=100"))?;
     let mut pending=Vec::new();
     for (path,jobs) in [
@@ -196,7 +201,7 @@ fn page<'a>(v:&'a Value,key:&str)->Result<&'a Vec<Value>>{
     if v["total_count"].as_u64()!=Some(list.len() as u64)||list.len()>100{return fail("Incomplete CI evidence");}Ok(list)
 }
 fn select_run<'a>(v:&'a Value,sha:&str,path:&str)->Result<&'a Value>{
-    let r=page(v,"workflow_runs")?.iter().filter(|x|x["path"]==path&&x["head_sha"]==sha&&x["head_repository"]["full_name"]=="ThunderStrikerKR/TSBH"&&matches!(x["event"].as_str(),Some("push"|"workflow_dispatch"))).max_by_key(|x|x["id"].as_u64().unwrap_or(0)).ok_or("Required source CI not found")?;
+    let r=page(v,"workflow_runs")?.iter().filter(|x|x["path"]==path&&x["head_sha"]==sha&&x["head_repository"]["id"].as_u64()==Some(1448233472)&&matches!(x["event"].as_str(),Some("push"|"workflow_dispatch"))).max_by_key(|x|x["id"].as_u64().unwrap_or(0)).ok_or("Required source CI not found")?;
     if r["status"]!="completed"||r["conclusion"]!="success"{return fail(format!("Required CI did not pass: {path}"));}
     Ok(r)
 }
@@ -250,10 +255,13 @@ mod tests{
         assert!(approved_baseline(&scratch.0,&hashes,&[primary,legacy]).is_err());
     }
     #[test]fn source_ci_rejects_stale_or_failed_latest(){
-        let run=|id,status:&str,sha:&str|json!({"id":id,"path":"p","head_sha":sha,"head_repository":{"full_name":"ThunderStrikerKR/TSBH"},"event":"push","status":"completed","conclusion":status});
+        let run=|id,status:&str,sha:&str|json!({"id":id,"path":"p","head_sha":sha,"head_repository":{"id":1448233472,"full_name":"ThunderStrikerKR/Asterism"},"event":"push","status":"completed","conclusion":status});
         assert!(select_run(&json!({"total_count":2,"workflow_runs":[run(1,"success","a"),run(2,"failure","a")]}),"a","p").is_err());
         assert!(select_run(&json!({"total_count":1,"workflow_runs":[run(1,"success","b")]}),"a","p").is_err());
         assert!(select_run(&json!({"total_count":1,"workflow_runs":[run(1,"success","a")]}),"a","p").is_ok());
+        let mut other=run(1,"success","a");
+        other["head_repository"]["id"]=json!(1448233473);
+        assert!(select_run(&json!({"total_count":1,"workflow_runs":[other]}),"a","p").is_err());
     }
     #[test]fn approval_scope_is_atomic_and_lazy(){
         let pair=||Ok(vec![Some("user-path".into()),Some("user-hash".into())]);
