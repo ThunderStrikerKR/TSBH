@@ -193,6 +193,8 @@ pub use remote_delivery::official_remote_locality;
 pub(crate) mod workflow;
 pub mod sales_channel_decision;
 pub mod sales_channel_policy;
+#[path = "../catalog_clients/price_tiers.rs"]
+pub mod price_tiers;
 pub mod amount_freight;
 pub mod sender_profile;
 pub use workflow::{directory_account, directory_business_name,

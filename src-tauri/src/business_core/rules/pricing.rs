@@ -187,7 +187,7 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
     let current=super::sales_channel_decision::current_reception_policy(state,&order,client)?;
     if let Some(super::sales_channel_policy::PricingPolicy::RegisteredTier(id))=
         current.as_ref().map(|p|&p.pricing){
-        if !bando_data_access::price_tiers::active(&state["settings"],id){
+        if !super::price_tiers::active(&state["settings"],id){
             return Err("등록된 가격 단계를 선택하세요.".into());
         }
     }
