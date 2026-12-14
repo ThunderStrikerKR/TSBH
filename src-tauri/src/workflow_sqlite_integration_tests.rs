@@ -184,20 +184,23 @@ fn native_draft_preview_and_reconcile_are_read_only_against_relational_sqlite() 
 
 #[test]
 fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
-    receipt_lifecycle_sqlite(None);
+    receipt_lifecycle_sqlite(None,"PARCEL");
 }
 
 #[test]
 fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle(){
-    receipt_lifecycle_sqlite(Some("B2B"));
-    receipt_lifecycle_sqlite(Some("B2C"));
+    receipt_lifecycle_sqlite(Some("B2B"),"PARCEL");
+    receipt_lifecycle_sqlite(Some("B2C"),"PARCEL");
 }
 
 // Reuse the existing full native SQLite lifecycle rather than construct a
 // separate persistence engine or duplicate the legacy workflow assertions.
-fn receipt_lifecycle_sqlite(transaction:Option<&str>){
+fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str){
     let current=transaction.is_some();
     let consumer=transaction==Some("B2C");
+    let pickup=method=="PICKUP";
+    let charge=if pickup{0}else{3000};
+    let total=30000+charge;
     let (isolated,mut conn)=IsolatedDatabase::open();
     let mut initial=get_snapshot(&conn).expect("initial relational SQLite snapshot");
     let product_id=initial["products"][0]["id"].as_str().unwrap().to_owned();
@@ -238,7 +241,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
     if current{
         initial["settings"]["dispatchLocations"]=json!([
             {"id":"STORE","name":"매장","active":true,"mode":"DIRECT","fulfillmentMethods":["PARCEL"]},
-            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":["PARCEL"]}
+            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":["PARCEL","PICKUP"]}
         ]);
         initial["settings"]["senderProfiles"]=json!([{"id":"sender:lifecycle","active":true,
             "name":client["name"],"address":client["address"],"phone":client["phone"]}]);
@@ -247,10 +250,10 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
         .expect("synthetic client and price fixture must persist");
     if let Some(transaction)=transaction{
         let mut channel=saved["settings"]["salesChannels"][0].clone();
-        channel["policy"]=json!({"version":2,"transactionType":transaction,"fulfillmentMethod":"PARCEL",
+        channel["policy"]=json!({"version":2,"transactionType":transaction,"fulfillmentMethod":method,
             "pricing":if consumer{json!({"kind":"REGISTERED_TIER","tierId":"retail"})}else{json!("CLIENT_TIER")},
-            "sender":if consumer{"REGISTERED_SENDER"}else{"RECOGNIZED_CLIENT"},
-            "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+            "sender":if pickup{Value::Null}else if consumer{json!("REGISTERED_SENDER")}else{json!("RECOGNIZED_CLIENT")},
+            "freight":if pickup{Value::Null}else{json!("DELIVERY_GROUP")},"vat":{"enabled":false,"rateBps":1000}});
         channel["defaultDispatchLocationId"]=json!("FACTORY");
         if consumer{channel["senderId"]=json!("sender:lifecycle");}
         // A temporary fixture is the only place a current active channel
@@ -324,10 +327,13 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
             draft["clientSnapshot"]=business_core::rules::direct_shipment_party(&saved);
         }
         let buyer=if consumer{draft["clientSnapshot"].clone()}else{client.clone()};
-        draft["recipients"][0]["shippingCharges"]=json!({"FACTORY":3000});
+        if pickup{
+            draft["recipients"][0]["address"]=json!("");
+            draft["recipients"][0]["addressStatus"]=json!("INCOMPLETE");
+        }else{draft["recipients"][0]["shippingCharges"]=json!({"FACTORY":charge});}
         let quote=rust("calculate_reception_quote",json!({"state":saved,"order":draft,"client":buyer}))
             .expect("selected current route must quote before entering the operational ledger");
-        assert_eq!(quote["totals"]["total"],33000);
+        assert_eq!(quote["totals"]["total"],total);
         draft=quote["order"].clone();
     }
     let reconcile_ids=(0..256).map(|i|format!("draft-reconcile-{i}"))
@@ -362,14 +368,19 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
     assert_eq!(confirmed["orders"][0]["pricesLocked"],true);
     assert_eq!(confirmed["orders"][0]["clientSnapshot"]["id"],if consumer{json!("")}else{client["id"].clone()});
     assert_eq!(confirmed["orders"][0]["orderType"],if consumer{"RETAIL"}else{"AGENCY"});
-    assert_eq!(confirmed["orders"][0]["senderSnapshot"]["id"],if consumer{json!("sender:lifecycle")}else{client["id"].clone()});
+    if pickup{
+        assert_eq!(confirmed["orders"][0]["senderSnapshot"],json!({}));
+        assert!(confirmed["orders"][0].get("senderSnapshotsByRecipient").is_none());
+    }else{
+        assert_eq!(confirmed["orders"][0]["senderSnapshot"]["id"],if consumer{json!("sender:lifecycle")}else{client["id"].clone()});
+        assert_eq!(confirmed["orders"][0]["senderSnapshot"]["address"],client["address"]);
+        assert_eq!(confirmed["orders"][0]["senderSnapshot"]["phone"],client["phone"]);
+    }
     if let Some(transaction)=transaction{
         assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"],transaction);
-        assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"],"PARCEL");
+        assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"],method);
         assert_eq!(confirmed["orders"][0]["clientSnapshot"]["payment"],if consumer{"PREPAID"}else{"POSTPAID"});
     }
-    assert_eq!(confirmed["orders"][0]["senderSnapshot"]["address"],client["address"]);
-    assert_eq!(confirmed["orders"][0]["senderSnapshot"]["phone"],client["phone"]);
     assert_eq!(confirmed["orders"][0]["receipt"]["original"],raw);
     assert_eq!(confirmed["workflow"]["shipments"][0]["step"],1);
     assert_eq!(confirmed["workflow"]["shipments"][0]["transferred"],false,
@@ -434,10 +445,12 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
     let action=|payload:Value| rust("apply_workflow_action",payload)
         .unwrap_or_else(|error|panic!("lifecycle workflow action: {error}"));
 
-    let freight=action(json!({"state":committed,"action":"set_shipment_freight",
-        "shipmentId":shipment_id,"origin":"FACTORY","value":3000,
-        "eventId":"lifecycle:freight","now":at,"actor":"검증 담당자"}));
-    let mut saved=persist(&mut reopened,&committed,freight["state"].clone());
+    let mut saved=if pickup{committed.clone()}else{
+        let freight=action(json!({"state":committed,"action":"set_shipment_freight",
+            "shipmentId":shipment_id,"origin":"FACTORY","value":charge,
+            "eventId":"lifecycle:freight","now":at,"actor":"검증 담당자"}));
+        persist(&mut reopened,&committed,freight["state"].clone())
+    };
     for step in 2..=3 {
         let result=action(json!({"state":saved,"action":"advance_group","groupId":group_id,
             "eventId":format!("lifecycle:step:{step}"),"now":at,"actor":"검증 담당자",
@@ -447,15 +460,15 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
     }
     let totals=rust("calculate_shipment_totals",json!({"state":saved,"shipmentId":shipment_id})).unwrap();
     assert_eq!(totals["subtotal"],30000);
-    assert_eq!(totals["shipping"],3000);
-    assert_eq!(totals["total"],33000);
+    assert_eq!(totals["shipping"],charge);
+    assert_eq!(totals["total"],total);
     if consumer{
         assert!(rust("apply_workflow_action",json!({"state":saved,"action":"advance_group","groupId":group_id,
             "eventId":"lifecycle:unpaid","now":at,"actor":"검증 담당자"})).is_err());
         assert_eq!(get_snapshot(&reopened).unwrap(),saved);
     }
     let payment=action(json!({"state":saved,"action":"record_payment","groupId":group_id,
-        "paidAmount":33000,"paidAt":at,"allocations":[{"shipmentId":shipment_id,"amount":33000}],
+        "paidAmount":total,"paidAt":at,"allocations":[{"shipmentId":shipment_id,"amount":total}],
         "allocationIds":["lifecycle:allocation"],"paymentId":"lifecycle:payment",
         "eventId":"lifecycle:cash","now":at,"actor":"검증 담당자"}));
     saved=persist(&mut reopened,&saved,payment["state"].clone());
@@ -465,9 +478,37 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>){
     saved=persist(&mut reopened,&saved,approval["state"].clone());
     let queued=action(json!({"state":saved,"action":"process_group","groupId":group_id,
         "eventId":"lifecycle:queue","now":at,"actor":"검증 담당자"}));
+    saved=persist(&mut reopened,&saved,queued["state"].clone());
+    if pickup{
+        // The previous handover fixture tried to save a new order without
+        // receptionVersion. Use the actual first approval and transfer above.
+        assert_eq!(saved["workflow"]["queue"],json!([]));
+        assert_eq!(saved["workflow"]["shipments"][0]["fulfillmentSnapshot"]["method"],"PICKUP");
+        let call=|s:&Value,name:&str,event:&str,value:Value|json!({
+            "state":s,"action":name,"groupId":group_id,"shipmentId":shipment_id,
+            "origin":"FACTORY","eventId":event,"now":at,"actor":"검증 담당자","value":value});
+        assert!(rust("apply_workflow_action",call(&saved,"complete_delivery","reject",Value::Null)).is_err());
+        assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+        let prior=saved.clone();
+        let result=action(call(&saved,"complete_delivery","handover",json!({"handoverConfirmed":true})));
+        saved=persist(&mut reopened,&saved,result["state"].clone());
+        assert_eq!(saved["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],"PICKUP");
+        assert!(saved["workflow"]["shipments"][0]["actualFreight"].is_null());
+        assert_eq!(saved["workflow"]["queue"],json!([]));
+        assert!(write_snapshot(&mut reopened,prior.clone(),prior["revision"].as_u64().unwrap(),true).is_err());
+        assert!(rust("apply_workflow_action",call(&saved,"restore_shipment","restore",Value::Null)).is_err());
+        let result=action(call(&saved,"record_actual_freight","cost",json!(0)));
+        saved=persist(&mut reopened,&saved,result["state"].clone());
+        assert_eq!(saved["workflow"]["shipments"][0]["actualFreight"]["FACTORY"],0);
+        assert!(saved["workflow"]["shipments"][0]["delivery"]["actual"]["FACTORY"].is_null());
+        drop(reopened);
+        let final_reopen=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+        assert_eq!(get_snapshot(&final_reopen).unwrap(),saved);
+        assert_eq!(saved["orders"][0]["confirmationSnapshot"],first_confirmation);
+        return;
+    }
     assert_eq!(queued["entries"].as_array().unwrap().len(),1);
     let queue_id=queued["entries"][0]["id"].clone();
-    saved=persist(&mut reopened,&saved,queued["state"].clone());
     let preview=output("prepare_factory_export",json!({"state":saved,"ids":[queue_id]}));
     assert_eq!(preview["rows"][0]["values"][11],client["name"]);
     assert_eq!(preview["rows"][0]["values"][13],client["address"]);
@@ -2199,47 +2240,9 @@ fn queued_order_deletion_removes_only_linked_payment_and_sales(){
     assert_eq!(get_snapshot(&reopened).unwrap(),committed);
 }
 
-// Isolated persisted historical-policy fixture: this tests the existing
-// relational save/read and completion boundary, NOT activation or new receipt.
+// Real first confirmation and persisted handover use the same lifecycle
+// as parcel receipts; preserve the original handover/restore/CAS assertions.
 #[test]
 fn nonparcel_handover_snapshot_and_completion_survive_sqlite_reopen(){
-    let (isolated,mut conn)=IsolatedDatabase::open();
-    let mut initial=stage_three(&get_snapshot(&conn).unwrap(),"POSTPAID");
-    // The v2 directory activation gate remains closed. Seed an already-frozen
-    // historical fixture rather than modifying the production settings gate.
-    let order=&mut initial["orders"][0];
-    order.as_object_mut().unwrap().remove("receptionVersion");
-    order["confirmationSnapshot"]["salesChannelTerms"]=json!({
-        "transactionType":"B2B","fulfillmentMethod":"PICKUP","freight":null});
-    let ship=&mut initial["workflow"]["shipments"][0];
-    ship["step"]=json!(4);
-    ship["completedAt"]["4"]=json!("2026-11-13T12:00:00+09:00");
-    ship["transferred"]=json!(true);
-    ship["fulfillmentSnapshot"]=json!({"method":"PICKUP","dispatchModes":{"FACTORY":"REQUEST"},
-        "subtotal":30000,"shipping":0,"vat":3000,"total":33000});
-    let mut saved=write_snapshot(&mut conn,initial,0,true).expect("historical handover fixture");
-    let call=|s:&Value,action:&str,id:&str,value:Value|json!({
-        "state":s,"action":action,"groupId":"group:synthetic","shipmentId":"shipment:synthetic",
-        "origin":"FACTORY","eventId":id,"now":"2026-11-26T09:00:00+09:00",
-        "actor":"검증 담당자","value":value});
-    assert!(rust("apply_workflow_action",call(&saved,"complete_delivery","reject",Value::Null)).is_err());
-    assert_eq!(get_snapshot(&conn).unwrap(),saved);
-    let before=saved.clone();
-    let result=rust("apply_workflow_action",call(&saved,"complete_delivery","handover",json!({"handoverConfirmed":true}))).unwrap();
-    rust("validate_workflow",json!({"state":result["state"],"before":saved})).unwrap();
-    saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
-    assert_eq!(saved["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],"PICKUP");
-    assert!(saved["workflow"]["shipments"][0]["actualFreight"].is_null());
-    assert_eq!(saved["workflow"]["queue"],json!([]));
-    assert_eq!(saved["orders"][0]["confirmationSnapshot"],before["orders"][0]["confirmationSnapshot"]);
-    assert!(write_snapshot(&mut conn,before.clone(),before["revision"].as_u64().unwrap(),true).is_err());
-    assert!(rust("apply_workflow_action",call(&saved,"restore_shipment","restore",Value::Null)).is_err());
-    let result=rust("apply_workflow_action",call(&saved,"record_actual_freight","cost",json!(0))).unwrap();
-    rust("validate_workflow",json!({"state":result["state"],"before":saved})).unwrap();
-    saved=write_snapshot(&mut conn,result["state"].clone(),saved["revision"].as_u64().unwrap(),true).unwrap();
-    assert_eq!(saved["workflow"]["shipments"][0]["actualFreight"]["FACTORY"],0);
-    assert!(saved["workflow"]["shipments"][0]["delivery"]["actual"]["FACTORY"].is_null());
-    drop(conn);
-    let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
-    assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+    receipt_lifecycle_sqlite(Some("B2B"),"PICKUP");
 }

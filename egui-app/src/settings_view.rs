@@ -2843,7 +2843,9 @@ impl SettingsView {
             modal.row["policy"]["pricing"]=json!("RETAIL_PRICE");
             channel_set_fulfillment(&mut modal.row,"PICKUP");
         }
-        self.draft["dispatchLocations"]=canonical("dispatchLocations",None);
+        // Preserve existing channel-to-location references in the geometry
+        // fixture. Replacing the entire directory invalidated unrelated rows
+        // when the real apply validator ran.
         self.channel_modal=Some(modal);
     }
     pub(crate) fn geometry_current_channel_state(&self)->(&Value,Option<(usize,&Value)>){
