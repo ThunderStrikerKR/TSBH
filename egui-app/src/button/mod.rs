@@ -199,6 +199,16 @@ fn action_with_palette(
     // captions app-wide. Selected tabs and destructive actions retain their
     // distinct typography; size, color, padding and behavior are unchanged.
     let important=action_important(role,active_subtab);
+    // A scoped native button advances the outer cursor after rendering.
+    // Preflight wrapping in the outer row, where the true remaining width
+    // is known, before the scope can expand the parent's minimum extent.
+    if ui.layout().is_horizontal()&&ui.layout().main_wrap(){
+        let needed=navigation_intrinsic_width(ui,label,role).max(min_width);
+        let remaining=ui.available_size_before_wrap().x;
+        if needed>remaining&&remaining<ui.available_width(){
+            ui.end_row();
+        }
+    }
     let response=ui.scope(|ui| {
         let padding_y = match role {
             ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 2.0,

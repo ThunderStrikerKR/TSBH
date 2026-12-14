@@ -2174,7 +2174,9 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_registry_actions};
         // Exercise all five real registry routes, not the old empty fixture.
         let mut registry_width:Option<f32>=None;
-        for (tab,buttons,data_columns) in [(1,0,3),(2,2,3),(3,0,4),(4,0,4),(7,0,4)]{
+        // The approved channel list includes the fifth reception-visibility
+        // data column. Exercise its native click and the blank-space case too.
+        for (tab,buttons,data_columns) in [(1,0,3),(2,2,3),(3,0,4),(4,0,5),(7,0,4)]{
             let mut heights=std::collections::BTreeMap::new();
             let cases=[(1400.0,2,1.0,false,0),(1400.0,10,1.0,false,0),
                 (1400.0,11,1.0,false,0),(1400.0,2,1.5,true,2),
@@ -2260,6 +2262,13 @@ pub(crate) mod general_screen_geometry_tests {
                         if count==2{assert_eq!(detail.len(),2);}
                         for (hit,row) in detail.iter().zip(&grid){
                             crate::ui_test_support::assert_rect_geometry("whole registry row",hit.rect,row.rect,0.5);
+                            let native=hit.hit.expect("native registry row response");
+                            let visible=row.rect.intersect(row.clip);
+                            if visible.is_positive(){
+                                crate::ui_test_support::assert_rect_geometry("visible native registry row",native.rect,visible,0.5);
+                            }else{
+                                assert!(!native.rect.is_positive(),"offscreen registry row must not acquire a hit target");
+                            }
                         }
                         complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();
                         let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();

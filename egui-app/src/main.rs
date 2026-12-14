@@ -7904,7 +7904,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 crate::scrollbar::apply_management_scroll_role(
                     ui,crate::scrollbar::ManagementScrollRole::Standard
                 );
-                crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
+                // The vertical instructions may have an irreducibly wide
+                // control (for example a long configured route name).
+                // Native horizontal overflow must stay inside this viewport
+                // instead of widening the source card and adjacent panes.
+                crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Both)
                     .id_salt("source-intake-instructions")
                     .scroll_bar_visibility(
                         egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded

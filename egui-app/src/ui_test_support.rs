@@ -528,6 +528,11 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
     let final_viewport=samples.iter().find(|s|s.role=="reserved registry viewport")
         .expect("actual account viewport");
     let final_viewport=final_viewport.rect.intersect(final_viewport.clip).intersect(screen);
+    let frame=samples.iter().find(|s|s.role=="table"&&s.rect.expand(0.5).contains_rect(final_viewport))
+        .expect("actual account table perimeter");
+    // The approved 1pt inside perimeter owns the outer edge; a deferred
+    // column rule stops there rather than painting over the frame.
+    let rule_interior=frame.rect.shrink(1.0);
     let cells=samples.iter().filter(|s|s.role=="registry input cell");
     let mut targets=Vec::new();
     let mut checked_rows=Vec::new();
@@ -551,9 +556,10 @@ pub(crate) fn registry_input_targets(samples:&[ComponentGeometry],screen:Rect,ou
         for rule in rules{
             let x=rule.rect.center().x;
             if x<cell.rect.center().x{left=left.max(x);}else{right=right.min(x);}
-            let visible=rule.rect.intersect(viewport);
+            let expected_rule=rule.rect.intersect(rule_interior);
+            let visible=expected_rule.intersect(viewport);
             if check_paint&&visible.is_positive()&&x>viewport.left()&&x<viewport.right(){
-                let count:usize=output.shapes.iter().map(|s|painted_rule(&s.shape,s.clip_rect,rule.rect,visible)).sum();
+                let count:usize=output.shapes.iter().map(|s|painted_rule(&s.shape,s.clip_rect,expected_rule,visible)).sum();
                 assert_eq!(count,1,"missing or duplicate actual account column rule: {:?}, visible={:?}, viewport={:?}, enabled={:?}",rule.rect,visible,viewport,
                     samples.iter().filter(|s|s.role=="input"&&s.hit.is_some()&&cell.rect.contains(s.rect.center())).map(|s|s.hit.unwrap().enabled).collect::<Vec<_>>());
             }
