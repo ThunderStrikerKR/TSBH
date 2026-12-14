@@ -1808,7 +1808,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ["let ink=if has_error{theme::message_ink(theme::MessageInkRole::Danger)}else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};",1],
       ["fixed_status_slot(ui,ui.available_width(),typography::METADATA_LINE_HEIGHT,display,tooltip,ink)",1]
     ],
-    "client_manager.rs:show_page":[["crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,",1]],
+    "client_manager.rs:show_page":[["crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,|slot,part|match part{crate::ui_layout::ToolbarPart::Search=>self.list_search(slot,Arc::clone(&gateway)),crate::ui_layout::ToolbarPart::Actions=>self.list_toolbar_actions(slot,Arc::clone(&gateway)),})",1]],
     "category_manager.rs:show_page":[["crate::ui_layout::management_toolbar_pair(panel,crate::ui_layout::ToolbarRole::Category,",1]],
     "settings_view.rs:show_files":[["crate::ui_layout::management_toolbar_pair(area,crate::ui_layout::ToolbarRole::FilePath,",1]],
     "client_manager.rs:search_tag_editor":[["crate::ui_layout::management_status_line(panel,notice,notice,false)",1],["ui_layout::fixed_status_slot(",0]],
@@ -1837,7 +1837,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ["ui.add(egui::Label::new(typography::review_detail(detail,tone)).wrap());",1]
     ],
     "order_history_detail.rs:shipment_entry":[["crate::card::record_heading(card,&title,&metadata)",1],["typography::subsection_heading(",0]],
-    "order_history_detail.rs:audit_panel":[["crate::card::record_heading(ui,&change.title,&kst(&change.at))",1],["typography::subsection_heading(",0]],
+    "order_history_detail.rs:audit_panel":[["for change in changes{crate::card::record_heading(ui,&change.title,&kst(&change.at));",1],["typography::subsection_heading(",0]],
     "notification_center.rs:show":[
       ['crate::card::record_heading(card,text("title"),text("at"))',1],
       ['card.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|',1],
@@ -1865,10 +1865,13 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     ],
     "composite_workflow.rs:workflow_shipment_row":[["let fill=shipment_row_fill(chosen,previewed);",1]],
     "composite_workflow.rs:workflow_details":[["crate::table::inline(details,crate::table::InlineHeader::Shipment,body)",1]],
-    "workflow_board_ui.rs:group_frame":[["ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed",1]],
+    "workflow_board_ui.rs:group_frame":[["ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed",1],
+      ["if (open||in_preview)&&response.clicked(){event=Some(Event::SelectShipment(Selection{",1]],
     "workflow_board_ui.rs:pending_frame":[
       ["ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index:0usize,in_preview},open,false,false",1],
-      ["ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},open,chosen,previewed",1]
+      ["ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},open,chosen,previewed",1],
+      ["if open&&action.clicked(){event=Some(Event::SelectPending(draft.id.clone()));}",1],
+      ["if open&&action.clicked(){event=Some(Event::SelectPendingRecipient(PendingTarget::recipient(&draft.id,recipient_id)));}",1]
     ],
     "main.rs:details_and_freight":[
       ["let cells=crate::composite_reception::reception_item_row(",3],
@@ -1953,10 +1956,11 @@ function compositeSelfTest(){
   assert.ok(boundedHits(popupSample.replace("max_width(width)","max_width(500.0)")+listSample).length>0);
   assert.ok(boundedHits(popupSample+listSample.replace("area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT)","area_height")).length>0);
   assert.ok(boundedHits(popupSample+listSample.replace("id,height,contents","id,100.0,contents")).length>0);
-  const toolbarRoleSample="fn show_page(){crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,draw);} fn search_tag_editor(){crate::ui_layout::management_status_line(panel,notice,notice,false);}";
+  const toolbarRoleSample="fn show_page(){crate::ui_layout::management_toolbar_pair(section,crate::ui_layout::ToolbarRole::Client,|slot,part|match part{crate::ui_layout::ToolbarPart::Search=>self.list_search(slot,Arc::clone(&gateway)),crate::ui_layout::ToolbarPart::Actions=>self.list_toolbar_actions(slot,Arc::clone(&gateway)),});} fn search_tag_editor(){crate::ui_layout::management_status_line(panel,notice,notice,false);}";
   const roleHits=(source,file)=>auditComposite(source,file).filter(hit=>hit.rule.startsWith("management toolbar role"));
   assert.equal(roleHits(toolbarRoleSample,"client_manager.rs").length,0);
   assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarRole::Category"),"client_manager.rs").length>0);
+  assert.ok(roleHits(toolbarRoleSample.replace("self.list_search(slot,Arc::clone(&gateway))","{if false{self.list_search(slot,Arc::clone(&gateway));}}"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarPair{}"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","fixed_status_slot(panel,500.0,30.0,notice,notice,ink)"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","management_status_line(panel,notice,notice,true)"),"client_manager.rs").length>0);
@@ -1965,10 +1969,11 @@ function compositeSelfTest(){
   assert.equal(recordHits(recordSample).length,0);
   assert.ok(recordHits(recordSample.replace("subsection_heading(title)","caption(title)")).length>0);
   assert.ok(recordHits(recordSample.replace(".wrap()",".truncate()")).length>0);
-  const auditSample="fn audit_panel(){crate::card::record_heading(ui,&change.title,&kst(&change.at));}";
+  const auditSample="fn audit_panel(){for change in changes{crate::card::record_heading(ui,&change.title,&kst(&change.at));}}";
   const auditHits=source=>auditComposite(source,"order_history_detail.rs").filter(hit=>hit.rule.startsWith("record information hierarchy")&&hit.rule.includes(":audit_panel "));
   assert.equal(auditHits(auditSample).length,0);
   assert.ok(auditHits(auditSample.replace("crate::card::record_heading(ui,&change.title,&kst(&change.at))","ui.label(typography::subsection_heading(&change.title))")).length>0);
+  assert.ok(auditHits(auditSample.replace("crate::card::record_heading(ui,&change.title,&kst(&change.at));","if false{crate::card::record_heading(ui,&change.title,&kst(&change.at));}")).length>0);
   const hitSample='fn workflow_shipment_hit(){let id=match target{Confirmed=>Id::new(("workflow-shipment",shipment_id,in_preview)),Pending=>Id::new(("pending-reception-row",draft_id,index,in_preview))};let response=ui.interact(row.rect,id,Sense::click());if hover_enabled{workflow_shipment_hover(ui,&response,chosen,previewed);}response}';
   const hitChecks=source=>auditComposite(source,"composite_workflow.rs").filter(hit=>hit.rule.startsWith("workflow native geometry")&&hit.rule.includes(":workflow_shipment_hit "));
   assert.equal(hitChecks(hitSample).length,0);
@@ -1980,7 +1985,13 @@ function compositeSelfTest(){
   assert.equal(manualHits(manualSample).length,0);
   assert.ok(manualHits(manualSample.replace("freight.amount_rect","rect")).length>0);
   assert.ok(manualHits(manualSample.replace("freight.amount_clicked","true")).length>0);
-  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",48);
+  const selectionSample="fn group_frame(){workflow_shipment_hit(ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed);if (open||in_preview)&&response.clicked(){event=Some(Event::SelectShipment(Selection{group_id:group.id.clone(),order_id:ship.order_id.clone(),shipment_id:ship.id.clone()}));}} fn pending_frame(){workflow_shipment_hit(ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index:0usize,in_preview},open,false,false);if open&&action.clicked(){event=Some(Event::SelectPending(draft.id.clone()));}workflow_shipment_hit(ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},open,chosen,previewed);if open&&action.clicked(){event=Some(Event::SelectPendingRecipient(PendingTarget::recipient(&draft.id,recipient_id)));}}";
+  const selectionHits=source=>auditComposite(source,"workflow_board_ui.rs").filter(hit=>hit.rule.startsWith("workflow native geometry: workflow_board_ui.rs:"));
+  assert.equal(selectionHits(selectionSample).length,0);
+  for(const guard of ["if (open||in_preview)&&response.clicked(){event=Some(Event::SelectShipment(Selection{","if open&&action.clicked(){event=Some(Event::SelectPending(draft.id.clone()));}","if open&&action.clicked(){event=Some(Event::SelectPendingRecipient(PendingTarget::recipient(&draft.id,recipient_id)));}"]){
+    assert.ok(selectionHits(selectionSample.replace(guard,guard.replace(".clicked()",".hovered()"))).length>0);
+  }
+  console.log("EGUI_COMPOSITE_UI_SELFTEST_PASS",54);
 }
 
 function selfTest(){
@@ -4347,8 +4358,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["crate::dropdown::management_dropdown(",0]
   ]);
   check("client_manager.rs","label_edit",[
-    ["settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)",1],
-    ["FormTextRole::FullPhone",1],["crate::input::phone_field(",0],["crate::input::flexible_text_field(",0]
+    ['let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else{FormTextRole::Full};',1],
+    ["let response=settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false);if response.changed(){draft[key]=json!(input);}",1],
+    ["crate::input::phone_field(",0],["crate::input::flexible_text_field(",0]
   ]);
   for(const fn of ["client_reference_picker","client_tier_edit","client_payment_edit"]){
     check("client_manager.rs",fn,[["settings_layout::form_selection_controls(",1],["crate::dropdown::management_dropdown(",0]]);
@@ -4447,6 +4459,8 @@ function registryInputMutationSelfTest(sources){
     ["form directory width override","settings_layout.rs","form_selection_controls","FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)","FormSelectionRole::Directory=>line.available_width()"],
     ["form identity required lost","settings_view.rs","edit_identity","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required)","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,false)"],
     ["client form phone bypass","client_manager.rs","label_edit","settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)","crate::input::phone_field(ui,&mut input,200.0,None)"],
+    ["client input role reversed","client_manager.rs","label_edit","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::FullPhone}else{FormTextRole::Full};","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::Full}else{FormTextRole::FullPhone};"],
+    ["client changed result discarded","client_manager.rs","label_edit","if response.changed(){draft[key]=json!(input);}","if response.changed()&&false{draft[key]=json!(input);}"],
     ["shared width budget bypass","settings_layout.rs","input_action_controls","preferred_input.min(input_width.max(1.0))","preferred_input"],
     ["address required state lost","settings_layout.rs","address_search_controls","slot,value,width,\"\",required","slot,value,width,\"\",false"],
     ["postcode width overridden","settings_layout.rs","postcode_search_controls","flexible_text_field(slot,value,width,\"\")","flexible_text_field(slot,value,500.0,\"\")"],

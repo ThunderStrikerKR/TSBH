@@ -250,6 +250,17 @@ mod shared_notification_center_screen_geometry_tests{
             center.error=(phase==2).then(||"검증 오류".into());
             center.show(ctx,screen);
         });
+        // The real popup has stabilized. Its record title and metadata
+        // must each be rendered once; the detail and action rows are separate.
+        let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+            center.show(ctx,screen);
+        });
+        for caption in ["검증 알림","2026-11-27"]{
+            let painted=crate::ui_test_support::painted_text_rects(&output,caption);
+            assert_eq!(painted.len(),1,"record identity must be rendered exactly once: {caption}");
+            let (rect,clip)=painted[0];
+            assert!(rect.is_positive()&&clip.expand(0.5).contains_rect(rect),"record identity must remain readable: {caption}");
+        }
     }
     #[test]
     fn actual_center_uses_shared_popup_and_buttons_in_empty_unread_and_read_states(){
