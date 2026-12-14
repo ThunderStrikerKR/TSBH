@@ -186,6 +186,12 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     if !decision.is_null(){basis["salesChannelDecision"]=decision;}
     if let Some(policy)=policy{
         basis["salesChannelPolicy"]=policy.clone();
+        if policy["freight"]["kind"]=="REGISTERED_TARIFF"{
+            let id=text(&policy["freight"],"tariffId");
+            basis["salesChannelAmountTariff"]=list(shipping,"amountTariffs").iter().find(|r|text(r,"id")==id)
+                .map(|r|json!({"id":id,"active":value(r,"active"),"current":value(r,"current")}))
+                .unwrap_or(Value::Null);
+        }
         basis["salesChannelPriceTierActive"]=json!(if pricing["kind"]=="REGISTERED_TIER"{
             bando_data_access::price_tiers::active(&state["settings"],tier)
         }else{true});

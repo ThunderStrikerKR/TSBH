@@ -386,6 +386,16 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let shipping = if has_value(field(state,"shipping")) { field(state,"shipping") }
         else { fallback = initial_shipping(); &fallback };
     let epoch = field(shipping,"epoch").as_i64().unwrap_or(1);
+    let current=super::sales_channel_decision::current_reception_policy(state,order,&Value::Null)?;
+    use super::sales_channel_policy::FreightPolicy;
+    let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|p|p.freight.as_ref()){
+        let tariff=super::amount_freight::selectable_amount_tariff(shipping,id)?
+            .ok_or("사용 중인 금액별 운임 정책을 확인하세요.")?;
+        let record=find_by_id(field(shipping,"amountTariffs"),id).ok_or("금액별 운임 정책 누락")?;
+        let version=str_field(&record["current"],"version");
+        if version.trim().is_empty(){return Err("금액별 운임 정책 버전 누락".into());}
+        Some((id.as_str(),version,tariff))
+    }else{None};
     let mut bundles: Vec<Value> = Vec::new();
     let mut versions_for_string: Vec<String> = Vec::new();
     for recipient in rows(field(order,"recipients")) {
@@ -405,7 +415,11 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
             // Retail and non-parcel transport never consult the parcel tariff ledger.
-            if !parcel_combination_allowed(order,recipient){
+            let group_allowed=if let Some(policy)=current.as_ref(){
+                policy.fulfillment_method=="PARCEL"&&matches!(policy.freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
+                    &&!flag(recipient,"quickDelivery")
+            }else{parcel_combination_allowed(order,recipient)};
+            if !group_allowed{
                 bundles.push(json!({
                     "key":key,"recipientId":field(recipient,"id"),"origin":origin,
                     "items":items,"versions":{},"description":"",
@@ -578,7 +592,18 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             bundles.push(bundle);
         }
     }
-    if super::direct_shipment_policy::enabled(order) {
+    if let Some((id,version,tariff))=amount{
+        super::direct_shipment_policy::apply_recipient_amount_freight(order,&mut bundles,Some(tariff))?;
+        // Record the exact selected tariff version in the existing freight
+        // basis. Keep it separate from the product/group rule ledger.
+        for bundle in &mut bundles{
+            if bundle["source"]=="AMOUNT_TARIFF"{
+                let versions=vec![(format!("amountTariff:{id}"),version.to_owned())];
+                bundle["versions"]=versions_value(&versions);
+                versions_for_string.push(versions_json(&versions));
+            }
+        }
+    }else if current.is_none()&&super::direct_shipment_policy::enabled(order) {
         super::direct_shipment_policy::apply_base_freight(order,&mut bundles)?;
     }
     let total = if bundles.is_empty() || bundles.iter()
@@ -616,16 +641,26 @@ pub(super) fn billing_charge(applied:Option<i64>,exempt:bool,code:&str)->(Option
     else{(applied,"CHARGED")}
 }
 
+pub(super) fn reception_client_exempt(order:&Value,state:&Value,client:&Value)->Result<bool,String>{
+    let current=super::sales_channel_decision::current_reception_policy(state,order,client)?;
+    let dealer=if let Some(policy)=current{
+        policy.transaction_type==super::sales_channel_policy::TransactionType::B2B
+    }else{!super::direct_shipment_policy::enabled(order)};
+    Ok(dealer&&flag(client,"shippingFeeExcluded"))
+}
+
 pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&Value)->Result<Value,String>{
     let mut quote=reception_recommend(order,state)?;
-    let exempt=!super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded");
+    let exempt=reception_client_exempt(order,state,client)?;
     let bundles=quote["bundles"].as_array_mut().ok_or("배송 운임 목록 오류")?;
     let mut charges=Vec::new();
     for bundle in bundles{
         let quick=rows(field(order,"recipients")).iter().find(|r|field(r,"id")==field(bundle,"recipientId"))
             .is_some_and(|r|flag(r,"quickDelivery"));
         let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt&&!quick,str_field(bundle,"freightCode"));
-        let reason=if super::direct_shipment_policy::enabled(order) && !quick && reason=="CHARGED" && amount==Some(0){
+        let reason=if (bundle["source"]=="AMOUNT_TARIFF" ||
+            (super::sales_channel_decision::selected_current_channel(state,order).is_none()&&super::direct_shipment_policy::enabled(order)))
+            && !quick && reason=="CHARGED" && amount==Some(0){
             "DIRECT_EXEMPT"
         }else{reason};
         bundle["billableCharge"]=json!(amount);

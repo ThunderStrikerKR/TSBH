@@ -264,9 +264,32 @@ fn delivery_origins(row:&Value)->Vec<&str>{
     origins
 }
 
+/// For unconfirmed v2 orders, the selected channel owns the parcel sender.
+/// Empty is an unresolved sender, never permission to borrow legacy defaults.
+fn current_draft_sender(state:&Value,order:&Value,row:&Value,base:&Value)->Option<Value>{
+    if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){return None;}
+    let channel=super::sales_channel_decision::selected_current_channel(state,order)?;
+    let policy=match super::sales_channel_decision::current_reception_policy(state,order,base){
+        Ok(Some(policy))=>policy,
+        _=>return Some(json!({})),
+    };
+    if policy.fulfillment_method!="PARCEL"{return Some(json!({}));}
+    // Preserve existing explicit delivery/order overrides for parcel work.
+    let explicit=[str_field(row,"senderId"),str_field(order,"senderId")].into_iter().find(|id|!id.is_empty());
+    if let Some(id)=explicit{return Some(registered_sender(state,id));}
+    use super::sales_channel_policy::SenderPolicy;
+    Some(match policy.sender{
+        Some(SenderPolicy::RegisteredSender)=>registered_sender(state,str_field(channel,"senderId")),
+        Some(SenderPolicy::RecognizedClient)=>recognized_sender(order,base).unwrap_or_else(||base.clone()),
+        _=>json!({}),
+    })
+}
+
 /// AGENCY remains governed by its recognized/registered dealer sender,
 /// except for a deliberate delivery-level registry selection.
 fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)->Option<Value>{
+    let base=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    if let Some(sender)=current_draft_sender(state,order,row,base){return Some(sender);}
     let explicit=str_field(row,"senderId");
     if !explicit.is_empty(){return Some(registered_sender(state,explicit));}
     if !matches!(str_field(order,"orderType"),"DEALER"|"RETAIL"){return None;}
@@ -331,6 +354,7 @@ fn directory_company_sender(state:&Value,order:&Value)->Option<Value>{
 }
 
 fn resolve_sender(state:&Value,order:&Value,base:&Value,legacy:bool)->Value{
+    if let Some(sender)=current_draft_sender(state,order,&Value::Null,base){return sender;}
     if ["DEALER","RETAIL"].contains(&str_field(order,"orderType")){
         return directory_company_sender(state,order).unwrap_or_else(||company_client(state));
     }
@@ -1421,5 +1445,39 @@ mod pending_first_freight_tests{
         assert_eq!(totals["shipping"],4580);
         assert_eq!(totals["vat"],20558);
         assert_eq!(totals["total"],226138);
+    }
+}
+
+#[cfg(test)]
+mod current_channel_sender_tests{
+    use super::*;
+    #[test]
+    fn selected_sender_does_not_inherit_business_or_location_defaults(){
+        let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true,"senderId":"wrong"}],
+            "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,"senderId":"selected",
+                "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL","pricing":"CLIENT_TIER",
+                    "sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP","vat":{"enabled":true,"rateBps":1000}}}],
+            "senderProfiles":[{"id":"selected","active":true,"name":"지정 송하인"},
+                {"id":"wrong","active":true,"name":"다른 송하인"}],
+            "dispatchLocations":[{"id":"STORE","senderId":"wrong"}]}});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"c"});
+        let row=json!({});
+        let base=json!({"id":"dealer","name":"거래처"});
+        assert_eq!(current_draft_sender(&state,&order,&row,&base).unwrap()["name"],"지정 송하인");
+        assert_eq!(current_draft_sender(&state,&order,&json!({"senderId":"wrong"}),&base).unwrap()["name"],"다른 송하인");
+        state["settings"]["senderProfiles"][0]["active"]=json!(false);
+        assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(json!({})));
+        let channel=&mut state["settings"]["salesChannels"][0];
+        channel.as_object_mut().unwrap().remove("senderId");
+        channel["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
+        assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(base.clone()));
+        let channel=&mut state["settings"]["salesChannels"][0];
+        channel["policy"]["fulfillmentMethod"]=json!("PICKUP");
+        channel["policy"]["sender"]=Value::Null;
+        channel["policy"]["freight"]=Value::Null;
+        assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(json!({})));
+        order["senderSnapshot"]=json!({"name":"과거 송하인"});
+        order["confirmedAt"]=json!("2026-01-01");
+        assert_eq!(sender_for(&state,&order)["name"],"과거 송하인");
     }
 }

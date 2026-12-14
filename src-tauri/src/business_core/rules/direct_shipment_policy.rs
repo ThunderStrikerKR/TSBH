@@ -35,6 +35,13 @@ pub(super) fn automatic_fee(recipient:&Value)->Option<i64>{
 /// Existing per-origin staff overrides and remote rules remain in the
 /// shared shipping pipeline; final recipient-level edit wiring is separate.
 pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),String>{
+    apply_recipient_amount_freight(order,bundles,None)
+}
+
+/// Share the existing per-recipient allocation and remote multiplier.
+/// None retains the exact historical direct-shipment tariff.
+pub(super) fn apply_recipient_amount_freight(order:&Value,bundles:&mut [Value],
+    selected:Option<super::amount_freight::AmountTariff>)->Result<(),String>{
     for recipient in rows(field(order,"recipients")){
         let id=str_field(recipient,"id");
         let mut indices=bundles.iter().enumerate().filter(|(_,bundle)|
@@ -43,20 +50,23 @@ pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),S
         // The original retail tariff is specific to the legacy dispatch
         // policy. A custom location requires explicit freight until its
         // own tariff has been registered. Avoid partial automatic totals.
-        if indices.iter().any(|i|!matches!(str_field(&bundles[*i],"origin"),"STORE"|"FACTORY")){
+        if selected.is_none()&&indices.iter().any(|i|!matches!(str_field(&bundles[*i],"origin"),"STORE"|"FACTORY")){
             continue;
         }
         indices.sort_by_key(|i|if str_field(&bundles[*i],"origin")==str_field(recipient,"dispatchOrigin"){0}else{1});
         if super::flag(recipient,"quickDelivery"){continue;}
-        let fee=automatic_fee(recipient);
+        let fee=if let Some(tariff)=selected{
+            super::pricing::item_subtotal(rows(field(recipient,"items")).iter()).map(|subtotal|tariff.fee(subtotal))
+        }else{automatic_fee(recipient)};
         for (position,index) in indices.into_iter().enumerate(){
             let base=if position==0{fee}else{fee.map(|_|0)};
             let applied=super::remote_delivery::multiply(base,recipient);
             let bundle=&mut bundles[index];
             set(bundle,"baseRecommendation",json!(base))?;
             set(bundle,"recommendation",json!(applied))?;
-            set(bundle,"source",json!("DIRECT_RETAIL"))?;
-            set(bundle,"reason",json!(if base.is_none(){"상품금액 확인 필요"}else{"수취인별 직접발송 기본 운임"}))?;
+            set(bundle,"source",json!(if selected.is_some(){"AMOUNT_TARIFF"}else{"DIRECT_RETAIL"}))?;
+            set(bundle,"reason",json!(if base.is_none(){"상품금액 확인 필요"}
+                else if selected.is_some(){"수취인별 금액별 운임"}else{"수취인별 직접발송 기본 운임"}))?;
         }
     }
     Ok(())

@@ -246,7 +246,7 @@ pub(super) fn reprice_order(payload: &Value) -> Result<Value, String> {
 /// Reception billing is shipment-aware: each recipient may override VAT,
 /// COD, origin and remote-area shipping independently. Never substitute a
 /// partial subtotal for a final payable amount.
-fn reception_totals(order:&Value,client:&Value,freight:&Value)->Result<Value,String>{
+fn reception_totals(order:&Value,client_exempt:bool,freight:&Value)->Result<Value,String>{
     let recipients=rows(field(order,"recipients"));
     if recipients.is_empty(){
         return Ok(json!({"subtotal":null,"shipping":null,"vat":null,"total":null}));
@@ -259,7 +259,7 @@ fn reception_totals(order:&Value,client:&Value,freight:&Value)->Result<Value,Str
         let bundles=rows(field(freight,"bundles")).iter()
             .filter(|bundle|field(bundle,"recipientId")==field(recipient,"id"))
             .collect::<Vec<_>>();
-        let shipping=if !super::direct_shipment_policy::enabled(order) && flag(client,"shippingFeeExcluded") && !flag(recipient,"quickDelivery"){Some(0)}
+        let shipping=if client_exempt && !flag(recipient,"quickDelivery"){Some(0)}
             else if bundles.is_empty(){None}
             else{
                 bundles.iter()
@@ -324,7 +324,18 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     // Drafts inherit the selected dealer's default. An explicit recipient
     // override always wins. Store the resolved default for the UI and the
     // first-confirmation workflow; do not modify any confirmed order.
-    if super::direct_shipment_policy::enabled(&order){
+    let current=super::sales_channel_decision::current_reception_policy(state,&order,client)?;
+    if let Some(policy)=current.as_ref(){
+        set(&mut order,"applyVat",json!(policy.vat.enabled))?;
+        for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
+            set(row,"vatDefault",json!(policy.vat.enabled))?;
+            // The existing VAT editor sets vatOverride and vatRateBps
+            // together. Preserve that employee decision.
+            if field(row,"vatOverride").as_bool().is_none()||field(row,"vatRateBps").is_null(){
+                set(row,"vatRateBps",json!(policy.vat.rate_bps))?;
+            }
+        }
+    }else if super::direct_shipment_policy::enabled(&order){
         super::direct_shipment_policy::default_vat(&mut order)?;
     }else if let Some(default)=field(client,"defaultApplyVat").as_bool(){
         set(&mut order,"applyVat",json!(default))?;
@@ -336,7 +347,7 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     let shipping=field(&freight,"total").clone();
     set(&mut order,"shippingFee",shipping)?;
     set(&mut order,"shippingVersion",field(&freight,"version").clone())?;
-    let amounts=reception_totals(&order,client,&freight)?;
+    let amounts=reception_totals(&order,super::shipping::reception_client_exempt(&order,state,client)?,&freight)?;
     let mut lines=Vec::new();
     for recipient in rows(field(&order,"recipients")){
         for item in rows(field(recipient,"items")){
@@ -570,7 +581,7 @@ mod migration_tests {
         let row=&order["recipients"][0];
         let expected=json!({"subtotal":90000,"shipping":5200,"vat":9520,"total":104720});
         assert_eq!(shipment_amounts(&order,row,Some(5200)).unwrap(),expected);
-        let quote=reception_totals(&order,&json!({}),&freight).unwrap();
+        let quote=reception_totals(&order,false,&freight).unwrap();
         for key in ["subtotal","shipping","vat","total"]{assert_eq!(quote[key],expected[key]);}
         let mut edited=row.clone();
         edited["vatRateBps"]=json!(750);
@@ -719,7 +730,7 @@ mod migration_tests {
         let freight=json!({"bundles":[
             {"recipientId":"a","billableCharge":4000},
             {"recipientId":"b","billableCharge":3000}]});
-        let total=reception_totals(&order,&json!({}),&freight).unwrap();
+        let total=reception_totals(&order,false,&freight).unwrap();
         assert_eq!(total["vat"],1050);
         assert_eq!(total["total"],28050);
     }
@@ -735,7 +746,7 @@ mod migration_tests {
             {"recipientId":"r1","billableCharge":6000},
             {"recipientId":"r2","billableCharge":null}
         ]});
-        let amounts=reception_totals(&order,&json!({"id":"c"}),&freight).unwrap();
+        let amounts=reception_totals(&order,false,&freight).unwrap();
         assert_eq!(amounts["subtotal"],295000);
         assert_eq!(amounts["shipping"],Value::Null);
         assert_eq!(amounts["total"],Value::Null);
@@ -748,7 +759,7 @@ mod migration_tests {
             {"recipientId":"r1","billableCharge":6000},
             {"recipientId":"r2","billableCharge":2500}
         ]});
-        let complete=reception_totals(&order,&json!({"id":"c"}),&completed).unwrap();
+        let complete=reception_totals(&order,false,&completed).unwrap();
         assert_eq!(complete["total"],303500);
         assert_eq!(complete["pendingRecipients"],json!([]));
     }
@@ -860,5 +871,47 @@ mod current_channel_pricing_tests{
         let result=quote(&state,&order,&client).unwrap();
         assert_eq!(result["order"],order);
         assert_eq!(result["refreshed"],false);
+    }
+}
+
+#[cfg(test)]
+mod current_channel_freight_vat_tests{
+    use super::*;
+    fn state()->Value{
+        json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,"senderId":"s",
+                "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL",
+                    "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER",
+                    "freight":{"kind":"REGISTERED_TARIFF","tariffId":"selected"},"vat":{"enabled":true,"rateBps":750}}}]},
+            "products":[{"id":"p","name":"테스트","origin":"STORE","variants":[{"id":"v","retail":40000}]}],
+            "shipping":{"epoch":1,"groups":[],"combinations":[],"productRules":{},
+                "amountTariffs":[{"id":"selected","active":true,"current":{"version":"selected-v1","freeThreshold":80000,"baseFee":4200}},
+                    {"id":"other","active":true,"current":{"version":"other-v1","freeThreshold":20000,"baseFee":100}}]}})
+    }
+    fn order()->Value{
+        json!({"id":"o","orderType":"AGENCY","salesChannelId":"c","freightCode":"010",
+            "recipients":[{"id":"r","name":"테스트","items":[{"id":"i","productId":"p","variantId":"v","origin":"STORE","quantity":1}]}]})
+    }
+    #[test]
+    fn selected_amount_tariff_and_vat_feed_common_quote(){
+        let mut state=state();
+        let mut order=order();
+        let client=json!({"id":"c1","tier":"wholesale","shippingFeeExcluded":true,"defaultApplyVat":false});
+        let quote=|s:&Value,o:&Value|reception_quote(&json!({"state":s,"order":o,"client":client}));
+        let first=quote(&state,&order).unwrap();
+        assert_eq!(first["totals"]["subtotal"],40000);
+        assert_eq!(first["totals"]["shipping"],4200);
+        assert_eq!(first["totals"]["vat"],3315);
+        assert_eq!(first["totals"]["total"],47515);
+        assert!(first["order"]["shippingVersion"].as_str().unwrap().contains("selected-v1"));
+        order["recipients"][0]["vatOverride"]=json!(false);
+        order["recipients"][0]["vatRateBps"]=json!(2000);
+        let manual=quote(&state,&order).unwrap();
+        assert_eq!(manual["totals"]["vat"],0);
+        assert_eq!(manual["order"]["recipients"][0]["vatRateBps"],2000);
+        order["recipients"][0]["items"][0]["quantity"]=json!(2);
+        assert_eq!(quote(&state,&order).unwrap()["totals"]["shipping"],0);
+        state["shipping"]["amountTariffs"][0]["active"]=json!(false);
+        assert!(quote(&state,&order).is_err());
     }
 }
