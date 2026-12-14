@@ -184,6 +184,20 @@ fn native_draft_preview_and_reconcile_are_read_only_against_relational_sqlite() 
 
 #[test]
 fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
+    receipt_lifecycle_sqlite(None);
+}
+
+#[test]
+fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle(){
+    receipt_lifecycle_sqlite(Some("B2B"));
+    receipt_lifecycle_sqlite(Some("B2C"));
+}
+
+// Reuse the existing full native SQLite lifecycle rather than construct a
+// separate persistence engine or duplicate the legacy workflow assertions.
+fn receipt_lifecycle_sqlite(transaction:Option<&str>){
+    let current=transaction.is_some();
+    let consumer=transaction==Some("B2C");
     let (isolated,mut conn)=IsolatedDatabase::open();
     let mut initial=get_snapshot(&conn).expect("initial relational SQLite snapshot");
     let product_id=initial["products"][0]["id"].as_str().unwrap().to_owned();
@@ -221,12 +235,36 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     initial["settings"]["businessProfiles"]=json!([{"id":"business:lifecycle","name":"합성 사업자","active":true,"accountId":"account:lifecycle"}]);
     initial["settings"]["salesChannels"]=json!([{"id":"channel:lifecycle","name":"합성 B2B","platform":"B2B 접수","businessId":"business:lifecycle","active":true}]);
     initial["products"][0]["salesChannelIds"]=json!(["channel:lifecycle"]);
-    let saved=write_snapshot(&mut conn,initial,0,true)
+    if current{
+        initial["settings"]["dispatchLocations"]=json!([
+            {"id":"STORE","name":"매장","active":true,"mode":"DIRECT","fulfillmentMethods":["PARCEL"]},
+            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":["PARCEL"]}
+        ]);
+        initial["settings"]["senderProfiles"]=json!([{"id":"sender:lifecycle","active":true,
+            "name":client["name"],"address":client["address"],"phone":client["phone"]}]);
+    }
+    let mut saved=write_snapshot(&mut conn,initial,0,true)
         .expect("synthetic client and price fixture must persist");
+    if let Some(transaction)=transaction{
+        let mut channel=saved["settings"]["salesChannels"][0].clone();
+        channel["policy"]=json!({"version":2,"transactionType":transaction,"fulfillmentMethod":"PARCEL",
+            "pricing":if consumer{json!({"kind":"REGISTERED_TIER","tierId":"retail"})}else{json!("CLIENT_TIER")},
+            "sender":if consumer{"REGISTERED_SENDER"}else{"RECOGNIZED_CLIENT"},
+            "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+        channel["defaultDispatchLocationId"]=json!("FACTORY");
+        if consumer{channel["senderId"]=json!("sender:lifecycle");}
+        // A temporary fixture is the only place a current active channel
+        // is seeded. Production activation and all real writes stay guarded.
+        conn.execute("UPDATE app_state SET payload=json_set(payload,'$.settings.salesChannels',json(?1)) WHERE id=1",
+            [json!([channel]).to_string()]).unwrap();
+        saved=get_snapshot(&conn).unwrap();
+        assert_eq!(saved["settings"]["salesChannels"][0]["policy"]["version"],2);
+        assert!(saved["orders"].as_array().unwrap().is_empty());
+    }
 
     let at="2026-11-25T10:00:00+09:00";
     let raw="합성 상품 1개 수취인 김테스트";
-    let draft=json!({
+    let mut draft=json!({
         "id":"order:unconfirmed-draft",
         "businessId":"business:lifecycle",
         "salesChannelId":"channel:lifecycle",
@@ -276,6 +314,22 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
         "confirmationSnapshot":null,
         "rawCorrections":[]
     });
+    if current{
+        draft["salesChannelSelection"]=json!("MANUAL");
+        // Use the explicit selected route rather than the legacy AUTO inference.
+        if consumer{
+            draft["orderType"]=json!("RETAIL");
+            draft["directShipmentVersion"]=json!(1);
+            draft["clientId"]=json!("");
+            draft["clientSnapshot"]=business_core::rules::direct_shipment_party(&saved);
+        }
+        let buyer=if consumer{draft["clientSnapshot"].clone()}else{client.clone()};
+        draft["recipients"][0]["shippingCharges"]=json!({"FACTORY":3000});
+        let quote=rust("calculate_reception_quote",json!({"state":saved,"order":draft,"client":buyer}))
+            .expect("selected current route must quote before entering the operational ledger");
+        assert_eq!(quote["totals"]["total"],33000);
+        draft=quote["order"].clone();
+    }
     let reconcile_ids=(0..256).map(|i|format!("draft-reconcile-{i}"))
         .collect::<Vec<_>>();
     let preview=rust("reconcile_workflow",json!({
@@ -306,9 +360,14 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     assert_eq!(decision["step"],1);
     assert_eq!(confirmed["orders"][0]["confirmedAt"],at);
     assert_eq!(confirmed["orders"][0]["pricesLocked"],true);
-    assert_eq!(confirmed["orders"][0]["clientSnapshot"]["id"],client["id"]);
-    assert_eq!(confirmed["orders"][0]["orderType"],"AGENCY");
-    assert_eq!(confirmed["orders"][0]["senderSnapshot"]["id"],client["id"]);
+    assert_eq!(confirmed["orders"][0]["clientSnapshot"]["id"],if consumer{json!("")}else{client["id"].clone()});
+    assert_eq!(confirmed["orders"][0]["orderType"],if consumer{"RETAIL"}else{"AGENCY"});
+    assert_eq!(confirmed["orders"][0]["senderSnapshot"]["id"],if consumer{json!("sender:lifecycle")}else{client["id"].clone()});
+    if let Some(transaction)=transaction{
+        assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"],transaction);
+        assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"],"PARCEL");
+        assert_eq!(confirmed["orders"][0]["clientSnapshot"]["payment"],if consumer{"PREPAID"}else{"POSTPAID"});
+    }
     assert_eq!(confirmed["orders"][0]["senderSnapshot"]["address"],client["address"]);
     assert_eq!(confirmed["orders"][0]["senderSnapshot"]["phone"],client["phone"]);
     assert_eq!(confirmed["orders"][0]["receipt"]["original"],raw);
@@ -324,6 +383,13 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
         "state":confirmed,"before":saved
     })).expect("first-stage confirmation and audit must validate");
 
+    if current{
+        // The writer must independently reject a missing frozen policy.
+        let mut invalid=confirmed.clone();
+        invalid["orders"][0]["confirmationSnapshot"].as_object_mut().unwrap().remove("salesChannelTerms");
+        assert!(write_snapshot(&mut conn,invalid,saved["revision"].as_u64().unwrap(),true).is_err());
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    }
     let committed=write_snapshot(
         &mut conn,confirmed,saved["revision"].as_u64().unwrap(),true
     ).expect("confirmed order and first workflow stage must commit atomically");
@@ -341,6 +407,7 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     let mut reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),committed);
     assert_eq!(committed["workflow"]["shipments"][0]["step"],1);
+    let first_confirmation=committed["orders"][0]["confirmationSnapshot"].clone();
 
     // Continue the exact same order, recipient and shipment through billing,
     // real bank evidence, export finalization, reply and daily settlement.
@@ -357,6 +424,7 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
         assert_eq!(saved["orders"][0]["id"],"order:unconfirmed-draft");
         assert_eq!(saved["orders"][0]["recipients"][0]["id"],"recipient:unconfirmed-draft");
         assert_eq!(saved["workflow"]["shipments"][0]["id"],shipment_id);
+        assert_eq!(saved["orders"][0]["confirmationSnapshot"],first_confirmation);
         saved
     };
     let output=|operation:&str,payload:Value| {
@@ -381,6 +449,11 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     assert_eq!(totals["subtotal"],30000);
     assert_eq!(totals["shipping"],3000);
     assert_eq!(totals["total"],33000);
+    if consumer{
+        assert!(rust("apply_workflow_action",json!({"state":saved,"action":"advance_group","groupId":group_id,
+            "eventId":"lifecycle:unpaid","now":at,"actor":"검증 담당자"})).is_err());
+        assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+    }
     let payment=action(json!({"state":saved,"action":"record_payment","groupId":group_id,
         "paidAmount":33000,"paidAt":at,"allocations":[{"shipmentId":shipment_id,"amount":33000}],
         "allocationIds":["lifecycle:allocation"],"paymentId":"lifecycle:payment",
@@ -447,6 +520,7 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
     let final_state=get_snapshot(&final_reopen).unwrap();
     assert_eq!(final_state,saved);
     assert_eq!(report(&final_state).0,settled);
+    assert_eq!(final_state["orders"][0]["confirmationSnapshot"],first_confirmation);
     drop(final_reopen);
 }
 
