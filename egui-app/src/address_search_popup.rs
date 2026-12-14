@@ -11,7 +11,6 @@ use std::time::{Duration,Instant};
 const WINDOW:&str="shared-address-search";
 const DEBOUNCE:Duration=Duration::from_millis(150);
 const PREFERRED_HEIGHT:f32=620.0;
-const HINT:&str="도로명, 지번, 건물명, 우편번호 검색";
 
 pub(crate) enum Choice{Cancelled,Selected(Value)}
 #[derive(Clone,Copy,PartialEq,Eq)]
@@ -368,15 +367,15 @@ impl AddressSearchPopup{
                                 });
                             });
                         }
-                        immediate|=ui_layout::search_input_row(body,self,"검색",button_width,|row,state,width|{
-                            let response=row.add_enabled_ui(!state.selection_locked(),|row|
-                                input::suggestion_text_field_with_hint(row,&mut state.query,width,
-                                    editor_id,guard,HINT,false)).inner;
-                            if state.focus_search{response.request_focus();state.focus_search=false;}
-                            if response.changed(){
-                                state.changed();step=None;result_enter=false;
-                            }
-                        },|state|!state.selection_locked()&&!state.query.trim().is_empty()&&!guard&&!state.job.pending());
+                        let editable=!self.selection_locked();
+                        let focus=self.focus_search;
+                        immediate|=ui_layout::search_input_row(body,self,button_width,editor_id,editable,guard,focus,
+                            |state|&mut state.query,|state,changed|{
+                                state.focus_search=false;
+                                if changed{
+                                    state.changed();step=None;result_enter=false;
+                                }
+                            },|state|!state.selection_locked()&&!state.query.trim().is_empty()&&!guard&&!state.job.pending());
                         if immediate&&!guard{self.search_now(ctx);}
                         self.tick(ctx,guard);
                         // Poll after editing/invalidation so an old result
@@ -393,11 +392,9 @@ impl AddressSearchPopup{
                             }
                         }
                         let status=self.status();
-                        let ink=if self.error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}
-                            else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
-                        let more=(self.visible_count<self.items.len()).then_some(("더 보기",
-                            !self.selection_locked()&&!self.job.pending()&&self.due.is_none()));
-                        if ui_layout::search_status_row(body,&status,ink,more,button_width){self.more(ctx);}
+                        let more=(self.visible_count<self.items.len()).then_some(
+                            !self.selection_locked()&&!self.job.pending()&&self.due.is_none());
+                        if ui_layout::search_status_row(body,&status,self.error.is_some(),more,button_width){self.more(ctx);}
                         let epoch=self.list_epoch;
                         let enabled=self.results_ready()&&!guard;
                         let mut clicked=None;

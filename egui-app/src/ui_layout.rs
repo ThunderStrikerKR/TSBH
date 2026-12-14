@@ -290,23 +290,35 @@ fn search_action_row<R>(ui:&mut Ui,height:f32,button_width:f32,draw:impl FnOnce(
     result
 }
 
-/// Edit first, then evaluate the action against the updated state.
-pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,caption:&str,button_width:f32,
-    edit:impl FnOnce(&mut Ui,&mut S,f32),enabled:impl FnOnce(&S)->bool)->bool{
+/// Render the native query field before business invalidation, then evaluate
+/// the search action against the updated state. Callers cannot render widgets
+/// or override the field width, hint, and action caption through this role.
+pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,button_width:f32,
+    editor_id:egui::Id,editable:bool,ime_guard:bool,focus:bool,
+    query:fn(&mut S)->&mut String,after_edit:impl FnOnce(&mut S,bool),
+    enabled:impl FnOnce(&S)->bool)->bool{
     search_action_row(ui,theme::INPUT_HEIGHT,button_width,|row,leading,width|{
-        fixed_row(row,Vec2::new(leading,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|slot|
-            edit(slot,state,leading));
+        fixed_row(row,Vec2::new(leading,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|slot|{
+            let response=slot.add_enabled_ui(editable,|slot|
+                crate::input::suggestion_text_field_with_hint(slot,query(state),leading,editor_id,ime_guard,
+                    "도로명, 지번, 건물명, 우편번호 검색",false)).inner;
+            if focus{response.request_focus();}
+            after_edit(state,response.changed());
+        });
         row.add_space(theme::SPACE_8);
-        crate::button::action_with_min_width(row,caption,theme::ButtonRole::Standard,enabled(state),width).clicked()
+        crate::button::action_with_min_width(row,"검색",theme::ButtonRole::Standard,enabled(state),width).clicked()
     })
 }
 
-pub(crate) fn search_status_row(ui:&mut Ui,status:&str,ink:Color32,action:Option<(&str,bool)>,button_width:f32)->bool{
+/// The result status role owns severity ink and the optional continuation action.
+pub(crate) fn search_status_row(ui:&mut Ui,status:&str,has_error:bool,more:Option<bool>,button_width:f32)->bool{
+    let ink=if has_error{theme::message_ink(theme::MessageInkRole::Danger)}
+        else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
     search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
         fixed_status_slot(row,leading,theme::ACTION_STANDARD_HEIGHT,Some(status),Some(status),ink);
         row.add_space(theme::SPACE_8);
-        action.is_some_and(|(caption,enabled)|
-            crate::button::action_with_min_width(row,caption,theme::ButtonRole::Standard,enabled,width).clicked())
+        more.is_some_and(|enabled|
+            crate::button::action_with_min_width(row,"더 보기",theme::ButtonRole::Standard,enabled,width).clicked())
     })
 }
 

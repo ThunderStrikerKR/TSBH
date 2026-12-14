@@ -4139,12 +4139,12 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_input_row",
-    "{ search_action_row ( ui , theme :: INPUT_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | edit ( slot , state , leading ) ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , caption , theme :: ButtonRole :: Standard , enabled ( state ) , width ) . clicked ( ) } ) }"
+    "{ search_action_row ( ui , theme :: INPUT_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { let response = slot . add_enabled_ui ( editable , | slot | crate :: input :: suggestion_text_field_with_hint ( slot , query ( state ) , leading , editor_id , ime_guard , \"도로명, 지번, 건물명, 우편번호 검색\" , false ) ) . inner ; if focus { response . request_focus ( ) ; } after_edit ( state , response . changed ( ) ) ; } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"검색\" , theme :: ButtonRole :: Standard , enabled ( state ) , width ) . clicked ( ) } ) }"
   ],
   [
     "ui_layout.rs",
     "search_status_row",
-    "{ search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_status_slot ( row , leading , theme :: ACTION_STANDARD_HEIGHT , Some ( status ) , Some ( status ) , ink ) ; row . add_space ( theme :: SPACE_8 ) ; action . is_some_and ( | ( caption , enabled ) | crate :: button :: action_with_min_width ( row , caption , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) ) } ) }"
+    "{ let ink = if has_error { theme :: message_ink ( theme :: MessageInkRole :: Danger ) } else { theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) } ; search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_status_slot ( row , leading , theme :: ACTION_STANDARD_HEIGHT , Some ( status ) , Some ( status ) , ink ) ; row . add_space ( theme :: SPACE_8 ) ; more . is_some_and ( | enabled | crate :: button :: action_with_min_width ( row , \"더 보기\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) ) } ) }"
   ],
   [
     "ui_layout.rs",
@@ -4247,11 +4247,19 @@ const addressDetailShowCalls=[
   "window.fixed_size(Vec2::new(width,height))",
   "master.fixed_form_region(\"address-detail\",body_height,|form|self.detail_controls(form,detail_id,guard,detail_button_width))",
   "ui_layout::search_body(body,body_height,|body,list_height,button_width|{",
-  "ui_layout::search_input_row(body,self,\"검색\",button_width,",
-  "ui_layout::search_status_row(body,&status,ink,more,button_width)",
+  "ui_layout::search_input_row(body,self,button_width,editor_id,editable,guard,focus,",
+  "ui_layout::search_status_row(body,&status,self.error.is_some(),more,button_width)",
+  "let editable=!self.selection_locked(); let focus=self.focus_search;",
+  "|state|&mut state.query,|state,changed|{state.focus_search=false;if changed{state.changed();step=None;result_enter=false;}},|state|!state.selection_locked()&&!state.query.trim().is_empty()&&!guard&&!state.job.pending()",
+  "let more=(self.visible_count<self.items.len()).then_some(!self.selection_locked()&&!self.job.pending()&&self.due.is_none())",
   "ui_layout::fixed_result_viewport(body,\"address-results\",list_height,"
 ];
 const addressDetailMutations=[
+  ["ui_layout.rs","after_edit(state,response.changed());","after_edit(state,false);"],
+  ["ui_layout.rs","slot.add_enabled_ui(editable,|slot|","slot.add_enabled_ui(true,|slot|"],
+  ["ui_layout.rs","let ink=if has_error{","let ink=if false{"],
+  ["address_search_popup.rs","|state|&mut state.query,|state,changed|","|state|&mut state.query,|state,_changed|"],
+  ["address_search_popup.rs","self.error.is_some(),more,button_width","false,more,button_width"],
   ["ui_layout.rs","row.add_enabled_ui(editable,|row|","row.add_enabled_ui(true,|row|"],
   ["ui_layout.rs","detail,width,detail_id,ime_guard,","detail,width+500.0,detail_id,ime_guard,"],
   ["ui_layout.rs","!editable,editable&&!ime_guard,button_width","!editable,true,button_width"],
@@ -4323,8 +4331,8 @@ const addressDetailMutations=[
   ],
   [
     "address_search_popup.rs",
-    "search_input_row(body,self,\"검색\",button_width,",
-    "search_input_row(body,self,\"검색\",500.0,"
+    "search_input_row(body,self,button_width,",
+    "search_input_row(body,self,500.0,"
   ],
   [
     "address_search_popup.rs",
@@ -4333,13 +4341,13 @@ const addressDetailMutations=[
   ],
   [
     "ui_layout.rs",
-    "edit(slot,state,leading));",
-    "edit(slot,state,leading+500.0));"
+    "slot,query(state),leading,editor_id,ime_guard,",
+    "slot,query(state),leading+500.0,editor_id,ime_guard,"
   ],
   [
     "address_search_popup.rs",
-    "search_status_row(body,&status,ink,more,button_width)",
-    "search_status_row(body,&status,ink,more,500.0)"
+    "search_status_row(body,&status,self.error.is_some(),more,button_width)",
+    "search_status_row(body,&status,self.error.is_some(),more,500.0)"
   ],
   [
     "address_search_popup.rs",

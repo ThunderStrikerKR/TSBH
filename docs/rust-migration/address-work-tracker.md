@@ -1138,3 +1138,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 314차 IHC-P2/P3 표현 소유권 1차 구현 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md의 314차 공통 조합 표현 소유권 1차 구현 절. 기존 search_detail_form의 공개 input renderer callback 제거, native 입력/폭/힌트/enable/재검색 상태 조합을 공통 owner로 이동. 업무 화면에는 값/Id/업무 상태/결과 및 기존 측정 action budget 전달만 유지. 311차 승인 외형, 주소 업무 처리 및 existing geometry/action fixture 보존. V8 변조25/25 및 조합23/23 PASS, 변경 범위 정적 위반0. 313차 병행 수정 보존. 실제 Rust/CI/제품 Windows 재검증 미확인. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN, visual FAIL/NOT_APPROVED 유지. 신규 Job/브랜치/Work/수동 CI/추가 빌드 없음.
+
+### 314차 IHC 표현 소유권 전수 후보 조사 및 검색 행 표현 이전 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 314차 IHC 표현 소유권 전수 후보 조사 및 검색 행 표현 이전 절. 26 owner/1,136 API 항목 및 Rust 120개(51+69) 소스 회수/후보 대조 완료, 모든 동작 경로/권한 회수 완료 아님. E01 검색 입력/상태 native field/힌트/폭/버튼 문구/상태 색상 owner 이전, 기존 업무/IME/측정 계약 유지. E02~E06 OPEN. V8 변조30/30+23/23 PASS, 변경 범위 위반0, 313차 병행 검사 보존. 이전 CI FAIL/compile 취소. 이번 전체 Node/Python/Rust/자동 CI/Windows 미검증. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR-IHC-01/02 OPEN/visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.
