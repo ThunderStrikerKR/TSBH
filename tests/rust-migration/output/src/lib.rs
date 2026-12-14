@@ -344,16 +344,19 @@ mod tests {
         assert!(!text.contains("합계 : 0원"));
     }
     #[test]
-    fn operational_payment_official_links_and_color_visibility(){
+    fn operational_payment_https_links_and_color_visibility(){
         let mut p=payment_fixture();
         let mut duplicate=p["recipients"][0]["items"][0].clone();
         duplicate["colorNotRequired"]=json!(true);
+        let mut external_link=duplicate.clone();
+        external_link["url"]=json!("https://other.example/product/709");
         let mut unsafe_link=duplicate.clone();
-        unsafe_link["url"]=json!("https://other.example/product/709");
-        p["recipients"][0]["items"].as_array_mut().unwrap().extend([duplicate,unsafe_link]);
+        unsafe_link["url"]=json!("http://unsafe.example/product/709");
+        p["recipients"][0]["items"].as_array_mut().unwrap().extend([duplicate,external_link,unsafe_link]);
         let text=render_payment(&p);
         assert_eq!(text.matches("https://www.bandostand.com/product/709").count(),1);
-        assert!(!text.contains("other.example"));
+        assert_eq!(text.matches("https://other.example/product/709").count(),1);
+        assert!(!text.contains("unsafe.example"));
         assert_eq!(text.matches("(블랙)").count(),1);
         p["includeLinks"]=json!(false);
         assert!(!render_payment(&p).contains("https://"));
@@ -383,7 +386,7 @@ mod tests {
         assert_eq!(output::execute("render_automatic_request",p).unwrap()["phase"],"request");
     }
     #[test]
-    fn operational_request_model_links_only_from_official_catalog(){
+    fn operational_request_model_links_accept_valid_https_only(){
         let mut p=json!({"settings":{},"step":1,
             "order":{"recipients":[{"id":"r","name":"김가상","items":[
                 {"id":"i","name":"BD 709","modelProposal":{"required":true},
@@ -393,8 +396,11 @@ mod tests {
         let r=output::execute("render_automatic_request",p.clone()).unwrap();
         assert!(r["requestText"].as_str().unwrap().contains("https://www.bandostand.com/product/709"));
         p["order"]["recipients"][0]["items"][0]["url"]=json!("https://other.example/product/709");
+        let r=output::execute("render_automatic_request",p.clone()).unwrap();
+        assert!(r["requestText"].as_str().unwrap().contains("https://other.example/product/709"));
+        p["order"]["recipients"][0]["items"][0]["url"]=json!("http://unsafe.example/product/709");
         let r=output::execute("render_automatic_request",p).unwrap();
-        assert!(!r["requestText"].as_str().unwrap().contains("other.example"));
+        assert!(!r["requestText"].as_str().unwrap().contains("unsafe.example"));
     }
     #[test]
     fn operational_payment_account_precedence_and_missing_manual_account(){
@@ -437,7 +443,7 @@ mod tests {
     fn operational_copy_greeting_is_not_duplicated_or_persisted_as_preview(){
         let body="합계 : 14,300원 입니다.";
         let r=output::execute("decorate_automatic_copy",json!({"text":body,"includeGreeting":true})).unwrap();
-        assert_eq!(r["text"],format!("안녕하세요 반도스탠드입니다.\n\n{body}"));
+        assert_eq!(r["text"],format!("안녕하세요.\n\n{body}"));
         let twice=output::execute("decorate_automatic_copy",json!({"text":r["text"],"includeGreeting":true})).unwrap();
         assert_eq!(r,twice);
         assert_eq!(output::execute("decorate_automatic_copy",json!({"text":body,"includeGreeting":false})).unwrap()["text"],body);

@@ -368,6 +368,9 @@ pub(super) fn reception_directory_issue(state:&Value,order:&Value,group_id:&str)
         .collect::<std::collections::BTreeSet<_>>();
     let mut choices=Vec::new();
     let (title,detail)=match status{
+        "INVALID_SELECTION" if super::sales_channel_decision::selected_current_channel(state,order).is_some()=>{
+            ("판매 경로 확인 필요","사용 중인 판매 경로와 연결 사업자를 확인하세요.".into())
+        }
         "AMBIGUOUS"|"INVALID_SELECTION" if retail=>{
             // The source-card chooser owns retail selection. Do not offer
             // product-based business choices in the staff review panel.
@@ -462,19 +465,34 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
             }
         }
         let party=w::party(state,shipment_order).unwrap_or(&Value::Null);
-        let terms=super::sales_channel_decision::current_order_terms(state,shipment_order,party).ok().flatten();
-        if rows(field(row,"items")).iter().any(|item|{
-            let origin=str_field(item,"origin");
-            if let Some((_,method,_))=terms.as_ref(){
-                !super::shipping::fulfillment_location_supported(state,origin,method)
-            }else{!["STORE","FACTORY"].contains(&origin)}
-        }){
-            issues.push(operational(order,Some(row),group_id,"ORIGIN",
-                "발송지를 확인하세요".into(),1,"product"));
-        }
-        if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=flag(row,"quickDelivery")){
-            issues.push(operational(order,Some(row),group_id,"FREIGHT",
-                "판매 경로의 인도 방식과 배송 건을 확인하세요".into(),1,"freight"));
+        match super::sales_channel_decision::current_order_terms(state,shipment_order,party){
+            Ok(terms)=>{
+                if rows(field(row,"items")).iter().any(|item|{
+                    let origin=str_field(item,"origin");
+                    if let Some((_,method,_))=terms.as_ref(){
+                        !super::shipping::fulfillment_location_supported(state,origin,method)
+                    }else{!["STORE","FACTORY"].contains(&origin)}
+                }){
+                    issues.push(operational(shipment_order,Some(row),group_id,"ORIGIN",
+                        "발송지를 확인하세요".into(),1,"product"));
+                }
+                if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=flag(row,"quickDelivery")){
+                    issues.push(operational(shipment_order,Some(row),group_id,"FREIGHT",
+                        "판매 경로의 인도 방식과 배송 건을 확인하세요".into(),1,"freight"));
+                }
+            }
+            Err(reason)=>{
+                // Invalid current or frozen terms are not a legacy order.
+                // Reuse the existing order-scoped directory blocker.
+                if !issues.iter().any(|i|str_field(i,"kind")=="SALES_DIRECTORY"&&
+                    str_field(i,"orderId")==str_field(shipment_order,"id")){
+                    let mut issue=operational(shipment_order,None,group_id,"SALES_DIRECTORY",
+                        "판매 경로 확인 필요".into(),1,"salesChannelId");
+                    issue["detail"]=json!(reason);
+                    issue["internalReviewFirst"]=json!(true);
+                    issues.push(issue);
+                }
+            }
         }
         let shipment_fee=if let Some(client)=w::party(state,shipment_order){
             w::billable_fee_total(state,ship,row,shipment_order,client)
@@ -670,6 +688,19 @@ mod freight_issue_tests {
     }
 
     #[test]
+    fn invalid_current_channel_does_not_blame_product_membership(){
+        let state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"chosen","businessId":"b","active":false,"policy":{"version":2}}]},
+            "clients":[{"id":"c","payment":"POSTPAID"}]});
+        let order=json!({"id":"o","orderType":"AGENCY","clientId":"c","salesChannelId":"chosen",
+            "businessId":"b","recipients":[]});
+        let issue=reception_directory_issue(&state,&order,"g").expect("invalid explicit channel");
+        assert_eq!(issue["kind"],"SALES_DIRECTORY");
+        assert_eq!(issue["detail"],"사용 중인 판매 경로와 연결 사업자를 확인하세요.");
+        assert_eq!(issue["blockingStage"],1);
+    }
+
+    #[test]
     fn missing_prepaid_freight_is_a_structured_stage_two_issue(){
         let mut state=json!({
             "clients":[{
@@ -778,7 +809,7 @@ mod copied_payment_notice_tests{
     fn renotice_approval_keeps_formal_notice_and_copy_history_separate(){
         let account=json!({"id":"a","bank":"은행","number":"123","holder":"예금주"});
         let mut state=json!({
-            "clients":[{"id":"c","name":"거래처","payment":"POSTPAID"}],
+            "clients":[{"id":"c","name":"거래처","payment":"POSTPAID","preferredAccountId":"a"}],
             "orders":[{"id":"o","clientId":"c","orderType":"AGENCY","freightCode":"020","applyVat":false,
                 "recipients":[{"id":"r","items":[{"id":"i","productId":"p","variantId":"v",
                     "quantity":1,"unitPrice":3000,"origin":"FACTORY"}]}]}],
