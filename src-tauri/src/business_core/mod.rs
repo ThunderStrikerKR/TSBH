@@ -49,6 +49,136 @@ mod integrated_contracts {
         assert_eq!(response["unitPrice"],12000);
     }
 
+    /// One representative parcel and one pickup route through the actual
+    /// three-domain dispatcher. Active v2 is a synthetic input only:
+    /// this does not change the settings activation gate or write a DB.
+    #[test]
+    fn current_channel_reception_to_payment_and_fulfillment(){
+        use serde_json::Value;
+        let run=|domain:&str,operation:&str,payload:Value|
+            execute(domain,operation,payload).unwrap_or_else(|e|panic!("{domain}/{operation}: {e}"));
+        let rules=|operation:&str,payload:Value|run("rules",operation,payload);
+        let at="2026-12-14T10:00:00+09:00";
+        for (transaction,method) in [("B2C","PARCEL"),("B2B","PICKUP")]{
+            let consumer=transaction=="B2C";
+            let client=json!({"id":"buyer","name":"가상 거래처","tier":"wholesale",
+                "active":true,"payment":"PREPAID","defaultApplyVat":false,"shippingFeeExcluded":false,
+                "address":"서울특별시 강남구 테헤란로 123","phone":"02-1234-5678",
+                "preferredAccountId":"a","overrides":{}});
+            let mut state=json!({
+                "settings":{"accounts":[{"id":"a","bank":"가상 은행","number":"123","holder":"가상 사업자"}],
+                    "businessProfiles":[{"id":"b","name":"가상 사업자","active":true,"accountId":"a"}],
+                    "salesChannels":[{"id":"c","name":"가상 판매","platform":"오프라인","active":true,
+                        "businessId":"b","senderId":if consumer{"s"}else{""},
+                        "defaultDispatchLocationId":"STORE",
+                        "policy":{"version":2,"transactionType":transaction,"fulfillmentMethod":method,
+                            "pricing":if consumer{json!({"kind":"REGISTERED_TIER","tierId":"retail"})}else{json!("CLIENT_TIER")},
+                            "sender":if consumer{json!("REGISTERED_SENDER")}else{Value::Null},
+                            "freight":if consumer{json!({"kind":"REGISTERED_TARIFF","tariffId":"tariff"})}else{Value::Null},
+                            "vat":{"enabled":false,"rateBps":1000}}}],
+                    "senderProfiles":[{"id":"s","active":true,"name":"가상 송하인","address":"가상로 1","phone":"02-1234-5678"}],
+                    "dispatchLocations":[{"id":"STORE","name":"매장","active":true,"mode":"DIRECT",
+                        "fulfillmentMethods":["PARCEL","PICKUP"]}]},
+                "clients":[client],"orders":[],"aliases":[],"queue":[],"exports":[],
+                "products":[{"id":"p1","name":"BD TEST-2 / 마이크 스탠드","category":"마이크","active":true,
+                    "origin":"STORE","salesChannelIds":["other"],"variants":[{"id":"v1","color":"Black",
+                        "retail":1000,"wholesale":800}]}],
+                "shipping":{"epoch":1,"groups":[],"combinations":[],"productRules":{},
+                    "amountTariffs":[{"id":"tariff","active":true,"current":{"version":"tariff-v1","baseFee":300,
+                        "freeThreshold":10000}}]},
+                "workflow":{"sources":[],"groups":[],"shipments":[],"payments":[],"confirmations":[],
+                    "queue":[],"deliveries":[],"changeRequests":[],"events":[]}
+            });
+            let buyer=if consumer{super::rules::direct_shipment_party(&state)}else{client.clone()};
+            let before=state.clone();
+            let recognized=run("recognition","match_products",json!({"state":state,"text":"BD TEST-2"}));
+            assert_eq!(recognized["productId"],"p1");
+            let created=rules("apply_reception_action",json!({"action":"new_reception","id":"order",
+                "now":at,"clientId":buyer["id"],"orderType":if consumer{"RETAIL"}else{"DEALER"},
+                "directShipment":consumer}));
+            let mut draft=created["order"].clone();
+            draft["salesChannelId"]=json!("c");
+            draft["businessId"]=json!("b");
+            draft["clientSnapshot"]=buyer.clone();
+            draft["recipients"]=json!([{"id":"r","name":"가상 수취인",
+                "address":if consumer{"서울특별시 강남구 테헤란로 123, 4층"}else{""},
+                "addressStatus":if consumer{"COMPLETE"}else{"INCOMPLETE"},"phone":"010-1234-5678",
+                "mobile":"","dispatchOrigin":"STORE","freightCode":"010",
+                "items":[{"id":"i","productId":recognized["productId"],"variantId":"v1","name":"BD TEST-2",
+                    "color":"Black","quantity":1,"quantityConfirmed":true,"origin":"STORE"}]}]);
+            let quote=rules("calculate_reception_quote",json!({"state":state,"order":draft,"client":buyer}));
+            let expected=if consumer{1300}else{800};
+            assert_eq!(quote["totals"]["total"],expected,"{transaction}/{method}");
+            let event_ids=(0..256).map(|i|format!("reconcile:{i}")).collect::<Vec<_>>();
+            state=rules("reconcile_workflow",json!({"state":state,"draft":quote["order"],"now":at,
+                "eventIds":event_ids}))["state"].clone();
+            let gid=state["workflow"]["groups"][0]["id"].clone();
+            let sid=state["workflow"]["shipments"][0]["id"].clone();
+            assert_eq!(state["workflow"]["shipments"][0]["step"],0);
+            let action=|s:&Value,name:&str,event:&str,extra:Value|{
+                let mut payload=json!({"state":s,"action":name,"groupId":gid,"shipmentId":sid,
+                    "eventId":event,"now":at,"actor":"검증"});
+                for (k,v) in extra.as_object().unwrap(){payload[k]=v.clone();}
+                rules("apply_workflow_action",payload)["state"].clone()
+            };
+            state=action(&state,"advance_group","confirm",json!({}));
+            assert_eq!(state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"],transaction);
+            assert_eq!(state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"],method);
+            rules("validate_reception_boundary",json!({"before":before,"state":state}));
+            rules("validate_workflow",json!({"before":before,"state":state}));
+            let frozen=state["orders"][0]["confirmationSnapshot"].clone();
+            state=action(&state,"advance_group","freight",json!({}));
+            let notice=run("output","render_payment_notice",json!({"state":state,"groupId":gid}));
+            state=action(&state,"advance_group","notice",json!({"noticeId":"notice-id","paymentMessage":notice["payment"]}));
+            assert_eq!(state["workflow"]["shipments"][0]["step"],3);
+            assert!(execute("rules","apply_workflow_action",json!({"state":state,"action":"advance_group",
+                "groupId":gid,"eventId":"unpaid","now":at})).is_err());
+            if consumer{
+                let mut two=state.clone();
+                let mut other=two["orders"][0].clone();
+                other["id"]=json!("another-order");
+                other["recipients"][0]["id"]=json!("another-recipient");
+                two["orders"].as_array_mut().unwrap().push(other);
+                let mut group=two["workflow"]["groups"][0].clone();
+                group["id"]=json!("another-group");
+                two["workflow"]["groups"].as_array_mut().unwrap().push(group);
+                let mut ship=two["workflow"]["shipments"][0].clone();
+                ship["id"]=json!("another-shipment");
+                ship["orderId"]=json!("another-order");
+                ship["recipientId"]=json!("another-recipient");
+                ship["groupId"]=json!("another-group");
+                two["workflow"]["shipments"].as_array_mut().unwrap().push(ship);
+                let error=execute("rules","apply_workflow_action",json!({"state":two,"action":"record_payment",
+                    "groupId":gid,"paidAt":at,"paidAmount":expected,"paymentId":"wrong",
+                    "allocationIds":["wrong"],"allocations":[{"shipmentId":"another-shipment","amount":expected}],
+                    "eventId":"wrong","now":at})).unwrap_err();
+                assert!(error.contains("다른 거래처 / 계좌"),"{error}");
+            }
+            state=action(&state,"record_payment","paid",json!({"paidAt":at,"paidAmount":expected,
+                "paymentId":"payment","allocationIds":["allocation"],"allocations":[{"shipmentId":sid,"amount":expected}]}));
+            state=action(&state,"advance_group","approval",json!({}));
+            assert_eq!(state["workflow"]["shipments"][0]["step"],4);
+            state=action(&state,"process_group","transfer",json!({}));
+            assert_eq!(state["workflow"]["shipments"][0]["transferred"],true);
+            if consumer{
+                let queue=&state["workflow"]["queue"];
+                assert_eq!(queue.as_array().unwrap().len(),1);
+                let export=run("output","prepare_store_export",json!({"state":state,"ids":[queue[0]["id"]]}));
+                assert_eq!(export["rows"][0]["values"][11],"가상 송하인");
+            }else{
+                assert_eq!(state["workflow"]["queue"],json!([]));
+                state=action(&state,"complete_delivery","handover",json!({"value":{"handoverConfirmed":true}}));
+                assert_eq!(state["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],"PICKUP");
+            }
+            rules("validate_workflow",json!({"before":before,"state":state}));
+            assert_eq!(state["orders"][0]["confirmationSnapshot"],frozen);
+            let history=rules("list_order_history",json!({"state":state,"query":"","date":"2026-12-14"}));
+            let report=run("output","prepare_settlement",json!({"state":state,"date":"2026-12-14","historyRows":history}));
+            assert_eq!(report["paidCash"],expected);
+            assert_eq!(report["outstandingKnown"],0);
+        }
+    }
+
     #[test]
     fn output_does_not_dispatch_other_domain_operations() {
         let error=execute("output","resolve_unit_price",json!({}))

@@ -1635,7 +1635,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let key=|acct:&Value|json!([field(acct,"id"),
                     str_field(acct,"bank").trim(),str_field(acct,"number").trim(),
                     str_field(acct,"holder").trim()]);
-                if str_field(target_order,"clientId")!=str_field(group,"dealerId") ||
+                // A current consumer receipt has an empty compatibility
+                // client ID. That is not a shared customer identity.
+                let anonymous_current=str_field(order,"clientId").is_empty()&&
+                    super::sales_channel_decision::is_current_order(&state,order);
+                if (anonymous_current&&str_field(target_order,"id")!=str_field(order,"id"))||
+                    str_field(target_order,"clientId")!=str_field(group,"dealerId") ||
                     !target_account.is_some_and(|a|key(a)==key(&account)) {
                     return Err("다른 거래처 / 계좌의 배송 건에 배분할 수 없습니다.".into());
                 }
