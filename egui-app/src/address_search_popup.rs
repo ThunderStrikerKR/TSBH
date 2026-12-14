@@ -465,10 +465,15 @@ mod address_popup_interaction_tests{
                 assert!(chooser.show(ctx,area,false).is_none());
             })
         };
-        let visible=|out:&egui::FullOutput,label:&str|{
-            painted_text_rects(out,label).into_iter().map(|(r,clip)|r.intersect(clip))
-                .find(|r|r.is_positive()).expect(label).center()
+        let visible_rect=|out:&egui::FullOutput,label:&str|{
+            let painted=painted_text_rects(out,label);
+            assert_eq!(painted.len(),1,"exactly one address-stage caption: {label}");
+            let (rect,clip)=painted[0];
+            assert!(rect.is_positive()&&clip.expand(0.5).contains_rect(rect),
+                "address-stage caption must be fully readable: {label}: {rect:?}/{clip:?}");
+            rect
         };
+        let visible=|out:&egui::FullOutput,label:&str|visible_rect(out,label).center();
         let click=|chooser:&mut AddressSearchPopup,pos:egui::Pos2|{
             let _=draw(chooser,vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true,false]{
@@ -479,10 +484,25 @@ mod address_popup_interaction_tests{
         for _ in 0..4{let _=draw(&mut chooser,vec![]);}
         let out=draw(&mut chooser,vec![]);
         let road="도로명  경기도 의정부시 경의로75번길 54";
+        let base="경기도 의정부시 경의로75번길 54";
+        assert!(painted_text_rects(&out,"적용").is_empty(),"search stage does not expose apply");
+        assert!(painted_text_rects(&out,"다시 검색").is_empty());
+        assert!(visible_rect(&out,"검색").bottom()<=visible_rect(&out,road).top()+1.0);
         click(&mut chooser,visible(&out,road));
         assert!(chooser.detail_open);
         for _ in 0..4{let _=draw(&mut chooser,vec![]);}
         assert!(ctx.memory(|m|m.has_focus(Id::new((WINDOW,"detail")))));
+        let detail=draw(&mut chooser,vec![]);
+        assert!(painted_text_rects(&detail,"검색").is_empty(),"detail stage must not retain search controls");
+        assert!(painted_text_rects(&detail,road).is_empty(),"detail stage must not retain result rows");
+        let postcode=visible_rect(&detail,"11652");
+        let address=visible_rect(&detail,base);
+        let building=visible_rect(&detail,"재훈빌라");
+        assert!(postcode.bottom()<=address.top()+1.0);
+        assert!(address.bottom()<=building.top()+1.0);
+        assert!((address.left()-building.left()).abs()<=1.0);
+        assert!(building.bottom()<=visible_rect(&detail,"적용").top()+1.0);
+        assert!(visible_rect(&detail,"다시 검색").bottom()<=address.top()+1.0);
         let _=draw(&mut chooser,vec![egui::Event::Text("101호".into())]);
         assert_eq!(chooser.detail_address,"101호");
         let _=draw(&mut chooser,vec![egui::Event::Ime(egui::ImeEvent::Enabled),
@@ -496,6 +516,9 @@ mod address_popup_interaction_tests{
         assert_eq!(chooser.detail_address,"101호");
         for _ in 0..4{let _=draw(&mut chooser,vec![]);}
         let out=draw(&mut chooser,vec![]);
+        assert!(painted_text_rects(&out,"적용").is_empty());
+        assert!(painted_text_rects(&out,base).is_empty(),"returned search must not retain the detail-stage address");
+        let _=visible_rect(&out,"검색");
         click(&mut chooser,visible(&out,road));
         assert!(chooser.detail_open);
         assert_eq!(chooser.detail_address,"101호");

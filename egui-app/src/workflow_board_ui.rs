@@ -941,6 +941,95 @@ mod shipment_list_tests {
         }
     }
     #[test]
+    fn actual_workflow_card_rows_require_pointer_click_for_selection(){
+        use crate::ui_test_support::{test_context,begin_component_geometry,finish_component_geometry};
+        use serde_json::json;
+        let group=GroupRow{
+            id:"group-synthetic".into(),created_at:String::new(),dealer_name:"합성 거래처".into(),
+            source_id:String::new(),source_number:None,dealer_id:String::new(),transferred:false,
+            step:0,stage_validity:[false;4],needs_notice:false,total:None,vat_included:0,vat_excluded:0,
+            shipments:vec![ShipmentRow{
+                id:"shipment-synthetic".into(),order_id:"order-synthetic".into(),recipient_id:"recipient-synthetic".into(),
+                transferred:false,recipient_name:"합성 수취인".into(),completed_step:Some(0),paid:None,
+                products:vec!["합성 상품 × 1".into()],source_raw:"합성 주문".into(),
+                recipient:json!({"id":"recipient-synthetic"}),remote:None,display_charges:HashMap::new(),
+                freight_editing_blocked:false,freight_exempt:false,collect:false,shipment_count:1,order_total:None,
+            }],
+            automatic_text:None,copy_greeting:None,automatic_text_with_links:None,automatic_error:None,
+            automatic_phase:None,automatic_signature:None,payment_copied:false,
+            automatic_payment_issues:vec![],issues:vec![],
+        };
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,650.0));
+        // Confirmed base/preview rendering branches, pending empty and pending recipient.
+        for case in 0..4{
+            let ctx=test_context();
+            crate::ui_effects::set_level(&ctx,crate::ui_effects::EffectLevel::Off);
+            let mut draft=WorkingReception{
+                id:"draft-synthetic".into(),raw:"합성 주문".into(),order_type:"AGENCY".into(),
+                source_input_method:None,last_input_method:None,analysis_raw:None,
+                analysis_evidence:None,analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
+                client_id:None,client_selection:None,business_id:None,sales_channel_id:None,
+                pricing_preview:None,working_version:None,working_synced:false,manual_model:None,
+                folder_image_key:None,edit_history:Vec::new(),
+            };
+            if case==3{
+                draft.analysis_raw=Some(draft.raw.clone());
+                draft.manual_model=Some(json!({"model":{"rows":[{"id":"recipient-synthetic","name":"합성 수취인","items":[]}]}}));
+            }
+            let draw=|events:Vec<egui::Event>|{
+                let mut event=None;
+                let mut hovered_pending=None;
+                let mut hovered_row=None;
+                begin_component_geometry();
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.set_width(390.0);
+                        event=if case<2{
+                            group_frame(ui,&group,None,true,case==1,None,true,None,None,
+                                &mut None,&mut hovered_row,false,true)
+                        }else{
+                            pending_frame(ui,&draft,false,true,false,true,"합성 거래처",None,None,None,
+                                &mut hovered_pending,&mut None,true)
+                        };
+                    });
+                });
+                let role=if case<2{"workflow shipment row"}else{"pending shipment row"};
+                let rows=finish_component_geometry(screen).into_iter()
+                    .filter(|sample|sample.role==role).collect::<Vec<_>>();
+                assert_eq!(rows.len(),1,"exactly one native shipment hit: case {case}");
+                assert!(rows[0].rect.is_positive()&&rows[0].clip.expand(0.5).contains_rect(rows[0].rect),
+                    "row must be fully reachable: case {case}");
+                (event,rows[0].rect.center(),hovered_pending,hovered_row)
+            };
+            for _ in 0..4{assert!(draw(vec![]).0.is_none());}
+            let (_,pos,_,_)=draw(vec![]);
+            let (hover,_,pending,confirmed)=draw(vec![egui::Event::PointerMoved(pos)]);
+            assert!(hover.is_none(),"hover cannot select: case {case}");
+            if case==1{assert_eq!(confirmed.as_deref(),Some("shipment-synthetic"));}
+            if case==2{assert_eq!(pending,Some(PendingTarget::order(&draft.id)));}
+            if case==3{
+                let id=crate::gateway::rules::scope_reception_edit_ids(&draft.id,"recipient-synthetic",None).0;
+                assert_eq!(pending,Some(PendingTarget::recipient(&draft.id,&id)));
+            }
+            let button=|pressed|egui::Event::PointerButton{
+                pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE
+            };
+            assert!(draw(vec![button(true)]).0.is_none(),"pointer press alone cannot select");
+            let (event,_,_,_)=draw(vec![button(false)]);
+            match case{
+                0|1=>assert!(matches!(event,Some(Event::SelectShipment(selection))
+                    if selection.group_id==group.id&&selection.order_id=="order-synthetic"&&selection.shipment_id=="shipment-synthetic")),
+                2=>assert!(matches!(event,Some(Event::SelectPending(id)) if id==draft.id)),
+                _=>{
+                    let id=crate::gateway::rules::scope_reception_edit_ids(&draft.id,"recipient-synthetic",None).0;
+                    assert!(matches!(event,Some(Event::SelectPendingRecipient(target))
+                        if target==PendingTarget::recipient(&draft.id,&id)));
+                }
+            }
+            assert!(draw(vec![]).0.is_none(),"selection must not repeat on the next frame");
+        }
+    }
+    #[test]
     fn shipment_freight_hover_does_not_resize_row(){
         let ctx=egui::Context::default();
         let mut measured=Vec::new();

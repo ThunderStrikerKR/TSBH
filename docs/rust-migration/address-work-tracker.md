@@ -1194,3 +1194,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 321차 IHC 후속 — 실행 증거 회수 / 기존 검사 정합화
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 321차 절. exact D02 2898723 native 10행/마지막 행, 주소 위계 및 popup interaction PASS 회수. G01~06 b991ad4 자동 CI 구 MAX-FORM anchor 중단/compile 취소, 320차 수정 보존. 기존 Rust workflow 표/설정 입력 위임/Modal 생성자 substring 오탐의 검사 3개 수정, 기존 검사 내부 정상/반례 보존, 운영 UI 변경0. 직접 소스 대조만 수행, 최신 Rust/전체 CI/Windows 미검증. A06~08 OPEN, P2/P3 PARTIAL/P4 NOT_VERIFIED, ASR visual FAIL 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 321차 A06~08 최초 화면 품질 실증 보강
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 321차 A06~08 절. 주소 실제 단계/정보 위계/clip, 알림 제목/metadata/action/body, 업무 카드 4경로 실제 pointer 결과 검증을 기존 test 및 기존 shipment_list_tests 선택 내 보강. 판매경로 실제 공통 조합 역할 매핑 확인, SC 병행 변경 보존. 생산 코드 불변, 정적 source 대조만 수행. 5ed90289 layout PASS, 전체 CI 미종결. A06 COVERAGE_PATCHED/PARTIAL, A07 OPEN/A08 BLOCKED, ASR visual FAIL 유지. 실제 Rust/Windows 미검증. Work/새 브랜치/수동 CI/추가 빌드 없음.

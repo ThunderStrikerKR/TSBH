@@ -255,11 +255,22 @@ mod shared_notification_center_screen_geometry_tests{
         let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
             center.show(ctx,screen);
         });
-        for caption in ["검증 알림","2026-11-27"]{
+        let visible=|caption:&str|{
             let painted=crate::ui_test_support::painted_text_rects(&output,caption);
-            assert_eq!(painted.len(),1,"record identity must be rendered exactly once: {caption}");
+            assert_eq!(painted.len(),1,"record caption must be rendered exactly once: {caption}");
             let (rect,clip)=painted[0];
-            assert!(rect.is_positive()&&clip.expand(0.5).contains_rect(rect),"record identity must remain readable: {caption}");
+            assert!(rect.is_positive()&&clip.expand(0.5).contains_rect(rect),"record caption must remain readable: {caption}");
+            rect
+        };
+        let title=visible("검증 알림");
+        let metadata=visible("2026-11-27");
+        let detail=visible("합성 변경 내역");
+        let read=visible(if center.items[0]["read"]==true{"읽음 완료"}else{"읽음"});
+        let delete=visible("삭제");
+        assert!(title.bottom()<=metadata.top()+1.0,"primary identity must precede metadata");
+        for action in [read,delete]{
+            assert!(metadata.bottom()<=action.top()+1.0,"actions must not compete with record identity");
+            assert!(action.bottom()<=detail.top()+1.0,"body must remain below record actions");
         }
     }
     #[test]
