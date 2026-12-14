@@ -211,6 +211,13 @@ pub fn queue_dispatch_mode(entry:&Value)->Option<&str>{
     // Legacy queues never stored the fixed modes. Never consult live settings.
     match str_field(entry,"origin"){"STORE"=>Some("DIRECT"),"FACTORY"=>Some("REQUEST"),_=>None}
 }
+/// Check the actual selected location, not only the channel's default.
+pub(super) fn fulfillment_location_supported(state:&Value,id:&str,method:&str)->bool{
+    registered_dispatch_location(state,id)&&
+        find_by_id(field(field(state,"settings"),"dispatchLocations"),id)
+            .is_some_and(|row|super::sales_channel_policy::dispatch_supports_fulfillment(row,method))
+}
+
 /// Display names are independent of the frozen dispatch execution codes.
 pub fn dispatch_location_label(settings:&Value,id:&str)->String{
     settings["dispatchLocations"].as_array().into_iter().flatten()
@@ -1578,4 +1585,19 @@ mod frozen_channel_freight_tests{
         assert!(!second["version"].as_str().unwrap().contains("other"));
         assert_eq!(first["total"],3000);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn current_fulfillment_checks_exact_location_capability(){
+    let state=json!({"settings":{"dispatchLocations":[
+        {"id":"custom","mode":"DIRECT","active":true,"fulfillmentMethods":["QUICK","PICKUP"]},
+        {"id":"STORE","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL"]},
+        {"id":"FACTORY","mode":"REQUEST","active":true}] }});
+    assert!(fulfillment_location_supported(&state,"custom","QUICK"));
+    assert!(fulfillment_location_supported(&state,"custom","PICKUP"));
+    assert!(!fulfillment_location_supported(&state,"custom","PARCEL"));
+    assert!(!fulfillment_location_supported(&state,"STORE","QUICK"));
+    assert!(!fulfillment_location_supported(&state,"FACTORY","PARCEL"));
+    assert!(!fulfillment_location_supported(&state,"missing","PICKUP"));
 }

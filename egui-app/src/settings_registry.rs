@@ -99,7 +99,7 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
         |row,cells,index,rect|{
             // The channel order buttons own their reserved final cell;
             // a button click must never also open the detail editor.
-            let detail=if role==Role::Channel{
+            let detail=if role==Role::Channel&&N==6{
                 Rect::from_min_max(rect.min,eframe::egui::pos2(cells[N-1].left(),rect.bottom()))
             }else{rect};
             let clicked=table::registry_row_hit(row,detail,row.id().with("detail"),enabled).clicked();

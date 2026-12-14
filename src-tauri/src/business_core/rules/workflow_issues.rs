@@ -461,10 +461,20 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
                 issues.push(issue);
             }
         }
-        if rows(field(row,"items")).iter().any(|item|
-            !["STORE","FACTORY"].contains(&str_field(item,"origin"))){
+        let party=w::party(state,shipment_order).unwrap_or(&Value::Null);
+        let terms=super::sales_channel_decision::current_order_terms(state,shipment_order,party).ok().flatten();
+        if rows(field(row,"items")).iter().any(|item|{
+            let origin=str_field(item,"origin");
+            if let Some((_,method,_))=terms.as_ref(){
+                !super::shipping::fulfillment_location_supported(state,origin,method)
+            }else{!["STORE","FACTORY"].contains(&origin)}
+        }){
             issues.push(operational(order,Some(row),group_id,"ORIGIN",
                 "발송지를 확인하세요".into(),1,"product"));
+        }
+        if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=flag(row,"quickDelivery")){
+            issues.push(operational(order,Some(row),group_id,"FREIGHT",
+                "판매 경로의 인도 방식과 배송 건을 확인하세요".into(),1,"freight"));
         }
         let shipment_fee=if let Some(client)=w::party(state,shipment_order){
             w::billable_fee_total(state,ship,row,shipment_order,client)

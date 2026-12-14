@@ -1069,6 +1069,14 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let prior_freight=freight_effect(&state["workflow"]["shipments"][si],
                 &state["orders"][oi]["recipients"][ri],&state["orders"][oi]);
             let mut recipient=state["orders"][oi]["recipients"][ri].clone();
+            if let Some(quick)=requested_quick{
+                let order=&state["orders"][oi];
+                let client=party(&state,order).unwrap_or(&Value::Null);
+                if super::sales_channel_decision::current_order_terms(&state,order,client)?
+                    .is_some_and(|(_,method,_)|(method=="QUICK")!=quick){
+                    return Err("판매 경로에 지정된 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
+                }
+            }
             if let Some(code)=requested_code {
                 set(&mut recipient,"freightCode",code.clone())?;
             }
@@ -1244,6 +1252,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // the old parcel queue. Keep the existing activation lock.
                 let client=party(&state,&order).unwrap_or(&Value::Null);
                 if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(&state,&order,client)?{
+                    let origins=row_origins(&row);
+                    if origins.is_empty()||origins.iter().any(|origin|
+                        !super::shipping::fulfillment_location_supported(&state,origin,&method)){
+                        return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
+                    }
                     if method!="PARCEL" && !(method=="QUICK"&&flag(&row,"quickDelivery")){
                         return Err("선택한 인도 방식의 출고 처리가 아직 연결되지 않았습니다.".into());
                     }

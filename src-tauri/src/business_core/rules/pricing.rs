@@ -328,6 +328,9 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     if let Some(policy)=current.as_ref(){
         set(&mut order,"applyVat",json!(policy.vat.enabled))?;
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
+            // The selected fulfillment owns the existing quick flag.
+            // Its established setter invalidates only a changed freight mode.
+            super::set_quick_delivery(row,policy.fulfillment_method=="QUICK")?;
             set(row,"vatDefault",json!(policy.vat.enabled))?;
             // The existing VAT editor sets vatOverride and vatRateBps
             // together. Preserve that employee decision.

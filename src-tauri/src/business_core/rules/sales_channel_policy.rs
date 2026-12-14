@@ -187,6 +187,13 @@ pub const FULFILLMENT_METHODS:[(&str,&str);6]=[
     ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
     ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
 ];
+/// One shared capability predicate for settings and actual fulfillment.
+pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
+    FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)&&
+        row["fulfillmentMethods"].as_array().is_some_and(|methods|
+            methods.iter().any(|value|value.as_str()==Some(method)))
+}
+
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CurrentSalesChannelPolicy{
     pub transaction_type:TransactionType,

@@ -99,11 +99,7 @@ pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String
 }
 
 /// A declared location capability, not an inferred delivery mode.
-pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
-    DISPATCH_FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)&&
-        row["fulfillmentMethods"].as_array().is_some_and(|methods|
-            methods.iter().any(|value|value.as_str()==Some(method)))
-}
+pub use crate::rules::sales_channel_policy::dispatch_supports_fulfillment;
 
 /// Independent business, sender and sales-channel registries. Existing settings
 /// without these keys are valid; no legacy company identity is inferred.
