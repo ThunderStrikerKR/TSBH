@@ -1880,7 +1880,15 @@ function compositeSelfTest(){
   assert.equal(auditComposite("fn render(){card::paint_source_document_surface(ui,r);}","new_screen.rs").length,1);
   assert.equal(auditComposite("fn render(){card::reception_document_viewport(ui,r,a,b,f);}","new_screen.rs").length,0);
   assert.equal(auditComposite("fn render(){/* card::source_document_frame(); */ let s=\"source_document_frame\";}","new_screen.rs").length,0);
-  const messageHits=source=>auditComposite(source,"main.rs").filter(hit=>!hit.rule.startsWith("workflow native geometry: main.rs:details_and_freight "));
+  // This fixture intentionally supplies a complete reviewed history scope
+  // alongside the unrelated message/source snippets. Production admission
+  // must still reject removal of the whole registered history function.
+  const historyFixture='fn show_edit_history(){crate::popup::bounded_modal_window(ctx,"최초 분석 및 수정 이력","reception-correction-history",work_area,860.0).show(ctx,|ui|{crate::popup::modal_flow_workspace(ui,|workspace|{workspace.fixed_form_region(id,height,draw);});});}';
+  const mainHits=source=>auditComposite(source,"main.rs").filter(hit=>!hit.rule.startsWith("workflow native geometry: main.rs:details_and_freight "));
+  assert.ok(mainHits("fn message_section(){}").some(hit=>hit.rule==="composition admission main.rs:show_edit_history: registered function missing"));
+  assert.deepEqual(mainHits(historyFixture),[]);
+  assert.ok(mainHits(historyFixture.replace("workspace.fixed_form_region(id,height,draw);","")).some(hit=>hit.rule.includes("composition admission main.rs:show_edit_history:")));
+  const messageHits=source=>mainHits(historyFixture+" "+source);
   assert.equal(messageHits("fn message_section(){ui.scope_builder(a,b);}").length,1);
   assert.equal(messageHits("fn source_section(){ui.scope_builder(a,b);}").length,0);
   // These are extensions of the existing ownership self-test, not a
