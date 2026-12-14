@@ -1615,7 +1615,7 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
     // row, width reservation and guard; return only that one call's offset.
     // This follows the repository's existing indented function convention.
     fn price_tier_row_delete(source:&str,action:&regex::Regex)->Option<usize>{
-        let owner=regex::Regex::new(r"(?ms)^    fn show_price_tiers\([^\n]*\)\s*\{.*?^    \}").unwrap();
+        let owner=regex::Regex::new(r"(?ms)^    fn show_price_tiers\([^\n]*\)\s*->\s*bool\s*\{.*?^    \}").unwrap();
         let mut owners=owner.find_iter(source);
         let scope=owners.next()?;
         if owners.next().is_some(){return None;}

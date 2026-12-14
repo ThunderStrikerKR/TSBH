@@ -3867,14 +3867,49 @@ mod inline_labeled_form_contract_tests{
             assert!(!production.contains(".label(typography::field_label("));
         }
         let settings=include_str!("settings_view.rs");
-        for (start,end) in [("fn edit_input_width(","fn card_section("),
-            ("fn directory_picker(","fn settings_title_row("),
-            ("fn scale_selector(","fn show_accounts(")]{
-            let section=settings.split_once(start).expect("settings form contract start").1
-                .split_once(end).expect("settings form contract end").0;
-            assert!(section.contains("modal_labeled_row"));
-            assert!(!section.contains(".label(typography::field_label("));
+        let layout=include_str!("settings_layout.rs");
+        // Verify the actual delegated role and its common owners, not the
+        // obsolete requirement that each caller spells the raw row API.
+        fn has_settings_row_contract(settings:&str,layout:&str)->bool{
+            for (start,end) in [("fn edit_input_width(","fn card_section("),
+                ("fn directory_picker(","fn settings_title_row(")]{
+                let Some((_,tail))=settings.split_once(start)else{return false;};
+                let Some((section,_))=tail.split_once(end)else{return false;};
+                if section.matches("row_role.render(ui,label,60.0,|line|{").count()!=1
+                    ||section.contains(".label(typography::field_label(")
+                    ||section.contains("modal_labeled_row")||section.contains("modal_grid_row"){return false;}
+            }
+            let Some((_,tail))=layout.split_once("impl FieldRow{")else{return false;};
+            let Some((owner,_))=tail.split_once("enum InputAction")else{return false;};
+            let compact=owner.split_whitespace().collect::<String>();
+            compact.contains("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),")
+                &&compact.contains("Self::CompactPage|Self::WidePage=>{")
+                &&compact.contains("Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,")
+                &&compact.contains("_=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,")
+                &&compact.contains("letwidth=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));")
+                &&compact.contains("crate::popup::modal_labeled_row_with_width(ui,label,width,control)")
+                &&!compact.contains(".label(")
         }
+        assert!(has_settings_row_contract(settings,layout),"settings field role/owner contract");
+        for (from,to) in [
+            ("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),",
+                "Self::Editor=>control(ui),"),
+            ("Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,",
+                "Self::CompactPage=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,"),
+            ("crate::popup::modal_labeled_row_with_width(ui,label,width,control)",
+                "control(ui)"),
+        ]{
+            let changed=layout.replacen(from,to,1);
+            assert_ne!(changed,layout,"missing field role negative fixture");
+            assert!(!has_settings_row_contract(settings,&changed),"accepted field role bypass: {to}");
+        }
+        let changed=settings.replacen("row_role.render(ui,label,60.0,|line|{","ui.scope(|line|{",1);
+        assert_ne!(changed,settings);
+        assert!(!has_settings_row_contract(&changed,layout),"accepted caller-local row bypass");
+        let section=settings.split_once("fn scale_selector(").expect("settings scale contract start").1
+            .split_once("fn show_accounts(").expect("settings scale contract end").0;
+        assert!(section.contains("modal_labeled_row"));
+        assert!(!section.contains(".label(typography::field_label("));
     }
 }
 
