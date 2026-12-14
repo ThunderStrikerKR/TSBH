@@ -2272,7 +2272,7 @@ mod quick_delivery_workflow_tests{
         json!({"id":"o","clientId":"c","orderType":"AGENCY","confirmedAt":"2026-12-14",
             "salesChannelId":"channel","confirmationSnapshot":{"data":{"salesChannelId":"channel"},
                 "salesChannelTerms":{"transactionType":"B2B","fulfillmentMethod":method,
-                    "freight":if method=="PARCEL"{json!({"kind":"DELIVERY_GROUP"})}else{Value::Null}}}})
+                    "freight":if method=="PARCEL"{json!("DELIVERY_GROUP")}else{Value::Null}}}})
     }
 
     #[test]
