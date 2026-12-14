@@ -987,6 +987,8 @@ struct ModalGridRun{
 }
 struct ModalGridContext{
     label_width:f32,
+    // Capture the finite vertical form edge before any native row grows.
+    right:f32,
     runs:std::sync::Mutex<Vec<ModalGridRun>>,
 }
 type ModalGrid=std::sync::Arc<ModalGridContext>;
@@ -1039,14 +1041,17 @@ pub(crate) fn modal_section_stack<R>(
     let builder=egui::UiBuilder::new();
     let builder=if modal_label_grid(ui).is_some(){builder}else{
         let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let (label_width,_)=modal_grid_geometry(ui.available_width(),minimum);
-        let grid=std::sync::Arc::new(ModalGridContext{label_width,runs:std::sync::Mutex::new(Vec::new())});
+        let bounds=ui.available_rect_before_wrap();
+        let right=bounds.right().min(ui.clip_rect().right());
+        let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);
+        let grid=std::sync::Arc::new(ModalGridContext{label_width,right,runs:std::sync::Mutex::new(Vec::new())});
         builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))
     };
     ui.scope_builder(builder,|form|{
         modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();
-        let content_width=bounds.width();
+        let right=modal_label_grid(form).expect("section requires grid").right;
+        let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);
         let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});
         #[cfg(test)]
         crate::ui_test_support::record_component_geometry(
@@ -1576,7 +1581,18 @@ fn render_modal_labeled_row<R>(ui:&mut Ui,label:&str,label_width:f32,grid:Option
     control:impl FnOnce(&mut Ui)->R)->R{
     let start_y=ui.cursor().top();
     let owner_width=grid.as_ref().map(|grid|grid.label_width);
+    let control_right=grid.as_ref().map(|grid|
+        grid.right.min(ui.available_rect_before_wrap().right()).min(ui.clip_rect().right()));
     let row=ui.horizontal(|line|{
+        // Limit the native row before allocation, not its response or paint.
+        // Non-grid rows retain their original geometry and scrolling.
+        if let Some(right)=control_right{
+            let bounds=line.available_rect_before_wrap();
+            if bounds.right()>right{
+                line.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::UpperLimit,
+                    (right-bounds.left()).max(1.0));
+            }
+        }
         line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};
         line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
         let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));

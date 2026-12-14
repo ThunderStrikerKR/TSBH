@@ -1214,3 +1214,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 323차 IHC A07 입력/계좌 검사 조건 및 실제 CI 회수
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 323차 A07 절. b2808417 layout/unused 양 OS/terminology/performance PASS, output FAIL, compile 등 취소. 570022f0 Windows source compile PASS(통합 미종료). 실제 로그의 수취인/계좌 부분 clip fixture 조건을 실제 좁은 child pane 및 21pt half-row wheel로 교정, 기존 실제 hit/paint/focus/clip/scroll 단언 유지. 생산 UI 변경0. 송하인 이전 420pt/125% 0.8pt overflow 원인 및 실제 교정 OPEN, SC 별도 유지. 최신 native 및 실제 Windows 검수 미확보. A06/A07 PARTIAL/A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 323차 IHC A07 공통 모달 경계 및 알림 실증 교정
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 323차 Q1 절. 570022f0 실제 주소 위계/interaction PASS, G05 알림 본문 paint0 및 송하인 이전 0.8pt overflow FAIL 회수. 최초 모달 grid root 우측 경계/행 최대 폭 연결, 알림 행동 줄 native horizontal row 배치 및 기존 source 계약 연동, 기존 업무 값/rail/10행 규격 보존. b2a84e80 layout/Ubuntu unused/terminology/category/design/performance/output PASS, compile 미완료, 나머지 일부 취소/skip. 접수 pane/registry/SC 실패 추가 잔여 및 최신 증거 미확보. A06/A07 PARTIAL/A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. Work/새 브랜치/수동 CI/추가 빌드 없음.

@@ -1840,9 +1840,9 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     "order_history_detail.rs:audit_panel":[["for change in changes{crate::card::record_heading(ui,&change.title,&kst(&change.at));",1],["typography::subsection_heading(",0]],
     "notification_center.rs:show":[
       ['crate::card::record_heading(card,text("title"),text("at"))',1],
-      ['card.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|',1],
+      ['card.horizontal(|row|{row.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|',1],
       ['typography::field_label(text("title"))',0],
-      ['crate::card::record_heading(card,text("title"),text("at"));card.with_layout(',1]
+      ['crate::card::record_heading(card,text("title"),text("at"));card.horizontal(|row|{row.with_layout(',1]
     ],
     "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",14],["typography::review_title(",0],["typography::review_detail(",0]],
     "review_panel.rs:show_with_client_actions":[["card::review_message(",2],["card::review_detail_line(",3],["typography::review_title(",1],["typography::review_detail(",0]]

@@ -189,13 +189,14 @@ impl Center{
                                     // The record identity is not competing for the remaining
                                     // width after the read/delete controls.
                                     crate::card::record_heading(card,text("title"),text("at"));
-                                    // Preserve the read width, with wrapping in narrow areas.
-                                    card.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|{
+                                    // Reserve a native action row instead of the remaining vertical workspace.
+                                    // Retain right alignment and narrow wrapping.
+                                    card.horizontal(|row|{row.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true),|bar|{
                                             if n["archivePending"]==true{
                                                 if crate::button::action(bar,"보관 재시도",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::RetryImage(text("id").to_owned()));}
                                             }else if crate::button::action(bar,"삭제",theme::ButtonRole::Standard,!busy&&writable).clicked(){action=Some(Action::Dismiss(Some(text("id").to_owned())));}
                                             if crate::button::action_with_min_width(bar,if n["read"]==true{"읽음 완료"}else{"읽음"},theme::ButtonRole::Standard,!busy&&writable&&n["read"]!=true,theme::NOTIFICATION_READ_ACTION_WIDTH).clicked(){action=Some(Action::Read(Some(text("id").to_owned())));}
-                                    });
+                                    });});
                                     if n["applied"]!=true&&!text("replyId").is_empty()&&
                                         (text("title").contains("배송 건이 여러 개")||text("title").contains("충돌"))&&
                                         crate::button::action(card,"회신 배송 건 검토",theme::ButtonRole::Standard,!busy).clicked(){
