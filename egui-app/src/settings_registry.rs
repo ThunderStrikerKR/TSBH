@@ -106,7 +106,7 @@ pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash:
     table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,
         |_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating},
         |row,cells,index,rect|{
-            let clicked=table::registry_detail_row(row,rect,cells[N-1],row.id().with("detail"),enabled).clicked();
+            let clicked=table::registry_row_hit(row,rect,row.id().with("detail"),enabled).clicked();
             #[cfg(test)]
             for cell in cells{
                 crate::ui_test_support::record_component_geometry("registry detail cell",cell,row.clip_rect(),None);

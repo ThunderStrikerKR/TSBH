@@ -1224,8 +1224,7 @@ const compositeContracts = {
   "settings_layout.rs:card_surface":{"card::measured_management_section_card":1,".apply_shared_width":1},
   "settings_layout.rs:card_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
-  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_detail_row":1},
-  "table/mod.rs:registry_detail_row":{"registry_row_hit":1,"ui_primitives::paint_management_chevron_with_color":1},
+  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_row_hit":1},
   "settings_layout.rs:detail_actions":{"button::registry_action_width":1,"action_label_width":1,"popup::modal_labeled_row_with_width":1,"button::action_with_min_width":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
   "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
@@ -1287,7 +1286,6 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
-  "table/mod.rs:registry_detail_row",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
@@ -1304,7 +1302,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::card_heading","table::registry_table",
   "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
-  "table::registry_detail_row","table::registry_row_hit",
+  "table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form",
   ".with_registry_action_minimum","button::registry_action_width",".restrict_shared_clip",".set_clip_rect",".with_shared_clip",".set_width",".set_min_width",".set_max_width"];
@@ -1404,8 +1402,15 @@ export function auditComposite(source,file,requireCalls=false,review=null){
         &&callPrefix(v,pairs,open,1).args[0]!=="ui")
         flag(i,"sender nested list cannot replace the outer fixed form: "+scope);
     }
-    if(match(i,"table::registry_detail_row")&&scope!=="settings_registry.rs:detail_rows")
-      flag(i,"detail row must be owned by the reviewed registry composition");
+    if(v[i]==="registry_detail_row"&&!testOnlyUiFile(file))
+      flag(i,"retired detail chevron renderer; use the shared whole-row target");
+    if(scope==="settings_registry.rs:detail_rows"&&match(i,"ui_primitives::paint_management_chevron_with_color"))
+      flag(i,"detail registries must not draw a separate chevron");
+    if(scope==="settings_view.rs:show_dispatch_locations"&&match(i,"settings_registry::detail_rows")){
+      const code=tokens.map(t=>t.literal??t.v);
+      if(contractCount(code,'["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식"]')!==1)
+        flag(i,"dispatch detail registry must contain exactly the four data headings");
+    }
     if(match(i,"settings_layout::detail_actions")&&scope!=="settings_view.rs:show_dispatch_modal")
       flag(i,"detail actions must be owned by the reviewed editor composition");
     // Settings page dimensions belong to the two page roles only.
@@ -2899,6 +2904,7 @@ function enforcementPolicySelfTest(){
     "settings_view.rs",false,[]).some(hit=>hit.rule.includes("new settings modal requires")));
   assert.ok(auditComposite("fn show(){scrollbar::fixed_form_viewport(ui,id,height,render);}",
     "future_screen.rs",false,[]).some(hit=>hit.rule.includes("fixed form viewport must be called")));
+  assert.ok(auditComposite("fn legacy(){table::registry_detail_row(ui,rect,cell,id,true);}","future_screen.rs",false,[]).some(hit=>hit.rule.includes("retired detail chevron")));
   const registry="fn show_business_registry(){settings_registry::show(ui,settings_registry::Role::Business);settings_registry::rows(ui,settings_registry::Role::Business);settings_registry::actions(ui,action_row);actions.delete(e);actions.toggle(a,e);actions.edit(e);}";
   const registryHits=source=>auditComposite(source,"settings_view.rs",false,[]).filter(hit=>hit.rule.includes("show_business_registry"));
   assert.equal(registryHits(registry).length,0);

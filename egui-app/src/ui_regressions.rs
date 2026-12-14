@@ -1940,9 +1940,9 @@ pub(crate) mod general_screen_geometry_tests {
             let mut heights=std::collections::BTreeMap::new();
             let cases=[(1400.0,2,1.0,false,0),(1400.0,10,1.0,false,0),
                 (1400.0,11,1.0,false,0),(1400.0,2,1.5,true,2),
-                (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,5)];
+                (720.0,2,1.25,false,0),(1400.0,11,2.0,false,1),(1400.0,0,1.0,false,4)];
             let extra=(tab==7).then_some([(1400.0,2,1.0,false,1),(1400.0,2,1.0,false,2),
-                (1400.0,2,1.0,false,3),(1400.0,2,1.0,false,4),(1400.0,2,1.0,false,5)]);
+                (1400.0,2,1.0,false,3),(1400.0,2,1.0,false,4)]);
             for (width,count,scale,read_only,column) in cases.into_iter().chain(extra.into_iter().flatten()){
                 let ctx=test_context();ctx.set_pixels_per_point(scale);
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -2025,9 +2025,14 @@ pub(crate) mod general_screen_geometry_tests {
                         }
                         complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();
                         let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
-                        assert_eq!(cells.len(),detail.len()*5,"each native row must own all five column regions");
+                        assert_eq!(cells.len(),detail.len()*4,"each native row must own exactly four data columns");
+                        for (cells,row) in cells.chunks_exact(4).zip(&grid){
+                            assert!((cells[0].rect.left()-row.rect.left()).abs()<=0.5
+                                &&(cells[3].rect.right()-row.rect.right()).abs()<=0.5,
+                                "data columns must span the row without an empty action column");
+                        }
                         if frame==12{
-                            target=if column==5{
+                            target=if column==4{
                                 Some(grid.last().map_or(card.rect.center(),|row|
                                     egui::pos2(row.rect.center().x,row.rect.bottom()+theme::SPACE_12)))
                             }else{
@@ -2037,11 +2042,11 @@ pub(crate) mod general_screen_geometry_tests {
                                 })
                             };
                             assert!(target.is_some(),"target column {column} must be reachable");
-                            if column==5{assert!(detail.iter().all(|hit|!hit.rect.contains(target.unwrap())),
+                            if column==4{assert!(detail.iter().all(|hit|!hit.rect.contains(target.unwrap())),
                                 "blank-space case must not intersect a registered row");}
                         }
                         if frame==15{
-                            assert_eq!(page.has_dispatch_modal(),!read_only&&column!=5&&count>0,
+                            assert_eq!(page.has_dispatch_modal(),!read_only&&column!=4&&count>0,
                                 "native row click at column {column} must respect actual row bounds and edit permission");
                         }
                         continue;
@@ -2105,7 +2110,7 @@ pub(crate) mod general_screen_geometry_tests {
         const FULL:&str="택배, 화물, 직접 배송, 퀵 배송, 방문 수령, 기타";
         fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
             let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
-            assert_eq!(cells.len(),15,"three actual dispatch rows with five columns");
+            assert_eq!(cells.len(),12,"three actual dispatch rows with four data columns");
             cells
         }
         fn inks(shape:&egui::Shape,label:&str,out:&mut Vec<egui::Color32>){
@@ -2168,7 +2173,7 @@ pub(crate) mod general_screen_geometry_tests {
             let (output,samples)=draw(vec![]);
             let data=cells(&samples);
             let mut captions=Vec::new();
-            for (index,label) in [(3,FULL),(8,"택배"),(13,"미설정")]{
+            for (index,label) in [(3,FULL),(7,"택배"),(11,"미설정")]{
                 let cell=data[index];
                 assert!(cell.clip.expand(0.5).contains_rect(cell.rect),"fulfillment column must be reachable: {width}");
                 // The common registry cell reserves an 8pt inset on both

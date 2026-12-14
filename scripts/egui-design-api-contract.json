@@ -581,7 +581,6 @@
     "module | pub ( crate ) fn registry_actions < R > ( ui : & mut Ui , cell : Rect , draw : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "module | pub ( crate ) fn registry_cell ( ui : & Ui , rect : Rect , value : & str , role : typography :: ManagementTableCellRole , center : bool , id : impl std :: hash :: Hash ) {",
     "module | pub ( crate ) fn registry_edit_cell < R > ( ui : & mut Ui , cell : Rect , id : impl std :: hash :: Hash , draw : impl FnOnce ( & mut Ui , f32 ) -> R ) -> R {",
-    "module | pub ( crate ) fn registry_detail_row ( ui : & Ui , rect : Rect , cell : Rect , id : egui :: Id , enabled : bool ) -> egui :: Response {",
     "module | pub ( crate ) fn registry_row_hit ( ui : & Ui , rect : Rect , id : egui :: Id , enabled : bool ) -> egui :: Response {",
     "module | pub ( crate ) fn registry_table < const N : usize > ( ui : & mut Ui , id : impl std :: hash :: Hash , labels : [ & str ; N ] , columns : impl Into < RegistryColumns < N > > , height : f32 , count : usize , selected : impl Fn ( usize ) -> bool , draw : impl FnMut ( & mut Ui , [ Rect ; N ] , usize , Rect ) , ) -> Rect {",
     "module | pub ( crate ) fn registry_table_min_rows < const N : usize > ( ui : & mut Ui , id : impl std :: hash :: Hash , labels : [ & str ; N ] , columns : impl Into < RegistryColumns < N > > , minimum_rows : usize , count : usize , selected : impl Fn ( usize ) -> bool , draw : impl FnMut ( & mut Ui , [ Rect ; N ] , usize , Rect ) , ) -> Rect {",

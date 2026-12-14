@@ -827,3 +827,8 @@
 - 표 전용 교차색 #202020, 가로선 #363636, 세로선 #393939. 기본 행 #181818, 헤더 #292929, 외곽 #505050, 하단 띠 #6A6A6A 유지. 일반 PANEL/DIVIDER/ModalSection 토큰 변경 없음. fixed_row에서 마지막 1pt는 수평 경계가 소유하며, fitting registry의 실제 마지막 행은 공통 perimeter가 하단선 소유. 다른 가변/인라인 표의 전체 경계 중복 및 overflow 마지막 visible row에 대한 독립적 검증은 추가 필요.
 - 기존 grid 기반 계좌 테스트의 세로선 paint 범위를 수평 경계 제외 1pt로 갱신, 셀 크기 및 기존 허용 오차 불변. 기존 table regression 모듈에 0/1/2/9/10/11/100건, 100/125/150/200%, 두 폭에서 native paint 검사 추가. 정적 owner/token 계약 동기화. 10행 예약, 열 배분, 카드 폭, 헤더 36pt/행 42pt, 카드 여백 12pt, 헤더 이후 24pt, 모든 업무 이벤트 유지. 신규 workflow/브랜치/Work/이미지/수동 CI 없음.
 - 현재 공통 UI self-test 및 popup test compile 등 직전 CI 장애가 남아 있으며, 본 변경의 실제 CI/Windows 검증 미완. PATCHED / NOT_VERIFIED. 오래된 마스터 SSOT 문서의 7pt rail extension 등은 과거 기록이며 현재 0pt native geometry를 변경하지 않음.
+
+### 307차 — 입출고지 상세 목록의 화살표 전용 열 제거 (2026-12-14 KST, Q1 승인)
+
+- 기준 MAIN 815ba3d30b03a628eae94f541e5625acbeb34f50. 입출고지 명칭/주소/출고 처리 방식/상품 인도 방식 4개 데이터 열만 유지. 기존 32pt 화살표 열 및 retired registry_detail_row renderer/API 제거. 기존 공통 registry_row_hit로 한 행 전체에 하나의 hit target 유지, 동일 detail ID/권한/팝업/저장 흐름 보존. 308차의 RowTone hover 계약 보존, 별도 cursor 스타일 변경 및 타 목록 이관은 이번 범위 아님.
+- 기존 native registry 검증은 4개 데이터 열 전체 클릭, 4열 실제 경계, 빈 공간 무반응, 읽기 전용 차단, 상품 인도 방식 overflow tooltip 및 원본 row 연결을 유지. 기존 shared UI contract 및 API inventory 정합화, retired chevron renderer 재도입과 빈 열 포함 heading 구성을 검사. PATCHED / NOT_VERIFIED. 기존 자동 CI 및 Windows 화면 확인 전 종결 금지. Work/새 브랜치/수동 CI/추가 빌드 없음.
