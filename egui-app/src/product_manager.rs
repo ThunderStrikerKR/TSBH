@@ -1266,7 +1266,7 @@ impl ProductManager {
                     }
                 });
             });
-            ui.add_space(theme::SPACE_12);
+            ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
         }
         }
         if !selecting{self.sync_tab_navigation(ui.ctx().clone());}

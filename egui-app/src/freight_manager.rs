@@ -1005,7 +1005,7 @@ impl FreightManager {
                     }
                 });
             });
-            ui.add_space(theme::SPACE_12);
+            ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
             crate::card::align_management_primary_card(ui,page_origin_y);
             crate::card::management_pending_primary_card(ui);
             return;
@@ -1042,7 +1042,7 @@ impl FreightManager {
         });
         // One 12pt boundary between the stats strip and the next section.
         // show_groups() must not add a second top margin on top of this.
-        ui.add_space(theme::SPACE_12);
+        ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
         // Keep the approved Freight Assignment as the layout reference,
         // including when the four KPIs wrap in narrower workspaces.
         crate::card::align_management_primary_card(ui,page_origin_y);

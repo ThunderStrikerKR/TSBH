@@ -410,7 +410,7 @@ impl DailySettlementManager{
                 }
             });
         });
-        ui.add_space(theme::SPACE_12);
+        ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
         crate::card::align_management_primary_card(ui,page_origin_y);
         let missing=Value::Null;
         let mut visible_report=self.report.as_ref();

@@ -650,7 +650,7 @@ const indirectHeightAllowances=new Map([
   ["popup/mod.rs:body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:framed_body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:before_actions:ui.add_space((target-top).max(0.0))",1],
-  ["ui_layout.rs:management_page_title_top_gap:ui.add_space((theme::SPACE_12-theme::PANEL_GAP).max(0.0))",1],
+  ["ui_layout.rs:management_page_title_top_gap:ui.add_space((theme::MANAGEMENT_TITLE_TOP_INSET-theme::PANEL_GAP).max(0.0))",1],
   ["ui_layout.rs:reception_items_to_freight_gap:ui.add_space(theme::RECEPTION_ITEMS_TO_FREIGHT_GAP)",1],
   ["navigation.rs:date_calendar:grid.allocate_space(egui::vec2(width,width))",1],
   ["order_history_detail.rs:show:ui.add_space(PANE_GAP)",1],
@@ -664,7 +664,7 @@ export function auditIndirectCardHeights(source,file){
   const raw=new Set(["set_min_size","set_max_size","set_size","set_min_rect",
     "expand_to_include_rect","expand_to_include_y","expand_to_include_x","advance_cursor_after_rect",
     "set_cursor_pos","allocate_space","outer_margin"]);
-  const spacers=/^(?:(?:crate::)?(?:theme|ui_tokens)::)?SPACE_(?:2|4|6|8|12|16|24)$/;
+  const spacers=/^(?:(?:crate::)?(?:theme|ui_tokens)::)?SPACE_(?:2|4|6|8|12|16|24)$|^theme::(?:MANAGEMENT_TITLE_TAB_GAP|MANAGEMENT_HEADER_CONTENT_GAP|MANAGEMENT_AUXILIARY_BODY_GAP|SETTINGS_CARD_STACK_GAP|SETTINGS_FOOTER_GAP)$/;
   const numeric=x=>/^\d+(?:\.\d+)?$/.test(x??"");
   let fn="";
   for(let i=0;i<v.length;i++){
@@ -1861,6 +1861,12 @@ export function designTokenViolations(source,file){
       "ACTION_EMPHASIZED_HEIGHT : f32 = ACTION_STANDARD_HEIGHT",
       "FREIGHT_SUMMARY_PADDING_Y : f32 = SPACE_12",
       "PANEL_GAP : f32 = SPACE_6",
+      "MANAGEMENT_TITLE_TOP_INSET : f32 = SPACE_12",
+      "MANAGEMENT_TITLE_TAB_GAP : f32 = SPACE_8",
+      "MANAGEMENT_HEADER_CONTENT_GAP : f32 = SPACE_12",
+      "MANAGEMENT_AUXILIARY_BODY_GAP : f32 = SPACE_12",
+      "SETTINGS_CARD_STACK_GAP : f32 = SPACE_12",
+      "SETTINGS_FOOTER_GAP : f32 = SPACE_8",
       "FREIGHT_SUMMARY_NUMBER_LINE_HEIGHT , FREIGHT_SUMMARY_LABEL_LINE_HEIGHT"
     ],
     "typography.rs":[
@@ -2843,13 +2849,15 @@ function auditNavigationStrip(source,file){
     "settings_view.rs","order_history_manager.rs","daily_settlement_manager.rs"]);
   if(pages.has(file)){
     if(v.filter(x=>x==="management_page_header").length!==1)flag("management page header must be shared");
+    if(v.includes("MANAGEMENT_TITLE_TAB_GAP")||v.includes("MANAGEMENT_HEADER_CONTENT_GAP")||v.includes("MANAGEMENT_TITLE_TOP_INSET"))
+      flag("header gap belongs to shared management header");
     if(v.includes("management_page_title_top_gap")||v.includes("freight_top_content")||v.includes("page_heading"))
       flag("page-specific title geometry is forbidden");
     if(v.filter(x=>x==="management_tabs").length!==(file==="settings_view.rs"?2:0))
       flag("page-specific tab viewport is forbidden");
   }
   if(file==="ui_layout.rs"){
-    for(const pattern of ["management_page_title_top_gap(ui);","fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|heading|{",
+    for(const pattern of ["management_page_title_top_gap(ui);","ui.add_space(theme::MANAGEMENT_TITLE_TAB_GAP);","ui.add_space(theme::MANAGEMENT_HEADER_CONTENT_GAP);","fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|heading|{",
       "scroll_area(ScrollAxes::Horizontal).id_salt((\"management-page-tabs\",title))",
       "crate::button::management_tabs(tabs,labels)"])
       if(contractCount(code,pattern)!==1)flag("shared management header requires "+pattern);
@@ -3015,7 +3023,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"]){
     required(footer,["Layout::right_to_left(Align::Center)",'crate::button::action(actions,"설정 저장",theme::ButtonRole::Primary,enabled)',"crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0"]);
     const registry=source("settings_registry.rs");
     required(registry,["card_header(form,role.title(),Some(count),Some((role.add_label(),role==Role::Account||editable)))","save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count"]);
-    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SPACE_12);}","pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool"]);
+    required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SETTINGS_CARD_STACK_GAP);}","pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool"]);
     required(settings,["settings_registry::show(ui,settings_registry::Role::Account,editable,count,","settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),","settings_layout::card_header(ui,title,None,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
     const reservedRegistry=contractRange(source("table/mod.rs"),"fn registry_table_reserved_rows<","fn registry_table_inner<");
     required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,selected,draw)"]);

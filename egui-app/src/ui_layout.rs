@@ -443,7 +443,7 @@ pub(crate) fn paint_dock_network(
 /// workspace. The workspace shell already supplies a 6pt outer gutter, so
 /// only the difference is added. Reception must not call this helper.
 pub(crate) fn management_page_title_top_gap(ui:&mut Ui) {
-    ui.add_space((theme::SPACE_12-theme::PANEL_GAP).max(0.0));
+    ui.add_space((theme::MANAGEMENT_TITLE_TOP_INSET-theme::PANEL_GAP).max(0.0));
 }
 
 /// One horizontal guide for a management heading, its optional tabs,
@@ -489,7 +489,7 @@ pub(crate) fn management_page_header<R>(
         }
     });
     let selected=if labels.is_empty(){None}else{
-        ui.add_space(theme::SPACE_8);
+        ui.add_space(theme::MANAGEMENT_TITLE_TAB_GAP);
         management_top_content(ui,|top|{
             let width=top.available_width();
             scroll_area(ScrollAxes::Horizontal).id_salt(("management-page-tabs",title))
@@ -497,7 +497,9 @@ pub(crate) fn management_page_header<R>(
                 .show(top,|tabs|crate::button::management_tabs(tabs,labels)).inner
         })
     };
-    ui.add_space(theme::SPACE_12);
+    ui.add_space(theme::MANAGEMENT_HEADER_CONTENT_GAP);
+    #[cfg(test)]
+    crate::ui_test_support::record("management header exit",Rect::from_min_size(ui.cursor().min,Vec2::ZERO));
     ui.spacing_mut().item_spacing.y=old_gap;
     (selected,title_rect,result)
 }

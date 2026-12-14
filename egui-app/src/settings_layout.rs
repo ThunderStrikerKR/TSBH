@@ -23,7 +23,7 @@ pub(super) struct CardStack<'a>{ui:&'a mut Ui,started:bool}
 impl<'a> CardStack<'a>{
     pub(super) fn new(ui:&'a mut Ui)->Self{Self{ui,started:false}}
     pub(super) fn next(&mut self)->&mut Ui{
-        if self.started{self.ui.add_space(theme::SPACE_12);}
+        if self.started{self.ui.add_space(theme::SETTINGS_CARD_STACK_GAP);}
         self.started=true;
         self.ui
     }
@@ -41,7 +41,7 @@ pub(super) fn card_surface<R>(ui:&mut Ui,body:impl FnOnce(&mut Ui)->R)->R{
 pub(super) fn card_save_footer(card:&mut Ui,enabled:bool)->bool{
     // Existing settings card bodies use either explicit 0pt or native 8pt
     // vertical spacing. Add the semantic gap only when it is not present.
-    if card.cursor().top()-card.min_rect().bottom()<0.5{card.add_space(theme::SPACE_8);}
+    if card.cursor().top()-card.min_rect().bottom()<0.5{card.add_space(theme::SETTINGS_FOOTER_GAP);}
     let width=card.available_width();
     let height=crate::button::action_style(theme::ButtonRole::Primary,enabled,false).0;
     let (_,clicked)=crate::ui_layout::fixed_row(card,Vec2::new(width,height),

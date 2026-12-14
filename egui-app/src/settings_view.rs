@@ -2,7 +2,6 @@
  //! section order, dirty-tab guard and CAS saves match the original React
  //! implementation. The shared theme/components own visual tokens.
 use crate::{gateway::BandoGateway, settings_store, theme::{self,ButtonRole}, typography};
-use crate::ui_layout::geometry::UiWidthPolicyExt;
 use eframe::egui::{self,Align,Context,Layout,Ui};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
@@ -2400,7 +2399,7 @@ mod management_async_layout_tests{
                     );
                     assert!(!clicked&&selected.is_none());
                     let title_bottom=title.bottom();
-                    let tabs_top=title_bottom+theme::SPACE_8;
+                    let tabs_top=title_bottom+theme::MANAGEMENT_TITLE_TAB_GAP;
                     let tabs_bottom=ui.cursor().top();
                     measured=Some((
                         title_bottom,tabs_top,tabs_bottom,title,button,right

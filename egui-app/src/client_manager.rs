@@ -474,7 +474,7 @@ impl ClientManager {
                 }
             });
         });
-        ui.add_space(theme::SPACE_12);
+        ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
 
         // A filtered copy keeps Rust's search IDs authoritative.
         // Sorting changes display order only, never the backing master.

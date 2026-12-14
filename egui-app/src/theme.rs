@@ -290,6 +290,13 @@ pub const BRAND_ICON_OPTICAL_CENTER_Y: f32 = 2.0;
 // This affects only the brand slot, not navigation or header geometry.
 pub const BRAND_WORDMARK_GAP: f32 = 3.0;
 pub const HEADER_DRAG_STRIP: f32 = 8.0;
+// Semantic spacing contracts; existing values are deliberately unchanged.
+pub const MANAGEMENT_TITLE_TOP_INSET: f32 = SPACE_12;
+pub const MANAGEMENT_TITLE_TAB_GAP: f32 = SPACE_8;
+pub const MANAGEMENT_HEADER_CONTENT_GAP: f32 = SPACE_12;
+pub const MANAGEMENT_AUXILIARY_BODY_GAP: f32 = SPACE_12;
+pub const SETTINGS_CARD_STACK_GAP: f32 = SPACE_12;
+pub const SETTINGS_FOOTER_GAP: f32 = SPACE_8;
 pub const SECTION_PADDING: f32 = SPACE_12;
 // One structural section-divider geometry across Reception, management and modal sections.
 pub const SECTION_DIVIDER_GAP: f32 = SPACE_12;
@@ -472,9 +479,9 @@ pub fn management_primary_card_top_offset(available_width: f32) -> f32 {
     let summary_height = rows as f32 * FREIGHT_SUMMARY_CARD_HEIGHT
         + rows.saturating_sub(1) as f32 * SPACE_8;
     MANAGEMENT_REFERENCE_HEADING_LINE_HEIGHT
-        + (SPACE_12-PANEL_GAP) + SPACE_8
-        + MANAGEMENT_TAB_HEIGHT + 2.0*f32::from(NAVIGATION_STRIP_INSET) + SPACE_12
-        + summary_height + SPACE_12 + SPACING * 3.0
+        + (MANAGEMENT_TITLE_TOP_INSET-PANEL_GAP) + MANAGEMENT_TITLE_TAB_GAP
+        + MANAGEMENT_TAB_HEIGHT + 2.0*f32::from(NAVIGATION_STRIP_INSET) + MANAGEMENT_HEADER_CONTENT_GAP
+        + summary_height + MANAGEMENT_AUXILIARY_BODY_GAP + SPACING * 3.0
 }
 
 // Manual classification uses the live Reception source-pane width rather

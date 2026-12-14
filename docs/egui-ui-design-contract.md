@@ -808,3 +808,9 @@
 - 공통 중립색 3pt × 23pt 강조선, 10pt 제목 간격, 18pt Emphasis 제목을 기존 구조적 소제목과 단일 `accented_title_content` 렌더러에서 공유. 설정 제목의 기존 34pt 작업 행과 구분선/버튼/도움말 비활성 계약 유지. 추가 버튼을 우선 배치하여 나머지 제목 영역을 확보.
 - 설정 5개 등록 목록(계좌/입출고지/송하인/사업자/판매 경로)은 실제 표시 대상 draft 목록 전체 길이(중지 포함, 미저장 변경 포함)를 제목 옆 보조색 `N개`로 표시. 가상 10행, 현재 스크롤 위치, 활성 상태만의 수를 집계하지 않는다. 폼형 및 가격 단계에는 집계 미추가. 추가/삭제 입력 프레임 이후 갱신되는 기존 immediate-mode 상태를 사용.
 - 기존 1140pt/760pt 최대 너비, 열 배분, 420pt(10행) 예약, 36pt 표 헤더, 42pt 행, 12pt 카드 여백/간격, 8pt 반경, 저장 위치, 모든 업무 권한 유지. 기존 native registry 회귀에 제목/강조선/집계 텍스트 실제 paint 검증 추가. 기존 shared-ui 소유권/CT-04 계약 보강. 별도 이미지/Work/새 브랜치/수동 CI 없음. PATCHED / NOT_VERIFIED.
+
+### 308차 여백 의미 토큰 / 전체 관리 화면 감사 (Q1,Q2)
+
+- 7개 관리 페이지 운영 경로 확인: 상품/운임/거래처/엑셀/설정은 제목+탭, 주문내역/일일결산은 제목 단독, 모두 `management_page_header` 사용. 헤더 내부 명시 gap 8pt/12pt는 공통. 설정은 헤더 다음 본문 카드, 다른 6개는 요약/필터 및 `align_management_primary_card` 보정 등으로 실제 카드 시작점이 다름. 이 차이는 승인된 마스터 정렬 구조와 관련되므로 강제 동일화하지 않음. 기존 reference offset 수식은 현재 고정 34pt 제목과 explicit vertical spacing 경로와 별도의 과거 가정(heading line, SPACING*3)을 보유; 실제 측정 후 정합화 필요. footer 8pt는 기존 간격 조건부 보완으로 실제 모든 상태의 8pt 보장으로 오인 금지.
+- `MANAGEMENT_TITLE_TOP_INSET=SPACE_12`, `MANAGEMENT_TITLE_TAB_GAP=SPACE_8`, `MANAGEMENT_HEADER_CONTENT_GAP=SPACE_12`, `MANAGEMENT_AUXILIARY_BODY_GAP=SPACE_12`, `SETTINGS_CARD_STACK_GAP=SPACE_12`, `SETTINGS_FOOTER_GAP=SPACE_8`. 기존 SECTION_PADDING/SECTION_DIVIDER_GAP 유지. 실제 수치 및 기존 정렬 수식 값 불변. 기존 회귀에 7개 페이지의 실제 제목/탭/헤더 반환 cursor 간격을 100/125/150%에서 검사하도록 추가, 기존 정적 계약의 토큰 및 호출 검사 동기화.
+- C안 CI 49189221887에서 state-layout self-test (settingsSectionSelfTest 7 != 0), popup/regression_tests.rs:658 E0282, settings_view.rs 미사용 UiWidthPolicyExt 발견. 이번 범위에서 사용처가 없는 import만 제거. 나머지 CI 실패는 기존 팝업/공통 계약 원인 추가 귀속 필요; 실제 네이티브 좌표 결과 미회수. 이미지 생성/Work/새 브랜치/수동 CI 없음. PATCHED / NOT_VERIFIED.

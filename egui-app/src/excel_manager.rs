@@ -1041,7 +1041,7 @@ impl ExcelManager{
                         });
                     });
                 });
-                ui.add_space(theme::SPACE_12);
+                ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
             }
             if selected!=self.selected_origin(){
                 self.selected.clear();

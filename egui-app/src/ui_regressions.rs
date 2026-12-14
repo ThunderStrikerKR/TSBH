@@ -3093,10 +3093,24 @@ pub(crate) mod general_screen_geometry_tests {
             let reference=screen_trace_at_scale("products",0,false,screen,work,scale);
             let slots=reference.iter().filter(|(kind,_)|*kind=="top content").map(|(_,rect)|*rect).take(2).collect::<Vec<_>>();
             assert_eq!(slots.len(),2);
+            assert!((slots[1].top()-slots[0].bottom()-theme::MANAGEMENT_TITLE_TAB_GAP).abs()<=0.5);
+            assert!((first(&reference,"management header exit").top()-slots[1].bottom()-theme::MANAGEMENT_HEADER_CONTENT_GAP).abs()<=0.5);
+            for page in ["history","settlement"]{
+                let trace=screen_trace_at_scale(page,0,false,screen,work,scale);
+                let title=first(&trace,"top content");
+                let exit=first(&trace,"management header exit");
+                assert!((exit.top()-title.bottom()-theme::MANAGEMENT_HEADER_CONTENT_GAP).abs()<=0.5,
+                    "{page}: title-only header exit gap at {scale}");
+            }
             for page in ["freight","clients","excel","settings"]{
                 let trace=screen_trace_at_scale(page,0,false,screen,work,scale);
                 let actual=trace.iter().filter(|(kind,_)|*kind=="top content").map(|(_,rect)|*rect).take(2).collect::<Vec<_>>();
                 assert_eq!(actual.len(),2,"{page} header slots");
+                assert!((actual[1].top()-actual[0].bottom()-theme::MANAGEMENT_TITLE_TAB_GAP).abs()<=0.5,
+                    "{page}: actual title-to-tab gap at {scale}");
+                let exit=first(&trace,"management header exit");
+                assert!((exit.top()-actual[1].bottom()-theme::MANAGEMENT_HEADER_CONTENT_GAP).abs()<=0.5,
+                    "{page}: actual header exit gap at {scale}");
                 for (expected,observed) in slots.iter().zip(&actual){
                     for (a,b) in [(expected.left(),observed.left()),(expected.top(),observed.top()),(expected.height(),observed.height())]{
                         assert!((a-b).abs()<=0.5,"{page} common header mismatch {expected:?} {observed:?} at {scale}");
