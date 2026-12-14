@@ -2355,13 +2355,10 @@ impl FreightManager {
                     Some(1)=>*action=Some(("save_amount_tariff".into(),json!({}))),
                     _=>{}
                 }
-                workspace.toolbar_list_region("amount-tariff-registry-body",area.height(),|body|{
-                    // The shared table clamps its own row viewport after its
-                    // header; never size the body from the number of policies.
-                    let height=10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-                    crate::table::registry_table(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준","상태"],
+                workspace.toolbar_body_region(area.height(),|body,body_budget|{
+                    crate::table::registry_table_reserved_rows_with_budget(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준","상태"],
                         crate::table::RegistryColumns::balanced_text([145.0,95.0,110.0,80.0],0).left_text_headings(),
-                        height,records.len(),|_|false,|row,cells,index,rect|{
+                        10,Some(body_budget),records.len(),None,|_|crate::table::RowTone::SelectedIf(false),|row,cells,index,rect|{
                             let entry=&records[index];let id=text(entry,"id");
                             let values=[text(entry,"name").to_owned(),
                                 as_fee(&entry["current"]["baseFee"]),as_fee(&entry["current"]["freeThreshold"]),

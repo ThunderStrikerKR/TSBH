@@ -1028,7 +1028,7 @@ impl SettingsView{
             }
             settings_registry::detail_rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,4).left_text_headings(),
-                rows.len(),editable,|row,cells,i,clicked|{
+                rows.len(),editable,None,|row,cells,i,clicked|{
                     let location=&rows[i];let id=field(location,"id");
                     let active=location["active"]!=false;
                     let name=if active{field(location,"name")}else{format!("{} (일시 중지)",field(location,"name"))};
@@ -1349,7 +1349,7 @@ impl SettingsView{
                 }
             settings_registry::detail_rows(form,settings_registry::Role::Business,"business-registry",["상호명","사업자등록번호","대표자"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_BUSINESS_COLUMNS,3).left_text_headings(),
-                rows.len(),editable,|ui,cells,i,clicked|{
+                rows.len(),editable,None,|ui,cells,i,clicked|{
                     let row=&rows[i];let id=field(row,"id");
                     let active=row["active"]!=false;
                     let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
@@ -1564,7 +1564,7 @@ impl SettingsView{
                 }
             settings_registry::detail_rows(form,settings_registry::Role::Channel,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
-                rows.len(),editable,|ui,cells,i,clicked|{
+                rows.len(),editable,None,|ui,cells,i,clicked|{
                     let row=&rows[i];let id=field(row,"id");let active=row["active"]!=false;
                     let business=businesses.iter().find(|r|r["id"]==row["businessId"]).map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
                     let origin=locations.as_array().into_iter().flatten().find(|r|r["id"]==row["defaultDispatchLocationId"])
@@ -1844,16 +1844,16 @@ impl SettingsView{
                 if added{
                     open=Some(SenderModal::edit(json!({"active":true})));
                 }
-            self.sender_registry_rows(form,&rows,editable,&mut open);
+            self.sender_registry_rows(form,&rows,editable,&mut open,None);
             if let Some(modal)=open{self.sender_modal=Some(modal);}
             (!self.has_legacy_sender_review()).then(||self.save_enabled())
         })
     }
-    fn sender_registry_rows(&self,ui:&mut Ui,rows:&[Value],editable:bool,open:&mut Option<SenderModal>){
+    fn sender_registry_rows(&self,ui:&mut Ui,rows:&[Value],editable:bool,open:&mut Option<SenderModal>,body_budget:Option<f32>){
             settings_registry::detail_rows(ui,settings_registry::Role::Sender,"sender-registry",
                 ["송하인","주소","연락처","상태"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_SENDER_COLUMNS,3).left_text_headings(),
-                rows.len(),editable,|row,cells,i,clicked|{
+                rows.len(),editable,body_budget,|row,cells,i,clicked|{
                     let sender=&rows[i];let id=field(sender,"id");
                     let active=sender["active"]!=false;
                     let contact=[field(sender,"phone"),field(sender,"mobile")].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" / ");
@@ -1876,8 +1876,8 @@ impl SettingsView{
                 let (closed,action)=workspace.header_with_status_actions("송하인 관리","닫기",true,self.error.as_deref(),&[("신규 등록",editable)]);
                 close=closed;
                 if action==Some(0){open=Some(SenderModal::edit(json!({"active":true})));}
-                workspace.toolbar_list_region("channel-sender-registry-list",area.height(),|ui|{
-                    self.sender_registry_rows(ui,&rows,editable,&mut open);
+                workspace.toolbar_body_region(area.height(),|ui,body_budget|{
+                    self.sender_registry_rows(ui,&rows,editable,&mut open,Some(body_budget));
                 });
             });
         });

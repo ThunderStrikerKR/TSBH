@@ -150,7 +150,7 @@ const tableOwnerContracts = {
 };
 // List entry points are classified once for both ownership checks.
 const managedTableEntries = ["fixed_rows","fixed_rows_snapshot","variable_rows","variable_rows_snapshot",
-  "fixed_row","history_row","header_columns","registry_table","registry_table_min_rows","registry_table_reserved_rows","management_readonly_table"];
+  "fixed_row","history_row","header_columns","registry_table","registry_table_min_rows","registry_table_reserved_rows","registry_table_reserved_rows_with_budget","management_readonly_table"];
 const tableOnlyCalls = new Set([...managedTableEntries,"show","fixed_row_rect","heading","sort_clicked","row_scope",
   "registry_cell","registry_actions","registry_row_hit","master_header_begin","header_finish"]);
 const tableMarkers = new Set([...managedTableEntries,"management_table_cells","management_table_column_rules",
@@ -1144,9 +1144,9 @@ const compositionRoles={
   "ui_layout::search_detail_form":"root-body","checkbox::compact_choice_group":"root",
   "settings_layout::editor_sections":"body","settings_layout::transfer_form":"body",
   "popup::modal_section_stack":"body",".fixed_form_region":"body",
-  ".body_region":"body",".scroll_region":"body",".toolbar_list_region":"body",
+  ".body_region":"body",".scroll_region":"body",".toolbar_list_region":"body",".toolbar_body_region":"body",
   "ui_layout::fixed_result_viewport":"body","table::registry_table":"body",
-  "table::registry_table_reserved_rows":"body","table::registry_table_min_rows":"body",
+  "table::registry_table_reserved_rows":"body","table::registry_table_min_rows":"body","table::registry_table_reserved_rows_with_budget":"body",
   "table::management_readonly_table":"body"
 };
 const compositionRootNames=new Map(Object.entries(compositionRoles)
@@ -1233,7 +1233,7 @@ function compositionAdmission(file,now,old,contracts=compositeContracts){
         const closure=v.slice(w.index,w.end).findIndex((x,i,a)=>x==="|"&&/^[A-Za-z_]\w*$/.test(a[i+1]??"")&&a[i+2]==="|");
         if(closure>=0){
           const receiver=v[w.index+closure+1];
-          for(const b of nested)if([".fixed_form_region",".body_region",".scroll_region",".toolbar_list_region"].includes(b.role)&&b.receiver!==receiver)flag(b.role,"body must use workspace callback receiver");
+          for(const b of nested)if([".fixed_form_region",".body_region",".scroll_region",".toolbar_list_region",".toolbar_body_region"].includes(b.role)&&b.receiver!==receiver)flag(b.role,"body must use workspace callback receiver");
         }
       }
     }
@@ -1301,7 +1301,9 @@ const compositeContracts = {
   "scrollbar/mod.rs:fixed_form_viewport":{"fixed_native_viewport":1,"apply_management_scroll_role":1,"fixed_form_content_width":1,".apply_shared_width":1},
   "popup/mod.rs:fixed_form_region":{".body_region":1,"scrollbar::fixed_form_viewport":1},
   "popup/mod.rs:bounded_modal_window":{"modal_bounded_content_width":1,"modal_window":1,".default_width":1,".min_width":1,".max_width":1},
-  "popup/mod.rs:toolbar_list_region":{"modal_body_height_budget":1,"modal_master_header_with_toolbar_height":1,".body_region":1,"scrollbar::fixed_result_viewport":1},
+  "popup/mod.rs:toolbar_list_region":{".toolbar_body_region":1,"scrollbar::fixed_result_viewport":1},
+  "popup/mod.rs:toolbar_body_region":{"modal_body_height_budget":1,"modal_master_header_with_toolbar_height":1,".body_region":1},
+  "table/mod.rs:registry_table_reserved_rows_with_budget":{"registry_table_reserved_rows":1,"geometry::fixed_detached_row":1,"registry_table_inner":1},
   "popup/mod.rs:header_with_status_actions":{".header_with_toolbar":1,"button::action":1,"ui_primitives::truncated_label":1,"typography::caption":1},
   "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
   "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
@@ -1351,7 +1353,7 @@ const compositeContracts = {
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
   "freight_manager.rs:show_amount_delete_confirmation":reviewedComposition({"popup::show_delete_confirmation":1}),
-  "freight_manager.rs:show_amount_registry":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1,"table::registry_table":1},"modal"),
+  "freight_manager.rs:show_amount_registry":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_body_region":1,"table::registry_table_reserved_rows_with_budget":1},"modal"),
   "freight_manager.rs:show_amount_tariff_editor":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::detail_actions":1},
   "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
   "table/mod.rs:management_category_cell":{"management_data_content":1,"typography::fit_category_path":1,".galley":2,"overflow_region_tooltip":1},
@@ -1398,7 +1400,7 @@ const compositeContracts = {
   "settings_view.rs:show_channel_registry":{"settings_registry::show":1,"settings_registry::detail_rows":1},
   "settings_view.rs:show_sender_registry":{"settings_registry::show":1,".sender_registry_rows":1},
   "settings_view.rs:sender_registry_rows":{"settings_registry::detail_rows":1},
-  "settings_view.rs:show_sender_registry_dialog":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1,".sender_registry_rows":1},"modal"),
+  "settings_view.rs:show_sender_registry_dialog":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_body_region":1,".sender_registry_rows":1},"modal"),
   "settings_layout.rs:managed_directory_controls":{"input_action_controls":1,"dropdown::management_dropdown":1},
   "settings_view.rs:show_accounts":{"settings_registry::show":1,".show_account_rows":1},
   "settings_view.rs:show_account_rows":{"settings_registry::rows":1,"settings_registry::actions":1,"account_fields::edit_registry_cell":1,".delete":1,".transfer":1},
@@ -1406,7 +1408,7 @@ const compositeContracts = {
   "settings_layout.rs:card_surface":{"card::measured_management_section_card":1,".apply_shared_width":1},
   "settings_layout.rs:card_header":{"ui_layout::fixed_row":1,"settings_help::card_heading":1,"button::action":1,"ui_primitives::section_divider":1},
   "settings_registry.rs:rows":{"table::registry_table_reserved_rows":1,"measured_action_width":1,".with_registry_action_minimum":1},
-  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows":1,"table::registry_row_hit":1},
+  "settings_registry.rs:detail_rows":{"table::registry_table_reserved_rows_with_budget":1,"table::registry_row_hit":1},
   "settings_layout.rs:detail_actions":{"detail_action_min":1,"popup::modal_grid_row":1,"button::action_with_min_width":1},
   "settings_layout.rs:detail_action_min":{"detail_action_min_at":1},
   "settings_layout.rs:detail_action_min_at":{"button::registry_action_width_at":1},
@@ -1466,7 +1468,7 @@ const dataCellScopes=new Set([
 const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellScopes,
   ...Object.keys(compositeContracts).filter(scope=>compositeContracts[scope][compositionStrict]),
   "dropdown/mod.rs:management_input_suggestions","ui_layout.rs:fixed_row","ui_layout.rs:fixed_result_viewport",
-  "scrollbar/mod.rs:fixed_result_viewport","scrollbar/mod.rs:fixed_native_viewport","scrollbar/mod.rs:fixed_form_viewport","popup/mod.rs:fixed_form_region","popup/mod.rs:bounded_modal_window","popup/mod.rs:toolbar_list_region","popup/mod.rs:header_with_status_actions","ui_layout/geometry.rs:fixed_detached_row",
+  "scrollbar/mod.rs:fixed_result_viewport","scrollbar/mod.rs:fixed_native_viewport","scrollbar/mod.rs:fixed_form_viewport","popup/mod.rs:fixed_form_region","popup/mod.rs:bounded_modal_window","popup/mod.rs:toolbar_list_region","popup/mod.rs:toolbar_body_region","table/mod.rs:registry_table_reserved_rows_with_budget","popup/mod.rs:header_with_status_actions","ui_layout/geometry.rs:fixed_detached_row",
   "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
   "table/mod.rs:sender_location_owner_status","table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
   "table/mod.rs:product_link_cell","table/mod.rs:export_history_action_cell",
@@ -1499,7 +1501,7 @@ const registryScreenRawBans=[".spacing_mut",".style_mut",".visuals_mut",".add_sp
   ".apply_shared_width",".with_layout",".horizontal",".scope_builder",".new_child",
   "card::measured_management_section_card","card::section_frame","ui_layout::fixed_row",
   "ui_primitives::section_divider","settings_help::card_heading","table::registry_table",
-  "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_actions",
+  "table::registry_table_min_rows","table::registry_table_reserved_rows","table::registry_table_reserved_rows_with_budget","table::registry_actions",
   "table::registry_row_hit",
   "table::control_cell","table::registry_edit_cell","button::action","button::action_with_min_width",
   "account_fields::edit","account_fields::edit_form",
@@ -1594,7 +1596,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     // outside settings are not reclassified by this rule.
     const reviewedSenderList=scope==="settings_view.rs:show_sender_registry_dialog"&&
       match(i,"popup::modal_flow_workspace")&&
-      compositeContracts[scope]?.[compositionStrict]==="modal"&&compositeContracts[scope][".toolbar_list_region"]===1;
+      compositeContracts[scope]?.[compositionStrict]==="modal"&&compositeContracts[scope][".toolbar_body_region"]===1;
     if(file==="settings_view.rs"&&!fixedFormScopes.has(scope)&&!reviewedSenderList
       &&["fixed_form_editor_window","modal_editor_workspace","modal_flow_workspace","modal_flow_workspace_measured"].some(name=>match(i,"popup::"+name)))
       flag(i,"new settings modal requires an explicit reviewed body role: "+scope);
@@ -1635,9 +1637,11 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       flag(i,"settings form width belongs to shared page/card owner: "+scope);
     if(scope==="settings_registry.rs:show"&&match(i,".apply_shared_width"))
       flag(i,"registry width belongs to shared page role");
-    if(file==="settings_registry.rs"&&match(i,"table::registry_table_reserved_rows")){
-      const args=callPrefix(v,pairs,open,6).args;
-      if(args[4]!=="VISIBLE_ROWS"||args[5]!=="count")flag(i,"registry viewport must reserve ten rows independently of real row count");
+    if(file==="settings_registry.rs"&&(match(i,"table::registry_table_reserved_rows")||match(i,"table::registry_table_reserved_rows_with_budget"))){
+      const bounded=match(i,"table::registry_table_reserved_rows_with_budget");
+      const args=callPrefix(v,pairs,open,7).args;
+      if(args[4]!=="VISIBLE_ROWS"||args[bounded?6:5]!=="count"||(bounded&&args[5]!=="body_budget"))
+        flag(i,"registry viewport must reserve ten rows independently of real row count");
     }
     if(file==="settings_view.rs"&&match(i,"card::measured_management_section_card"))
       flag(i,"settings card frame must use shared card_surface");
@@ -1714,8 +1718,36 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ["modal_window(ctx,title,id,area).default_width(width).min_width(width).max_width(width)",1]
     ],
     "popup/mod.rs:toolbar_list_region":[
+      ["self.toolbar_body_region(area_height,|host,height|crate::scrollbar::fixed_result_viewport(host,id,height,contents).1)",1]
+    ],
+    "popup/mod.rs:toolbar_body_region":[
       ["let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);",1],
-      ["self.body_region(|host|crate::scrollbar::fixed_result_viewport(host,id,height,contents))",1]
+      ["self.body_region(|host|contents(host,height))",1],
+      ["scrollbar::fixed_result_viewport(",0]
+    ],
+    "table/mod.rs:registry_table_reserved_rows_with_budget":[
+      ["return registry_table_reserved_rows(ui,id,labels,columns,reserved_rows,count,reveal,tone,draw);",1],
+      ["let chrome=theme::MANAGEMENT_TABLE_HEADER_HEIGHT+if horizontal{rail}else{0.0};",1],
+      ["let target=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;",1],
+      ["let height=target.min((budget-chrome).floor().max(1.0));",1],
+      ["Vec2::new(width,chrome+height)",1],
+      ["registry_table_inner(body,id,labels,columns,height,true,true,count,count,reveal,tone,draw)",1]
+    ],
+    "settings_view.rs:show_sender_registry_dialog":[
+      ["workspace.toolbar_body_region(area.height(),|ui,body_budget|",1],
+      ["self.sender_registry_rows(ui,&rows,editable,&mut open,Some(body_budget))",1],
+      [".toolbar_list_region(",0]
+    ],
+    "settings_view.rs:show_sender_registry":[
+      ["self.sender_registry_rows(form,&rows,editable,&mut open,None)",1]
+    ],
+    "settings_view.rs:sender_registry_rows":[
+      ["rows.len(),editable,body_budget,|row,cells,i,clicked|",1]
+    ],
+    "freight_manager.rs:show_amount_registry":[
+      ["workspace.toolbar_body_region(area.height(),|body,body_budget|",1],
+      ["10,Some(body_budget),records.len(),None,|_|crate::table::RowTone::SelectedIf(false)",1],
+      [".toolbar_list_region(",0]
     ],
     "popup/mod.rs:header_with_status_actions":[
       ["self.header_with_toolbar(title,close_label,enabled,|toolbar|",1],
@@ -1915,8 +1947,8 @@ function compositeSelfTest(){
   assert.equal(bandHits(bandSource.replace("top,id","top.shrink2(inset),id")).length,1);
   assert.equal(bandHits(bandSource.replace("bottom,id","top,id")).length,1);
   const popupSample='fn bounded_modal_window(){let width=modal_bounded_content_width(area.width(),preferred);modal_window(ctx,title,id,area).default_width(width).min_width(width).max_width(width)}';
-  const listSample='fn toolbar_list_region(){let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);self.body_region(|host|crate::scrollbar::fixed_result_viewport(host,id,height,contents))}';
-  const boundedHits=source=>auditComposite(source,"popup/mod.rs").filter(hit=>hit.rule.startsWith("bounded popup composition")&&(hit.rule.includes(":bounded_modal_window ")||hit.rule.includes(":toolbar_list_region ")));
+  const listSample='fn toolbar_list_region(){self.toolbar_body_region(area_height,|host,height|crate::scrollbar::fixed_result_viewport(host,id,height,contents).1)} fn toolbar_body_region(){let height=modal_body_height_budget(area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);self.body_region(|host|contents(host,height))}';
+  const boundedHits=source=>auditComposite(source,"popup/mod.rs").filter(hit=>hit.rule.startsWith("bounded popup composition")&&(hit.rule.includes(":bounded_modal_window ")||hit.rule.includes(":toolbar_list_region ")||hit.rule.includes(":toolbar_body_region ")));
   assert.equal(boundedHits(popupSample+listSample).length,0);
   assert.ok(boundedHits(popupSample.replace("max_width(width)","max_width(500.0)")+listSample).length>0);
   assert.ok(boundedHits(popupSample+listSample.replace("area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT)","area_height")).length>0);

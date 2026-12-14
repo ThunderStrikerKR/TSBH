@@ -91,10 +91,10 @@ pub(super) fn rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,l
 }
 /// Detail lists retain the shared table, with one whole-row target.
 pub(super) fn detail_rows<const N:usize>(ui:&mut Ui,role:Role,id:impl std::hash::Hash,labels:[&str;N],
-    columns:table::RegistryColumns<N>,count:usize,enabled:bool,
+    columns:table::RegistryColumns<N>,count:usize,enabled:bool,body_budget:Option<f32>,
     mut draw:impl FnMut(&mut Ui,[Rect;N],usize,bool))->Rect{
     assert!(role!=Role::Account,"account rows retain direct editing");
-    table::registry_table_reserved_rows(ui,id,labels,columns,VISIBLE_ROWS,count,None,
+    table::registry_table_reserved_rows_with_budget(ui,id,labels,columns,VISIBLE_ROWS,body_budget,count,None,
         |_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating},
         |row,cells,index,rect|{
             let clicked=table::registry_row_hit(row,rect,row.id().with("detail"),enabled).clicked();

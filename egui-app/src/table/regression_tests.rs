@@ -859,6 +859,46 @@ mod shared_table_rendered_geometry_tests{
         }
     }
     #[test]
+    fn bounded_registry_reserves_ten_rows_or_safe_height_and_reveals_last_row(){
+        for width in [640.0,280.0]{
+            for budget in [600.0,220.0]{
+                for count in [0usize,1,10,11,100]{
+                    let ctx=test_context();
+                    let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1000.0,800.0));
+                    for frame in 0..3{
+                        let mut viewport=Rect::NOTHING;
+                        let mut rows=Vec::new();
+                        let mut allocated=0.0;
+                        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(frame as f64*0.2),..Default::default()},|ctx|{
+                            egui::CentralPanel::default().show(ctx,|ui|{
+                                ui.allocate_ui_with_layout(Vec2::new(width,budget),Layout::top_down(Align::Min),|slot|{
+                                    slot.set_width(width);slot.set_max_width(width);
+                                    let top=slot.cursor().top();
+                                    viewport=crate::table::registry_table_reserved_rows_with_budget(slot,"bounded-registry",
+                                        ["name","action"],[240.0,100.0],10,Some(budget),count,
+                                        count.checked_sub(1),|_|crate::table::RowTone::Alternating,
+                                        |_,_,index,rect|rows.push((index,rect)));
+                                    allocated=slot.cursor().top()-top-slot.spacing().item_spacing.y;
+                                });
+                            });
+                        });
+                        let rail=if width==280.0{crate::scrollbar::management_table_scroll_style().allocated_width()}else{0.0};
+                        let chrome=theme::MANAGEMENT_TABLE_HEADER_HEIGHT+rail;
+                        let expected=(10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).min((budget-chrome).floor());
+                        assert!((viewport.height()-expected).abs()<=1.0,"{width}/{budget}/{count}: {viewport:?}");
+                        assert!((allocated-(chrome+expected)).abs()<=1.0,"fixed footprint {allocated}");
+                        assert!(allocated<=budget+0.5);
+                        assert!(rows.iter().all(|(index,_)|*index<count));
+                        if frame==2&&count>0{
+                            assert!(rows.iter().any(|(index,rect)|*index==count-1&&rect.intersects(viewport)),
+                                "last real row must be reachable");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    #[test]
     fn reserved_registry_native_wheel_and_handle_drag_keep_grid_inside_frame(){
         fn inspect(shape:&egui::Shape,clip:Rect,rail:Rect,interior:Rect,handles:&mut Vec<Rect>){
             match shape{

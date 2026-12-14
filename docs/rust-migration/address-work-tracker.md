@@ -1178,3 +1178,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 318차 A04-D01 반영 / D02 최소 설계 (Q1 승인)
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 318차 A04-D01/D02 절. 기존 bounded_modal_window로 선택 분류 편집/사용자 메모/접수 정정 이력 3개 치환, 기존 폭/ID/업무 유지. 기존 registry 및 width 계약 연결, main.rs 정상 최상위 owner 선언 오탐 수정(실제 shadow 거부 유지), V8 신규 위반0/복귀3/폭 변조3 검출. D01 PATCHED/SCOPED_STATIC_VERIFIED, 전체 CI/Windows 미검증. D02 10행 예약 및 안전 높이 보존 table 단일 scroll 설계만 기록, 315차 연계/별도 구현 승인 대기. P2/P3 PARTIAL, P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+### 318차 F04 / A04-D02 반영 (Q1 승인)
+
+- 상세 단일 원본 docs/egui-ui-design-contract.md 318차 F04/D02 절. 319차 history fixture 복구 보존 및 기존 composite selftest 재검증. 송하인/금액별 운임 popup 외부 scroll 제거/10행 목표/안전 높이 제한을 기존 table owner에 연결. 알림/일반 설정/계좌 유지. V8 조합/primitive/content-sizing 신규 위반0/변조4 검출, Rust fixture/전체 CI/Windows 미검증. F04/D02 PATCHED/SCOPED_STATIC_VERIFIED, P2/P3 PARTIAL/P4 NOT_VERIFIED, ASR visual FAIL/NOT_APPROVED 유지. Work/새 브랜치/수동 CI/추가 빌드 없음.

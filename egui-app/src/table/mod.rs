@@ -588,6 +588,33 @@ fn registry_table_inner<const N:usize>(
     restore_management_table_style(ui,spacing);
     inner
 }
+/// A bounded modal preserves its maximum row reservation independently of
+/// data count. None retains the existing settings-page reservation exactly.
+pub(crate) fn registry_table_reserved_rows_with_budget<const N:usize>(
+    ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
+    reserved_rows:usize,body_budget:Option<f32>,count:usize,reveal:Option<usize>,tone:impl Fn(usize)->RowTone,
+    draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
+)->Rect{
+    let Some(budget)=body_budget else{
+        return registry_table_reserved_rows(ui,id,labels,columns,reserved_rows,count,reveal,tone,draw);
+    };
+    let columns=columns.into();
+    let rail=crate::scrollbar::management_table_scroll_style().allocated_width();
+    let width=ui.available_rect_before_wrap().intersect(ui.clip_rect()).width().floor().max(1.0);
+    let horizontal=columns.minimum_width(theme::SPACE_8)>(width-rail).max(1.0)+0.01;
+    let chrome=theme::MANAGEMENT_TABLE_HEADER_HEIGHT+if horizontal{rail}else{0.0};
+    let target=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    let height=target.min((budget-chrome).floor().max(1.0));
+    // Native minimum scrolled height is the inner height. Include the
+    // horizontal rail in the outer footprint, not the row budget.
+    let (_,viewport)=crate::ui_layout::geometry::fixed_detached_row(
+        ui,Vec2::new(width,chrome+height),egui::Layout::top_down(Align::Min),|body|
+            registry_table_inner(body,id,labels,columns,height,true,true,count,count,reveal,tone,draw));
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("reserved registry viewport",viewport,ui.clip_rect(),None);
+    viewport
+}
+
 pub(crate) fn registry_cell(ui:&Ui,rect:Rect,value:&str,role:typography::ManagementTableCellRole,
     center:bool,id:impl std::hash::Hash){
     crate::table::paint_management_text_cell(ui,rect.shrink2(Vec2::new(theme::SPACE_8,0.0)),

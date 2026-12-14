@@ -305,10 +305,16 @@ impl ModalEditorWorkspace<'_> {
     /// Fixed list viewport after a master toolbar; the owner reserves the
     /// additional header height once, independently of the number of rows.
     pub(crate) fn toolbar_list_region<R>(&mut self,id:&str,area_height:f32,contents:impl FnOnce(&mut Ui)->R)->R{
+        self.toolbar_body_region(area_height,|host,height|
+            crate::scrollbar::fixed_result_viewport(host,id,height,contents).1)
+    }
+
+    /// Pass the safe body budget to a table which owns its own viewport.
+    /// Unlike the free-list region this never creates an outer ScrollArea.
+    pub(crate) fn toolbar_body_region<R>(&mut self,area_height:f32,contents:impl FnOnce(&mut Ui,f32)->R)->R{
         let height=modal_body_height_budget(
             area_height-(modal_master_header_with_toolbar_height()-theme::MODAL_HEADER_HEIGHT),false);
-        let (_,result)=self.body_region(|host|crate::scrollbar::fixed_result_viewport(host,id,height,contents));
-        result
+        self.body_region(|host|contents(host,height))
     }
 
     pub(crate) fn disable(&mut self){self.ui.disable();}
