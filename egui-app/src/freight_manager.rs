@@ -962,32 +962,19 @@ impl FreightManager {
         // The workspace shell already provides 6pt above this page.
         // Add only the missing amount: heading top is 16pt below the
         // global navigation, not 16pt ON TOP of the shell's existing 6pt.
-        crate::ui_layout::management_page_title_top_gap(ui);
-        freight_top_content(ui,|top|{
-            top.horizontal(|heading|{
-                heading.label(typography::page_heading("운임 관리"));
-                settings_help::icon(heading,"운임 관리");
-                if let Some(state)=self.state.as_ref(){
-                    heading.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),|right|{
-                            right.label(typography::caption(&freight_basis_label(&state["shipping"])));
-                        });
-                }
-            });
+        let (selected_tab,_,_)=crate::ui_layout::management_page_header(ui,"운임 관리",&[
+            (FreightTab::LABELS[0], self.tab == FreightTab::Groups, true),
+            (FreightTab::LABELS[1], self.tab == FreightTab::Rates, true),
+            (FreightTab::LABELS[2], self.tab == FreightTab::History, true),
+            (FreightTab::LABELS[3], self.tab == FreightTab::Basis, true),
+        ],|heading|{
+            settings_help::icon(heading,"운임 관리");
+            if let Some(state)=self.state.as_ref(){
+                heading.with_layout(egui::Layout::right_to_left(egui::Align::Center),|right|{
+                    right.label(typography::caption(&freight_basis_label(&state["shipping"])));
+                });
+            }
         });
-        // Progressive vertical rhythm: 8pt heading -> tab,
-        // 12pt tab -> KPI, 16pt KPI -> main content card.
-        // This absorbs the new title-top padding without moving the
-        // shared primary-card border below its 59th-round position.
-        ui.add_space(theme::SPACE_8);
-        let selected_tab=freight_top_content(ui,|top|
-            crate::button::management_tabs(top, &[
-                (FreightTab::LABELS[0], self.tab == FreightTab::Groups, true),
-                (FreightTab::LABELS[1], self.tab == FreightTab::Rates, true),
-                (FreightTab::LABELS[2], self.tab == FreightTab::History, true),
-                (FreightTab::LABELS[3], self.tab == FreightTab::Basis, true),
-            ])
-        );
         if let Some(index) = selected_tab {
             if !self.has_other_modal() && !self.busy() &&
                 self.requested_tab.is_none() {
@@ -1001,7 +988,6 @@ impl FreightManager {
                 }
             }
         }
-        ui.add_space(theme::SPACE_12);
         self.sync_tab_navigation();
         ui.push_id(("freight-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize)),|ui|{
         let (Some(state), Some(projection)) = (self.state.as_ref(), self.projection.as_ref())
@@ -1009,7 +995,7 @@ impl FreightManager {
             // Initial loading/error state gets the SAME four KPI footprints
             // and principal-card top edge; only the real table contents await
             // the native state/projection. Never represent missing data as 0.
-            freight_top_content(ui,|top|{
+            crate::ui_layout::management_top_content(ui,|top|{
                 top.horizontal_wrapped(|strip|{
                     crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                     for label in [
@@ -1045,7 +1031,7 @@ impl FreightManager {
         // KPI cards follow the same 16pt content guide as the page heading
         // and sub-tabs. Their individual 228pt widths and 8pt gaps stay intact.
         // On narrow panes the four complete cards still wrap, never compress.
-        freight_top_content(ui,|top|{
+        crate::ui_layout::management_top_content(ui,|top|{
             top.horizontal_wrapped(|strip|{
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
                 summary(strip,"등록 상품",products.len());
@@ -2624,9 +2610,6 @@ fn freight_history_table<const N:usize>(
 /// guide as the content INSIDE the 16pt section frame. This intentionally
 /// leaves the section frame's OUTER border at the shared 59th-round anchor.
 /// Keeping the inset local avoids moving Reception or other management pages.
-fn freight_top_content<R>(ui:&mut Ui,add:impl FnOnce(&mut Ui)->R)->R{
-    crate::ui_layout::management_top_content(ui,add)
-}
 
 /// Render one of four independent KPI cards. Visual hierarchy is deliberately
 /// numeric-first: 28pt value, then a muted 13pt label, both centered.

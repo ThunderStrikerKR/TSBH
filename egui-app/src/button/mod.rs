@@ -793,7 +793,7 @@ pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Optio
     let margin=theme::navigation_strip_frame().inner_margin;
     let size=Vec2::new(width+f32::from(margin.left)+f32::from(margin.right),
         theme::NAV_HEIGHT+f32::from(margin.top)+f32::from(margin.bottom));
-    crate::ui_layout::fixed_row(ui,size,egui::Layout::top_down(egui::Align::Min),
+    crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),
         |slot|navigation_strip(slot,labels,true,false)).1
 }
 

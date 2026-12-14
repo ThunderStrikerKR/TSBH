@@ -548,36 +548,24 @@ fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Valu
     if field(row,key)!=selected{row[key]=json!(selected);}
 }
 fn settings_title_row(
-    ui:&mut Ui,conflict:bool,restore_enabled:bool
-)->(bool,Option<egui::Rect>,egui::Rect,f32){
+    ui:&mut Ui,conflict:bool,restore_enabled:bool,labels:&[(&str,bool,bool)]
+)->(bool,Option<egui::Rect>,egui::Rect,f32,Option<usize>){
     let mut restore=false;
     let mut restore_rect=None;
-    let mut title_rect=egui::Rect::NOTHING;
     let mut content_right=0.0;
-    crate::ui_layout::management_page_title_top_gap(ui);
-    crate::ui_layout::management_top_content(ui,|top|{
-        let width=top.available_width().max(1.0);
-        content_right=top.available_rect_before_wrap().right();
-        let row=top.shared_allocate_ui_with_layout(
-            Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |heading|{
-                heading.label(typography::page_heading("설정"));
-                if conflict{
-                    heading.with_layout(Layout::right_to_left(Align::Center),|actions|{
-                        let response=crate::button::action(
-                            actions,"저장된 설정 불러오기",
-                            ButtonRole::Standard,restore_enabled
-                        );
-                        restore_rect=Some(response.rect);
-                        restore=response.clicked();
-                    });
-                }
-            }
-        );
-        title_rect=row.response.rect;
+    let (selected,title_rect,())=crate::ui_layout::management_page_header(ui,"설정",labels,|heading|{
+        content_right=heading.max_rect().right();
+        if conflict{
+            heading.with_layout(Layout::right_to_left(Align::Center),|actions|{
+                let response=crate::button::action(
+                    actions,"저장된 설정 불러오기",ButtonRole::Standard,restore_enabled
+                );
+                restore_rect=Some(response.rect);
+                restore=response.clicked();
+            });
+        }
     });
-    (restore,restore_rect,title_rect,content_right)
+    (restore,restore_rect,title_rect,content_right,selected)
 }
 
 impl SettingsView{
@@ -844,23 +832,13 @@ impl SettingsView{
                 ||error.contains("다른 작업에서 변경된 설정")
                 ||error.contains("설정 충돌")
         );
-        let (reload,_,_,_)=settings_title_row(
-            ui,conflict,!self.busy()
+        let (reload,_,_,_,selected_tab)=settings_title_row(
+            ui,conflict,!self.busy(),&SettingsTab::DISPLAY_ORDER.map(|tab|(tab.label(),self.tab==tab,true))
         );
         if reload{self.reload_confirmation=true;}
-        ui.add_space(theme::SPACE_8);
-        let selected_tab=crate::ui_layout::management_top_content(ui,|top|{
-            let width=top.available_width();
-            crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Horizontal)
-                .id_salt("settings-management-tabs")
-                .max_width(width)
-                .auto_shrink([false,true])
-                .show(top,|tabs|crate::button::management_tabs(tabs,&SettingsTab::DISPLAY_ORDER.map(|tab|(tab.label(),self.tab==tab,true)))).inner
-        });
         if let Some(tab)=selected_tab {
             self.request_tab(SettingsTab::DISPLAY_ORDER[tab]);
         }
-        ui.add_space(theme::SPACE_12);
         self.sync_tab_navigation();
         ui.push_id(("settings-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize)),|ui|{
         if !self.loaded || self.source.is_null(){
@@ -2454,20 +2432,12 @@ mod management_async_layout_tests{
             let _=ctx.run(raw,|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     ui.set_width(1248.0);
-                    let (clicked,button,title,right)=settings_title_row(
-                        ui,conflict,true
+                    let (clicked,button,title,right,selected)=settings_title_row(
+                        ui,conflict,true,&[("기본 설정",true,true),("파일 관리",false,true),("시스템",false,true)]
                     );
-                    assert!(!clicked);
-                    let title_bottom=ui.cursor().top();
-                    ui.add_space(theme::SPACE_8);
-                    let tabs_top=ui.cursor().top();
-                    crate::ui_layout::management_top_content(ui,|top|{
-                        crate::button::management_tabs(top,&[
-                            ("기본 설정",true,true),
-                            ("파일 관리",false,true),
-                            ("시스템",false,true)
-                        ]);
-                    });
+                    assert!(!clicked&&selected.is_none());
+                    let title_bottom=title.bottom();
+                    let tabs_top=title_bottom+theme::SPACE_8;
                     let tabs_bottom=ui.cursor().top();
                     measured=Some((
                         title_bottom,tabs_top,tabs_bottom,title,button,right
@@ -2478,7 +2448,7 @@ mod management_async_layout_tests{
         }
         let source=include_str!("settings_view.rs");
         let page=source.split("pub fn show_page(").nth(1).unwrap()
-            .split("let selected_tab=").next().unwrap();
+            .split("if let Some(tab)=selected_tab").next().unwrap();
         assert!(page.contains("settings_title_row("));
         let normal=measure(false);
         let conflict=measure(true);

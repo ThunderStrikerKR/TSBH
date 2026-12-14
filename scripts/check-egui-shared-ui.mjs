@@ -2793,7 +2793,7 @@ function auditNavigationStrip(source,file){
   if(file==="button/mod.rs"){
     for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(slot,labels,true,false)","navigation_strip(ui,labels,false,false)","navigation_strip(ui,labels,false,true)"])
       if(contractCount(code,pattern)!==1)flag("shared renderer requires "+pattern);
-    if(contractCount(code,"crate::ui_layout::fixed_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|navigation_strip(slot,labels,true,false)).1")!==1)
+    if(contractCount(code,"crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|navigation_strip(slot,labels,true,false)).1")!==1)
       flag("main strip must occupy the centered fixed header footprint");
   }else if(file==="theme.rs"){
     if(contractCount(code,"Frame::new().fill(RAISED).corner_radius(CONTROL_RADIUS).inner_margin(egui::Margin::same(NAVIGATION_STRIP_INSET))")!==1)flag("missing common resting strip");
@@ -2803,6 +2803,21 @@ function auditNavigationStrip(source,file){
     if(v.includes("navigation_strip_frame"))flag("strip frame cannot be recreated by consumer");
   }
   if(file==="main.rs"&&contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
+  const pages=new Set(["product_manager.rs","freight_manager.rs","client_manager.rs","excel_manager.rs",
+    "settings_view.rs","order_history_manager.rs","daily_settlement_manager.rs"]);
+  if(pages.has(file)){
+    if(v.filter(x=>x==="management_page_header").length!==1)flag("management page header must be shared");
+    if(v.includes("management_page_title_top_gap")||v.includes("freight_top_content")||v.includes("page_heading"))
+      flag("page-specific title geometry is forbidden");
+    if(v.filter(x=>x==="management_tabs").length!==(file==="settings_view.rs"?2:0))
+      flag("page-specific tab viewport is forbidden");
+  }
+  if(file==="ui_layout.rs"){
+    for(const pattern of ["management_page_title_top_gap(ui);","fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|heading|{",
+      "scroll_area(ScrollAxes::Horizontal).id_salt((\"management-page-tabs\",title))",
+      "crate::button::management_tabs(tabs,labels)"])
+      if(contractCount(code,pattern)!==1)flag("shared management header requires "+pattern);
+  }
   return hits;
 }
 function navigationStripSelfTest(){

@@ -1197,20 +1197,13 @@ impl ProductManager {
         );
         let selecting=modal_body_height.is_some();
         if !selecting{
-        crate::ui_layout::management_page_title_top_gap(ui);
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.label(typography::page_heading("상품 관리"));
-        });
-        ui.add_space(theme::SPACE_8);
-        let pressed=crate::ui_layout::management_top_content(ui,|top|
-            crate::button::management_tabs(top,&[
-                ("상품 목록",self.tab==0,true),
-                ("카테고리 관리",self.tab==1,true),
-                ("모델군 관리",self.tab==2,true),
-                ("별칭 관리",self.tab==3,true),
-                ("브랜드 관리",self.tab==4,true),
-            ])
-        );
+        let (pressed,_,_)=crate::ui_layout::management_page_header(ui,"상품 관리",&[
+            ("상품 목록",self.tab==0,true),
+            ("카테고리 관리",self.tab==1,true),
+            ("모델군 관리",self.tab==2,true),
+            ("별칭 관리",self.tab==3,true),
+            ("브랜드 관리",self.tab==4,true),
+        ],|_|{});
         if let Some(next)=pressed {
             if next!=self.tab && self.writing.is_none() &&
                 self.selected.is_none() && !self.has_pending_prices(){
@@ -1256,10 +1249,7 @@ impl ProductManager {
         }
         // The category editor keeps its distinct tree layout. The other
         // product tabs share Freight Assignment's actual four-card KPI strip.
-        if self.tab==1{
-            ui.add_space(theme::SPACE_12);
-        }else{
-            ui.add_space(theme::SPACE_12);
+        if self.tab!=1{
             let counts=product_summary_counts(self.catalog.as_ref());
             crate::ui_layout::management_top_content(ui,|top|{
                 top.horizontal_wrapped(|strip|{

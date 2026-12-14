@@ -1003,14 +1003,6 @@ impl ExcelManager{
             ui.ctx(),"excel.error","excel.action",
             crate::floating_notice::Tone::Error,self.error.as_deref()
         );
-        crate::ui_layout::management_page_title_top_gap(ui);
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal(|title|{
-                title.label(typography::page_heading("엑셀 관리"));
-                settings_help::icon(title,"발송 Excel 관리");
-            });
-        });
-        ui.add_space(theme::SPACE_8);
         let busy=self.operation.is_some()||self.refresh_job.pending();
         let writable_snapshot=!busy&&!self.refresh_job.required();
         let registry_state=self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null);
@@ -1018,20 +1010,17 @@ impl ExcelManager{
         let direct_origins=queue_origins(registry_state,Tab::Store);
         let has_requests=request_origins.len()!=1||request_origins[0].0!="FACTORY"||request_origins[0].1!="공장";
         let has_direct=direct_origins.len()!=1||direct_origins[0].0!="STORE"||direct_origins[0].1!="매장";
-        let next_tab=crate::ui_layout::management_top_content(ui,|top|
-            crate::button::management_tabs(top,&[
-                (if has_requests{"출고 요청 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
-                (if has_direct{"직접 출고 대기"}else{"매장 발송 대기"},self.tab==Tab::Store,!busy),
-                ("엑셀 작성 이력",self.tab==Tab::History,!busy),
-            ])
-        );
+        let (next_tab,_,_)=crate::ui_layout::management_page_header(ui,"엑셀 관리",&[
+            (if has_requests{"출고 요청 대기"}else{"공장 엑셀 대기"},self.tab==Tab::Factory,!busy),
+            (if has_direct{"직접 출고 대기"}else{"매장 발송 대기"},self.tab==Tab::Store,!busy),
+            ("엑셀 작성 이력",self.tab==Tab::History,!busy),
+        ],|title|settings_help::icon(title,"발송 Excel 관리"));
         if let Some(next)=next_tab{
             let selected=Tab::ALL[next];
             if selected!=self.tab{
                 self.tab=selected;
             }
         }
-        ui.add_space(theme::SPACE_12);
         self.sync_tab_navigation();
         if self.tab!=Tab::History{
             let choices=queue_origins(self.result.as_ref().map(|r|&r.state).unwrap_or(&Value::Null),self.tab);

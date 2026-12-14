@@ -462,6 +462,46 @@ pub(crate) fn management_top_content<R>(
     output.inner
 }
 
+/// One management page header owns title, optional tab viewport and rhythm.
+/// Callers supply only labels, business state and title-side controls.
+/// Title-only pages may wrap scope selectors, but never get fake tabs.
+pub(crate) fn management_page_header<R>(
+    ui:&mut Ui,title:&str,labels:&[(&str,bool,bool)],extras:impl FnOnce(&mut Ui)->R
+)->(Option<usize>,Rect,R){
+    let old_gap=ui.spacing().item_spacing.y;
+    crate::ui_primitives::apply_explicit_vertical_spacing(ui);
+    management_page_title_top_gap(ui);
+    let (title_rect,result)=management_top_content(ui,|top|{
+        if labels.is_empty(){
+            let row=top.horizontal_wrapped(|heading|{
+                geometry::reserve_min_height(heading,theme::ACTION_STANDARD_HEIGHT);
+                heading.label(typography::page_heading(title));
+                extras(heading)
+            });
+            (row.response.rect,row.inner)
+        }else{
+            let width=top.available_width();
+            fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),
+                Layout::left_to_right(Align::Center),|heading|{
+                    heading.label(typography::page_heading(title));
+                    extras(heading)
+                })
+        }
+    });
+    let selected=if labels.is_empty(){None}else{
+        ui.add_space(theme::SPACE_8);
+        management_top_content(ui,|top|{
+            let width=top.available_width();
+            scroll_area(ScrollAxes::Horizontal).id_salt(("management-page-tabs",title))
+                .max_width(width).auto_shrink([false,true])
+                .show(top,|tabs|crate::button::management_tabs(tabs,labels)).inner
+        })
+    };
+    ui.add_space(theme::SPACE_12);
+    ui.spacing_mut().item_spacing.y=old_gap;
+    (selected,title_rect,result)
+}
+
 /// C-approved dual-master toolbar alignment contract:
 /// right-aligned search/date/bulk controls end at the PRIMARY CARD'S inner
 /// right edge. The scrollbar gutter belongs only to table headers and rows.

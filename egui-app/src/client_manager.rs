@@ -398,7 +398,6 @@ impl ClientManager {
         // The client directory uses the same always-readable 10pt solid
         // scrollbar track as the approved Freight Assignment screen.
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
-        crate::ui_layout::management_page_title_top_gap(ui);
         // The total and four actual client tiers use the shared KPI cards.
         // These counts intentionally
         // include every non-deleted client, not just filtered search rows.
@@ -427,24 +426,16 @@ impl ClientManager {
             (tier_counts,rows)
         });
         let tier_counts=projection.0;
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal(|heading|{
-                heading.label(typography::page_heading("거래처 관리"));
-            });
-        });
-        ui.add_space(theme::SPACE_8);
         // Keep the existing second tab disabled until its native workflow
         // is actually migrated; a visual refresh must not fake availability.
         if let Some(manager)=self.messages.as_mut(){
             manager.poll();
             if manager.take_clients_approved(){self.show_messages=false;}
         }
-        let chosen_tab=crate::ui_layout::management_top_content(ui,|top|
-            crate::button::management_tabs(top,&[
-                ("거래처 목록",!self.show_messages,true),
-                ("자동 메시지 편집",self.show_messages,true),
-            ])
-        );
+        let (chosen_tab,_,_)=crate::ui_layout::management_page_header(ui,"거래처 관리",&[
+            ("거래처 목록",!self.show_messages,true),
+            ("자동 메시지 편집",self.show_messages,true),
+        ],|_|{});
         if let Some(tab)=chosen_tab.filter(|_|!self.excel.blocks_navigation()){
             if tab==1 && !self.show_messages {
                 if self.messages.is_none(){
@@ -465,14 +456,12 @@ impl ClientManager {
         if self.show_messages {
             // The automatic-message editor has its own nested tabs, not
             // client-tier KPIs. Preserve that established workflow.
-            ui.add_space(theme::SPACE_12);
             if let Some(manager)=self.messages.as_mut(){
                 manager.show(ui,gateway,page_origin_y);
             }
             return;
         }
-        // Match Freight's 12pt tabs-to-KPI and 16pt KPI-to-card rhythm.
-        ui.add_space(theme::SPACE_12);
+        // Header owns the tabs-to-KPI gap.
         crate::ui_layout::management_top_content(ui,|top|{
             top.horizontal_wrapped(|strip|{
                 crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);

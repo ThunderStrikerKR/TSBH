@@ -9,14 +9,14 @@ use crate::status_notice::{management_body_state_overlay,body_error_overlay};
 
 use crate::composite_reception::{reception_item_row,reception_freight_row_controls,reception_item_origin_action_editable};
 
-use crate::ui_layout::{fixed_row,fixed_result_viewport,fixed_status_slot,management_page_title_top_gap,management_top_content,reception_goods_viewport,reception_docked_goods_scroll};
+use crate::ui_layout::{fixed_row,fixed_result_viewport,fixed_status_slot,management_top_content,reception_goods_viewport,reception_docked_goods_scroll};
 
 
 use crate::ui_test_support::{test_context,production_source_for_contract,assert_layout_rects_invariant};
 use crate::checkbox::*;
 use crate::card::*;
 // Composite widgets import primitive renderers from their owning modules.
-use crate::button::{management_tabs,reception_item_header_action};
+use crate::button::reception_item_header_action;
 
 
 
@@ -297,23 +297,12 @@ mod management_async_layout_contract_tests {
                 egui::CentralPanel::default().show(ctx,|ui|{
                     ui.set_width((screen.x-32.0).max(1.0));
                     let page_origin_y=ui.cursor().top();
-                    management_page_title_top_gap(ui);
-                    management_top_content(ui,|top|{
-                        top.label(crate::typography::page_heading("상품 관리"));
-                    });
-                    let title_bottom=ui.cursor().top();
-                    ui.add_space(theme::SPACE_8);
-                    management_top_content(ui,|top|{
-                        management_tabs(top,&[
-                            ("상품 목록",true,true),
-                            ("카테고리 관리",false,true),
-                            ("모델군 관리",false,true),
-                            ("별칭 관리",false,true),
-                            ("브랜드 관리",false,true)
-                        ]);
-                    });
+                    let (_,title,_)=crate::ui_layout::management_page_header(ui,"상품 관리",&[
+                        ("상품 목록",true,true),("카테고리 관리",false,true),("모델군 관리",false,true),
+                        ("별칭 관리",false,true),("브랜드 관리",false,true)
+                    ],|_|{});
+                    let title_bottom=title.bottom();
                     let tabs_bottom=ui.cursor().top();
-                    ui.add_space(theme::SPACE_12);
                     management_top_content(ui,|top|{
                         top.horizontal_wrapped(|strip|{
                             strip.spacing_mut().item_spacing=Vec2::new(
@@ -3038,6 +3027,25 @@ pub(crate) mod general_screen_geometry_tests {
     }
     #[test]
     fn actual_settings_tabs_keep_top_slots_during_account_and_path_reads(){
+        // Compare the actual production entrypoints, not just the shared
+        // helper in isolation. Title and tab viewport share page origin.
+        for scale in [1.0,1.25,1.5]{
+            let screen=Vec2::new(1600.0,900.0);
+            let work=Rect::from_min_max(egui::pos2(50.0,80.0),egui::pos2(1550.0,880.0));
+            let reference=screen_trace_at_scale("products",0,false,screen,work,scale);
+            let slots=reference.iter().filter(|(kind,_)|*kind=="top content").map(|(_,rect)|*rect).take(2).collect::<Vec<_>>();
+            assert_eq!(slots.len(),2);
+            for page in ["freight","clients","excel","settings"]{
+                let trace=screen_trace_at_scale(page,0,false,screen,work,scale);
+                let actual=trace.iter().filter(|(kind,_)|*kind=="top content").map(|(_,rect)|*rect).take(2).collect::<Vec<_>>();
+                assert_eq!(actual.len(),2,"{page} header slots");
+                for (expected,observed) in slots.iter().zip(&actual){
+                    for (a,b) in [(expected.left(),observed.left()),(expected.top(),observed.top()),(expected.height(),observed.height())]{
+                        assert!((a-b).abs()<=0.5,"{page} common header mismatch {expected:?} {observed:?} at {scale}");
+                    }
+                }
+            }
+        }
         for (screen,left) in data_geometry_dimensions(){
             let work=Rect::from_min_max(egui::pos2(left,80.0),egui::pos2(screen.x-18.0,screen.y-18.0));
             for tab in [0,2,5,6]{

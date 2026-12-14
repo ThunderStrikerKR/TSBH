@@ -370,13 +370,8 @@ impl DailySettlementManager{
         let page_origin_y=ui.cursor().top();
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         self.poll();
-        crate::ui_layout::management_page_title_top_gap(ui);
-        let mut scope_changed=false;
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal_wrapped(|heading|{
-                heading.label(typography::page_heading("일일 결산"));
-                scope_changed=self.business_scope.show(heading,&self.business_directory);
-            });
+        let (_,_,scope_changed)=crate::ui_layout::management_page_header(ui,"일일 결산",&[],|heading|{
+            self.business_scope.show(heading,&self.business_directory)
         });
         if scope_changed{
             self.report=None;self.order_cache.invalidate();self.payment_cache.invalidate();

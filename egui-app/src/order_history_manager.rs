@@ -1101,14 +1101,9 @@ impl OrderHistoryManager {
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
         self.poll_memo_save(ui.ctx().clone());
         self.poll();
-        crate::ui_layout::management_page_title_top_gap(ui);
-        let mut scope_changed=false;
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal_wrapped(|heading|{
-                heading.label(typography::page_heading("주문 내역"));
-                settings_help::icon(heading,"주문 내역");
-                scope_changed=self.business_scope.show(heading,&self.business_directory);
-            });
+        let (_,_,scope_changed)=crate::ui_layout::management_page_header(ui,"주문 내역",&[],|heading|{
+            settings_help::icon(heading,"주문 내역");
+            self.business_scope.show(heading,&self.business_directory)
         });
         if scope_changed{
             self.snapshot=None;self.geometry_cache.invalidate();self.expanded.clear();
@@ -1116,7 +1111,6 @@ impl OrderHistoryManager {
         }
         // No subtabs or KPIs: the approved common-card anchor owns the blank
         // area below this genuine title, without creating placeholder cards.
-        ui.add_space(theme::SPACE_12);
         let mut changed=false;
         crate::card::align_management_primary_card(ui,page_origin_y);
         // Same full-height single-table card as Freight Assignment:
