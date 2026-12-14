@@ -116,6 +116,19 @@ fn channel_set_transaction(row:&mut Value,selected:&str){
         }
     }
 }
+// Old RETAIL_PRICE values and the registered retail slot use the same
+// calculation. Display one choice without rewriting an untouched policy.
+fn channel_price_selection(pricing:&Value)->String{
+    if pricing=="RETAIL_PRICE"{"tier:retail".into()}
+    else{pricing.as_str().map(str::to_owned).unwrap_or_else(||format!("tier:{}",field(pricing,"tierId")))}
+}
+fn channel_price_choices(row:&Value,settings:&Value)->Vec<(String,String)>{
+    let mut choices=Vec::new();
+    if row["policy"]["transactionType"]=="B2B"{choices.push(("CLIENT_TIER".to_owned(),"거래처 가격 기준".to_owned()));}
+    choices.extend(bando_data_access::price_tiers::registered(settings).into_iter()
+        .map(|(id,label)|(format!("tier:{id}"),label.to_owned())));
+    choices
+}
 fn channel_set_fulfillment(row:&mut Value,selected:&str){
     row["policy"]["fulfillmentMethod"]=json!(selected);
     if selected!="PARCEL"{
@@ -142,6 +155,15 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
     assert!(modal.row["policy"]["pricing"].is_null());
     assert!(modal.row["policy"]["sender"].is_null());
     modal.row["policy"]["pricing"]=json!("RETAIL_PRICE");
+    let before=modal.row.clone();
+    let choices=channel_price_choices(&modal.row,&json!({}));
+    assert_eq!(choices.iter().map(|(id,_)|id.as_str()).collect::<Vec<_>>(),
+        vec!["tier:wholesale","tier:retail","tier:semi"]);
+    assert_eq!(channel_price_selection(&modal.row["policy"]["pricing"]),"tier:retail");
+    assert_eq!(channel_price_selection(&json!({"kind":"REGISTERED_TIER","tierId":"retail"})),"tier:retail");
+    assert_eq!(modal.row,before);
+    let b2b=json!({"policy":{"transactionType":"B2B"}});
+    assert_eq!(channel_price_choices(&b2b,&json!({}))[0].0,"CLIENT_TIER");
     channel_set_fulfillment(&mut modal.row,"PICKUP");
     assert!(modal.row["policy"]["freight"].is_null());
     assert!(read_channel_policy(&modal.row).is_ok());
@@ -1695,12 +1717,8 @@ impl SettingsView{
                                         types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
                                         channel_set_transaction(&mut modal.row,&selected);
                                     }
-                                    let mut choices=Vec::new();
-                                    if modal.row["policy"]["transactionType"]=="B2B"{choices.push(("CLIENT_TIER".to_owned(),"거래처 가격 기준".to_owned()));}
-                                    choices.push(("RETAIL_PRICE".to_owned(),"소매 가격 기준".to_owned()));
-                                    choices.extend(bando_data_access::price_tiers::registered(&self.draft).into_iter().map(|(id,label)|(format!("tier:{id}"),label.to_owned())));
-                                    let pricing=&modal.row["policy"]["pricing"];
-                                    let mut selected=pricing.as_str().map(str::to_owned).unwrap_or_else(||format!("tier:{}",field(pricing,"tierId")));
+                                    let choices=channel_price_choices(&modal.row,&self.draft);
+                                    let mut selected=channel_price_selection(&modal.row["policy"]["pricing"]);
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,label)|label.clone()).unwrap_or_else(||"선택".into());
                                     if settings_layout::form_selection_controls(ui,"가격 기준",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,choices){
                                         modal.row["policy"]["pricing"]=if let Some(id)=selected.strip_prefix("tier:"){

@@ -44,20 +44,52 @@ pub fn selectable_amount_tariff(shipping:&Value,id:&str)->Result<Option<AmountTa
     Ok(tariff.filter(|_|rows(field(shipping,"amountTariffs")).iter()
         .any(|r|str_field(r,"id")==id&&r["active"]!=false)))
 }
+/// Only actual tariff identity and version evidence count as references.
+/// Notes, addresses, names and unrelated IDs may contain the same text.
 pub fn tariff_record_reference(value:&Value,record:&Value)->bool{
-    fn matches_value(value:&Value,ids:&[&str])->bool{
+    fn matches_reference(value:&Value,id:&str,key:&str,versions:&[&str])->bool{
         match value{
-            Value::String(s)=>ids.contains(&s.as_str()),
-            Value::Array(a)=>a.iter().any(|v|matches_value(v,ids)),
-            Value::Object(o)=>o.iter().any(|(k,v)|ids.contains(&k.as_str())||matches_value(v,ids)),
+            Value::Array(a)=>a.iter().any(|v|matches_reference(v,id,key,versions)),
+            Value::Object(o)=>{
+                if o.get("tariffId").and_then(Value::as_str)==Some(id)||
+                    o.get("tariffVersion").and_then(Value::as_str).is_some_and(|v|versions.contains(&v))||
+                    o.contains_key(key){
+                    return true;
+                }
+                // The existing quote basis records a selected tariff row.
+                if let Some(tariff)=o.get("salesChannelAmountTariff"){
+                    if str_field(tariff,"id")==id||
+                        versions.contains(&str_field(&tariff["current"],"version")){
+                        return true;
+                    }
+                }
+                o.iter().any(|(field,v)|{
+                    // Freight approvals store the bundle/version map as a
+                    // JSON string. Decode only the existing evidence fields,
+                    // not arbitrary text supplied by the customer.
+                    if matches!(field.as_str(),"version"|"shippingVersion"|"freightVersion"|"confirmedFreightVersion"){
+                        if let Some(raw)=v.as_str(){
+                            if let Ok(parsed)=serde_json::from_str::<Value>(raw){
+                                return matches_reference(&parsed,id,key,versions);
+                            }
+                            // A malformed historical evidence string cannot
+                            // establish that a named tariff is unused.
+                            if raw.contains(key){return true;}
+                        }
+                    }
+                    matches_reference(v,id,key,versions)
+                })
+            }
             _=>false,
         }
     }
-    let ids=std::iter::once(str_field(record,"id"))
-        .chain(std::iter::once(str_field(&record["current"],"version")))
+    let id=str_field(record,"id");
+    if id.is_empty(){return false;}
+    let key=format!("amountTariff:{id}");
+    let versions=std::iter::once(str_field(&record["current"],"version"))
         .chain(rows(&record["history"]).iter().map(|v|str_field(v,"version")))
-        .filter(|id|!id.is_empty()).collect::<Vec<_>>();
-    matches_value(value,&ids)
+        .filter(|v|!v.is_empty()).collect::<Vec<_>>();
+    matches_reference(value,id,&key,&versions)
 }
 fn referenced_outside_master(state:&Value,record:&Value)->bool{
     state.as_object().is_some_and(|root|root.iter().any(|(key,value)|{
@@ -263,8 +295,30 @@ mod tests{
     fn lifecycle_preserves_history_and_blocks_current_and_historical_references(){
         let shipping=create_amount_tariff(&json!({}),"a","정책",&json!({"freeThreshold":50000,"baseFee":3000}),"v1","t1").unwrap();
         let mut state=json!({"shipping":shipping,"settings":{"salesChannels":[]},"orders":[]});
+        // Unrelated text and other entity IDs are not tariff references.
+        state["orders"]=json!([{"id":"a","note":"a","raw":"v1","recipients":[{"name":"a","note":"v1"}]}]);
+        state["workflow"]=json!({"shipments":[{"id":"a","note":"a","freightVersion":"{\"epoch\":1,\"groups\":[{\"group:a\":\"v1\"}]}"}]});
+        assert!(tariff_deletable(&state,&state["shipping"]["amountTariffs"][0]));
+        assert!(change_amount_tariff_state(&state,"a",Some(false)).is_ok());
         let deleted=change_amount_tariff_state(&state,"a",None).unwrap();
         assert_eq!(deleted["amountTariffs"],json!([]));
+        state["orders"]=json!([]);
+        state["workflow"]=json!({});
+        let record=&state["shipping"]["amountTariffs"][0];
+        for reference in [
+            json!({"confirmationSnapshot":{"salesChannelTerms":{"freight":{"tariffId":"a"}}}}),
+            json!({"pricingPreview":{"pricingBasis":{"salesChannelAmountTariff":{"id":"a","current":{"version":"v1"}}}}}),
+            json!({"appliedBundles":[{"versions":{"amountTariff:a":"v1"}}]}),
+            json!({"confirmedFreightVersion":"{\"epoch\":1,\"groups\":[{\"amountTariff:a\":\"v1\"}]}"}),
+            json!({"shippingVersion":"{\"epoch\":1,\"groups\":[{\"amountTariff:a\":\"v1\"}]}"}),
+            json!({"confirmationSnapshot":{"tariffVersion":"v1"}})
+        ]{
+            assert!(tariff_record_reference(&reference,record),"{reference}");
+            let mut used=state.clone();
+            used["orders"]=json!([reference]);
+            assert!(change_amount_tariff_state(&used,"a",None).is_err());
+            assert!(change_amount_tariff_state(&used,"a",Some(false)).is_err());
+        }
         state["settings"]["salesChannels"]=json!([{"policy":{"freight":{"kind":"REGISTERED_TARIFF","tariffId":"a"}}}]);
         assert!(change_amount_tariff_state(&state,"a",None).is_err());
         assert!(change_amount_tariff_state(&state,"a",Some(false)).is_err());
