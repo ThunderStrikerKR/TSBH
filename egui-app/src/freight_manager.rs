@@ -2398,24 +2398,23 @@ impl FreightManager {
 
     fn show_amount_delete_confirmation(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
         enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>){
-        let mut cancel=false;
         crate::popup::modal_backdrop(ctx,"amount-tariff-delete-backdrop",false);
-        crate::popup::show_decision_window(ctx,"운임 정책 삭제","amount-tariff-delete",area,|dialog|{
-            crate::popup::decision_workspace(dialog,|decision|{
-                cancel=decision.header("운임 정책 삭제","취소",!writing);
-                decision.body(|body|{
-                    body.add(egui::Label::new(typography::body(&format!("'{}' 정책을 삭제할까요?",editor.name))).wrap());
-                    if let Some(error)=error{body.add(egui::Label::new(typography::body(error)).wrap());}
-                    else if !enabled&&!writing{body.label(typography::body("사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다."));}
-                });
-                decision.actions(|bar|{
-                    if crate::button::action(bar,"삭제",theme::ButtonRole::Danger,enabled&&!writing).clicked(){
-                        if let Some(id)=editor.id.as_ref(){*action=Some(("delete_amount_tariff".into(),json!({"tariffId":id})));}
-                    }
-                });
+        let decision=crate::popup::show_delete_confirmation(
+            ctx,area,"amount-tariff-delete","운임 정책 삭제","삭제",
+            !writing,enabled&&!writing,crate::popup::DeleteBody::Plain,|body|{
+                body.add(egui::Label::new(typography::body(&format!("'{}' 정책을 삭제할까요?",editor.name))).wrap());
+                if let Some(error)=error{body.add(egui::Label::new(typography::body(error)).wrap());}
+                else if !enabled&&!writing{body.label(typography::body("사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다."));}
             });
-        });
-        if cancel{editor.confirm_delete=false;}
+        match decision{
+            crate::popup::ConfirmDecision::Cancel=>editor.confirm_delete=false,
+            crate::popup::ConfirmDecision::Confirm=>{
+                if enabled&&!writing{
+                    if let Some(id)=editor.id.as_ref(){*action=Some(("delete_amount_tariff".into(),json!({"tariffId":id})));}
+                }
+            }
+            crate::popup::ConfirmDecision::Pending=>{}
+        }
     }
 
     fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
@@ -2793,6 +2792,58 @@ fn summary(ui:&mut Ui,label:&str,count:usize){
 #[cfg(test)]
 mod rate_toolbar_tests{
     use super::*;
+
+    #[test]
+    fn amount_tariff_confirmation_preserves_protected_channel_draft_and_exact_delete_id(){
+        use crate::ui_test_support::painted_text_rects;
+        use bando_data_access::native_rules::amount_freight::AmountTariff;
+        let ctx=crate::ui_test_support::test_context();
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,800.0));
+        let area=screen.shrink(12.0);
+        let state=json!({"settings":{"salesChannels":[]},"orders":[],"shipping":{"amountTariffs":[{
+            "id":"test-tariff-a","name":"합성 운임","active":true,
+            "current":{"version":"test-version-a","at":"2026-12-14","freeThreshold":80000,"baseFee":3000},
+            "history":[]
+        }]}});
+        let before=state.clone();
+        let mut editor=Some(AmountTariffEditor::new("test-tariff-a","합성 운임",AmountTariff{free_threshold:80000,base_fee:3000}));
+        editor.as_mut().unwrap().confirm_delete=true;
+        let draw=|editor:&mut Option<AmountTariffEditor>,protected:&[String],writing:bool,events:Vec<egui::Event>|{
+            let mut action=None;
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),
+                predicted_dt:0.05,events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|_|{});
+                assert!(!FreightManager::show_amount_registry(ctx,area,Some(&state),editor,protected,true,writing,None,&mut action));
+            });
+            (output,action)
+        };
+        let click=|editor:&mut Option<AmountTariffEditor>,protected:&[String],writing:bool,label:&str|{
+            for _ in 0..3{assert!(draw(editor,protected,writing,vec![]).1.is_none());}
+            let (output,_)=draw(editor,protected,writing,vec![]);
+            let pos=painted_text_rects(&output,label).into_iter()
+                .find(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect))
+                .unwrap_or_else(||panic!("unreachable tariff confirmation: {label}")).0.center();
+            assert!(draw(editor,protected,writing,vec![egui::Event::PointerMoved(pos)]).1.is_none());
+            let mut action=None;
+            for pressed in [true,false]{
+                let (_,event)=draw(editor,protected,writing,vec![egui::Event::PointerButton{
+                    pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+                if event.is_some(){assert!(action.is_none());action=event;}
+            }
+            action
+        };
+        let protected=["test-tariff-a".to_owned()];
+        assert!(click(&mut editor,&protected,false,"삭제").is_none());
+        assert!(editor.as_ref().unwrap().confirm_delete);
+        assert!(click(&mut editor,&[],true,"삭제").is_none());
+        assert!(editor.as_ref().unwrap().confirm_delete);
+        assert!(click(&mut editor,&protected,false,"취소").is_none());
+        assert!(!editor.as_ref().unwrap().confirm_delete);
+        editor.as_mut().unwrap().confirm_delete=true;
+        assert_eq!(click(&mut editor,&[],false,"삭제"),
+            Some(("delete_amount_tariff".to_owned(),json!({"tariffId":"test-tariff-a"}))));
+        assert_eq!(state,before,"confirmation emits an intent, not a storage mutation");
+    }
 
     #[test]
     fn group_editor_has_no_rate_basis_reset_action(){

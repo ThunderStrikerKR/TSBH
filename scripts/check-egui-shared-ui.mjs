@@ -888,7 +888,10 @@ const approvedUiCopy=new Map([
   // 298차 사용자 요청: only this empty input's hint, not a permanent label.
   ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1],
   // 317차 transferred the already approved empty-field hint to its shared owner.
-  ['settings_layout.rs:form_text_controls:flexible_text_field_with_required:"해당 시 입력"',1]
+  ['settings_layout.rs:form_text_controls:flexible_text_field_with_required:"해당 시 입력"',1],
+  // SC-04 existing delete decision only, not permanent screen instructions.
+  ["freight_manager.rs:show_amount_delete_confirmation:body:\"'{}' 정책을 삭제할까요?\"",1],
+  ["freight_manager.rs:show_amount_delete_confirmation:body:\"사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다.\"",1]
 ]);
 function directUiCopy(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),pairs=delimiterPairs(v);
@@ -1133,6 +1136,8 @@ function reviewedComposition(calls,kind="role"){
 const compositionRoles={
   "popup::modal_window":"window","popup::nested_modal_window":"window",
   "popup::bounded_modal_window":"window",
+  // Closed decision entry owns its window, workspace, body and action roles.
+  "popup::show_delete_confirmation":"root",
   "popup::fixed_form_editor_window":"workspace","popup::modal_editor_workspace":"workspace",
   "popup::modal_flow_workspace":"workspace","popup::modal_flow_workspace_measured":"workspace",
   "ui_layout::management_scroll_page":"root","ui_layout::search_body":"root-body",
@@ -1245,7 +1250,14 @@ function compositionAdmissionSelfTest(){
   const listRules={[file+":show"]:reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".toolbar_list_region":1},"modal")};
   const settingsFile="settings_view.rs",settingsSource="pub(crate) mod settings_layout; fn show(){popup::fixed_form_editor_window(ctx,|workspace|{settings_layout::editor_sections(workspace);});}";
   const settingsRules={[settingsFile+":show"]:reviewedComposition({"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},"modal")};
+  const deletion="fn show(){popup::show_delete_confirmation(ctx,area,id,title,label,can_cancel,can_delete,body_style,draw);}";
+  const deleteRules={[file+":show"]:reviewedComposition({"popup::show_delete_confirmation":1})};
   const cases=[
+    ["closed delete normal",check(deletion,"",deleteRules),false],
+    ["closed delete unregistered",check(deletion,"",{}),true],
+    ["closed delete removed",check("fn show(){}",deletion,deleteRules),true],
+    ["closed delete wrong owner",check(deletion.replace("popup::","fake::"),"",deleteRules),true],
+    ["closed delete dead",check(deletion.replace("popup::","if false {popup::").replace(";}",";}}"),"",deleteRules),true],
     ["real settings owner declaration",check(settingsSource,"",settingsRules,settingsFile),false],
     ["inline settings owner shadow",check(settingsSource.replace("mod settings_layout;","mod settings_layout {}"),"",settingsRules,settingsFile),true],
     ["aliased settings owner shadow",check(settingsSource.replace("pub(crate) mod settings_layout;","use fake as settings_layout;"),"",settingsRules,settingsFile),true],
@@ -1338,6 +1350,7 @@ const compositeContracts = {
   "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1,"ui_layout::freight_assignment_toolbar_slot":2},
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
+  "freight_manager.rs:show_amount_delete_confirmation":reviewedComposition({"popup::show_delete_confirmation":1}),
   "freight_manager.rs:show_amount_registry":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1,"table::registry_table":1},"modal"),
   "freight_manager.rs:show_amount_tariff_editor":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::detail_actions":1},
   "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
@@ -1415,7 +1428,7 @@ const compositeContracts = {
   "model_group_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".body_region":1,"table::registry_table":1},"modal"),
   "brand_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
   "alias_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
-  "category_manager.rs:show_overlays":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".body_region":1, "ui_layout::fixed_result_viewport":1},"modal"),
+  "category_manager.rs:show_overlays":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".body_region":1, "ui_layout::fixed_result_viewport":1,"popup::show_delete_confirmation":1},"modal"),
   "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
   "main.rs:show_edit_history":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
@@ -1497,6 +1510,7 @@ const fixedFormRawBans=["popup::modal_window","popup::modal_editor_workspace",".
   "scrollbar::apply_management_scroll_role","theme::scroll_rail_geometry",".set_clip_rect",".restrict_shared_clip",
   ".set_width",".set_min_width",".set_max_width"];
 const compositeRawBans = {
+  "freight_manager.rs:show_amount_delete_confirmation":["popup::show_decision_window","popup::decision_workspace","button::action",".actions",".header",".add_space",".spacing_mut"],
   "dropdown/mod.rs:management_input_suggestions":["ui_layout::fixed_result_viewport"],
   "product_manager.rs:show_catalog_surface":["input::money_field_with_unit","product_price_text","table::control_cell","table::money_editor_rects"],
   "excel_manager.rs:show_page":["table::control_cell"],
