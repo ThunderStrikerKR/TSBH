@@ -435,6 +435,7 @@ pub(crate) struct ComponentGeometry{
 }
 impl ComponentGeometry{
     pub(crate) fn control_id(&self)->Option<egui::Id>{self.hit.map(|hit|hit.id)}
+    pub(crate) fn control_hit_rect(&self)->Option<Rect>{self.hit.map(|hit|hit.rect)}
 }
 #[derive(Clone,Copy,Debug)]
 pub(crate) struct FormViewportGeometry{

@@ -2262,12 +2262,12 @@ pub(crate) mod general_screen_geometry_tests {
                         if count==2{assert_eq!(detail.len(),2);}
                         for (hit,row) in detail.iter().zip(&grid){
                             crate::ui_test_support::assert_rect_geometry("whole registry row",hit.rect,row.rect,0.5);
-                            let native=hit.hit.expect("native registry row response");
+                            let native=hit.control_hit_rect().expect("native registry row response");
                             let visible=row.rect.intersect(row.clip);
                             if visible.is_positive(){
-                                crate::ui_test_support::assert_rect_geometry("visible native registry row",native.rect,visible,0.5);
+                                crate::ui_test_support::assert_rect_geometry("visible native registry row",native,visible,0.5);
                             }else{
-                                assert!(!native.rect.is_positive(),"offscreen registry row must not acquire a hit target");
+                                assert!(!native.is_positive(),"offscreen registry row must not acquire a hit target");
                             }
                         }
                         complete_rows=detail.iter().filter(|hit|hit.rect.intersect(hit.clip).is_positive()).count();

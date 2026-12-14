@@ -3015,7 +3015,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(body,"apply_shared_width(",2);
       for(const forbidden of ["restrict_shared_clip","set_clip_rect","shrink2","set_width"])
         expect(body,forbidden+"(",0);
-      expect(entry,"let bounds=form.available_rect_before_wrap();let content_width=bounds.width();let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});");
+      expect(entry,'let bounds=form.available_rect_before_wrap();let right=modal_label_grid(form).expect("section requires grid").right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});');
       expect(entry,"modal_master_controlled_spacing(form);");
       expect(code,"const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;");
       expect(code,"frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;");
@@ -3029,7 +3029,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
       expect(code,"ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())");
       expect(entry,'let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");');
       expect(entry,"let builder=if modal_label_grid(ui).is_some(){builder}else{");
-      expect(entry,"let (label_width,_)=modal_grid_geometry(ui.available_width(),minimum);");
+      expect(entry,"let bounds=ui.available_rect_before_wrap();let right=bounds.right().min(ui.clip_rect().right());let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);");
       expect(code,'let grid=modal_label_grid(ui).expect("modal grid row requires section stack");let width=grid.label_width;render_modal_labeled_row(ui,label,width,Some(grid),control)');
       expect(entry,"builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))");
       expect(entry,"ui.scope_builder(builder,|form|{");
@@ -3332,11 +3332,12 @@ function settingsSectionSelfTest(){
       let builder=egui::UiBuilder::new();
       let builder=if modal_label_grid(ui).is_some(){builder}else{
         let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let (label_width,_)=modal_grid_geometry(ui.available_width(),minimum);
+        let bounds=ui.available_rect_before_wrap();let right=bounds.right().min(ui.clip_rect().right());
+        let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);
         builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))
       };
       ui.scope_builder(builder,|form|{modal_master_controlled_spacing(form);
-        let bounds=form.available_rect_before_wrap();let content_width=bounds.width();
+        let bounds=form.available_rect_before_wrap();let right=modal_label_grid(form).expect("section requires grid").right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);
         let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});result}).inner}
     pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}
     const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;
@@ -3360,7 +3361,8 @@ function settingsSectionSelfTest(){
   assert.deepEqual(ownerAudit(owner),[]);
   assert.ok(ownerAudit(owner.replace("frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;","")).length>0);
   assert.ok(ownerAudit(owner.replace("theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12}","theme::SPACE_8}else{theme::SPACE_12}")).length>0);
-  assert.ok(ownerAudit(owner.replace("let content_width=bounds.width();","let content_width=999.0;")).length>0);
+  assert.ok(ownerAudit(owner.replace("let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);","let content_width=999.0;")).length>0);
+  assert.ok(ownerAudit(owner.replace("let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);","let content_width=bounds.width();")).length>0);
   assert.ok(ownerAudit(owner.replace("Fixed,content_width);","Fixed,divider.available_width());")).length>0);
   assert.ok(ownerAudit(owner.replace("group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);","")).length>0);
   assert.ok(ownerAudit(owner.replace("contents(group)","group.restrict_shared_clip(rect);contents(group)")).length>0);

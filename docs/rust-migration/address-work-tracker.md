@@ -1222,3 +1222,7 @@ ADDR-03는 주소 DB의 객관적 근거를 최초 분석과 기존 검증에 �
 ### 323차 IHC A07 접수 패널/관리 표 경계 후속
 
 - 상세 단일 원본 docs/egui-ui-design-contract.md 323차 후속 Q1. b2a84e80 실제 수취인 4/4 PASS, 7f6df72d 알림 단일 paint/순서 PASS 및 popup mandatory PASS; sender transfer group 0.8pt overflow 잔존. 접수 대기 native scoped button wrap 사전 처리 및 내부 양축 필요시 scroll로 pane 폭 확장 차단 후보. 판매 경로 5열 fixture 교정 및 독립 logical/hit/clip 검사 강화; 계좌 1pt 내부 frame 소유권 반영된 rule expectation 교정. 이전 모달 변경의 exact static 계산과 3개 부정 selftest 연결. 최신 Rust/Windows 미검증, A06/A07 PARTIAL/A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. 322차 wording 등 별도 담당 유지. Work/브랜치/수동 CI 없음.
+
+### 323차 IHC A07 재검증 차단 교정
+
+- 2aa5c48d/49258457741 실제 FAIL: private hit E0616, raw scroll 신규 사용 및 두 설정 section owner stale 계약. 기존 fixed_result_viewport로 접수 안내 footprint 격리(수직 조건부 rail; 임시 Both 제거), native hit test accessor 및 section owner 계약/fixture 연동. 기존 93개 maximum form mutation PASS 증거 보존. 송하인 group/접수/계좌/registry 재검증 미확보, SC valid apply 별도. A06/A07 PARTIAL/A08 BLOCKED, ASR visual FAIL/NOT_APPROVED. 상세 단일 원본 docs/egui-ui-design-contract.md. Work/브랜치/수동 CI 없음.

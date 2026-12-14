@@ -12,7 +12,7 @@
     "egui-app/src/table/mod.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기존 공통 렌더링을 독립 Rust 모듈로 이전. 최신 표 공통 정렬/헤더/뷰포트 이전을 보존하고 sort hover 렌더러를 표 모듈에 귀속. 색상·규격·위젯 ID·업무 상태 유지 의도. Windows 실화면 증거 없음. 323차 Q1: horizontal wrapping의 실제 남은 폭과 기존 버튼 캡션 측정으로 native scope 생성 전 행 전환, 비줄바꿈/기존 버튼 표현과 동작 유지 의도. 접수 내부 양축 필요시 스크롤. 최신 Rust/Windows 미검증.",
+  "reason": "기존 공통 렌더링을 독립 Rust 모듈로 이전. 최신 표 공통 정렬/헤더/뷰포트 이전을 보존하고 sort hover 렌더러를 표 모듈에 귀속. 색상·규격·위젯 ID·업무 상태 유지 의도. Windows 실화면 증거 없음. 323차 Q1: horizontal wrapping의 실제 남은 폭과 기존 버튼 캡션 측정으로 native scope 생성 전 행 전환, 비줄바꿈/기존 버튼 표현과 동작 유지 의도. 접수 내부 양축 필요시 스크롤. 최신 Rust/Windows 미검증. 323차 재검증 차단 교정: 접수 안내의 공통 fixed_result_viewport 재사용, 기존 수직 조건부 rail 유지 및 scoped button 사전 줄바꿈 검증. 이전 임시 Both 경로는 추가 가로 rail 필요성 미입증으로 교체. 실제 Windows 미검증.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "verification": {
