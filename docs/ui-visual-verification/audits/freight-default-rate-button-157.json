@@ -6,7 +6,7 @@
     "egui-app/src/freight_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "사용자 지정 #292929 기존 Standard 버튼 역할 적용. 표시 조건, 비활성 팔레트, 버튼 크기 및 운임 설정 동작 유지. Windows 실화면과 CI 미검증. 315차 SC-04 복수 금액별 운임 ID별 등록·편집 1단계: 실제 Windows 다건 목록/폼/저장·스크롤 검증 없음.",
+  "reason": "사용자 지정 #292929 기존 Standard 버튼 역할 적용. 표시 조건, 비활성 팔레트, 버튼 크기 및 운임 설정 동작 유지. Windows 실화면과 CI 미검증. 315차 SC-04 복수 금액별 운임 ID별 등록·편집 1단계: 실제 Windows 다건 목록/폼/저장·스크롤 검증 없음. 315차 SC-04 공통 운임 관리 목록/판매 경로 선택 연결. Windows 팝업 크기·선택·저장·스크롤 미검증.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

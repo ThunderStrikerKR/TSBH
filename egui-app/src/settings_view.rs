@@ -82,7 +82,8 @@ struct AccountTransfer{
 struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
-struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String}
+struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String,
+    amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool}
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
         &&row["policy"]["fulfillmentMethod"]=="PARCEL"
@@ -1493,7 +1494,7 @@ impl SettingsView{
         settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),|form,added|{
             let businesses=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
                 if added{
-                    open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None,legacy_template:String::new()});
+                    open=Some(ChannelModal{row:json!({"active":true}),other_platform:false,business_locked:false,error:None,legacy_template:String::new(),amount_manager:None,amount_management_open:false});
                 }
             settings_registry::detail_rows(form,settings_registry::Role::Channel,"channel-registry",["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_CHANNEL_COLUMNS,4).left_text_headings(),
@@ -1511,7 +1512,7 @@ impl SettingsView{
                     if clicked{
                         let current=self.directory_detail(settings_registry::Role::Channel,row).current;
                         let platform=bando_data_access::sales_channel_platform_key(row);
-                        open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None,legacy_template:String::new()});
+                        open=Some(ChannelModal{row:row.clone(),other_platform:!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang"),business_locked:current,error:None,legacy_template:String::new(),amount_manager:None,amount_management_open:false});
                     }
                 });
             if let Some(modal)=open{self.channel_modal=Some(modal);}
@@ -1519,8 +1520,19 @@ impl SettingsView{
         })
     }
     pub fn has_channel_modal(&self)->bool{self.channel_modal.is_some()}
-    pub fn show_channel_modal(&mut self,ctx:&Context,area:egui::Rect){
+    pub fn show_channel_modal(&mut self,ctx:&Context,area:egui::Rect,gateway:Arc<dyn BandoGateway>){
         let Some(mut modal)=self.channel_modal.take()else{return;};
+        if channel_uses_parcel_policy(&modal.row)&&modal.amount_manager.is_none(){
+            modal.amount_manager=Some(crate::freight_manager::FreightManager::new(Arc::clone(&gateway),ctx.clone()));
+        }
+        if modal.amount_management_open{
+            if let Some(manager)=modal.amount_manager.as_mut(){
+                if manager.show_channel_amount_registry(ctx,area){modal.amount_management_open=false;}
+            }
+            self.channel_modal=Some(modal);
+            return;
+        }
+        if let Some(manager)=modal.amount_manager.as_mut(){manager.poll_amount_policies(ctx);}
         // Only one window owns interaction. The parent channel draft remains
         // intact while the shared registry or its existing editor is shown.
         if self.sender_management.is_some(){
@@ -1600,6 +1612,22 @@ impl SettingsView{
                                     let manage=settings_layout::managed_directory_controls(ui,"송하인",&caption,&mut selected,choices);
                                     if previous!=selected{apply_channel_sender_choice(&mut modal.row,&selected);}
                                     if manage{self.sender_management=Some(field(&modal.row,"senderId"));}
+                                    let records=modal.amount_manager.as_ref().and_then(|m|m.amount_policy_records());
+                                    let mut choices=vec![("group".to_owned(),"배송그룹 기준".to_owned())];
+                                    for record in records.and_then(Value::as_array).into_iter().flatten().filter(|r|r["active"]!=false){
+                                        choices.push((format!("tariff:{}",field(record,"id")),field(record,"name")));
+                                    }
+                                    let mut selected=if modal.row["policy"]["freight"]=="DELIVERY_GROUP"{"group".into()}
+                                        else{format!("tariff:{}",field(&modal.row["policy"]["freight"],"tariffId"))};
+                                    let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.clone())
+                                        .unwrap_or_else(||"운임 기준 선택".into());
+                                    let previous=selected.clone();
+                                    let manage=settings_layout::managed_directory_controls(ui,"운임 기준",&caption,&mut selected,choices);
+                                    if selected!=previous{
+                                        if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
+                                        else if let Some(id)=selected.strip_prefix("tariff:"){modal.row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":id});}
+                                    }
+                                    if manage{modal.amount_management_open=true;}
                                 });
                             }
                             if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){
@@ -1622,7 +1650,7 @@ impl SettingsView{
                 });
                 cancel|=close;
         if cancel{self.sender_management=None;return;}
-        if self.sender_management.is_some(){self.channel_modal=Some(modal);return;}
+        if self.sender_management.is_some()||modal.amount_management_open{self.channel_modal=Some(modal);return;}
         if let (Some(action),Some(original))=(detail_action,original.as_ref()){
             if !manage_blocked&&original==&modal.row&&self.apply_directory_detail(settings_registry::Role::Channel,original,action){
                 return;
@@ -2640,7 +2668,7 @@ impl SettingsView {
             },
             1=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
             2=>self.sender_modal=Some(SenderModal::edit(self.draft["senderProfiles"][0].clone())),
-            3=>self.channel_modal=Some(ChannelModal{row:self.draft["salesChannels"][0].clone(),other_platform:false,business_locked:false,error:None,legacy_template:String::new()}),
+            3=>self.channel_modal=Some(ChannelModal{row:self.draft["salesChannels"][0].clone(),other_platform:false,business_locked:false,error:None,legacy_template:String::new(),amount_manager:None,amount_management_open:false}),
             4=>self.account_transfer=Some(AccountTransfer{source:"account-0".into(),revision:1,counts:Some([2,1,1]),
                 selected:[true;3],new_mode:true,input:json!({}),choice:String::new(),error:None,pending:None}),
             5=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,
@@ -2690,7 +2718,7 @@ impl SettingsView {
         self.show_business_modal(ctx,area);
         self.show_dispatch_modal(ctx,area,Arc::clone(&gateway));
         self.show_sender_modal(ctx,area);
-        self.show_channel_modal(ctx,area);
+        self.show_channel_modal(ctx,area,Arc::clone(&gateway));
         self.show_account_transfer(ctx,area,gateway);
     }
 

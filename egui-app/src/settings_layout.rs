@@ -294,7 +294,7 @@ pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,
         [
             field_rows(3),
             field_rows(4),
-            (1,theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)),
+            (2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width))),
             detail_rows(editing,2),
         ]
     })

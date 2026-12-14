@@ -11522,7 +11522,7 @@ impl eframe::App for BandoEgui {
         } else if self.page==Page::Settings {
             if let Some(settings)=self.settings_view.as_mut(){
                 if settings.has_channel_modal(){
-                    settings.show_channel_modal(ctx,work_area);
+                    settings.show_channel_modal(ctx,work_area,Arc::clone(&self.gateway));
                 }else if settings.has_business_modal(){
                     settings.show_business_modal(ctx,work_area);
                 }else if settings.has_dispatch_modal(){
