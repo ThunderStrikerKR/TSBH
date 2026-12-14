@@ -1526,8 +1526,13 @@ impl SettingsView{
             modal.amount_manager=Some(crate::freight_manager::FreightManager::new(Arc::clone(&gateway),ctx.clone()));
         }
         if modal.amount_management_open{
+            // Persisted references are validated in Rust; these additional
+            // draft references must survive until the parent is saved/cancelled.
+            let protected=self.draft["salesChannels"].as_array().into_iter().flatten()
+                .chain(std::iter::once(&modal.row)).filter_map(|r|r["policy"]["freight"]["tariffId"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>();
             if let Some(manager)=modal.amount_manager.as_mut(){
-                if manager.show_channel_amount_registry(ctx,area){modal.amount_management_open=false;}
+                if manager.show_channel_amount_registry(ctx,area,&protected){modal.amount_management_open=false;}
             }
             self.channel_modal=Some(modal);
             return;

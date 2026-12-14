@@ -352,8 +352,8 @@ fn input_action_is_stacked(value_width:f32,button_width:f32)->bool{
 
 /// Closed detail commands; the caller supplies permission reasons only.
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub(super) enum DetailAction{Transfer,Toggle,Delete}
-pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Option<&str>>,
+pub(crate) enum DetailAction{Transfer,Toggle,Delete}
+pub(crate) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Option<&str>>,
     toggle_reason:Option<&str>,delete_reason:Option<&str>)->Option<DetailAction>{
     // Measure both state captions so pausing or resuming cannot shift any
     // label or button. All commands share the same preferred width and floor.

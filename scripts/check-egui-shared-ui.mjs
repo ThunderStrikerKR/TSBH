@@ -1317,6 +1317,7 @@ const compositeContracts = {
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
   "freight_manager.rs:show_amount_registry":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".body_region":1,"table::registry_table":1},"modal"),
+  "freight_manager.rs:show_amount_tariff_editor":{"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"detail_actions":1},
   "table/mod.rs:management_shortened_data_cell":{"management_data_content":1,"paint_management_text_cell":1},
   "table/mod.rs:management_category_cell":{"management_data_content":1,"typography::fit_category_path":1,".galley":2,"overflow_region_tooltip":1},
   "table/mod.rs:management_membership_cell":{"management_data_content":1,"group_product_preview":1,"paint_management_text_cell":1},
@@ -1579,7 +1580,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       if(contractCount(code,detailHeadings[scope])!==1)
         flag(i,"detail registry must contain exactly its data headings: "+scope);
     }
-    if(match(i,"settings_layout::detail_actions")&&!["settings_view.rs:show_dispatch_modal","settings_view.rs:draw"].includes(scope))
+    if(match(i,"settings_layout::detail_actions")&&!["settings_view.rs:show_dispatch_modal","settings_view.rs:draw","freight_manager.rs:show_amount_tariff_editor"].includes(scope))
       flag(i,"detail actions must be owned by the reviewed editor composition");
     // Settings page dimensions belong to the two page roles only.
     if(v[i]==="registry_table_capped_rows")flag(i,"retired content-shrinking settings registry viewport");
@@ -2950,7 +2951,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"body.add_enabled_ui(enabled,|form|{let minimum=editor_control_min(form);crate::popup::modal_section_stack(form,Some(minimum),draw)}).inner");
     // The closed command owner alone chooses labels, order and semantic roles.
     try{
-      const owner=contractRange(code,"pub(super) fn detail_actions","pub(crate) fn editor_sections");
+      const owner=contractRange(code,"pub(crate) fn detail_actions","pub(crate) fn editor_sections");
       const start=owner.indexOf("{"),end=delimiterPairs(owner).get(start);
       const expected=contractValues(`{
         let action_min=detail_action_min(ui);
@@ -3290,7 +3291,7 @@ function auditMaximumFormHeight(source,file){
     const body=scope("show_amount_tariff_editor");
     expect(code,"maximum_fixed_form_body_height",1);
     expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),420.0);");
-    expect(body,"let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT)]);");
+    expect(body,"let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);");
     expect(body,'crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{');
     expect(body,'crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,');
     expect(body,"modal_grid_row",3);
@@ -3394,7 +3395,7 @@ function maximumFormHeightSelfTest(root){
     ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
     ["settings_layout.rs","field_rows(3), // account, default sender and potentially visible legacy catalog","field_rows(2), // account, default sender and potentially visible legacy catalog"],
     ["settings_layout.rs","field_rows(4), // include the explicit legacy template selection","field_rows(3), // include the explicit legacy template selection"],
-    ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT)]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
+    ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
     ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
     ["settings_layout.rs","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_42;"],
     ["settings_layout.rs","fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,","fixed_status_slot(body,width,42.0,message,message,"],

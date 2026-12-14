@@ -511,17 +511,21 @@ struct AmountTariffEditor {
     threshold:String,
     fee:String,
     original:Option<bando_data_access::native_rules::amount_freight::AmountTariff>,
+    confirm_delete:bool,
 }
 impl AmountTariffEditor {
     fn new(id:&str,name:&str,original:bando_data_access::native_rules::amount_freight::AmountTariff)->Self{
-        Self{id:Some(id.into()),name:name.into(),threshold:original.free_threshold.to_string(),fee:original.base_fee.to_string(),original:Some(original)}
+        Self{id:Some(id.into()),name:name.into(),threshold:original.free_threshold.to_string(),fee:original.base_fee.to_string(),original:Some(original),confirm_delete:false}
     }
-    fn create()->Self{Self{id:None,name:String::new(),threshold:String::new(),fee:String::new(),original:None}}
+    fn create()->Self{Self{id:None,name:String::new(),threshold:String::new(),fee:String::new(),original:None,confirm_delete:false}}
     fn rule(&self)->Option<Value>{
         let threshold=crate::input::parse_money_input(&self.threshold)?;
         let fee=crate::input::parse_money_input(&self.fee)?;
         if self.name.trim().is_empty()||self.original.is_some_and(|old|threshold==old.free_threshold&&fee==old.base_fee){return None;}
         Some(json!({"freeThreshold":threshold,"baseFee":fee}))
+    }
+    fn dirty(&self)->bool{
+        self.original.is_some_and(|old|crate::input::parse_money_input(&self.threshold)!=Some(old.free_threshold)||crate::input::parse_money_input(&self.fee)!=Some(old.base_fee))
     }
     fn action(&self,rule:Value)->(String,Value){
         match &self.id{
@@ -904,7 +908,7 @@ impl FreightManager {
                             "edit_group"|"save_group_rule"|"save_product_rule"=>self.rate_editor=None,
                             "reset_product_freight_rule"=>self.product_reset_target=None,
                             "change_basis"=>{self.basis_target=None;self.rate_editor=None;},
-                            "save_amount_tariff"|"create_amount_tariff"=>self.amount_editor=None,
+                            "save_amount_tariff"|"create_amount_tariff"|"set_amount_tariff_active"|"delete_amount_tariff"=>self.amount_editor=None,
                             "revise_combination"=>self.exception_target=None,
                             _=>{}
                         }
@@ -924,7 +928,7 @@ impl FreightManager {
                 }
                 Ok(Err(error))=>{
                     let conflict=error.contains("다른 작업에서 데이터가 수정되었습니다.")||
-                        (matches!(self.write_action.as_deref(),Some("save_amount_tariff"|"create_amount_tariff"))&&error.contains("운임 기준 또는 배송 그룹 구성이 변경되었습니다."));
+                        (matches!(self.write_action.as_deref(),Some("save_amount_tariff"|"create_amount_tariff"|"set_amount_tariff_active"|"delete_amount_tariff"))&&error.contains("운임 기준 또는 배송 그룹 구성이 변경되었습니다."));
                     self.error=Some(if conflict {
                         "다른 작업에서 운임 데이터가 수정되었습니다. 최신 값을 다시 불러옵니다. 현재 입력은 보존됩니다. 변경을 취소한 뒤 최신 기준에서 다시 편집하세요.".into()
                     }else{error});
@@ -1305,7 +1309,7 @@ impl FreightManager {
             if close_basis{self.basis_target=None;}
         }
         if self.tab==FreightTab::Basis&&self.amount_registry_open{
-            if Self::show_amount_registry(ui.ctx(),ui.max_rect(),Some(state),&mut self.amount_editor,
+            if Self::show_amount_registry(ui.ctx(),ui.max_rect(),Some(state),&mut self.amount_editor,&[],
                 enabled,self.write_receiver.is_some(),self.error.as_deref(),&mut action){
                 self.amount_registry_open=false;
             }
@@ -2314,10 +2318,21 @@ impl FreightManager {
     /// One registry and editor for both entry points. Native FreightManager
     /// owns the read snapshot, CAS write, refresh and error handling.
     fn show_amount_registry(ctx:&egui::Context,area:egui::Rect,state:Option<&Value>,
-        editor:&mut Option<AmountTariffEditor>,enabled:bool,writing:bool,error:Option<&str>,
+        editor:&mut Option<AmountTariffEditor>,protected:&[String],enabled:bool,writing:bool,error:Option<&str>,
         action:&mut Option<(String,Value)>)->bool{
         if let Some(current)=editor.as_mut(){
-            if Self::show_amount_tariff_editor(ctx,area,current,enabled,writing,action){*editor=None;}
+            let record=state.and_then(|s|rows(&s["shipping"]["amountTariffs"]).iter()
+                .find(|r|current.id.as_deref()==Some(text(r,"id"))));
+            use bando_data_access::native_rules::amount_freight::{tariff_in_use,tariff_deletable};
+            let active=record.is_some_and(|r|r["active"]!=false);
+            let local_use=current.id.as_ref().is_some_and(|id|protected.contains(id));
+            let used=local_use||state.zip(record).is_none_or(|(s,r)|tariff_in_use(s,r));
+            let deletable=!local_use&&state.zip(record).is_some_and(|(s,r)|tariff_deletable(s,r));
+            if current.confirm_delete{
+                Self::show_amount_delete_confirmation(ctx,area,current,enabled&&deletable,writing,error,action);
+            }else if Self::show_amount_tariff_editor(ctx,area,current,active,used,deletable,enabled,writing,error,action){
+                *editor=None;
+            }
             return false;
         }
         use bando_data_access::native_rules::amount_freight::{registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID};
@@ -2343,15 +2358,16 @@ impl FreightManager {
                 workspace.body_region(|body|{
                     let height=crate::popup::modal_body_height_budget(area.height()-theme::MODAL_HEADER_HEIGHT,false)
                         .min(10.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
-                    crate::table::registry_table(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준"],
-                        crate::table::RegistryColumns::balanced_text([180.0,110.0,130.0],0).left_text_headings(),
+                    crate::table::registry_table(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준","상태"],
+                        crate::table::RegistryColumns::balanced_text([145.0,95.0,110.0,80.0],0).left_text_headings(),
                         height,records.len(),|_|false,|row,cells,index,rect|{
                             let entry=&records[index];let id=text(entry,"id");
                             let values=[text(entry,"name").to_owned(),
-                                as_fee(&entry["current"]["baseFee"]),as_fee(&entry["current"]["freeThreshold"])];
+                                as_fee(&entry["current"]["baseFee"]),as_fee(&entry["current"]["freeThreshold"]),
+                                if entry["active"]==false{"사용 중지".into()}else{"사용 중".into()}];
                             let clicked=crate::table::registry_row_hit(row,rect,row.id().with("amount-tariff"),ready).clicked();
                             for (column,value) in values.iter().enumerate(){
-                                crate::table::registry_cell(row,cells[column],value,typography::ManagementTableCellRole::Text,column>0,(id,column));
+                                crate::table::registry_cell(row,cells[column],value,if entry["active"]==false{typography::ManagementTableCellRole::Muted}else{typography::ManagementTableCellRole::Text},column>0,(id,column));
                             }
                             if clicked{
                                 if let Ok(Some(rule))=registered_amount_tariff(shipping,id){
@@ -2369,21 +2385,46 @@ impl FreightManager {
         self.state.as_ref().map(|state|&state["shipping"]["amountTariffs"])
     }
     pub(crate) fn poll_amount_policies(&mut self,ctx:&egui::Context){self.poll(ctx.clone());}
-    pub(crate) fn show_channel_amount_registry(&mut self,ctx:&egui::Context,area:egui::Rect)->bool{
+    pub(crate) fn show_channel_amount_registry(&mut self,ctx:&egui::Context,area:egui::Rect,protected:&[String])->bool{
         self.poll(ctx.clone());
         let enabled=self.gateway.shipping_write_enabled()&&!self.refresh_job.required()&&!self.busy();
         let mut action=None;
-        let close=Self::show_amount_registry(ctx,area,self.state.as_ref(),&mut self.amount_editor,
+        let close=Self::show_amount_registry(ctx,area,self.state.as_ref(),&mut self.amount_editor,protected,
             enabled,self.write_receiver.is_some(),self.error.as_deref(),&mut action);
         if let Some((kind,data))=action{self.write(kind,data,ctx.clone());}
         close
     }
 
-    fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
-        enabled:bool,writing:bool,action:&mut Option<(String,Value)>)->bool{
-        let width=crate::popup::modal_bounded_content_width(area.width(),420.0);
-        let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT)]);
+    fn show_amount_delete_confirmation(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
+        enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>){
         let mut cancel=false;
+        crate::popup::modal_backdrop(ctx,"amount-tariff-delete-backdrop",false);
+        crate::popup::show_decision_window(ctx,"운임 정책 삭제","amount-tariff-delete",area,|dialog|{
+            crate::popup::decision_workspace(dialog,|decision|{
+                cancel=decision.header("운임 정책 삭제","취소",!writing);
+                decision.body(|body|{
+                    body.add(egui::Label::new(typography::body(&format!("'{}' 정책을 삭제할까요?",editor.name))).wrap());
+                    if let Some(error)=error{body.add(egui::Label::new(typography::body(error)).wrap());}
+                    else if !enabled&&!writing{body.label(typography::body("사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다."));}
+                });
+                decision.actions(|bar|{
+                    if crate::button::action(bar,"삭제",theme::ButtonRole::Danger,enabled&&!writing).clicked(){
+                        if let Some(id)=editor.id.as_ref(){*action=Some(("delete_amount_tariff".into(),json!({"tariffId":id})));}
+                    }
+                });
+            });
+        });
+        if cancel{editor.confirm_delete=false;}
+    }
+
+    fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
+        active:bool,used:bool,deletable:bool,enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>)->bool{
+        use crate::settings_view::settings_layout::{detail_actions,DetailAction};
+        let width=crate::popup::modal_bounded_content_width(area.width(),420.0);
+        let editing=editor.id.is_some();
+        let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);
+        let mut cancel=false;
+        let mut detail=None;
         crate::popup::modal_backdrop(ctx,"amount-tariff-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{
             crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,|sections,editor|{
@@ -2399,8 +2440,16 @@ impl FreightManager {
                         crate::input::money_field(line,&mut editor.fee,enabled);
                     });
                 });
+                if editing{
+                    sections.section("상세 관리",|ui|{
+                        let blocked=editor.dirty().then_some("변경 내용을 저장하거나 취소한 후 실행하세요.");
+                        let toggle=blocked.or((active&&used).then_some("연결된 운임 정책은 일시 중지할 수 없습니다."));
+                        let delete=blocked.or((!deletable).then_some("사용 중이거나 이력이 있는 정책은 삭제할 수 없습니다."));
+                        detail=detail_actions(ui,active,None,toggle,delete);
+                    });
+                }
                 let invalid=editor.name.trim().is_empty()||crate::input::parse_money_input(&editor.threshold).is_none()||crate::input::parse_money_input(&editor.fee).is_none();
-                (invalid.then_some("정책명과 올바른 금액을 입력하세요."),theme::message_ink(theme::MessageInkRole::Danger))
+                (invalid.then_some("정책명과 올바른 금액을 입력하세요.").or(error),theme::message_ink(theme::MessageInkRole::Danger))
             });
             workspace.footer(|left|{
                 cancel=crate::button::action(left,"취소",theme::ButtonRole::Standard,!writing).clicked();
@@ -2411,6 +2460,15 @@ impl FreightManager {
                 }
             });
         });
+        if !cancel&&!close&&enabled&&!writing&&!editor.dirty(){
+            match detail{
+                Some(DetailAction::Toggle) if !active||!used=>{
+                    if let Some(id)=editor.id.as_ref(){*action=Some(("set_amount_tariff_active".into(),json!({"tariffId":id,"active":!active})));}
+                }
+                Some(DetailAction::Delete) if deletable=>editor.confirm_delete=true,
+                _=>{}
+            }
+        }
         cancel||close
     }
 
