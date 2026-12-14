@@ -27,6 +27,20 @@ pub(crate) fn intake_description(ui:&mut Ui,message:&str)->Response{
     ui.add(egui::Label::new(typography::caption(message)).wrap())
 }
 
+/// Reserve the largest actual wrapped caption before drawing any tab.
+/// Every intake mode therefore leaves the shared route row at the same y.
+pub(crate) fn intake_description_slot(ui:&mut Ui,messages:&[&str],selected:usize){
+    let width=ui.available_width().max(1.0);
+    let height=messages.iter().map(|message|{
+        egui::WidgetText::from(typography::caption(message)).into_galley(
+            ui,Some(egui::TextWrapMode::Wrap),width,egui::TextStyle::Body
+        ).size().y
+    }).fold(0.0,f32::max);
+    crate::ui_layout::fixed_row(ui,Vec2::new(width,height),Layout::top_down(Align::Min),|slot|{
+        if let Some(message)=messages.get(selected){intake_description(slot,message);}
+    });
+}
+
 /// Four distinct panes replace the word "Win". This is a static glyph
 /// inside an explanatory keyboard illustration, not a clickable icon.
 fn paint_windows_key_glyph(painter:&egui::Painter,face:Rect){

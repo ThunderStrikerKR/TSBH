@@ -185,6 +185,64 @@ impl Drop for RegionCaptureRestore {
         self.0.request_repaint();
     }
 }
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+enum IntakeMethod{
+    #[default]
+    Clipboard,
+    Folder,
+    Capture,
+    Direct,
+}
+impl IntakeMethod{
+    const ALL:[Self;4]=[Self::Clipboard,Self::Folder,Self::Capture,Self::Direct];
+    const LABELS:[&str;4]=["클립보드","이미지 수신","화면 캡처","직접 입력"];
+    const DESCRIPTIONS:[&str;4]=[
+        "복사한 텍스트와 이미지를 자동으로 구분해 인식합니다.",
+        "새 발주서 이미지를 자동 인식하고 검토합니다.",
+        "화면에서 지정한 영역의 이미지를 인식합니다.",
+        "상품과 주문 정보를 직접 입력합니다.",
+    ];
+    fn index(self)->usize{Self::ALL.iter().position(|method|*method==self).unwrap_or(0)}
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct IntakeRoute{
+    label:String,
+    kind:OrderType,
+    directory:Option<(String,String)>,
+}
+
+/// During the explicit migration, retain the three existing entry points.
+/// An active v2 registry replaces that compatibility projection; hidden or
+/// invalid v2 rows must never resurrect the fixed buttons.
+fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
+    use gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,TransactionType,CURRENT_VERSION,read_channel_policy};
+    let rows=directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if !rows.iter().any(|c|c["active"]==true&&c["policy"]["version"].as_u64()==Some(CURRENT_VERSION)){
+        return [("대리발송",OrderType::Agency),("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]
+            .into_iter().map(|(label,kind)|IntakeRoute{label:label.into(),kind,directory:None}).collect();
+    }
+    let mut seen=std::collections::HashSet::new();
+    rows.iter().filter_map(|c|{
+        if c["active"]!=true||c["showInReception"]!=true{return None;}
+        let Some(ChannelPolicy::Current(policy))=read_channel_policy(c).ok().flatten()else{return None;};
+        let id=c["id"].as_str().filter(|id|!id.trim().is_empty())?;
+        let business=c["businessId"].as_str().filter(|id|!id.trim().is_empty())?;
+        let label=c["name"].as_str().filter(|name|!name.trim().is_empty())?;
+        // This is only the existing recognition/worksheet transport shell.
+        // Actual v2 business decisions are owned by the selected policy.
+        let kind=match (policy.transaction_type,policy.sender){
+            (TransactionType::B2C,_)=>OrderType::Retail,
+            (_,Some(SenderPolicy::RecognizedClient))=>OrderType::Agency,
+            _=>OrderType::Dealer,
+        };
+        let mut order=serde_json::json!({"orderType":kind.as_str(),"salesChannelId":id,"businessId":business});
+        if kind==OrderType::Retail{order["directShipmentVersion"]=serde_json::json!(1);}
+        let decision=gateway::rules::resolve_reception_sales_channel(directory,&mut order,&serde_json::Value::Null).ok()?;
+        if decision["status"]!="MANUAL"||!seen.insert(id){return None;}
+        Some(IntakeRoute{label:label.into(),kind,directory:Some((business.into(),id.into()))})
+    }).collect()
+}
+
 struct FolderIntake {
     candidate:folder_image_inbox::Candidate,
     configured:String,
@@ -1135,6 +1193,8 @@ struct BandoEgui {
     inbox_folder_open_error: Option<String>,
     folder_watch:folder_image_inbox::Watch,
     folder_intake_requested:bool,
+    intake_method:IntakeMethod,
+    folder_retry_target:Option<(String,OrderType,Option<String>)>,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1286,6 +1346,8 @@ impl BandoEgui {
             inbox_folder_open_error: None,
             folder_watch:Default::default(),
             folder_intake_requested:false,
+            intake_method:IntakeMethod::default(),
+            folder_retry_target:None,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -2223,6 +2285,7 @@ impl BandoEgui {
         self.item_editor=None;
         self.product_picker=None;
         self.folder_intake_requested=false;
+        self.folder_retry_target=None;
         self.active_id = Some(item.id);
         self.requested_recipient_focus=None;
         self.raw_source = item.raw;
@@ -4844,9 +4907,62 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 
     fn new_reception_from_button(&mut self,ctx:&egui::Context){
         if self.new_reception(ctx){
-            self.folder_watch.retry();
+            self.folder_intake_requested=false;
+            self.folder_retry_target=None;
+            self.folder_watch.sync(None,ctx);
+            ctx.request_repaint();
+        }
+    }
+
+    fn folder_target(&self)->Option<(String,OrderType,Option<String>)>{
+        let id=self.active_id.as_deref()?;
+        let row=self.drafts.iter().find(|row|row.id==id&&row.raw.trim().is_empty()&&row.manual_model.is_none())?;
+        Some((id.to_owned(),self.order_type,row.sales_channel_id.clone()))
+    }
+
+    fn request_folder_intake(&mut self,ctx:&egui::Context){
+        if let Some(target)=self.folder_target(){
+            self.folder_retry_target=Some(target);
+            self.folder_watch.retry_once();
             self.folder_intake_requested=true;
             ctx.request_repaint();
+        }
+    }
+
+    fn start_intake_route(&mut self,route:IntakeRoute,ctx:&egui::Context){
+        // Revalidate against the latest visible registry before taking
+        // ownership of an empty working receipt; no active v2 is enabled
+        // by this UI change.
+        if !intake_routes(&self.business_directory).contains(&route){return;}
+        if route.directory.is_some()&&!self.reception_metadata_ready{return;}
+        let method=self.intake_method;
+        let available=match method{
+            IntakeMethod::Clipboard=>self.clipboard_monitor.kind().has_intake(),
+            IntakeMethod::Folder=>self.inbox_folder_path.is_some()&&self.inbox_folder_error.is_none(),
+            IntakeMethod::Capture|IntakeMethod::Direct=>true,
+        };
+        if !available||self.clipboard_busy||self.folder_intake_requested{return;}
+        let job=if method==IntakeMethod::Direct{ReceptionJob::ManualWorkspace}else{ReceptionJob::SourceIntake};
+        if self.reception_job_admission(job,false)!=JobAdmission::Start{return;}
+        if !self.new_reception(ctx){return;}
+        let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id))
+            .filter(|row|row.raw.trim().is_empty()&&row.manual_model.is_none())else{return;};
+        if let Some((business,channel))=route.directory{
+            row.business_id=Some(business);
+            row.sales_channel_id=Some(channel);
+            row.pricing_preview=None;
+            row.working_synced=false;
+        }
+        self.order_type=route.kind;
+        self.folder_retry_target=None;
+        self.clear_source_analysis();
+        self.queue_source_save();
+        if self.source_save_error.is_some(){return;}
+        match method{
+            IntakeMethod::Clipboard=>self.begin_clipboard_intake(route.kind,ctx.clone()),
+            IntakeMethod::Folder=>self.request_folder_intake(ctx),
+            IntakeMethod::Capture=>self.begin_region_capture(route.kind,ctx.clone()),
+            IntakeMethod::Direct=>self.open_direct_workspace(ctx),
         }
     }
 
@@ -5336,7 +5452,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.folder_inflight.as_ref().is_some_and(|item|
             self.page==Page::Reception && self.inbox_folder_path.as_deref()==Some(item.configured.as_str())
             && self.reception_metadata_ready && self.inbox_folder_error.is_none() && self.raw_source.trim().is_empty()
-            && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type)
+            && !self.direct_source_entry && self.active_id==item.active_id && self.order_type==item.order_type
+            && self.folder_retry_target.as_ref()==self.folder_target().as_ref())
     }
     fn cancel_image_analysis(&mut self,ctx:&egui::Context){
         // Cancellation wins even if OCR completes concurrently. Reuse the
@@ -5365,7 +5482,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&!self.direct_source_entry&&self.raw_source.trim().is_empty()
             &&!self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
                 .is_some_and(|row|row.manual_model.is_some());
-        if !initial||self.clipboard_busy||self.ocr_review.is_some(){
+        if !initial||self.clipboard_busy||self.ocr_review.is_some()||
+            self.folder_retry_target.as_ref()!=self.folder_target().as_ref(){
             self.folder_intake_requested=false;
         }
         let enabled=cfg!(windows)&&!cfg!(test)&&local&&initial&&self.folder_intake_requested
@@ -7341,8 +7459,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let mut begin_input = false;
         let mut begin_new_order = false;
-        let mut start_clipboard = None;
-        let mut start_region_capture=false;
+        let mut start_route=None;
         let mut open_client_chooser = false;
         let mut open_retail_channel_chooser=false;
         let mut open_manual_workspace = false;
@@ -7354,7 +7471,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
         let inbox_load_error = self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned));
-        let folder_retry_available=self.folder_watch.retry_available()&&!self.clipboard_busy&&self.folder_inflight.is_none();
+        let folder_retry_available=self.folder_watch.retry_available()&&!self.clipboard_busy&&self.folder_inflight.is_none()
+            && self.folder_retry_target.is_some()&&self.folder_retry_target.as_ref()==self.folder_target().as_ref();
         let mut folder_retry_requested=false;
         let mut inbox_open_request: Option<String> = None;
         let mut inbox_copy_request: Option<String> = None;
@@ -7796,48 +7914,38 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     .show(ui, |intake| {
                         crate::ui_layout::apply_spacing_role(intake,crate::ui_layout::SpacingRole::DocumentBody);
                         intake.add_space(theme::SPACE_8);
-                        crate::composite_reception::intake_heading(intake,"클립보드 접수");
-                        crate::composite_reception::intake_description(
-                            intake,"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."
+                        let labels=IntakeMethod::LABELS.map(|label|(label,false,true));
+                        let mut labels=labels;
+                        labels[self.intake_method.index()].1=true;
+                        if let Some(index)=crate::button::management_subtabs(intake,&labels){
+                            if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}
+                        }
+                        intake.add_space(theme::SPACE_8);
+                        crate::composite_reception::intake_description_slot(
+                            intake,&IntakeMethod::DESCRIPTIONS,self.intake_method.index()
                         );
                         intake.add_space(theme::SPACE_8);
-                        if crate::button::three_standard_actions_fit(intake,intake.available_width()){
-                            intake.horizontal_wrapped(|row|{
-                                for (label,kind) in [("대리발송",OrderType::Agency),
-                                    ("대리점 납품",OrderType::Dealer),("직접발송",OrderType::Retail)]{
-                                    if crate::button::action(row,label,ButtonRole::Emphasized,can_receive_clipboard).clicked(){
-                                        start_clipboard=Some(kind);
-                                    }
+                        let routes=intake_routes(&self.business_directory);
+                        let enabled=!self.clipboard_busy&&!self.folder_intake_requested&&match self.intake_method{
+                            IntakeMethod::Clipboard=>can_receive_clipboard,
+                            IntakeMethod::Folder=>inbox_path.is_some()&&inbox_load_error.is_none(),
+                            IntakeMethod::Capture|IntakeMethod::Direct=>true,
+                        };
+                        // One shared row for every tab. Wrapping is owned by
+                        // the existing native buttons, not the chosen method.
+                        intake.horizontal_wrapped(|row|{
+                            for route in routes{
+                                if crate::button::action(row,&route.label,ButtonRole::Emphasized,
+                                    enabled&&(route.directory.is_none()||self.reception_metadata_ready)).clicked(){
+                                    start_route=Some(route);
                                 }
-                            });
-                        }else{
-                            let (agency,dealer)=crate::button::paired_actions(intake,
-                                ("대리발송",ButtonRole::Emphasized,can_receive_clipboard),
-                                ("대리점 납품",ButtonRole::Emphasized,can_receive_clipboard));
-                            if agency.clicked(){start_clipboard=Some(OrderType::Agency);}
-                            else if dealer.clicked(){start_clipboard=Some(OrderType::Dealer);}
-                            if crate::button::action(intake,"직접발송",ButtonRole::Emphasized,can_receive_clipboard).clicked(){
-                                start_clipboard=Some(OrderType::Retail);
                             }
-                        }
+                        });
                         intake.add_space(theme::SPACE_8);
-                        crate::composite_reception::reception_capture_shortcut_hint(intake);
-                        crate::ui_primitives::section_divider(intake);
-                        crate::composite_reception::intake_heading(intake,"다른 방법으로 접수");
-                        let (direct,capture) = crate::button::paired_actions(
-                            intake,
-                            ("직접 입력", ButtonRole::Emphasized, true),
-                            // A new region can be captured even if the clipboard
-                            // starts empty. Disable only during an ongoing OCR.
-                            ("캡처 범위 지정", ButtonRole::Emphasized,
-                                !self.clipboard_busy),
-                        );
-                        if direct.clicked() {
-                            begin_input = true;
+                        if self.intake_method==IntakeMethod::Capture||self.intake_method==IntakeMethod::Clipboard{
+                            crate::composite_reception::reception_capture_shortcut_hint(intake);
                         }
-                        if capture.clicked(){
-                            start_region_capture=true;
-                        }
+                        if self.intake_method==IntakeMethod::Folder{
                         crate::ui_primitives::section_divider(intake);
                         let folder_heading=crate::composite_reception::intake_heading(
                             intake,"폴더 자동 인식"
@@ -7900,6 +8008,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                         if retry.clicked(){folder_retry_requested=true;}
                         intake.add_space(theme::SPACE_8);
+                        }
                     });
             }
         });
@@ -7907,14 +8016,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
         if cancel_ocr_requested{self.cancel_image_analysis(ui.ctx());}
-        if folder_retry_requested{
-            // Reuse the existing empty draft, or explicitly create one
-            // when retry is requested before any draft is active.
-            if self.active_id.is_some()||self.new_reception(ui.ctx()){
-                self.folder_watch.retry_once();
-                self.folder_intake_requested=true;
-                ui.ctx().request_repaint();
-            }
+        if folder_retry_requested&&folder_retry_available{
+            self.request_folder_intake(ui.ctx());
         }
         if let Some(path) = inbox_copy_request {
             if floating_notice::copy_text(ui.ctx(),"clipboard.copy","수신 폴더 경로",Ok(path)){
@@ -7955,11 +8058,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.open_direct_workspace(ui.ctx());
             }
         }
-        if let Some(kind) = start_clipboard {
-            self.begin_clipboard_intake(kind, ui.ctx().clone());
-        }
-        if start_region_capture{
-            self.begin_region_capture(self.order_type,ui.ctx().clone());
+        if let Some(route)=start_route{
+            self.start_intake_route(route,ui.ctx());
         }
     }
 
@@ -12794,7 +12894,7 @@ mod reception_workflow_admission_integration_tests {
     }
 
     #[test]
-    fn cancelled_image_analysis_disarms_polling_until_explicit_new_order(){
+    fn cancelled_image_analysis_disarms_polling_until_explicit_folder_request(){
         let ctx=egui::Context::default();
         let mut app=app();
         app.raw_source.clear();
@@ -12814,6 +12914,8 @@ mod reception_workflow_admission_integration_tests {
         assert!(!app.folder_intake_requested);
         assert!(app.folder_watch.retry_available());
         app.new_reception_from_button(&ctx);
+        assert!(!app.folder_intake_requested);
+        app.request_folder_intake(&ctx);
         assert!(app.folder_intake_requested);
         assert!(!app.folder_watch.retry_available());
     }
@@ -12828,6 +12930,8 @@ mod reception_workflow_admission_integration_tests {
         assert!(app.new_reception(&ctx));
         assert!(!app.folder_intake_requested);
         app.new_reception_from_button(&ctx);
+        assert!(!app.folder_intake_requested);
+        app.request_folder_intake(&ctx);
         assert!(app.folder_intake_requested);
         app.source_editing=true;
         app.poll_folder_intake(&ctx);
@@ -13554,5 +13658,31 @@ mod reception_item_editor_integration_tests{
         let mut app=populated_app();
         app.open_item_editor("r1","no-item",&ctx);
         assert!(app.item_editor.is_none());
+    }
+}
+
+#[cfg(test)]
+mod sc08_intake_routes_tests{
+    use super::*;
+    #[test]
+    fn current_intake_routes_follow_registry_visibility_and_identity(){
+        let mut directory=serde_json::json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[]}});
+        assert_eq!(intake_routes(&directory).len(),3);
+        let channel=|id:&str,label:&str,visible:bool,active:bool|serde_json::json!({
+            "id":id,"name":label,"active":active,"showInReception":visible,"businessId":"b","platform":"오프라인",
+            "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP",
+                "pricing":"RETAIL_PRICE","sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}
+        });
+        directory["settings"]["salesChannels"]=serde_json::json!([
+            channel("z","매장 판매",true,true),channel("hidden","숨김",false,true),
+            channel("off","중지",true,false),channel("a","다른 판매",true,true)]);
+        let routes=intake_routes(&directory);
+        assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),vec!["매장 판매","다른 판매"]);
+        assert_eq!(routes[0].directory,Some(("b".into(),"z".into())));
+        directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(false);
+        directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
+        assert!(intake_routes(&directory).is_empty());
+        assert_eq!(IntakeMethod::ALL.map(IntakeMethod::index),[0,1,2,3]);
     }
 }
