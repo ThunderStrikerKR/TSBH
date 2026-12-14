@@ -3030,6 +3030,12 @@ function auditMaximumFormHeight(source,file){
   const exact=(name,body)=>{
     if(scope(name).join(" ")!==contractValues(body).join(" "))flag(name+" must retain the approved calculation");
   };
+  // Finite-form compact choices require an admitted measurement/render pair.
+  // The generic composition registry alone cannot establish height ownership.
+  for(const name of ["compact_choice_layout","compact_choice_group"]){
+    const approved=file==="checkbox/mod.rs"?(name==="compact_choice_layout"?2:1):file==="settings_layout.rs"?1:0;
+    expect(code,name,approved);
+  }
   const roles=["dispatch","business","channel","sender"];
   const ownerNames=new Set(["maximum_fixed_form_body_height","transfer_body_height",...roles.map(r=>r+"_editor_body_height")]);
   if(!["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs","freight_manager.rs","ui_layout/geometry.rs"].includes(file)){
@@ -3233,7 +3239,14 @@ function maximumFormHeightSelfTest(root){
     assert.ok(auditMaximumFormHeight(source.replace(before,after),file).length>0,"height bypass escaped: "+before);
   }
   assert.ok(auditMaximumFormHeight("fn fake(){popup::maximum_fixed_form_body_height(area,width,0.0,draw);}","new_screen.rs").length>0);
-  console.log("MAX_FORM_HEIGHT_MUTATION_SELFTEST",JSON.stringify({rejected:mutations.length+1}));
+  const pairBypasses=[["settings_layout.rs","\nfn unpaired_renderer(){crate::checkbox::compact_choice_group(ui,\"other\",values,labels,true);}\n"],["settings_layout.rs","\nfn unpaired_measure(){crate::checkbox::compact_choice_layout(ctx,style,width,labels);}\n"],["popup/mod.rs","\nfn unreviewed_renderer(){crate::checkbox::compact_choice_group(ui,\"other\",values,labels,true);}\n"],["freight_manager.rs","\nfn unreviewed_measure(){crate::checkbox::compact_choice_layout(ctx,style,width,labels);}\n"]];
+  for(const [file,append] of pairBypasses)
+    assert.ok(auditMaximumFormHeight(sources.get(file)+append,file).length>0,"unpaired compact choice consumer: "+file);
+  for(const [name,source] of [
+    ["render",'fn other(){checkbox::compact_choice_group(ui,"other",values,labels,true);}'],
+    ["measure",'fn other(){checkbox::compact_choice_layout(ctx,style,width,labels);}'],
+  ])assert.ok(auditMaximumFormHeight(source,"new_screen.rs").length>0,"unpaired new screen "+name);
+  console.log("MAX_FORM_HEIGHT_MUTATION_SELFTEST",JSON.stringify({rejected:mutations.length+1+pairBypasses.length+2}));
 }
 
 // SHD: preserve explicit non-structural text roles; structural headings

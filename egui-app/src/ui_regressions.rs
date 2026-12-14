@@ -1475,12 +1475,12 @@ pub(crate) mod general_screen_geometry_tests {
         }
         measured
     }
-    #[test]
-    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail(){
+    // Separate native cases: one failing form must not prevent the other
+    // six forms from reporting their own outcomes in the same test run.
+    fn assert_actual_settings_maximum_form(kind:usize){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_rect_geometry};
         // Tall logical work areas distinguish insufficient reservations from
         // legitimate overflow. Change conditional content in the same window.
-        for kind in 0..=6{
             for (width,scale) in [1000.0,620.0,420.0].into_iter().flat_map(|width|[1.0,1.25,1.5,2.0].into_iter().map(move |scale|(width,scale))){
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -1562,7 +1562,41 @@ pub(crate) mod general_screen_geometry_tests {
                     }
                 }
             }
-        }
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_business(){
+        assert_actual_settings_maximum_form(0);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_dispatch(){
+        assert_actual_settings_maximum_form(1);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_sender(){
+        assert_actual_settings_maximum_form(2);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_channel(){
+        assert_actual_settings_maximum_form(3);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_account_transfer(){
+        assert_actual_settings_maximum_form(4);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_dispatch_transfer(){
+        assert_actual_settings_maximum_form(5);
+    }
+
+    #[test]
+    fn actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_sender_transfer(){
+        assert_actual_settings_maximum_form(6);
     }
 
     #[test]

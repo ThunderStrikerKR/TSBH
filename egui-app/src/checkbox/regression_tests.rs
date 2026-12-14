@@ -287,6 +287,72 @@ mod shared_checkbox_rendered_geometry_tests{
     }
 
     #[test]
+    fn compact_choice_budget_and_native_geometry_track_threshold_and_dpi(){
+        use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
+        let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,1000.0));
+        for scale in [1.0,1.25,1.5,2.0]{
+            let ctx=test_context();
+            let mut selected=[false;6];
+            let mut threshold=0.0;
+            let mut previous_ids=None;
+            // Prime font layout on the same DPI and use the actual width
+            // threshold, not a guessed fixed breakpoint.
+            let mut raw=egui::RawInput{screen_rect:Some(screen),..Default::default()};
+            raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+            let _=ctx.run(raw,|ctx|{
+                let (column,single_line)=checkbox::compact_choice_column_metrics(ctx,&ctx.style(),&labels);
+                assert!(single_line);
+                threshold=2.0*column+8.0;
+                assert_eq!(checkbox::compact_choice_layout(ctx,&ctx.style(),threshold-0.5,&labels).0,1);
+                assert_eq!(checkbox::compact_choice_layout(ctx,&ctx.style(),threshold,&labels).0,2);
+            });
+            for (width,columns,enabled) in [(threshold+2.0,2,true),(threshold-2.0,1,true),
+                (threshold-2.0,1,false),(threshold+2.0,2,true)]{
+                let mut expected=(0,0.0,0.0);
+                let mut before=Rect::NOTHING;
+                let mut next=Rect::NOTHING;
+                let mut raw=egui::RawInput{screen_rect:Some(screen),..Default::default()};
+                raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+                let output=ctx.run(raw,|ctx|{
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.scope(|form|{
+                            form.apply_shared_width(CardWidthPolicy::Fixed,width);
+                            before=form.available_rect_before_wrap();
+                            expected=checkbox::compact_choice_layout(form.ctx(),form.style(),form.available_width(),&labels);
+                            checkbox::compact_choice_group(form,"threshold-choices",&mut selected,&labels,enabled);
+                            next=form.allocate_exact_size(Vec2::new(20.0,20.0),Sense::hover()).0;
+                        });
+                    });
+                });
+                let samples=finish_component_geometry(screen);
+                let hits=samples.iter().filter(|s|s.role=="checkbox").collect::<Vec<_>>();
+                assert_eq!(hits.len(),labels.len());
+                assert_eq!(expected.0,columns,"scale {scale}, width {width}");
+                let ordered=labels.map(|label|{
+                    let ink=painted_text_rects(&output,label);
+                    *hits.iter().find(|sample|ink.iter().any(|(rect,clip)|
+                        sample.rect.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)))
+                        .expect("native caption is not clipped")
+                });
+                let ids=ordered.map(|sample|sample.control_id().expect("native ID"));
+                if let Some(previous)=previous_ids{assert_eq!(ids,previous);}
+                previous_ids=Some(ids);
+                let bottom=ordered.iter().map(|sample|sample.rect.bottom()).fold(f32::NEG_INFINITY,f32::max);
+                assert_geometry_value("threshold choices","native height",bottom-ordered[0].rect.top(),expected.2,1.0);
+                assert!(next.top()>=bottom-0.5,"following control overlaps choices");
+                for sample in ordered{
+                    assert!(before.expand(0.5).contains_rect(sample.rect));
+                    assert!(sample.clip.expand(0.5).contains_rect(sample.rect));
+                }
+                assert_eq!(selected,[false;6]);
+            }
+        }
+    }
+
+    #[test]
     fn compact_choice_native_ids_and_focus_survive_column_changes(){
         use crate::ui_layout::geometry::{CardWidthPolicy,UiWidthPolicyExt as _};
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
