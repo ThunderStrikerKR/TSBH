@@ -328,9 +328,11 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     if let Some(policy)=current.as_ref(){
         set(&mut order,"applyVat",json!(policy.vat.enabled))?;
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
-            // The selected fulfillment owns the existing quick flag.
-            // Its established setter invalidates only a changed freight mode.
-            super::set_quick_delivery(row,policy.fulfillment_method=="QUICK")?;
+            // A mixed channel preserves the employee's per-delivery choice.
+            // A fixed policy still owns the existing quick flag.
+            if policy.fulfillment_method!=super::sales_channel_policy::PARCEL_QUICK{
+                super::set_quick_delivery(row,policy.fulfillment_method=="QUICK")?;
+            }
             set(row,"vatDefault",json!(policy.vat.enabled))?;
             // The existing VAT editor sets vatOverride and vatRateBps
             // together. Preserve that employee decision.
@@ -382,7 +384,13 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         "source":field(bundle,"source"),
         });
         if let Some(policy)=current.as_ref(){
-            line["fulfillmentMethod"]=json!(policy.fulfillment_method);
+            let recipient=rows(field(&order,"recipients")).iter()
+                .find(|row|field(row,"id")==field(bundle,"recipientId"));
+            line["fulfillmentMethod"]=json!(super::sales_channel_policy::shipment_fulfillment_method(
+                &policy.fulfillment_method,recipient.is_some_and(|row|flag(row,"quickDelivery"))));
+            if policy.fulfillment_method==super::sales_channel_policy::PARCEL_QUICK{
+                line["quickDeliveryEditable"]=json!(true);
+            }
         }
         line
     }).collect::<Vec<_>>();
@@ -721,6 +729,34 @@ mod migration_tests {
             assert_eq!(quick["appliedCharge"], 25000);
             assert_eq!(quick["billableCharge"], 25000);
             assert_eq!(quote["totals"]["shipping"], 25000);
+            // Exercise the selected CURRENT channel in addition to the old
+            // compatibility path above. The same recipient data and expected
+            // charges make accidental order-wide flag replacement visible.
+            let mut selected_state=state.clone();
+            selected_state["settings"]=json!({
+                "businessProfiles":[{"id":"b","active":true}],
+                "dispatchLocations":[{"id":"FACTORY","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}],
+                "salesChannels":[{"id":"mixed","businessId":"b","platform":"B2B 접수","active":true,
+                    "defaultDispatchLocationId":"FACTORY",
+                    "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+                        "pricing":"CLIENT_TIER","sender":if order_type=="AGENCY"{"RECOGNIZED_CLIENT"}else{"REGISTERED_SENDER"},
+                        "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]
+            });
+            if order_type=="DEALER"{selected_state["settings"]["salesChannels"][0]["senderId"]=json!("registered-sender");}
+            let mut selected=mixed.clone();
+            selected["salesChannelId"]=json!("mixed");
+            selected["businessId"]=json!("b");
+            selected["salesChannelSelection"]=json!("MANUAL");
+            let current=reception_quote(&json!({"order":selected,"state":selected_state,"client":exempt_client})).unwrap();
+            assert_ne!(current["order"]["recipients"][0]["quickDelivery"],true);
+            assert_eq!(current["order"]["recipients"][1]["quickDelivery"],true);
+            assert_eq!(current["freightLines"][0]["fulfillmentMethod"],"PARCEL");
+            assert_eq!(current["freightLines"][0]["appliedCharge"],6000);
+            assert_eq!(current["freightLines"][0]["billableCharge"],0);
+            assert_eq!(current["freightLines"][1]["fulfillmentMethod"],"QUICK");
+            assert_eq!(current["freightLines"][1]["appliedCharge"],25000);
+            assert_eq!(current["freightLines"][1]["billableCharge"],25000);
+            assert_eq!(current["totals"]["shipping"],25000);
         }
     }
     #[test]

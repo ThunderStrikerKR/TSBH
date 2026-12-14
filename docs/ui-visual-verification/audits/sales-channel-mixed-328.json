@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "id": "sales-channel-mixed-328",
+  "screen": "판매 경로 설정 / 접수 / 수동 분류 / 처리 중 배송",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/main.rs",
+    "egui-app/src/workflow_board.rs",
+    "egui-app/src/manual_workspace.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "기존 공통 인도 선택 및 퀵 편집의 활성 조건 연결. 동일 소스 Windows 실화면 및 조작 증거 없음.",
+  "defects": [],
+  "releaseDecision": "NOT_APPROVED",
+  "nextVerification": {
+    "requiredViewports": [
+      {
+        "width": 1920,
+        "height": 1080,
+        "scalePercent": 100
+      },
+      {
+        "width": 1366,
+        "height": 768,
+        "scalePercent": 100
+      }
+    ],
+    "checks": [
+      "noClipping",
+      "footerVisible",
+      "scrollReachable",
+      "inputReadable",
+      "alignment",
+      "interaction",
+      "hoverAndFocus"
+    ]
+  }
+}

@@ -273,7 +273,7 @@ fn current_draft_sender(state:&Value,order:&Value,row:&Value,base:&Value)->Optio
         Ok(Some(policy))=>policy,
         _=>return Some(json!({})),
     };
-    if policy.fulfillment_method!="PARCEL"{return Some(json!({}));}
+    if !super::sales_channel_policy::policy_has_parcel(&policy.fulfillment_method){return Some(json!({}));}
     // Preserve existing explicit delivery/order overrides for parcel work.
     let explicit=[str_field(row,"senderId"),str_field(order,"senderId")].into_iter().find(|id|!id.is_empty());
     if let Some(id)=explicit{return Some(registered_sender(state,id));}
@@ -307,9 +307,12 @@ pub(super) fn delivery_sender_snapshots(state:&Value,order:&Value)->Option<Value
     // Current non-parcel receipts have no parcel sender to freeze.
     let party=super::workflow::party(state,order).unwrap_or(&Value::Null);
     if super::sales_channel_decision::current_reception_policy(state,order,party)
-        .ok().flatten().is_some_and(|p|p.fulfillment_method!="PARCEL"){
+        .ok().flatten().is_some_and(|p|!super::sales_channel_policy::policy_has_parcel(&p.fulfillment_method)){
         return None;
     }
+    // A mixed order may change a delivery's mode before transfer. Freeze
+    // the existing parcel sender basis for each row at first confirmation;
+    // it is not used as a quick sender or sent to a quick driver.
     let mut snapshots=serde_json::Map::new();
     let mut configured=false;
     for row in rows(field(order,"recipients")){
@@ -329,6 +332,11 @@ fn frozen_delivery_sender(order:&Value,row:&Value,origin:&str)->Option<Value>{
         .map(|v|Value::Object(v.clone())).unwrap_or_else(||json!({})))
 }
 pub(super) fn sender_for_recipient(state:&Value,order:&Value,row:&Value)->Value{
+    let party=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    if flag(row,"quickDelivery")&&super::sales_channel_decision::current_shipment_terms(state,order,party,row)
+        .ok().flatten().is_some_and(|(_,method,_)|method=="QUICK"){
+        return json!({});
+    }
     if let Some(origin)=delivery_origins(row).first(){
         if let Some(sender)=frozen_delivery_sender(order,row,origin){return sender;}
         if !has_value(field(order,"confirmedAt"))&&!has_value(field(order,"senderSnapshot")){

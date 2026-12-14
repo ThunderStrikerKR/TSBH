@@ -54,8 +54,8 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
     }
     if let Some(snapshot)=s.get("fulfillmentSnapshot").filter(|_|!flag(s,"legacyArchived")){
         let method=str_field(snapshot,"method");
-        let terms=super::sales_channel_decision::current_order_terms(state,order,
-            super::workflow::party(state,order).unwrap_or(&Value::Null))?;
+        let terms=super::sales_channel_decision::current_shipment_terms(state,order,
+            super::workflow::party(state,order).unwrap_or(&Value::Null),recipient)?;
         let origins=rows(field(recipient,"items")).iter().map(|i|str_field(i,"origin"))
             .collect::<HashSet<_>>();
         let modes=field(snapshot,"dispatchModes");

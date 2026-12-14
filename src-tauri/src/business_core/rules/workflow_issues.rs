@@ -466,7 +466,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
             }
         }
         let party=w::party(state,shipment_order).unwrap_or(&Value::Null);
-        match super::sales_channel_decision::current_order_terms(state,shipment_order,party){
+        match super::sales_channel_decision::current_shipment_terms(state,shipment_order,party,row){
             Ok(terms)=>{
                 if rows(field(row,"items")).iter().any(|item|{
                     let origin=str_field(item,"origin");

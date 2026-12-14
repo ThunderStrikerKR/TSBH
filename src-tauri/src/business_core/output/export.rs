@@ -191,8 +191,16 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     };
     let current=super::super::rules::sales_channel_decision::current_order_terms(
         state,order,super::super::rules::workflow_party(state,order).unwrap_or(&Value::Null))?;
-    if current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL"){
-        return Err("택배 인도 방식의 배송 건만 택배 엑셀로 출력할 수 있습니다.".into());
+    if let Some((_,method,_))=current.as_ref(){
+        use super::super::rules::sales_channel_policy::{PARCEL_QUICK,shipment_fulfillment_method};
+        let actual=if method==PARCEL_QUICK{
+            let row=find_by_id(children(order,"recipients"),text(ship,"recipientId"))
+                .ok_or("출력할 배송 건을 찾을 수 없습니다.")?;
+            shipment_fulfillment_method(method,active(row,"quickDelivery"))
+        }else{method.as_str()};
+        if actual!="PARCEL"{
+            return Err("택배 인도 방식의 배송 건만 택배 엑셀로 출력할 수 있습니다.".into());
+        }
     }
     let required_step=if super::super::rules::legacy_direct_payment(state,order){2}else{4};
     if ship.get("step").and_then(Value::as_i64)!=Some(required_step){

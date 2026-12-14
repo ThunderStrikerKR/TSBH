@@ -319,18 +319,19 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         let state=field(payload,"state");
         let client=super::workflow::party(state,order).unwrap_or(&Value::Null);
         let terms=super::sales_channel_decision::current_order_terms(state,order,client)?;
-        let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
-        if option=="remoteDelivery"&&nonparcel{
-            return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
-        }
         if option=="quickDelivery"&&terms.as_ref().is_some_and(|(_,method,_)|
-            value.as_bool()!=Some(method=="QUICK")){
+            method!=super::sales_channel_policy::PARCEL_QUICK&&value.as_bool()!=Some(method=="QUICK")){
             return Err("판매 경로의 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
         }
         let recipient=model["rows"].as_array_mut()
             .ok_or("배송 행을 선택하세요.")?
             .iter_mut().find(|r|str_field(r,"id")==rid)
             .ok_or("배송 행을 선택하세요.")?;
+        let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|
+            super::sales_channel_policy::shipment_fulfillment_method(method,flag(recipient,"quickDelivery"))!="PARCEL");
+        if option=="remoteDelivery"&&nonparcel{
+            return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
+        }
         match option {
             "dispatchOrigin" => {
                 let origin=value.as_str().ok_or("발송지를 선택하세요.")?;

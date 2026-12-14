@@ -146,7 +146,7 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
             let origin=dispatch_text(row,"defaultDispatchLocationId");
             if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
                 dispatch_text(r,"id")==origin&&r["active"]!=false&&
-                dispatch_supports_fulfillment(r,&p.fulfillment_method)){
+                crate::rules::sales_channel_policy::dispatch_supports_channel_fulfillment(r,&p.fulfillment_method)){
                 return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
             }
         }

@@ -395,7 +395,9 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let epoch = field(shipping,"epoch").as_i64().unwrap_or(1);
     let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
     use super::sales_channel_policy::FreightPolicy;
-    let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|(_,_,freight)|freight.as_ref()){
+    let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|(_,_,freight)|freight.as_ref())
+        .filter(|_|current.as_ref().is_none_or(|(_,method,_)|method!=super::sales_channel_policy::PARCEL_QUICK)||
+            rows(field(order,"recipients")).iter().any(|r|!flag(r,"quickDelivery"))){
         // First approval uses the current version of the frozen selected
         // tariff. The existing shipment approval owns the applied version.
         let tariff=if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
@@ -427,7 +429,8 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 .collect::<Vec<_>>().join("|"));
             // Retail and non-parcel transport never consult the parcel tariff ledger.
             let group_allowed=if let Some((_,method,freight))=current.as_ref(){
-                method=="PARCEL"&&matches!(freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
+                super::sales_channel_policy::shipment_fulfillment_method(method,flag(recipient,"quickDelivery"))=="PARCEL"
+                    &&matches!(freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
@@ -690,7 +693,6 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
 
 pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,String>{
     let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
-    let nonparcel=current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
     let mut quote=recommend(order,state)?;
     let bundles=quote["bundles"].as_array_mut().ok_or("배송 운임 목록 오류")?;
     let mut billed=Vec::new();
@@ -700,6 +702,8 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
         let recipient=rows(field(order,"recipients")).iter().find(|r|
             str_field(r,"id")==recipient_id
         ).ok_or("계산할 수취인을 찾을 수 없습니다.")?;
+        let nonparcel=current.as_ref().is_some_and(|(_,method,_)|
+            super::sales_channel_policy::shipment_fulfillment_method(method,flag(recipient,"quickDelivery"))!="PARCEL");
         let manual=if nonparcel{super::manual_freight(recipient,&origin)?}
             else{super::applied_manual_freight(recipient,&origin)?};
         let from_staff=manual.is_some();

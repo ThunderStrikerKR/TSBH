@@ -131,7 +131,7 @@ fn channel_price_choices(row:&Value,settings:&Value)->Vec<(String,String)>{
 }
 fn channel_set_fulfillment(row:&mut Value,selected:&str){
     row["policy"]["fulfillmentMethod"]=json!(selected);
-    if selected!="PARCEL"{
+    if !bando_data_access::native_rules::sales_channel_policy::policy_has_parcel(selected){
         row["policy"]["sender"]=Value::Null;
         row["policy"]["freight"]=Value::Null;
         row["senderId"]=json!("");
@@ -172,7 +172,7 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
 }
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
-        &&row["policy"]["fulfillmentMethod"]=="PARCEL"
+        &&row["policy"]["fulfillmentMethod"].as_str().is_some_and(bando_data_access::native_rules::sales_channel_policy::policy_has_parcel)
 }
 fn channel_sender_choices(row:&Value,draft:&Value)->(Vec<(String,String)>,String){
     let mut choices=Vec::new();
@@ -662,7 +662,7 @@ fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Valu
         .then(||field(&row["policy"],"fulfillmentMethod"));
     let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
         options.iter().filter(|item|item["active"].as_bool()!=Some(false)&&(!account||account_complete(item))&&
-            fulfillment.as_deref().is_none_or(|method|bando_data_access::dispatch_supports_fulfillment(item,method)))
+            fulfillment.as_deref().is_none_or(|method|bando_data_access::native_rules::sales_channel_policy::dispatch_supports_channel_fulfillment(item,method)))
             .map(|item|(field(item,"id"),display(item))));
     settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices);
     if field(row,key)!=selected{row[key]=json!(selected);}
@@ -1763,11 +1763,12 @@ impl SettingsView{
                             }
                             if current_policy&&modal.tab==2{
                                 sections.section("상품 인도 설정",|ui|{
-                                    let methods=bando_data_access::DISPATCH_FULFILLMENT_METHODS;
+                                    let methods=bando_data_access::DISPATCH_FULFILLMENT_METHODS.into_iter()
+                                        .chain(std::iter::once((bando_data_access::native_rules::sales_channel_policy::PARCEL_QUICK,"택배 / 퀵 배송")));
                                     let mut selected=field(&modal.row["policy"],"fulfillmentMethod");
-                                    let caption=methods.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
+                                    let caption=methods.clone().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|label).unwrap_or("선택");
                                     if settings_layout::form_selection_controls(ui,"상품 인도 방식",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
-                                        methods.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
+                                        methods.map(|(id,label)|(id.to_string(),label.to_string()))){
                                         channel_set_fulfillment(&mut modal.row,&selected);
                                     }
                                     directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);

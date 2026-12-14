@@ -2835,7 +2835,7 @@ impl ManualWorkspace {
                                                             items_ui.add_space(theme::SPACE_8);
                                                             let origin=text(row,"dispatchOrigin");
                                                             let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&current_method.is_none())));
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))));
                                                             if let Some(checked)=quick{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));

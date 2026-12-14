@@ -187,6 +187,22 @@ pub const FULFILLMENT_METHODS:[(&str,&str);6]=[
     ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
     ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
 ];
+/// This is a channel capability, not an actual delivery method or location code.
+pub const PARCEL_QUICK:&str="PARCEL_QUICK";
+pub fn policy_has_parcel(method:&str)->bool{matches!(method,"PARCEL"|PARCEL_QUICK)}
+pub fn valid_policy_fulfillment(method:&str)->bool{
+    method==PARCEL_QUICK||FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)
+}
+pub fn shipment_fulfillment_method(method:&str,quick:bool)->&str{
+    if method==PARCEL_QUICK{if quick{"QUICK"}else{"PARCEL"}}else{method}
+}
+/// A default location may support either permitted method; the actual
+/// shipment location is validated against its selected method on transfer.
+pub fn dispatch_supports_channel_fulfillment(row:&Value,method:&str)->bool{
+    if method==PARCEL_QUICK{
+        dispatch_supports_fulfillment(row,"PARCEL")||dispatch_supports_fulfillment(row,"QUICK")
+    }else{dispatch_supports_fulfillment(row,method)}
+}
 /// One shared capability predicate for settings and actual fulfillment.
 pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
     FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)&&
@@ -225,7 +241,7 @@ impl CurrentSalesChannelPolicy{
         Ok(policy)
     }
     pub fn validate(&self)->Result<(),String>{
-        if !FULFILLMENT_METHODS.iter().any(|(code,_)|*code==self.fulfillment_method.as_str()){
+        if !valid_policy_fulfillment(&self.fulfillment_method){
             return Err("상품 인도 방식을 선택하세요.".into());
         }
         if self.transaction_type==TransactionType::B2C&&
@@ -235,7 +251,7 @@ impl CurrentSalesChannelPolicy{
         if self.sender==Some(SenderPolicy::BusinessDefault){
             return Err("판매 경로에서 송하인을 직접 선택하세요.".into());
         }
-        if self.fulfillment_method=="PARCEL"{
+        if policy_has_parcel(&self.fulfillment_method){
             if self.sender.is_none()||self.freight.is_none(){return Err("택배 송하인과 운임 기준을 선택하세요.".into());}
         }else if self.sender.is_some()||self.freight.is_some(){
             return Err("택배를 사용하지 않는 경로에 택배 송하인 또는 운임 정책을 지정할 수 없습니다.".into());
@@ -528,6 +544,14 @@ fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
         "vat":{"enabled":true,"rateBps":1000}});
     let row=json!({"policy":current});
     assert_eq!(read_channel_policy(&row).unwrap().unwrap().to_value().unwrap(),row["policy"]);
+    let mut mixed=row.clone();
+    mixed["policy"]["fulfillmentMethod"]=json!(PARCEL_QUICK);
+    assert_eq!(read_channel_policy(&mixed).unwrap().unwrap().to_value().unwrap(),mixed["policy"]);
+    assert_eq!(shipment_fulfillment_method(PARCEL_QUICK,false),"PARCEL");
+    assert_eq!(shipment_fulfillment_method(PARCEL_QUICK,true),"QUICK");
+    assert!(!dispatch_supports_fulfillment(&json!({"fulfillmentMethods":[PARCEL_QUICK]}),PARCEL_QUICK));
+    mixed["policy"]["freight"]=Value::Null;
+    assert!(read_channel_policy(&mixed).is_err());
     let legacy=stage_legacy_channel(&json!({"id":"old"}),"DEALER").unwrap();
     assert!(matches!(read_channel_policy(&legacy).unwrap(),Some(ChannelPolicy::Legacy(_))));
     assert_eq!(read_channel_policy(&legacy).unwrap().unwrap().to_value().unwrap(),legacy["policy"]);

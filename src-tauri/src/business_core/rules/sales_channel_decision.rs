@@ -38,7 +38,7 @@ pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
 /// by later steps. Price/VAT/sender results already have their own fields.
 pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
     ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
-    use super::sales_channel_policy::{TransactionType,FULFILLMENT_METHODS,parse_freight};
+    use super::sales_channel_policy::{TransactionType,valid_policy_fulfillment,policy_has_parcel,parse_freight};
     if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
         if let Some(terms)=order.pointer("/confirmationSnapshot/salesChannelTerms"){
             if order.pointer("/confirmationSnapshot/data/salesChannelId")!=order.get("salesChannelId"){
@@ -49,10 +49,10 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
                 _=>return Err("확정 거래 유형 근거 누락".into()),
             };
             let method=str_field(terms,"fulfillmentMethod");
-            if !FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method){
+            if !valid_policy_fulfillment(method){
                 return Err("확정 상품 인도 방식 근거 누락".into());
             }
-            let freight=if method=="PARCEL"{Some(parse_freight(terms)?)}else{
+            let freight=if policy_has_parcel(method){Some(parse_freight(terms)?)}else{
                 if !terms.get("freight").is_some_and(Value::is_null){
                     return Err("확정 운임 기준이 인도 방식과 일치하지 않습니다.".into());
                 }
@@ -66,6 +66,17 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
         return Ok(None);
     }
     Ok(current_reception_policy(state,order,client)?.map(|p|(p.transaction_type,p.fulfillment_method,p.freight)))
+}
+
+/// Resolve the actual delivery from the existing recipient flag, leaving
+/// single-method and historical frozen terms unchanged.
+pub fn current_shipment_terms(state:&Value,order:&Value,client:&Value,row:&Value)
+    ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
+    Ok(current_order_terms(state,order,client)?.map(|(transaction,method,freight)|{
+        let actual=super::sales_channel_policy::shipment_fulfillment_method(&method,flag(row,"quickDelivery")).to_owned();
+        let freight=if actual=="PARCEL"{freight}else{None};
+        (transaction,actual,freight)
+    }))
 }
 
 pub fn is_current_order(state:&Value,order:&Value)->bool{

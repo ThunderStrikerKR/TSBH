@@ -194,6 +194,8 @@ fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle()
     // The missing existing dealer-delivery equivalent uses the registered
     // sender and the real confirmation-button action, not a bank receipt.
     receipt_lifecycle_sqlite(Some("B2B"),"PARCEL",true);
+    receipt_lifecycle_sqlite(Some("B2B"),"PARCEL_QUICK",false);
+    receipt_lifecycle_sqlite(Some("B2B"),"PARCEL_QUICK",true);
 }
 
 // Reuse the existing full native SQLite lifecycle rather than construct a
@@ -202,6 +204,9 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     let current=transaction.is_some();
     let consumer=transaction==Some("B2C");
     let pickup=method=="PICKUP";
+    let mixed=method=="PARCEL_QUICK";
+    let button_payment=dealer_delivery||mixed;
+    let prepaid=consumer||button_payment;
     let registered_sender=consumer||dealer_delivery;
     let charge=if pickup{0}else{3000};
     let total=30000+charge;
@@ -225,7 +230,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         "id":"client:unconfirmed-draft",
         "name":"합성 미확정 거래처",
         "tier":"retail",
-        "payment":if dealer_delivery{"PREPAID"}else{"POSTPAID"},
+        "payment":if button_payment{"PREPAID"}else{"POSTPAID"},
         "shippingFeeExcluded":false,
         "defaultApplyVat":false,
         "address":"서울특별시 강남구 테헤란로 123",
@@ -245,7 +250,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     if current{
         initial["settings"]["dispatchLocations"]=json!([
             {"id":"STORE","name":"매장","active":true,"mode":"DIRECT","fulfillmentMethods":["PARCEL"]},
-            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":["PARCEL","PICKUP"]}
+            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":if mixed{json!(["PARCEL","PICKUP","QUICK"])}else{json!(["PARCEL","PICKUP"])}}
         ]);
         initial["settings"]["senderProfiles"]=json!([{"id":"sender:lifecycle","active":true,
             "name":if dealer_delivery{json!("합성 등록 송하인")}else{client["name"].clone()},
@@ -337,9 +342,23 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             draft["recipients"][0]["address"]=json!("");
             draft["recipients"][0]["addressStatus"]=json!("INCOMPLETE");
         }else{draft["recipients"][0]["shippingCharges"]=json!({"FACTORY":charge});}
+        if mixed{
+            let mut quick=draft["recipients"][0].clone();
+            quick["id"]=json!("recipient:unconfirmed-draft-quick");
+            quick["name"]=json!("합성 퀵 수취인");
+            quick["items"][0]["id"]=json!("item:unconfirmed-draft-quick");
+            quick["quickDelivery"]=json!(true);
+            quick["shippingCharges"]=json!({"FACTORY":25000});
+            draft["recipients"].as_array_mut().unwrap().push(quick);
+        }
         let quote=rust("calculate_reception_quote",json!({"state":saved,"order":draft,"client":buyer}))
             .expect("selected current route must quote before entering the operational ledger");
-        assert_eq!(quote["totals"]["total"],total);
+        assert_eq!(quote["totals"]["total"],total+if mixed{55000}else{0});
+        if mixed{
+            assert_eq!(quote["freightLines"][0]["fulfillmentMethod"],"PARCEL");
+            assert_eq!(quote["freightLines"][1]["fulfillmentMethod"],"QUICK");
+            assert_eq!(quote["freightLines"][1]["appliedCharge"],25000);
+        }
         draft=quote["order"].clone();
     }
     let reconcile_ids=(0..256).map(|i|format!("draft-reconcile-{i}"))
@@ -386,7 +405,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     if let Some(transaction)=transaction{
         assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["transactionType"],transaction);
         assert_eq!(confirmed["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"],method);
-        assert_eq!(confirmed["orders"][0]["clientSnapshot"]["payment"],if consumer||dealer_delivery{"PREPAID"}else{"POSTPAID"});
+        assert_eq!(confirmed["orders"][0]["clientSnapshot"]["payment"],if prepaid{"PREPAID"}else{"POSTPAID"});
     }
     assert_eq!(confirmed["orders"][0]["receipt"]["original"],raw);
     assert_eq!(confirmed["workflow"]["shipments"][0]["step"],1);
@@ -409,7 +428,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             match wrong{
                 "missing"=>{order["confirmationSnapshot"].as_object_mut().unwrap().remove("salesChannelTerms");}
                 "method"=>{order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!(if pickup{"PARCEL"}else{"PICKUP"});}
-                _=>{order["clientSnapshot"]["payment"]=json!(if consumer||dealer_delivery{"POSTPAID"}else{"PREPAID"});}
+                _=>{order["clientSnapshot"]["payment"]=json!(if prepaid{"POSTPAID"}else{"PREPAID"});}
             }
             let error=write_snapshot(&mut conn,invalid,saved["revision"].as_u64().unwrap(),true)
                 .expect_err("invalid first confirmation must not enter SQLite");
@@ -467,6 +486,18 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             "eventId":"lifecycle:freight","now":at,"actor":"검증 담당자"}));
         persist(&mut reopened,&committed,freight["state"].clone())
     };
+    let quick_id=if mixed{
+        let quick=saved["workflow"]["shipments"].as_array().unwrap().iter()
+            .find(|s|s["recipientId"]=="recipient:unconfirmed-draft-quick").unwrap()["id"].clone();
+        let freight=action(json!({"state":saved,"action":"set_shipment_freight",
+            "shipmentId":quick,"origin":"FACTORY","appliedCharge":26000,
+            "eventId":"lifecycle:quick-freight","now":at,"actor":"검증 담당자"}));
+        saved=persist(&mut reopened,&saved,freight["state"].clone());
+        let totals=rust("calculate_shipment_totals",json!({"state":saved,"shipmentId":quick})).unwrap();
+        assert_eq!(totals["shipping"],26000);
+        assert_eq!(totals["total"],56000);
+        quick
+    }else{Value::Null};
     for step in 2..=3 {
         let result=action(json!({"state":saved,"action":"advance_group","groupId":group_id,
             "eventId":format!("lifecycle:step:{step}"),"now":at,"actor":"검증 담당자",
@@ -478,12 +509,12 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     assert_eq!(totals["subtotal"],30000);
     assert_eq!(totals["shipping"],charge);
     assert_eq!(totals["total"],total);
-    if consumer||dealer_delivery{
+    if prepaid{
         assert!(rust("apply_workflow_action",json!({"state":saved,"action":"advance_group","groupId":group_id,
             "eventId":"lifecycle:unpaid","now":at,"actor":"검증 담당자"})).is_err());
         assert_eq!(get_snapshot(&reopened).unwrap(),saved);
     }
-    let approval=if dealer_delivery{
+    let approval=if button_payment{
         action(json!({"state":saved,"action":"confirm_group_payment","groupId":group_id,
             "confirmationId":"lifecycle:button-confirmation",
             "eventId":"lifecycle:approval","now":at,"actor":"검증 담당자"}))
@@ -531,6 +562,20 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     }
     assert_eq!(queued["entries"].as_array().unwrap().len(),1);
     let queue_id=queued["entries"][0]["id"].clone();
+    if mixed{
+        assert_eq!(queued["entries"][0]["shipmentId"],shipment_id);
+        assert_eq!(saved["workflow"]["queue"].as_array().unwrap().len(),1);
+        let quick=saved["workflow"]["shipments"].as_array().unwrap().iter().find(|s|s["id"]==quick_id).unwrap();
+        assert_eq!(quick["transferred"],true);
+        assert_eq!(quick["quickSnapshot"]["recipient"]["quickDelivery"],true);
+        assert_eq!(quick["quickSnapshot"]["sender"],json!({}));
+        assert_eq!(quick["quickSnapshot"]["shipping"],26000);
+        assert_eq!(saved["workflow"]["payments"],json!([]));
+        let allocations=saved["workflow"]["confirmations"][0]["allocations"].as_array().unwrap();
+        assert_eq!(allocations.len(),2);
+        assert!(allocations.iter().any(|a|a["shipmentId"]==quick_id&&a["amount"]==56000));
+        assert!(allocations.iter().any(|a|a["shipmentId"]==shipment_id&&a["amount"]==33000));
+    }
     let preview=output("prepare_factory_export",json!({"state":saved,"ids":[queue_id]}));
     assert_eq!(preview["rows"][0]["values"][11],
         if dealer_delivery{json!("합성 등록 송하인")}else{client["name"].clone()});
@@ -543,6 +588,22 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         "exportId":"lifecycle:export","eventId":"lifecycle:export-event"}));
     saved=persist(&mut reopened,&saved,exported["next"].clone());
     assert_eq!(saved["workflow"]["queue"][0]["status"],"EXPORTED");
+    if mixed{
+        let quick=action(json!({"state":saved,"action":"save_quick_driver_phone",
+            "shipmentId":quick_id,"phone":"010-9876-5432","eventId":"lifecycle:quick-driver",
+            "now":at,"actor":"검증 담당자"}));
+        saved=persist(&mut reopened,&saved,quick["state"].clone());
+        let quick=saved["workflow"]["shipments"].as_array().unwrap().iter().find(|s|s["id"]==quick_id).unwrap();
+        assert_eq!(quick["quickDriverPhone"],"010-9876-5432");
+        assert_eq!(quick["quickDispatchedAt"],at);
+        assert_eq!(quick["actualFreight"]["FACTORY"],26000);
+        assert_eq!(saved["workflow"]["queue"].as_array().unwrap().len(),1);
+        drop(reopened);
+        let final_reopen=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+        assert_eq!(get_snapshot(&final_reopen).unwrap(),saved);
+        assert_eq!(saved["orders"][0]["confirmationSnapshot"],first_confirmation);
+        return;
+    }
     let report=|state:&Value| {
         let history=rust("list_order_history",json!({"state":state,"query":"","date":"2026-11-25"})).unwrap();
         assert_eq!(history.as_array().unwrap().len(),1);

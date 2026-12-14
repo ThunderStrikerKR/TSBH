@@ -162,7 +162,9 @@ pub(super) fn resolve_shipment(
     let mut result=resolve_recipient(recipient)?;
     // Frozen non-parcel fulfillment is never a parcel locality surcharge.
     if order.pointer("/confirmationSnapshot/salesChannelTerms/fulfillmentMethod")
-        .and_then(Value::as_str).is_some_and(|method|matches!(method,"QUICK"|"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")){
+        .and_then(Value::as_str).is_some_and(|method|
+            matches!(super::sales_channel_policy::shipment_fulfillment_method(method,super::flag(recipient,"quickDelivery")),
+                "QUICK"|"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")){
         result["checked"]=json!(false);
         result["suggestedChecked"]=json!(false);
         result["status"]=json!("none");

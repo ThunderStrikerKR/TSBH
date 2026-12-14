@@ -388,6 +388,7 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             if let Some(method)=native_ship.get("fulfillmentMethod"){
                 display_recipient["_fulfillmentMethod"]=method.clone();
             }
+            if native_ship["quickDeliveryEditable"]==true{display_recipient["_quickDeliveryEditable"]=json!(true);}
             if crate::gateway::rules::legacy_direct_payment(state,order){
                 display_recipient["_directShipment"]=json!(true);
             }

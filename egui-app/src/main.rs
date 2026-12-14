@@ -883,6 +883,10 @@ pub(crate) fn indexed_fulfillment_method<'a>(quote:Option<&'a QuoteDisplayIndex>
     quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?
         ["fulfillmentMethod"].as_str()
 }
+pub(crate) fn indexed_quick_editable(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
+    quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
+        .is_none_or(|line|line["fulfillmentMethod"].is_null()||line["quickDeliveryEditable"]==true)
+}
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
     if recipient["quickDelivery"]==true{return false;}
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
@@ -8834,7 +8838,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             .and_then(serde_json::Value::as_str);
                                         let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
                                             contents,origin,origin_editable,
-                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&current_method.is_none()))
+                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true)))
                                         );
                                         workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
                                         if let (Some(checked),Some(origin))=(quick,origins.first()){
@@ -9768,7 +9772,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         items_ui.add_space(theme::SPACE_8);
                                         let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&current_method.is_none())));
+                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))));
                                         if let Some(checked)=quick{
                                             inline_command=Some((InlineTarget{
                                                 recipient_id:recipient_id.to_owned(),item_id:None,field:"quickDelivery"

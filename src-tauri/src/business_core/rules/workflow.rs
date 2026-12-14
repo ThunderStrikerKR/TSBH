@@ -153,7 +153,7 @@ fn row_origins(row: &Value) -> Vec<&str> {
 /// fulfillment mismatch. Legacy orders retain their established route.
 pub(super) fn validate_current_transfer(state:&Value,order:&Value,row:&Value)->Result<(),String>{
     let client=party(state,order).unwrap_or(&Value::Null);
-    if let Some((_,method,_))=super::sales_channel_decision::current_order_terms(state,order,client)?{
+    if let Some((_,method,_))=super::sales_channel_decision::current_shipment_terms(state,order,client,row)?{
         let origins=row_origins(row);
         if origins.is_empty()||origins.iter().any(|origin|
             !super::shipping::active_dispatch_location(state,origin) ||
@@ -171,9 +171,9 @@ pub(super) fn validate_current_transfer(state:&Value,order:&Value,row:&Value)->R
 
 /// Existing parcel and quick completion writers must not reinterpret an
 /// order's frozen fulfillment choice, even through a direct native request.
-fn validate_current_completion(state:&Value,order:&Value,expected:&str)->Result<(),String>{
+fn validate_current_completion(state:&Value,order:&Value,row:&Value,expected:&str)->Result<(),String>{
     let client=party(state,order).unwrap_or(&Value::Null);
-    if super::sales_channel_decision::current_order_terms(state,order,client)?
+    if super::sales_channel_decision::current_shipment_terms(state,order,client,row)?
         .is_some_and(|(_,method,_)|method!=expected){
         return Err("판매 경로에 지정된 상품 인도 방식과 완료 처리가 일치하지 않습니다.".into());
     }
@@ -196,7 +196,7 @@ pub(super) fn billable_fee_total(state:&Value,ship:&Value,row:&Value,order:&Valu
     let exempt=if super::sales_channel_decision::is_current_order(state,order){
         super::shipping::reception_client_exempt(order,state,client).ok()?
     }else{flag(client,"shippingFeeExcluded")};
-    let nonparcel=super::sales_channel_decision::current_order_terms(state,order,client).ok()?
+    let nonparcel=super::sales_channel_decision::current_shipment_terms(state,order,client,row).ok()?
         .is_some_and(|(_,method,_)|method!="PARCEL");
     let fee=if nonparcel{
         let origins=row_origins(row);
@@ -1166,12 +1166,15 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let order=&state["orders"][oi];
             let client=party(&state,order).unwrap_or(&Value::Null);
             let terms=super::sales_channel_decision::current_order_terms(&state,order,client)?;
-            let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
+            let next_quick=requested_quick.unwrap_or_else(||flag(&recipient,"quickDelivery"));
+            let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|
+                super::sales_channel_policy::shipment_fulfillment_method(method,next_quick)!="PARCEL");
             if nonparcel&&requested_remote.is_some(){
                 return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
             }
             if let Some(quick)=requested_quick{
-                if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=quick){
+                if terms.as_ref().is_some_and(|(_,method,_)|
+                    method!=super::sales_channel_policy::PARCEL_QUICK&&(method=="QUICK")!=quick){
                     return Err("판매 경로에 지정된 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
                 }
             }
@@ -1358,7 +1361,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // Freeze only the existing billing result and per-location
                 // handover mode. No sender or parcel export belongs here.
                 let client=party(&state,&order).ok_or("거래처 정보를 확인하세요.")?;
-                let terms=super::sales_channel_decision::current_order_terms(&state,&order,client)?;
+                let terms=super::sales_channel_decision::current_shipment_terms(&state,&order,client,&row)?;
                 let current_quick=terms.as_ref().is_some_and(|(_,method,_)|method=="QUICK");
                 if let Some((_,method,_))=terms.filter(|(_,method,_)|!matches!(method.as_str(),"PARCEL"|"QUICK")){
                     let totals=shipment_totals(&state,&ship_id)?;
@@ -1477,7 +1480,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 !flag(ship,"transferred") || !flag(row,"quickDelivery"){
                 return Err("처리 완료된 퀵 배송 건을 선택하세요.".into());
             }
-            validate_current_completion(&state,order,"QUICK")?;
+            validate_current_completion(&state,order,row,"QUICK")?;
             if str_field(ship,"quickDriverPhone")==phone{return Ok(json!({"state":state,"unchanged":true}));}
             if str_field(ship,"quickDriverPhone").is_empty(){
                 let frozen=field(ship,"quickSnapshot");
@@ -1956,7 +1959,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 has_value(field(&state["orders"][oi],"deletedAt"))||has_value(field(ship,"delivery")){
                 return Err("발송 확인된 미완료 직접 출고 건만 입력하세요.".into());
             }
-            validate_current_completion(&state,&state["orders"][oi],"PARCEL")?;
+            validate_current_completion(&state,&state["orders"][oi],recipient,"PARCEL")?;
             let value=req(payload,"value")?;
             let tracking=required_str(value,"tracking")?.chars().filter(|c|*c!='-'&&!c.is_whitespace()).collect::<String>();
             if !super::factory_reply::valid_tracking(&tracking)||safe(field(value,"actual")).is_none(){
@@ -2004,7 +2007,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     flag(ship,"legacyArchived")||has_value(field(&order,"deletedAt")){
                     return Err("인도 완료할 주문을 확인하세요.".into());
                 }
-                validate_current_completion(&state,&order,method)?;
+                validate_current_completion(&state,&order,&recipient,method)?;
                 if !flag(field(payload,"value"),"handoverConfirmed"){
                     return Err("상품 인도 여부를 확인하세요.".into());
                 }
@@ -2031,7 +2034,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     Value::Null,delivery,&group_id)?;
                 return Ok(json!({"state":state,"completed":true}));
             }
-            validate_current_completion(&state,&order,"PARCEL")?;
+            validate_current_completion(&state,&order,&recipient,"PARCEL")?;
             let ship=state["workflow"]["shipments"][si].clone();
             let origins=row_origins(&recipient);
             for q in rows(field(&state["workflow"],"queue"))
@@ -2127,7 +2130,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     .ok_or("운임 조합 ID 누락")?.to_string();
                 let delivery_id=delivery_ids[index].as_str().filter(|v|!v.is_empty())
                     .ok_or("배송 증빙 ID 누락")?.to_string();
-                let learn=if let Some((_,method,freight))=super::sales_channel_decision::current_order_terms(&state,&order,client)?{
+                let learn=if let Some((_,method,freight))=super::sales_channel_decision::current_shipment_terms(&state,&order,client,&recipient)?{
                     method=="PARCEL"&&matches!(freight,Some(super::sales_channel_policy::FreightPolicy::DeliveryGroup))
                         &&!flag(&recipient,"quickDelivery")
                 }else{super::shipping::parcel_combination_allowed(&order,&recipient)};
@@ -2412,7 +2415,7 @@ mod quick_delivery_workflow_tests{
         json!({"id":"o","clientId":"c","orderType":"AGENCY","confirmedAt":"2026-12-14",
             "salesChannelId":"channel","confirmationSnapshot":{"data":{"salesChannelId":"channel"},
                 "salesChannelTerms":{"transactionType":"B2B","fulfillmentMethod":method,
-                    "freight":if method=="PARCEL"{json!("DELIVERY_GROUP")}else{Value::Null}}}})
+                    "freight":if super::sales_channel_policy::policy_has_parcel(method){json!("DELIVERY_GROUP")}else{Value::Null}}}})
     }
 
     #[test]
@@ -2424,24 +2427,33 @@ mod quick_delivery_workflow_tests{
         let quick=frozen_fulfillment("QUICK");
         assert!(validate_current_transfer(&state,&parcel,&row).is_ok());
         assert!(validate_current_transfer(&state,&quick,&row).is_err());
-        assert!(validate_current_completion(&state,&parcel,"PARCEL").is_ok());
-        assert!(validate_current_completion(&state,&quick,"PARCEL").is_err());
+        assert!(validate_current_completion(&state,&parcel,&row,"PARCEL").is_ok());
+        assert!(validate_current_completion(&state,&quick,&row,"PARCEL").is_err());
         row["quickDelivery"]=json!(true);
         assert!(validate_current_transfer(&state,&quick,&row).is_ok());
         assert!(validate_current_transfer(&state,&parcel,&row).is_err());
-        assert!(validate_current_completion(&state,&quick,"QUICK").is_ok());
+        assert!(validate_current_completion(&state,&quick,&row,"QUICK").is_ok());
         row["quickDelivery"]=json!(false);
         for method in ["CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
             let order=frozen_fulfillment(method);
             assert!(validate_current_transfer(&state,&order,&row).is_ok());
-            assert!(validate_current_completion(&state,&order,"PARCEL").is_err());
-            assert!(validate_current_completion(&state,&order,"QUICK").is_err());
+            assert!(validate_current_completion(&state,&order,&row,"PARCEL").is_err());
+            assert!(validate_current_completion(&state,&order,&row,"QUICK").is_err());
         }
+        let mixed=frozen_fulfillment(super::sales_channel_policy::PARCEL_QUICK);
+        assert!(validate_current_transfer(&state,&mixed,&row).is_ok());
+        assert!(validate_current_completion(&state,&mixed,&row,"PARCEL").is_ok());
+        assert!(validate_current_completion(&state,&mixed,&row,"QUICK").is_err());
+        row["quickDelivery"]=json!(true);
+        assert!(validate_current_transfer(&state,&mixed,&row).is_ok());
+        assert!(validate_current_completion(&state,&mixed,&row,"QUICK").is_ok());
+        assert!(validate_current_completion(&state,&mixed,&row,"PARCEL").is_err());
+        row["quickDelivery"]=json!(false);
         row["items"][0]["origin"]=json!("missing");
         assert!(validate_current_transfer(&state,&parcel,&row).is_err());
         // The historical path has no frozen v2 policy requirement.
         assert!(validate_current_transfer(&state,&json!({"orderType":"AGENCY"}),&row).is_ok());
-        assert!(validate_current_completion(&state,&json!({"orderType":"AGENCY"}),"PARCEL").is_ok());
+        assert!(validate_current_completion(&state,&json!({"orderType":"AGENCY"}),&row,"PARCEL").is_ok());
     }
 
     #[test]
