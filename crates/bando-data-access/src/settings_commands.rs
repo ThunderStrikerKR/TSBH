@@ -40,40 +40,21 @@ pub fn sender_reference_counts(settings:&Value,id:&str)->[usize;3]{
     ["businessProfiles","salesChannels","dispatchLocations"].map(|key|
         settings[key].as_array().into_iter().flatten().filter(|row|row["senderId"].as_str()==Some(id)).count())
 }
-pub fn legacy_sender(settings:&Value)->Option<&Value>{
-    settings["senderProfiles"].as_array()?.iter().find(|row|row["legacyDefault"]==true)
-}
-pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
-    let mut rows=settings["senderProfiles"].as_array().into_iter().flatten().filter(|row|row["legacyDefault"]==true);
-    let Some(sender)=rows.next() else{return Ok(false);};
-    if rows.next().is_some(){return Err("기존 기본 송하인 연결은 하나만 유지할 수 있습니다.".into());}
-    if sender["active"]==false{return Err("기존 기본 송하인은 사용 중지할 수 없습니다.".into());}
-    let sender=sender.clone();
-    let address=format!("{} {}",sender["address"].as_str().unwrap_or("").trim(),sender["detailAddress"].as_str().unwrap_or("").trim()).trim().to_owned();
-    let mut changed=false;
-    for (key,field) in [("senderName","name"),("senderPostcode","postcode"),("senderPhone","phone"),("senderMobile","mobile")]{
-        let next=serde_json::json!(sender[field].as_str().unwrap_or(""));
-        if settings[key]!=next{settings[key]=next;changed=true;}
-    }
-    if settings["senderAddress"]!=address{settings["senderAddress"]=serde_json::json!(address);changed=true;}
-    let official=&sender["officialAddress"];
-    let next=if official.is_object()&&official["postcode"]==settings["senderPostcode"]{
-        if official["verifiedAddress"]==settings["senderAddress"]{official.clone()}
-        else if official["verifiedAddress"]==sender["address"]&&official["matchedAddress"]==sender["address"]
-            &&official["detailAddress"].as_str()==Some("")&&sender["address"].as_str().is_some_and(|v|!v.trim().is_empty()){
-            // Only the base is official; the suffix remains employee input.
-            let mut combined=official.clone();
-            combined["verifiedAddress"]=settings["senderAddress"].clone();
-            combined["detailAddress"]=serde_json::json!(sender["detailAddress"].as_str().unwrap_or("").trim());
-            combined
-        }else{Value::Null}
-    }else{Value::Null};
-    if settings["senderOfficialAddress"]!=next{settings["senderOfficialAddress"]=next;changed=true;}
-    Ok(changed)
-}
+pub use crate::rules::sender_profile::{legacy_sender,project_legacy_sender};
 /// The before-image is authoritative. An explicit order selection is not a
 /// settings reference and must not be deleted or silently disabled by a master edit.
 pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Result<(),String>{
+    // Only a newly selected business default must be active. Existing
+    // unchanged references are not reinterpreted by unrelated edits.
+    for business in after["businessProfiles"].as_array().into_iter().flatten(){
+        let Some(id)=business["senderId"].as_str().filter(|id|!id.is_empty())else{continue;};
+        let unchanged=before["businessProfiles"].as_array().into_iter().flatten()
+            .any(|old|old["id"]==business["id"]&&old["senderId"].as_str()==Some(id));
+        if !unchanged&&!after["senderProfiles"].as_array().into_iter().flatten()
+            .any(|sender|sender["id"].as_str()==Some(id)&&sender["active"]!=false){
+            return Err("사용 중인 기본 송하인을 선택하세요.".into());
+        }
+    }
     if let Some(old)=legacy_sender(before){
         if legacy_sender(after).is_none_or(|row|row["id"]!=old["id"]){
             return Err("기존 기본 송하인 연결은 유지해야 합니다.".into());
@@ -261,7 +242,7 @@ fn apply_settings_changes_with_working_refs(
         let mut next=state["settings"].clone();for (key,value) in changes{next[key]=value.clone();}
         validate_sales_channel_transition_with_working_refs(&state,&next,working_refs)?;
     }
-    let prior_sender_settings=changes.contains_key("senderProfiles").then(||state["settings"].clone());
+    let prior_sender_settings=(changes.contains_key("senderProfiles")||changes.contains_key("businessProfiles")).then(||state["settings"].clone());
     let prior_address=state["settings"].get("senderAddress").cloned().unwrap_or(Value::Null);
     let prior_notices=state["settings"].get("provisionalProductNotices").cloned().unwrap_or(Value::Null);
     {

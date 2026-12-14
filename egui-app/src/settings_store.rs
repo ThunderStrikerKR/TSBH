@@ -172,7 +172,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         .map_err(|_|"설정 저장 트랜잭션 시작 실패")?;
     let (revision,mut settings)=read_local(&tx)?;
     if required_revision.is_some_and(|expected|expected!=revision){return Err("설정이 변경되었습니다. 다시 불러온 후 이전하세요.".into());}
-    let prior_sender_settings=changes.contains_key("senderProfiles").then(||settings.clone());
+    let prior_sender_settings=(changes.contains_key("senderProfiles")||changes.contains_key("businessProfiles")).then(||settings.clone());
     let working_refs=if changes.contains_key("salesChannels")||changes.contains_key("businessProfiles"){
         working_directory_refs(PreviewStore::read_source(&tx)?)
     }else{Vec::new()};

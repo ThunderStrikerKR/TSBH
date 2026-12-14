@@ -52,14 +52,7 @@ impl SenderModal{
         row:json!({}),notice:String::new(),location_selection:None,
     }}
 }
-fn sender_identity(row:&Value)->[String;5]{
-    ["name","postcode","address","phone","mobile"].map(|key|{
-        let value=if key=="address"{sender_address(row)}else{field(row,key)};
-        if matches!(key,"phone"|"mobile"|"postcode"){
-            value.chars().filter(|c|!c.is_whitespace()&&*c!='-').collect()
-        }else{value.split_whitespace().collect::<Vec<_>>().join(" ")}
-    })
-}
+use bando_data_access::native_rules::sender_profile::{sender_identity,sender_address,legacy_sender_row,prepare_legacy_sender_import};
 fn sender_complete(row:&Value)->bool{
     !field(row,"name").trim().is_empty()&&!field(row,"address").trim().is_empty()&&
         (!field(row,"phone").trim().is_empty()||!field(row,"mobile").trim().is_empty())
@@ -68,15 +61,6 @@ fn sender_caption(row:&Value)->String{
     let alias=field(row,"alias");
     let name=field(row,"name");
     if alias.trim().is_empty(){name}else{format!("{name} ({alias})")}
-}
-fn sender_address(row:&Value)->String{
-    format!("{} {}",field(row,"address"),field(row,"detailAddress")).trim().to_owned()
-}
-fn legacy_sender_row(settings:&Value)->Value{
-    json!({"name":field(settings,"senderName"),"address":field(settings,"senderAddress"),
-        "postcode":field(settings,"senderPostcode"),"phone":field(settings,"senderPhone"),
-        "mobile":field(settings,"senderMobile"),"officialAddress":settings["senderOfficialAddress"],
-        "active":true})
 }
 struct DirectoryDetail{
     active:bool,used:bool,current:bool,counts:[usize;3],
@@ -1298,6 +1282,7 @@ impl SettingsView{
         let Some(mut modal)=self.business_modal.take()else{return;};
         let rows=self.draft["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let accounts=self.draft["accounts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let senders=self.draft["senderProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let original=self.draft["businessProfiles"].as_array().into_iter().flatten()
             .find(|row|!field(&modal.row,"id").is_empty()&&row["id"]==modal.row["id"]).cloned();
         let permissions=original.as_ref().map(|row|self.directory_detail(settings_registry::Role::Business,row));
@@ -1390,6 +1375,7 @@ impl SettingsView{
                                 });
                                 sections.section("기본 업무 설정",|ui|{
                                     directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true,FieldRow::Editor);
+                                    directory_picker(ui,&mut modal.row,"senderId","기본 송하인",senders,false,FieldRow::Editor);
                                     if !legacy_catalogs.is_empty(){
                                         ui.add_enabled_ui(!catalog_locked,|row|{
                                             directory_picker(row,&mut modal.row,"legacyCatalogKey","기존 상품군",&legacy_catalogs,false,FieldRow::Editor);
@@ -1688,23 +1674,20 @@ impl SettingsView{
             form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
             if exact.is_empty(){
                 if crate::button::action(form,"기존 송하인 가져오기",ButtonRole::Standard,editable).clicked(){
-                    let mut row=legacy.clone();row["id"]=json!(settings_store::new_account_id());row["legacyDefault"]=json!(true);
-                    choice=Some(row);
+                    choice=Some(None);
                 }
             }else{
                 for row in exact{
                     if crate::button::action(form,&format!("등록된 송하인 연결: {}",sender_caption(row)),ButtonRole::Standard,editable).clicked(){
-                        let mut row=row.clone();row["legacyDefault"]=json!(true);choice=Some(row);
+                        choice=Some(Some(field(row,"id")));
                     }
                 }
             }
-            if let Some(row)=choice{
-                let mut next=self.draft.clone();
-                let mut rows=rows;
-                if let Some(old)=rows.iter_mut().find(|r|r["id"]==row["id"]){*old=row;}else{rows.push(row);}
-                next["senderProfiles"]=json!(rows);
-                match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
-                    Ok(())=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
+            if let Some(selected)=choice{
+                let new_id=if selected.is_none(){settings_store::new_account_id()}else{String::new()};
+                match prepare_legacy_sender_import(&self.draft,selected.as_deref(),&new_id)
+                    .and_then(|next|{bando_data_access::validate_business_directory(&next)?;Ok(next)}){
+                    Ok(next)=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
                     Err(error)=>self.error=Some(error),
                 }
             }

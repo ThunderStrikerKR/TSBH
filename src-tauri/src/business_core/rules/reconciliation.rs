@@ -251,17 +251,7 @@ pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
 // order path may use the old source parser.
 /// Resolve a registry reference as a whole identity, without mixing contact
 /// details from another sender. Inactive entries remain in frozen history.
-fn registered_sender(state:&Value,id:&str)->Value{
-    let Some(sender)=find_by_id(field(field(state,"settings"),"senderProfiles"),id)
-        .filter(|s|!id.is_empty()&&field(s,"active").as_bool()!=Some(false))
-        else{return json!({});};
-    let mut value=sender.clone();
-    let detail=str_field(sender,"detailAddress").trim();
-    if !detail.is_empty(){
-        value["address"]=json!(format!("{} {}",str_field(sender,"address").trim(),detail).trim());
-    }
-    value
-}
+use super::sender_profile::registered_sender;
 
 fn delivery_origins(row:&Value)->Vec<&str>{
     let mut origins=Vec::new();
