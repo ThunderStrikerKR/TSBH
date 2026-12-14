@@ -927,7 +927,7 @@ const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";
 
 /// Resolve a grid from the ancestor Ui, never from persistent context data.
 /// Nested children (including disabled groups and collapsing sections)
-/// inherit the same width. Independent windows and transfer forms do not.
+/// inherit the same width. Independent windows own their own grid.
 fn modal_label_grid_width(ui:&Ui)->Option<f32>{
     ui.stack().iter().find_map(|node|node.tags().get_downcast::<f32>(MODAL_LABEL_GRID_TAG).copied())
 }
@@ -936,11 +936,12 @@ pub(crate) fn modal_section_stack<R>(
     ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
 )->R{
     let builder=egui::UiBuilder::new();
-    let builder=if let Some(minimum)=minimum_control_width{
+    let builder=if modal_label_grid_width(ui).is_some(){builder}else{
+        let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
         let width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min(
             (ui.available_width()-theme::SPACE_12-minimum).max(1.0));
         builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,width))
-    }else{builder};
+    };
     ui.scope_builder(builder,|form|{
         modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();
@@ -1450,6 +1451,14 @@ pub(crate) fn modal_labeled_row<R>(
     ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R
 )->R {
     modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_LABEL_WIDTH,control)
+}
+
+/// A grid-owned row has no local width option.
+pub(crate) fn modal_grid_row<R>(
+    ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R
+)->R{
+    let width=modal_label_grid_width(ui).expect("modal grid row requires section stack");
+    modal_labeled_row_with_width(ui,label,width,control)
 }
 
 /// A wider label column for forms containing longer localized captions.

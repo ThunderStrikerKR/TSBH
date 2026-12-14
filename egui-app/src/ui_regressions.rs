@@ -1480,7 +1480,7 @@ pub(crate) mod general_screen_geometry_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_form_controls,assert_rect_geometry};
         for (kind,min_inputs,min_dropdowns) in [(0,9,3),(1,2,1),(2,7,0),(3,1,4),(4,3,0),(5,0,1),(6,7,0),(7,6,3)]{
             for (width,height,scale) in [(1000.0,950.0,1.0),(620.0,650.0,1.25),(1000.0,550.0,1.5)]
-                .into_iter().chain((kind==1).then_some((420.0,550.0,1.0)))
+                .into_iter().chain(matches!(kind,0|1).then_some((420.0,550.0,1.0)))
                 .chain((kind==1).then_some((420.0,950.0,1.0))){
                 let ctx=test_context();
                 let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
@@ -1553,7 +1553,7 @@ pub(crate) mod general_screen_geometry_tests {
                     // its geometry can cause a secondary section-rule failure.
                     crate::ui_test_support::assert_rect_inside("settings form outer",form.outer,screen,0.5);
                     assert!(assert_form_controls(&samples,0.5)>0,"settings form {kind} has no reachable controls");
-                    if matches!(kind,0|1|2|3|7){
+                    {
                         let labels=samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").collect::<Vec<_>>();
                         assert!(!labels.is_empty(),"editor must render grid-owned labels");
                         let first=labels[0].rect;
@@ -1738,24 +1738,25 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!(!controls.is_empty(),"settings form {kind} did not render native controls");
                     // Locate the actual painted search caption, then verify the
                     // input and native button allocations rather than a width estimate.
-                    if kind==1&&frame==2&&(width==420.0||width==1000.0){
-                        let painted=crate::ui_test_support::painted_text_rects(&_output,"주소 검색");
+                    if matches!(kind,0|1|7)&&frame==2&&(width==420.0||width==1000.0){
+                        let caption=if kind==1{"주소 검색"}else{"조회"};
+                        let painted=crate::ui_test_support::painted_text_rects(&_output,caption);
                         let index=controls.iter().position(|control|control.role=="button"&&
                             painted.iter().any(|(rect,clip)|rect.is_positive()&&clip.expand(0.5).contains_rect(*rect)
                                 &&control.rect.expand(0.5).contains_rect(*rect)))
-                            .expect("dispatch address search button");
+                            .expect("native input action button");
                         let input=controls.get(index.checked_sub(1).expect("address input before search"))
-                            .expect("dispatch address input");
+                            .expect("native input preceding action");
                         let button=controls[index];
                         assert_eq!(input.role,"input");
                         if width==420.0{
                             assert!((input.rect.left()-button.rect.left()).abs()<=0.5
                                 &&input.rect.bottom()<=button.rect.top()+0.5,
-                                "narrow address search must stack inside its label column");
+                                "narrow input action must stack inside its label column");
                         }else{
                             assert!(input.rect.right()<=button.rect.left()+0.5
                                 &&(input.rect.center().y-button.rect.center().y).abs()<=0.5,
-                                "wide address search must retain its inline row");
+                                "wide input action must retain its inline row");
                         }
                     }
                     if baseline.is_empty(){

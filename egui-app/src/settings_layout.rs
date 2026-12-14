@@ -73,41 +73,79 @@ pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option
     added
 }
 
-/// Keep the usual label width whenever possible, but reserve the measured
-/// native action minimum before any control in the row is allocated.
-fn action_label_width(ui:&Ui,preferred:f32,action_min:f32)->f32{
-    preferred.min((ui.available_width()-theme::SPACE_12-action_min).max(1.0))
+/// Modal rows must consume the owner grid. Non-modal pages retain their
+/// existing compact/wide field roles.
+#[derive(Clone,Copy)]
+pub(super) enum FieldRow{Editor,CompactPage,WidePage}
+impl FieldRow{
+    pub(super) fn render<R>(self,ui:&mut Ui,label:&str,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
+        match self{
+            Self::Editor=>crate::popup::modal_grid_row(ui,label,control),
+            Self::CompactPage|Self::WidePage=>{
+                let preferred=match self{
+                    Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,
+                    _=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,
+                };
+                let width=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));
+                crate::popup::modal_labeled_row_with_width(ui,label,width,control)
+            }
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+enum InputAction{AddressSearch,BusinessLookup}
+impl InputAction{
+    fn caption(self)->&'static str{
+        match self{Self::AddressSearch=>"주소 검색",Self::BusinessLookup=>"조회"}
+    }
+    fn button_width(self,ui:&Ui)->f32{
+        crate::button::registry_action_width(ui,self.caption(),
+            theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH)
+    }
+    fn enabled(self)->bool{
+        match self{Self::AddressSearch=>cfg!(windows),Self::BusinessLookup=>true}
+    }
 }
 
 const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
 const FULFILLMENT_MIN_PANE_WIDTH:f32=112.0;
 
-/// Measure the native action before allocating the input. The action width is
-/// a minimum, not a cap; a narrow control column must stack rather than grow
-/// the enclosing scroll form. Both address and postcode fields use this owner.
-pub(super) fn address_search_controls(
-    ui:&mut Ui,label:&str,label_width:f32,preferred_input:f32,
+/// Shared measured input/action composition with narrow-width fallback.
+fn input_action_controls(
+    ui:&mut Ui,label:&str,row:FieldRow,preferred_input:f32,action:InputAction,
     input:impl FnOnce(&mut Ui,f32)->egui::Response,
-)->(bool,bool){
-    let button_width=crate::button::registry_action_width(ui,"주소 검색",
-        theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH);
-    // Preserve the normal label column; reserve the measured action even
-    // when the common label row would otherwise leave only 60pt.
-    let label_width=action_label_width(ui,label_width,button_width);
-    crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+)->(egui::Response,egui::Response){
+    let button_width=action.button_width(ui);
+    row.render(ui,label,button_width,|line|{
         let stacked=line.available_width()<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width;
         let draw=|slot:&mut Ui,stacked:bool|{
             let available=slot.available_width();
             let input_width=if stacked{available}else{available-button_width-theme::SPACE_8};
-            let changed=input(slot,preferred_input.min(input_width.max(1.0))).changed();
-            let open=crate::button::action_with_min_width(slot,"주소 검색",
-                theme::ButtonRole::Standard,cfg!(windows),button_width).clicked();
-            (changed,open)
+            let field=input(slot,preferred_input.min(input_width.max(1.0)));
+            let button=crate::button::action_with_min_width(slot,action.caption(),
+                theme::ButtonRole::Standard,action.enabled(),button_width);
+            (field,button)
         };
         if stacked{
             line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner
         }else{draw(line,false)}
     })
+}
+
+pub(super) fn address_search_controls(
+    ui:&mut Ui,label:&str,row:FieldRow,preferred_input:f32,
+    input:impl FnOnce(&mut Ui,f32)->egui::Response,
+)->(bool,bool){
+    let (field,button)=input_action_controls(ui,label,row,preferred_input,InputAction::AddressSearch,input);
+    (field.changed(),button.clicked())
+}
+
+pub(super) fn business_lookup_controls(
+    ui:&mut Ui,input:impl FnOnce(&mut Ui,f32)->egui::Response,
+)->egui::Response{
+    input_action_controls(ui,"사업자등록번호",FieldRow::Editor,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
+        InputAction::BusinessLookup,input).1
 }
 
 /// Capability choices share the existing modal label, responsive pair and
@@ -119,7 +157,7 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
             crate::checkbox::checkbox(pane,&mut selected[index],label,true);
         }
     };
-    crate::popup::modal_labeled_row_with_width(ui,"상품 인도 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+    crate::popup::modal_grid_row(ui,"상품 인도 방식",|line|{
         // The label row is horizontal; the choices must own a vertical
         // child before the shared pair can fall back to a single column.
         crate::checkbox::compact_group(line,|column|{
@@ -165,8 +203,8 @@ fn detail_action_min(ui:&Ui)->f32{
         .fold(0.0,f32::max)
 }
 fn editor_control_min(ui:&Ui)->f32{
-    detail_action_min(ui).max(crate::button::registry_action_width(ui,"주소 검색",
-        theme::ButtonRole::Standard,theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH))
+    detail_action_min(ui).max(InputAction::AddressSearch.button_width(ui))
+        .max(InputAction::BusinessLookup.button_width(ui))
 }
 
 /// Closed detail commands; the caller supplies permission reasons only.
@@ -177,7 +215,6 @@ pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Optio
     // Measure both state captions so pausing or resuming cannot shift any
     // label or button. All commands share the same preferred width and floor.
     let action_min=detail_action_min(ui);
-    let label_width=action_label_width(ui,theme::MODAL_FORM_WIDE_LABEL_WIDTH,action_min);
     let mut selected=None;
     for (action,label,caption,role,reason) in [
         (DetailAction::Transfer,"업무 연결","연결 정보 이전",theme::ButtonRole::Standard,transfer_reason.flatten()),
@@ -185,7 +222,7 @@ pub(super) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Optio
         (DetailAction::Delete,"등록 관리","삭제",theme::ButtonRole::Danger,delete_reason),
     ]{
         if action==DetailAction::Transfer&&transfer_reason.is_none(){continue;}
-        let response=crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+        let response=crate::popup::modal_grid_row(ui,label,|line|{
             let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH).max(action_min);
             crate::button::action_with_min_width(line,caption,role,reason.is_none(),width)
         });
@@ -261,7 +298,10 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
 pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>)->R
 )->R{
-    body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,None,draw)).inner
+    body.add_enabled_ui(enabled,|form|{
+        let minimum=editor_control_min(form);
+        crate::popup::modal_section_stack(form,Some(minimum),draw)
+    }).inner
 }
 
 pub(super) fn transfer_summary(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,identity:&str,number:&str){

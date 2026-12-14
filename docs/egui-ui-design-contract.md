@@ -863,3 +863,9 @@
 
 - CI 49197449534 실제 로그: layout settingsSectionSelfTest owner fixture 7 != 0, unused/test build E0432 card/regression_tests.rs removed rail API + E0282 popup/regression_tests.rs old modal_plain_body_region arity, design-ownership 3건(raw clip 2, public raw color 1). 기존 card regression은 수동 scroll_bar_rect 없이 실제 native inner_rect에서 rail 측정하도록 이전; 팝업 fixture에 기존 대칭 right inset 명시. self-test positive owner fixture에 후속 차수에서 이미 요구한 7개 계약을 반영하며 기존 생산 검사를 완화하지 않음; mutation 2개 추가.
 - input recipient editor raw clip 두 곳을 기존 SharedUiClipExt restrict/owner restore로 교체, 정적 계약과 mutation 동기화. 표 교차색 #202020 토큰을 private로 전환하고 의미별 row palette 함수를 theme에 소유, 기존 색과 geometry 유지. 다른 차수 변경 보존. 업무 output CI는 별도 영역(독립 출력 28 pass/3 fail, 통합 dispatcher 579 pass/1 fail/3 ignored); 이번 TUI 범위에서 업무 판단 및 기대값 변경 금지. 실제 후속 자동 CI 및 Windows native 검증 필요. 신규 브랜치/Work/수동 CI 없음. PATCHED / NOT_VERIFIED.
+
+### 307차 SET-GRID-01~03 — 이전 폼/엄격 그리드/입력-명령 행 통합 (Q1 승인)
+- 기준 MAIN af1bcac67d98c1d2573fc60aa374444c67c60cfe. 계좌/입출고지/송하인 이전도 128pt/12pt 공통 그리드. 중첩 송하인 신규등록 stack은 기존 조상 grid 상속만 허용; root None 금지. modal_grid_row에서 부모 누락 시 silent fallback 금지. 기존 독립 카드의 80/128pt는 FieldRow의 CompactPage/WidePage로 보존하고 편집/이전 호출은 Editor 또는 strict grid row만 사용. 불필요한 action_label_width 제거.
+- 주소/우편번호 검색 및 사업자등록번호 조회의 실제 버튼 caption 최소폭/inline→stacked fallback/입력폭 계산을 input_action_controls 한 곳에서 소유. 주소 Windows 제한, 사업자 번호잠금/조회 notice/국세청 조회 트리거 및 데이터 변경 로직 유지. 기존 176pt 상세 명령, 외곽 rail, 10행 표, 업무 로직 및 독립 주소검색 팝업은 변경하지 않음.
+- 기존 source gate, API 목록 및 native regression을 갱신하여 이전 폼 label 정렬, 사업자 조회 버튼 inline/좁은 폭 stack 및 legacy row 사용 차단을 검사. PATCHED / NOT_VERIFIED. 기존 CI 및 Windows 실제 검증 필요. 신규 브랜치/Work/수동 CI 없음.
+- 동시 진행된 입출고지 최대 콘텐츠 높이 예약 정책(8308343)의 신규 공통 API/상수/검증을 보존하여 통합. 높이 예산 로직을 제거하지 않음.

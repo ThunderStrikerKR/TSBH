@@ -11,6 +11,7 @@ mod account_fields;
 mod settings_registry;
 #[path="settings_layout.rs"]
 mod settings_layout;
+use settings_layout::FieldRow;
 
 #[derive(Copy,Clone,Eq,PartialEq)]
 pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
@@ -213,7 +214,7 @@ impl BusinessModal{
         let before=self.row.get(key).cloned();
         let mut value=field(&self.row,key);
         let required=self.needs_attention(key);
-        let response=crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+        let response=crate::popup::modal_grid_row(ui,label,|line|{
             let width=width.min(line.available_width());
             if key=="openingDate"{
                 crate::input::fixed_hyphen_field(line,&mut value,width,crate::input::FixedHyphenPattern::CalendarDate,required)
@@ -337,7 +338,7 @@ impl Drop for BusinessModal{
     }
 }
 fn business_readonly_row(ui:&mut Ui,label:&str,value:&str){
-    crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+    crate::popup::modal_grid_row(ui,label,|line|{
         let text=if value.is_empty(){typography::caption("미확인")}else{typography::body(value)};
         line.add(crate::ui_primitives::truncated_label(text));
     });
@@ -398,14 +399,14 @@ fn address_search_field(ui:&mut Ui,row:&mut Value,label:&str)->bool{
 }
 fn address_search_field_with_required(ui:&mut Ui,row:&mut Value,label:&str,required:bool)->bool{
     let mut address=field(row,"address");
-    let (changed,open)=settings_layout::address_search_controls(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,
+    let (changed,open)=settings_layout::address_search_controls(ui,label,FieldRow::Editor,
         f32::INFINITY,|slot,width|crate::input::flexible_text_field_with_required(slot,&mut address,width,"",required));
     if changed{row["address"]=json!(address);if let Some(o)=row.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}}
     open
 }
-fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str,label_width:f32)->bool{
+fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str,row_role:FieldRow)->bool{
     let mut code=field(row,key);
-    let (changed,open)=settings_layout::address_search_controls(ui,"우편번호",label_width,
+    let (changed,open)=settings_layout::address_search_controls(ui,"우편번호",row_role,
         theme::SETTINGS_SENDER_POSTCODE_WIDTH,|slot,width|crate::input::flexible_text_field(slot,&mut code,width,""));
     if changed{
         row[key]=json!(code);
@@ -497,12 +498,12 @@ fn account_complete(account:&Value)->bool {
 /// A Settings text field keeps the shared 36pt input style but not the
 /// available width of an entire management card.
 fn edit_input_width(
-    ui:&mut Ui,draft:&mut Value,key:&str,label:&str,width:f32,label_width:f32
+    ui:&mut Ui,draft:&mut Value,key:&str,label:&str,width:f32,row_role:FieldRow
 ){
     let mut current=if key=="senderName"{
         canonical(key,draft.get(key)).as_str().unwrap_or("").to_owned()
     }else{field(draft,key)};
-    let response=crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+    let response=row_role.render(ui,label,60.0,|line|{
         let width=width.min(line.available_width());
         if matches!(key,"senderPhone"|"senderMobile"){
             crate::input::phone_field(line,&mut current,width,None)
@@ -538,12 +539,12 @@ fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
 fn account_display(account:&Value)->String{
     format!("{} {} {}",field(account,"bank"),field(account,"number"),field(account,"holder"))
 }
-fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Value],account:bool){
+fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Value],account:bool,row_role:FieldRow){
     let mut selected=field(row,key);
     let display=|item:&Value|if account{account_display(item)}else{field(item,"name")};
     let preview=options.iter().find(|item|field(item,"id")==selected)
         .map(display).unwrap_or_else(||"미지정".to_owned());
-    crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+    row_role.render(ui,label,60.0,|line|{
         crate::dropdown::management_dropdown(
             line,crate::dropdown::DropdownCaption::new(&preview,selected.is_empty()),
             line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH),true,|choices|{
@@ -1018,7 +1019,7 @@ impl SettingsView{
                         let options=rows.iter().filter(|r|r["active"]!=false&&r["id"].as_str()!=Some(transfer.source.as_str())).collect::<Vec<_>>();
                         let caption=options.iter().find(|r|r["id"].as_str()==Some(transfer.choice.as_str()))
                             .map(|r|field(r,"name")).unwrap_or_else(||"입출고지 선택".into());
-                        crate::popup::modal_labeled_row(ui,"입출고지",|line|{
+                        crate::popup::modal_grid_row(ui,"입출고지",|line|{
                             let width=line.available_width();
                             crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty(),|menu|{
                                 for row in &options{crate::dropdown::management_dropdown_option(menu,&mut transfer.choice,field(row,"id"),&field(row,"name"));}
@@ -1042,7 +1043,7 @@ impl SettingsView{
                         settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                     sections.section("입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
-                                        let response=crate::popup::modal_labeled_row_with_width(ui,"입출고지 명칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        let response=crate::popup::modal_grid_row(ui,"입출고지 명칭",|line|{
                                             let width=line.available_width();
                                             crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                                         });
@@ -1051,7 +1052,7 @@ impl SettingsView{
                                             self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
                                         }
                                         let mut mode=field(&modal.row,"mode");
-                                        crate::popup::modal_labeled_row_with_width(ui,"출고 처리 방식",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                        crate::popup::modal_grid_row(ui,"출고 처리 방식",|line|{
                                             let width=line.available_width().min(theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH);
                                             crate::dropdown::management_dropdown(line,dispatch_mode_label(&modal.row),width,!modal.mode_locked,|choices|{
                                                 crate::dropdown::management_dropdown_option(choices,&mut mode,"DIRECT".into(),"직접 출고");
@@ -1317,12 +1318,9 @@ impl SettingsView{
                                 sections.section("사업자 정보",|ui|{
                                     let mut number=field(&modal.row,"registrationNo");
                                     let original_number=number.clone();
-                                    let lookup_action=crate::popup::modal_labeled_row_with_width(ui,"사업자등록번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                        let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH.min((line.available_width()/3.0).max(1.0));
-                                        let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min((line.available_width()-button_width-theme::SPACE_8).max(1.0));
+                                    let lookup_action=settings_layout::business_lookup_controls(ui,|line,width|{
                                         line.add_enabled_ui(!modal.number_locked,|line|
-                                            crate::input::fixed_hyphen_field(line,&mut number,width,crate::input::FixedHyphenPattern::BusinessNumber,modal.needs_attention("registrationNo")));
-                                        crate::button::action_with_min_width(line,"조회",ButtonRole::Standard,true,button_width)
+                                            crate::input::fixed_hyphen_field(line,&mut number,width,crate::input::FixedHyphenPattern::BusinessNumber,modal.needs_attention("registrationNo"))).inner
                                     });
                                     let number_changed=!modal.number_locked&&number!=original_number;
                                     if number_changed{
@@ -1334,7 +1332,7 @@ impl SettingsView{
                                         modal.edit_identity(ui,key,label,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH);
                                     }
                                     let old=field(&modal.row,"businessType");let mut kind=old.clone();let mut chosen=false;
-                                    crate::popup::modal_labeled_row_with_width(ui,"사업자 유형",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                    crate::popup::modal_grid_row(ui,"사업자 유형",|line|{
                                         let width=line.available_width();
                                         crate::dropdown::management_dropdown(line,if old.is_empty(){"미지정"}else{old.as_str()},width,true,|menu|{
                                             for value in ["","개인사업자","법인사업자","기타 사업자/단체"]{
@@ -1365,9 +1363,9 @@ impl SettingsView{
                                     business_readonly_row(ui,"등록정보 확인",confirmation);
                                 });
                                 sections.section("추가 정보",|ui|{
-                                    edit_input_width(ui,&mut modal.row,"email","이메일",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                                    edit_input_width(ui,&mut modal.row,"email","이메일",f32::INFINITY,FieldRow::Editor);
                                     let mut sub_number=field(&modal.row,"subBusinessNo");
-                                    let response=crate::popup::modal_labeled_row_with_width(ui,"종사업장번호",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                    let response=crate::popup::modal_grid_row(ui,"종사업장번호",|line|{
                                         let width=theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH.min(line.available_width());
                                         crate::input::flexible_text_field(line,&mut sub_number,width,"해당 시 입력")
                                     });
@@ -1391,10 +1389,10 @@ impl SettingsView{
                                     });
                                 });
                                 sections.section("기본 업무 설정",|ui|{
-                                    directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true);
+                                    directory_picker(ui,&mut modal.row,"accountId","기본 입금 계좌",accounts,true,FieldRow::Editor);
                                     if !legacy_catalogs.is_empty(){
                                         ui.add_enabled_ui(!catalog_locked,|row|{
-                                            directory_picker(row,&mut modal.row,"legacyCatalogKey","기존 상품군",&legacy_catalogs,false);
+                                            directory_picker(row,&mut modal.row,"legacyCatalogKey","기존 상품군",&legacy_catalogs,false,FieldRow::Editor);
                                         });
                                         if field(&modal.row,"legacyCatalogKey").is_empty(){
                                             if let Some(fields)=modal.row.as_object_mut(){fields.remove("legacyCatalogKey");}
@@ -1545,7 +1543,7 @@ impl SettingsView{
                             let before=modal.row.clone();
                             sections.section("판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
-                                let response=crate::popup::modal_labeled_row_with_width(ui,"판매 경로 명칭",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                let response=crate::popup::modal_grid_row(ui,"판매 경로 명칭",|line|{
                                     let width=line.available_width();
                                     crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭")
                                 });
@@ -1555,7 +1553,7 @@ impl SettingsView{
                                 let mut selected=if modal.other_platform{"other".to_owned()}else{current};
                                 let previous=selected.clone();
                                 let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
-                                crate::popup::modal_labeled_row_with_width(ui,"플랫폼",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                crate::popup::modal_grid_row(ui,"플랫폼",|line|{
                                     let width=line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH);
                                     crate::dropdown::management_dropdown(line,caption,width,true,|menu|{
                                         for (key,label) in choices{crate::dropdown::management_dropdown_option(menu,&mut selected,key.into(),label);}
@@ -1567,7 +1565,7 @@ impl SettingsView{
                                 }
                                 if modal.other_platform{
                                     let mut custom=field(&modal.row,"platform");
-                                    let response=crate::popup::modal_labeled_row_with_width(ui,"기타 플랫폼",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                    let response=crate::popup::modal_grid_row(ui,"기타 플랫폼",|line|{
                                         let width=line.available_width();
                                         crate::input::flexible_text_field(line,&mut custom,width,"")
                                     });
@@ -1575,11 +1573,11 @@ impl SettingsView{
                                 }
                             });
                             sections.section("기본 업무 설정",|ui|{
-                                ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false);});
+                                ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false,FieldRow::Editor);});
                                 let mut account=field(&modal.row,"accountId");
                                 let caption=accounts.iter().find(|r|r["id"].as_str()==Some(account.as_str())).map(account_display)
                                     .unwrap_or_else(||"사업자 기본 계좌 사용".into());
-                                crate::popup::modal_labeled_row_with_width(ui,"입금 계좌",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                                crate::popup::modal_grid_row(ui,"입금 계좌",|line|{
                                     let width=line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH);
                                     crate::dropdown::management_dropdown(line,&caption,width,true,|menu|{
                                         crate::dropdown::management_dropdown_option(menu,&mut account,String::new(),"사업자 기본 계좌 사용");
@@ -1589,7 +1587,7 @@ impl SettingsView{
                                     });
                                 });
                                 if field(&modal.row,"accountId")!=account{modal.row["accountId"]=json!(account);}
-                                directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false);
+                                directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);
                             });
                             if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){
                                 sections.section("상세 관리",|ui|{
@@ -1641,9 +1639,9 @@ impl SettingsView{
         });
         card(stack.next(),"기본 업무 설정",|form|{
             form.add_enabled_ui(editable&&!self.busy()&&!self.read_only(),|content|{
-                edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                edit_input_width(content,&mut self.draft,"operatorName","작업자 이름",theme::SETTINGS_OPERATOR_FIELD_WIDTH,FieldRow::WidePage);
                 let businesses=self.draft["businessProfiles"].as_array().cloned().unwrap_or_default();
-                directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false);
+                directory_picker(content,&mut self.draft,"defaultBusinessId","기본 사업자",&businesses,false,FieldRow::WidePage);
             });
         });
     }
@@ -1724,19 +1722,19 @@ impl SettingsView{
     fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value){
         sections.section("기본 정보",|ui|{
             for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
-                edit_input_width(ui,row,key,label,f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                edit_input_width(ui,row,key,label,f32::INFINITY,FieldRow::Editor);
             }
         });
         sections.section("주소 정보",|ui|{
-            if postcode_search_field(ui,row,"postcode",theme::MODAL_FORM_WIDE_LABEL_WIDTH){
+            if postcode_search_field(ui,row,"postcode",FieldRow::Editor){
                 self.address_popup=Some(AddressSearchPopup::new(&field(row,"address"),Some(&field(row,"detailAddress")),&row["officialAddress"]));
             }
-            edit_input_width(ui,row,"address","주소",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
-            edit_input_width(ui,row,"detailAddress","상세주소",f32::INFINITY,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+            edit_input_width(ui,row,"address","주소",f32::INFINITY,FieldRow::Editor);
+            edit_input_width(ui,row,"detailAddress","상세주소",f32::INFINITY,FieldRow::Editor);
         });
         sections.section("연락처 정보",|ui|{
             for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
-                edit_input_width(ui,row,key,label,theme::RECIPIENT_MOBILE_INPUT_WIDTH,theme::MODAL_FORM_WIDE_LABEL_WIDTH);
+                edit_input_width(ui,row,key,label,theme::RECIPIENT_MOBILE_INPUT_WIDTH,FieldRow::Editor);
             }
         });
     }
@@ -1778,7 +1776,7 @@ impl SettingsView{
                             let options:Vec<&Value>=rows.iter().filter(|r|r["id"].as_str()!=Some(source.as_str())&&r["active"]!=false&&sender_complete(r)).collect();
                             let caption=options.iter().find(|r|r["id"].as_str()==Some(choice.as_str()))
                                 .map(|r|format!("{} / {}",sender_caption(r),sender_address(r))).unwrap_or_else(||"송하인 선택".into());
-                            crate::popup::modal_labeled_row_with_width(ui,"등록된 송하인",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            crate::popup::modal_grid_row(ui,"등록된 송하인",|line|{
                                 let width=line.available_width();
                                 crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty(),|menu|{
                                     for row in &options{
@@ -1963,8 +1961,8 @@ impl SettingsView{
                         ("senderPhone","전화번호",theme::RECIPIENT_MOBILE_INPUT_WIDTH),
                         ("senderMobile","휴대폰 번호",theme::RECIPIENT_MOBILE_INPUT_WIDTH),
                     ]{
-                        edit_input_width(content,&mut self.draft,key,label,width,theme::MODAL_FORM_LABEL_WIDTH);
-                        if key=="senderName"&&postcode_search_field(content,&mut self.draft,"senderPostcode",theme::MODAL_FORM_LABEL_WIDTH){
+                        edit_input_width(content,&mut self.draft,key,label,width,FieldRow::CompactPage);
+                        if key=="senderName"&&postcode_search_field(content,&mut self.draft,"senderPostcode",FieldRow::CompactPage){
                             self.address_popup=Some(AddressSearchPopup::new(&field(&self.draft,"senderAddress"),None,&self.draft["senderOfficialAddress"]));
                         }
                     }
@@ -2208,7 +2206,7 @@ impl SettingsView{
                         for (key,label) in [("bank","은행명"),("number","계좌번호"),("holder","예금주")]{
                             let mut current=field(&transfer.input,key);
                             let bank=field(&transfer.input,"bank");
-                            let response=crate::popup::modal_labeled_row(fields,label,|line|{
+                            let response=crate::popup::modal_grid_row(fields,label,|line|{
                                 let width=line.available_width();
                                 account_fields::edit_form(line,key,&bank,&mut current,width)
                             });
@@ -2231,7 +2229,7 @@ impl SettingsView{
                 // Existing mode: the selector is the only account display.
                 // New mode: reveal it only for a duplicate requiring a decision.
                 if !transfer.new_mode||(complete&&!self_match&&!matching.is_empty()&&!auto){
-                crate::popup::modal_labeled_row(fields,"등록된 계좌",|line|{
+                crate::popup::modal_grid_row(fields,"등록된 계좌",|line|{
                     let width=line.available_width();
                     crate::dropdown::management_dropdown(line,&caption,width,!options.is_empty()&&!auto&&!self_match,|choices|{
                         for row in &options{
