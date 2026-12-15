@@ -10,7 +10,7 @@
     "egui-app/src/settings_layout.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기존 공통 인도 선택 및 퀵 편집, 접수 버튼 명시 연결 선택 행과 독립 projection. 동일 소스 Windows 실화면 및 조작 증거 없음.",
+  "reason": "기존 공통 인도 선택 및 퀵 편집, 접수 버튼 명시 연결 선택 행과 독립 projection. 동일 소스 Windows 실화면 및 조작 증거 없음. 330차 빈 접수 재사용 시 기존 버튼과 명시 판매 경로 간 ID 전환 수정의 동일 소스 Windows 조작 증거도 없음.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

@@ -4969,9 +4969,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if !self.new_reception(ctx){return;}
         let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id))
             .filter(|row|row.raw.trim().is_empty()&&row.manual_model.is_none())else{return;};
-        if let Some((business,channel))=route.directory{
-            row.business_id=Some(business);
-            row.sales_channel_id=Some(channel);
+        // The empty receipt may have been reused after a cancelled intake.
+        // Every explicit route click owns both identities, including a
+        // legacy button which must not inherit the previous channel.
+        let (business,channel)=match route.directory{
+            Some((business,channel))=>(Some(business),Some(channel)),
+            None=>(None,None),
+        };
+        if row.business_id!=business||row.sales_channel_id!=channel||channel.is_some(){
+            row.business_id=business;
+            row.sales_channel_id=channel;
             row.pricing_preview=None;
             row.working_synced=false;
         }
@@ -12964,6 +12971,49 @@ mod reception_workflow_admission_integration_tests {
         app.poll_folder_intake(&ctx);
         assert!(!app.folder_intake_requested);
     }
+    #[test]
+    fn explicit_intake_replaces_reused_empty_receipt_channel_even_for_same_order_type(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source.clear();app.drafts[0].raw.clear();
+        app.source_editing=false;app.direct_source_entry=false;
+        app.intake_method=IntakeMethod::Folder;
+        app.inbox_folder_path=Some("synthetic-inbox".into());
+        app.reception_metadata_ready=true;
+        app.business_directory=serde_json::json!({"settings":{
+            "businessProfiles":[{"id":"business:fixture","active":true}],
+            "salesChannels":[{"id":"channel:fixture","name":"합성 접수 경로",
+                "active":true,"showInReception":true,"businessId":"business:fixture","platform":"오프라인",
+                "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+                    "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
+                    "vat":{"enabled":false,"rateBps":1000}}}]
+        }});
+        enable_delete_worker(&mut app,&ctx,false);
+        let routes=intake_routes(&app.business_directory);
+        let registered=routes.iter().find(|route|route.directory.is_some()).unwrap().clone();
+        let legacy=routes.iter().find(|route|route.kind==OrderType::Agency&&route.directory.is_none()).unwrap().clone();
+        assert_eq!(registered.kind,legacy.kind);
+        app.start_intake_route(registered,&ctx);
+        assert!(app.source_save_error.is_none());
+        assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,Some("channel:fixture".into()))));
+        assert_eq!(app.drafts[0].business_id.as_deref(),Some("business:fixture"));
+        // Return from the pending image selection without adding any content.
+        app.new_reception_from_button(&ctx);
+        assert!(!app.folder_intake_requested);
+        app.drafts[0].pricing_preview=Some(serde_json::json!({"total":123}));
+        app.drafts[0].working_synced=true;
+        app.start_intake_route(legacy,&ctx);
+        assert!(app.source_save_error.is_none());
+        assert!(app.folder_intake_requested);
+        assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,None)));
+        let saved=app.source_snapshot().unwrap();
+        assert_eq!(saved.drafts.len(),2);
+        assert!(saved.drafts[0].business_id.is_none()&&saved.drafts[0].sales_channel_id.is_none());
+        assert!(saved.drafts[0].pricing_preview.is_none()&&!saved.drafts[0].working_synced);
+        assert_eq!(saved.drafts[1].id,"draft-2");
+        assert_eq!(saved.drafts[1].raw,"원문");
+    }
+
     #[test]
     fn saved_direct_entry_is_not_reused_as_the_next_new_reception(){
         let ctx=egui::Context::default();
