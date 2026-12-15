@@ -276,6 +276,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
             crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()){return Ok(None);}
         let mut next=state.clone();
         repair_pending_legacy_sales_routes(state,&mut next)?;
+        activate_completed_legacy_routes(state,&mut next)?;
         return Ok((next!=*state).then_some(next));
     }
     let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
@@ -451,7 +452,67 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     next["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
     validate_business_directory(&next["settings"])?;
     crate::product_commands::migrate_legacy_product_sales_channels(state,&mut next)?;
+    activate_completed_legacy_routes(state,&mut next)?;
     Ok(Some(next))
+}
+
+/// Activate only a route created or completed by this upgrade itself.
+/// A configured inactive row is indistinguishable from a deliberately disabled
+/// route. Never re-enable it merely because its policy resembles a template.
+/// Keep the fixed legacy entry available while another known seller in the
+/// same slot is unresolved; the current intake projection replaces by slot.
+fn activate_completed_legacy_routes(before:&Value,next:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{legacy_intake_route,pending_legacy_intake_route,
+        read_channel_policy,compatible_legacy_intake_route,ChannelPolicy,LEGACY_TEMPLATES,LEGACY_DIRECT_ROUTE};
+    let settings=&next["settings"];
+    let old=dispatch_list(&before["settings"]["salesChannels"]);
+    let mut rows=dispatch_list(&settings["salesChannels"]).to_vec();
+    let original=rows.clone();
+    for (slot,_) in LEGACY_TEMPLATES{
+        let mut candidates=Vec::new();
+        let mut owners=std::collections::HashSet::new();
+        let mut ready=true;
+        for (index,row) in original.iter().enumerate(){
+            if legacy_intake_route(row)?!=Some(slot){continue;}
+            let Some(ChannelPolicy::Current(policy))=read_channel_policy(row)?else{ready=false;break;};
+            if compatible_legacy_intake_route(row,&policy)?!=Some(slot){ready=false;break;}
+            let business=dispatch_text(row,"businessId");
+            if !owners.insert(business)||business.is_empty(){ready=false;break;}
+            if row["active"]==true{
+                if row["showInReception"]!=true{ready=false;break;}
+                continue;
+            }
+            let prior=old.iter().find(|r|r["id"]==row["id"]);
+            if row["showInReception"]!=true||prior.is_some_and(|r|pending_legacy_intake_route(r)!=Some(slot)){
+                ready=false;break;
+            }
+            let mut activated=row.clone();
+            activated["active"]=serde_json::json!(true);
+            if validate_channel_policy_refs(settings,&activated).is_err()||
+                sales_channel_error(settings,&original,&activated).is_some(){ready=false;break;}
+            candidates.push((index,activated));
+        }
+        if !ready||candidates.is_empty(){continue;}
+        if slot!=LEGACY_DIRECT_ROUTE{
+            // Each known catalog seller must still have its old entry covered.
+            // Do not guess which seller owns an unassigned or colliding slot.
+            let roots=crate::catalog_roots(next);
+            for group in ["BANDOSTAND","BANDOMALL"]{
+                let root=crate::category_root_id(group);
+                if roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()))&&
+                    !dispatch_list(&settings["businessProfiles"]).iter().any(|b|
+                        b["legacyCatalogKey"]==group&&b["active"]!=false&&owners.contains(dispatch_text(b,"id"))){
+                    ready=false;break;
+                }
+            }
+        }
+        if ready{for (index,activated) in candidates{rows[index]=activated;}}
+    }
+    if rows!=original{
+        next["settings"]["salesChannels"]=serde_json::json!(rows);
+        validate_business_directory(&next["settings"])?;
+    }
+    Ok(())
 }
 
 pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::Path)->Result<bool,String>{

@@ -4106,7 +4106,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     expect(render,"reception_section_with_header(",3);
     for(const [ui,title] of [["source_ui","발주 원문"],["sheet","수취인별 주문 정보"],["sheet","품목 및 운임"]])
       expect(render,"crate::card::reception_section_with_header("+ui+","+JSON.stringify(title)+",");
-    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_origin_and_quick(","reception_recipient_navigator_with_feedback("]);
+    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_origin_and_method(","reception_recipient_navigator_with_feedback("]);
     for(const shared of ["crate::table::inline(","reception_item_row(","reception_item_numeric_editor(","reception_freight_row_controls(","show_selection_modal("]){
       expect(intake,shared);expect(manual,shared);
     }
@@ -4377,7 +4377,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',2],
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',6],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",6],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_selection_controls(",5],["settings_layout::fulfillment_choices(ui,&mut selected)",1],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_checkbox_controls(",2],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
