@@ -2632,3 +2632,8 @@
 - 구 접수 버튼 폐지/파일 경로/기존 사업자·송하인/상품 분류/업무 계산/운임 정책 변경 없음. 최신 자동 CI/Windows/운영 DB 미실행, PATCH/PARTIAL, 배포 BLOCKED. Work/새 브랜치/수동 CI/추가 빌드 없음.
 
 - 후속 정적 대조: 공통 SharedPainterClipExt 경계로 라벨 clip 연결 정정 및 ORIGIN 요약/상세 제목 일치. 기존 tooltip owner 사용, geometry 불변. 추가 검사 실행 없음.
+
+#### 343차 — A4/A5 시작 maintenance의 이전 증거 보존 (2026-12-15 KST)
+- 340차 A5는 aba93aeae381a8c1c899b50ff96f88387818d316에서 이미 반영됨을 재조회. 최신 기준 5886e331f00c1591477b8a6b9dae033abc51ae23, 병행 변경 보존. 기존 backup_service::recent_first_upgrade_before_image는 최신 manual 백업의 revision+1 및 최초 marker 전환을 요구. 실제 egui main의 색상/옵션 maintenance가 판매경로 복구보다 앞섰고, product_colors::migrate_inner는 변경 시 manual backup 및 revision-CAS 쓰기를 수행하므로 정상적인 옵션 정리도 복구 근거를 소실시킬 수 있었음. 상품 이미지 유지 작업 역시 기존 백업/쓰기 경로 사용.
+- 기존 authorized startup에서 판매경로/상품·가격 단계 복구를 먼저 실행하고 성공 또는 정상 no-op 뒤 기존 색상/옵션·이미지 maintenance를 실행. 이관 오류 시 기존 경고 및 앱 진입 유지하되 해당 시작에서 후속 자동 DB 쓰기 작업은 보류하여 남은 증거를 보호. 일반 업무와 기존 fallback, 각 maintenance의 내부 처리·backup/CAS·운영 DB·과거 증거 보존 기준 불변. 이미 stale한 백업 근거를 확장하거나 강제 복구하지 않음.
+- 실제 소스 순서 및 호출·쓰기 경로 정적 대조. A5 기존 SQLite 통합 fixture의 최신 실행 및 실제 색상/이미지 동시 변경 startup 검증은 미확보. aba93ae Native 49520356824 pending, dependency 49520356942 in_progress, history 49520356844 success 조회 시점 기준; 최신 통합 증거 승계 금지. PATCH/PARTIAL, Windows/운영 DB NOT_VERIFIED, 배포 BLOCKED. Work/새 브랜치/수동 CI/추가 빌드/운영 DB 직접 변경 없음.

@@ -12110,9 +12110,8 @@ fn main() -> eframe::Result<()> {
     match business_state::bind_existing_tauri_database() {
         Ok(Some(_)) => {
             if business_state::authorized_business_write_path().is_ok() {
-                if let Err(error)=business_state::migrate_bound_product_colors() {
-                    startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
-                }
+                // Recover the exact previous-upgrade evidence before other maintenance
+                // can replace the latest manual backup or advance the DB revision.
                 // Keep the old intake buttons usable if a legacy directory
                 // needs manual review or its verified backup cannot be made.
                 if let Err(_)=business_state::migrate_bound_legacy_sales_routes(){
@@ -12121,16 +12120,20 @@ fn main() -> eframe::Result<()> {
                     rfd::MessageDialog::new().set_title("BANDO HUB 판매 경로")
                         .set_level(rfd::MessageLevel::Warning)
                         .set_description("기존 판매 경로를 자동 등록하지 못했습니다. 기존 접수 경로와 데이터는 유지됩니다. 설정에서 확인해 주세요.").show();
-                }
-                // Photo import is optional maintenance: a missing bundle must
-                // not prevent access to existing business records.
-                #[cfg(feature="product-image-migration")]
-                if let Err(error)=product_images::migrate_bound_default_photos(){
-                    eprintln!("[BANDO HUB] 상품 이미지 이전 실패: {error}");
-                    #[cfg(windows)]
-                    rfd::MessageDialog::new().set_title("BANDO HUB 상품 이미지")
-                        .set_level(rfd::MessageLevel::Warning)
-                        .set_description(format!("상품 이미지 이전을 완료하지 못했습니다. 기존 상품 데이터는 유지됩니다.\n{error}")).show();
+                } else {
+                    if let Err(error)=business_state::migrate_bound_product_colors() {
+                        startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
+                    }
+                    // Photo import is optional maintenance: a missing bundle must
+                    // not prevent access to existing business records.
+                    #[cfg(feature="product-image-migration")]
+                    if let Err(error)=product_images::migrate_bound_default_photos(){
+                        eprintln!("[BANDO HUB] 상품 이미지 이전 실패: {error}");
+                        #[cfg(windows)]
+                        rfd::MessageDialog::new().set_title("BANDO HUB 상품 이미지")
+                            .set_level(rfd::MessageLevel::Warning)
+                            .set_description(format!("상품 이미지 이전을 완료하지 못했습니다. 기존 상품 데이터는 유지됩니다.\n{error}")).show();
+                    }
                 }
             }
         },
