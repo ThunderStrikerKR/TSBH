@@ -151,6 +151,17 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
             return Err("가격 기록의 필수 정보 또는 금액이 올바르지 않습니다.".into());
         }
     }
+    // Current registered businesses own new catalog identities. A stored
+    // identity must be the actual group key, not its display name or the
+    // historical missing-catalog fallback. Pre-directory compatibility and
+    // existing/synthetic records remain independent of new registration.
+    if is_new && state["settings"].get("businessProfiles").is_some()
+        && bando_data_access::registered_product(product)
+        && !bando_data_access::registered_catalog_groups(state).iter()
+            .any(|(key,_)|key==field(product,"catalog"))
+    {
+        return Err("등록된 사용 중인 상품군을 확인하세요.".into());
+    }
     // Preserve the original TS semantics: duplicate detection only applies
     // to a *new* product; editing an existing product is not blocked here.
     let existing = items(state, "products");

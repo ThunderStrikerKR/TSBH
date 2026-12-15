@@ -36,6 +36,13 @@ pub(super) fn product(before:&Value,next:&Value)->CheckResult{
     changed_ids(&before["products"],&next["products"])?;
     for p in changed_product_rows(before,next).filter(|p|!archived(p)){
         let prior=find(&before["products"],text(p,"id"));
+        // The ordinary writer must not bypass the editor/Excel identity
+        // contract. In the directory model preserve even missing legacy
+        // catalog fields; their repair requires separate migration evidence.
+        if next["settings"].get("businessProfiles").is_some()
+            && prior.is_some_and(|old|old.get("catalog")!=p.get("catalog")){
+            return Err("기존 상품군은 변경할 수 없습니다.".into());
+        }
         catalog::validate_product_fields(next,p,prior.is_none())?;
     }
     Ok(())
@@ -545,6 +552,39 @@ mod tests{
         let a=json!({"products":[]});
         let b=json!({"products":[{"id":"p","variants":[{"id":"v","retail":-1}]}]});
         assert!(product(&a,&b).is_err());assert!(price(&a,&b).is_err());
+
+        let mut before=json!({"products":[],"settings":{"businessProfiles":[
+            {"id":"business-1","name":"가상 사업자","active":true},
+            {"id":"business-2","name":"중지 사업자","active":false},
+            {"id":"old-business","name":"이관 사업자","legacyCatalogKey":"BANDOMALL","active":true}
+        ]}});
+        let candidate=json!({"id":"p","code":"P","name":"일반 상품","category":"",
+            "defaultColor":"Black","active":true,"createdAt":"old","updatedAt":"now",
+            "variants":[{"id":"v","color":"Black","source":"MANUAL","url":"",
+                "wholesale":100,"semi":150,"retail":200}]});
+        let mut next=before.clone();
+        next["products"]=json!([candidate.clone()]);
+        assert!(product(&before,&next).unwrap_err().contains("상품군"));
+        for wrong in [Value::Null,json!(""),json!("BANDOSTAND"),json!("가상 사업자"),json!("business-2")]{
+            next["products"][0]["catalog"]=wrong;
+            assert!(product(&before,&next).unwrap_err().contains("상품군"));
+        }
+        for valid in ["business-1","BANDOMALL"]{
+            next["products"][0]["catalog"]=json!(valid);
+            assert!(product(&before,&next).is_ok());
+        }
+        // Unrelated edits of an old missing catalog remain permitted.
+        before["products"]=json!([candidate]);
+        let mut edited=before.clone();
+        edited["products"][0]["name"]=json!("기존 상품 수정");
+        assert!(product(&before,&edited).is_ok());
+        edited["products"][0]["catalog"]=json!("business-1");
+        assert!(product(&before,&edited).unwrap_err().contains("기존 상품군"));
+        // Even valid registered keys cannot silently replace an existing one.
+        before["products"][0]["catalog"]=json!("BANDOMALL");
+        assert!(product(&before,&edited).unwrap_err().contains("기존 상품군"));
+        edited["products"][0]["catalog"]=json!("BANDOMALL");
+        assert!(product(&before,&edited).is_ok());
     }
     #[test] fn price_history_matches_actual_delta_and_is_immutable(){
         let a=json!({"products":[{"id":"p","variants":[{"id":"v","retail":1}],"priceHistory":[{"old":true}]}]});
