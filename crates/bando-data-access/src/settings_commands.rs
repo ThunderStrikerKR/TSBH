@@ -155,16 +155,24 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
     Ok(())
 }
 fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
-    let mut slots=std::collections::HashSet::new();
+    let mut slots:std::collections::HashMap<&str,Vec<&str>>=std::collections::HashMap::new();
     for row in dispatch_list(&settings["salesChannels"]){
         if let Some(key)=crate::rules::sales_channel_policy::legacy_intake_route(row)?{
-            if !slots.insert(key){return Err("기존 접수 버튼은 하나의 판매 경로에만 연결하세요.".into());}
+            let owner=dispatch_text(row,"businessId");
+            let owners=slots.entry(key).or_default();
+            // B2B templates can be reused by different sellers, never twice
+            // by the same seller or beside an unassigned compatibility slot.
+            if owners.iter().any(|other|key=="DIRECT_SHIPMENT_V1"||owner.is_empty()||other.is_empty()||*other==owner){
+                return Err("같은 사업자의 기존 접수 버튼은 하나의 판매 경로에만 연결하세요.".into());
+            }
+            owners.push(owner);
         }
     }
     Ok(())
 }
-/// One-time upgrade of an already used DB. Register the three old entry
-/// points as inactive, explicitly mapped rows; do not invent a v2 policy
+/// One-time upgrade of an already used DB. Register the approved old B2B
+/// routes per identified seller, plus the old direct route, as inactive
+/// rows; do not invent a v2 policy
 /// with missing required references. An existing row or name collision is
 /// never replaced or interpreted as an implicit mapping.
 pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
@@ -174,8 +182,13 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
         ["accounts","businessProfiles","senderProfiles","salesChannels"].iter()
             .any(|key|!dispatch_list(&settings[*key]).is_empty())||
-        ["senderName","senderAddress","senderPhone","senderMobile"].iter()
-            .any(|key|!dispatch_text(settings,key).trim().is_empty());
+        ["senderName","senderAddress","senderPhone","senderMobile","operatorName",
+            "excelDirectory","factoryReplyDirectory","orderImageInboxDirectory","defaultAccountId"].iter()
+            .any(|key|!dispatch_text(settings,key).trim().is_empty())||
+        ["brandAccounts","automaticMessageTemplates","provisionalProductNotices"].iter().any(|key|
+            settings[*key].as_object().is_some_and(|fields|fields.values().any(|v|
+                v.as_str().is_some_and(|s|!s.trim().is_empty()))))||
+        !dispatch_list(&settings["colorGuidanceGroups"]).is_empty();
     if !used{return Ok(None);}
     validate_legacy_intake_routes(settings)?;
     let mut channels=match settings.get("salesChannels"){
@@ -213,6 +226,31 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
             }
         }
     }
+    // The user confirmed both historical catalog groups are independent
+    // B2B sellers. Reuse explicit catalog identity, or register only the
+    // known name and stable catalog link if that group actually exists.
+    // Never derive registration number, address or legal status from sender.
+    let roots=crate::catalog_roots(state);
+    let mut profiles=match settings.get("businessProfiles"){
+        None=>Vec::new(),
+        Some(rows)=>rows.as_array().ok_or("사업자 목록 형식 오류")?.clone(),
+    };
+    let mut scoped=false;
+    for (key,label) in [("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")]{
+        let root=crate::category_root_id(key);
+        let known=roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()));
+        if !known{continue;}
+        scoped=true;
+        if profiles.iter().any(|r|r["legacyCatalogKey"]==key){continue;}
+        let id=format!("legacy-intake:business:{key}");
+        if profiles.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==label){continue;}
+        profiles.push(serde_json::json!({"id":id,"name":label,"active":true,"legacyCatalogKey":key}));
+    }
+    if dispatch_list(&settings["businessProfiles"])!=profiles.as_slice(){
+        let rows=serde_json::json!(profiles);
+        validate_business_profile_transition(state,&rows)?;
+        next["settings"]["businessProfiles"]=rows;
+    }
     // Reuse only an existing or safely imported linked, usable sender.
     let senders=dispatch_list(&next["settings"]["senderProfiles"]).iter()
         .filter(|s|s["legacyDefault"]==true).collect::<Vec<_>>();
@@ -220,21 +258,113 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         ["id","name","address"].iter().all(|k|!dispatch_text(s,k).trim().is_empty())&&
         ["phone","mobile"].iter().any(|k|!dispatch_text(s,k).trim().is_empty()))
         .map(|s|dispatch_text(s,"id"));
+    let mut registered_direct=false;
     for (key,label) in LEGACY_TEMPLATES{
+        if scoped&&matches!(key,"AGENCY"|"DEALER"){
+            for (group,group_label) in [("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")]{
+                let Some(owner)=profiles.iter().find(|r|r["legacyCatalogKey"]==group&&r["active"]!=false)else{continue;};
+                let business_id=dispatch_text(owner,"id");
+                let id=format!("legacy-intake:{group}:{key}");
+                let name=format!("{group_label} {label}");
+                let mut mapped=false;
+                for row in &channels{
+                    if legacy_intake_route(row)?==Some(key)&&
+                        (dispatch_text(row,"businessId").is_empty()||dispatch_text(row,"businessId")==business_id){
+                        mapped=true;break;
+                    }
+                }
+                if mapped||channels.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==name){continue;}
+                let mut row=serde_json::json!({"id":id,"name":name,"active":false,
+                    "showInReception":true,"legacyIntakeRoute":key,"businessId":business_id,"platform":"발주서 접수"});
+                if key=="DEALER"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
+                // Both B2B workflows were explicitly confirmed. When all
+                // references are known, save the complete inactive policy
+                // instead of making the operator repeat the same choices.
+                if key=="AGENCY"||sender.is_some(){
+                    use crate::rules::sales_channel_policy::{legacy_template_policy,CurrentSalesChannelPolicy,
+                        TransactionType,SenderPolicy,PARCEL_QUICK};
+                    let template=legacy_template_policy(key)?;
+                    row["policy"]=CurrentSalesChannelPolicy{
+                        transaction_type:TransactionType::B2B,fulfillment_method:PARCEL_QUICK.into(),
+                        pricing:template.pricing,sender:Some(if key=="AGENCY"{
+                            SenderPolicy::RecognizedClient
+                        }else{SenderPolicy::RegisteredSender}),
+                        freight:Some(template.freight),vat:template.vat
+                    }.to_value()?;
+                    validate_channel_policy_refs(&next["settings"],&row)?;
+                }
+                channels.push(row);
+            }
+            continue;
+        }
         let id=format!("legacy-intake:{key}");
         let mut mapped=false;
         for row in &channels{if legacy_intake_route(row)?==Some(key){mapped=true;break;}}
         if mapped||channels.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==label){continue;}
         let mut row=serde_json::json!({"id":id,"name":label,"active":false,
-            "showInReception":true,"legacyIntakeRoute":key});
-        if let Some(id)=business{row["businessId"]=serde_json::json!(id);}
+            "showInReception":true,"legacyIntakeRoute":key,"platform":"발주서 접수"});
+        // Direct B2C seller has not been confirmed. Do not treat the new
+        // B2B group identities or their sender as proof of its owner.
+        if !scoped{if let Some(id)=business{row["businessId"]=serde_json::json!(id);}}
         if key!="AGENCY"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
         channels.push(row);
+        if key=="DIRECT_SHIPMENT_V1"{registered_direct=true;}
+    }
+    // Connect the old account to each explicitly assigned B2B destination.
+    // The old group recommendation is not a bank-account ownership rule.
+    for key in ["BANDOSTAND","BANDOMALL"]{
+        let businesses=profiles.iter()
+            .filter(|b|b["legacyCatalogKey"]==key&&b["active"]!=false).collect::<Vec<_>>();
+        let [owner]=businesses.as_slice()else{continue;};
+        let owner_id=dispatch_text(owner,"id");
+        if owner_id.is_empty()||!dispatch_text(owner,"accountId").is_empty(){continue;}
+        let explicit_b2b=|row:&Value|matches!(legacy_intake_route(row),Ok(Some("AGENCY"|"DEALER")))&&
+            (row["policy"]["transactionType"]=="B2B"||
+                crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some());
+        let old=dispatch_text(&settings["brandAccounts"],key);
+        if settings["brandAccounts"].get(key).is_some_and(|v|!v.is_string()){continue;}
+        // The two historical consumers disagree on an empty mall account.
+        let id=if old.is_empty()&&key=="BANDOSTAND"{dispatch_text(settings,"defaultAccountId")}else{old};
+        if id.is_empty(){continue;}
+        let mut accounts=dispatch_list(&settings["accounts"]).iter().filter(|a|a["id"].as_str()==Some(id));
+        let Some(account)=accounts.next()else{continue;};
+        if accounts.next().is_some()||account["active"]==false||
+            !["bank","number","holder"].iter().all(|k|!dispatch_text(account,k).trim().is_empty()){continue;}
+        for row in &mut channels{
+            if row["businessId"].as_str()!=Some(owner_id)||!explicit_b2b(row)||
+                row["active"]!=false||row.get("accountId").is_some_and(|v|v.as_str()!=Some(""))||
+                channel_usage_counts(state,dispatch_text(row,"id"),&[]).iter().any(|n|*n>0){continue;}
+            row["accountId"]=serde_json::json!(id);
+        }
+    }
+    // The old UI called the stable semi slot 반도매. Only materialize an
+    // absent registry on this legacy-upgrade path, never rename a saved slot.
+    if settings.get("priceTiers").is_none(){
+        let mut slots=crate::price_tiers::slots(settings);
+        let semi=slots.as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"]=="semi"))
+            .ok_or("기존 반도매 가격 단계 누락")?;
+        semi["name"]=serde_json::json!("반도매");
+        next["settings"]["priceTiers"]=slots;
+    }
+    // Register the exact old direct-shipment tariff through the existing
+    // freight action. A registered ID (including a user-edited rate) or
+    // another row with the same name is not replaced or duplicated.
+    if registered_direct||channels.iter().any(|row|
+        crate::rules::sales_channel_policy::pending_legacy_intake_route(row)==Some("DIRECT_SHIPMENT_V1")){
+        use crate::rules::amount_freight::{registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF_NAME};
+        let shipping=&state["shipping"];
+        if registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID)?.is_none()&&
+            !dispatch_list(&shipping["amountTariffs"]).iter().any(|r|dispatch_name(r)==LEGACY_DIRECT_TARIFF_NAME){
+            let payload=crate::shipping_action::action_payload("save_amount_tariff",&serde_json::json!({}),state)?;
+            let saved=crate::rules::execute("apply_shipping_action",payload)?;
+            next["shipping"]=saved["shipping"].clone();
+        }
     }
     next["settings"]["salesChannels"]=serde_json::json!(channels);
     // A deleted or renamed row must not be silently recreated on next launch.
     next["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
     validate_business_directory(&next["settings"])?;
+    crate::product_commands::migrate_legacy_product_sales_channels(state,&mut next)?;
     Ok(Some(next))
 }
 
@@ -1249,6 +1379,17 @@ pub fn sales_channel_error(settings:&Value,rows:&[Value],row:&Value)->Option<&'s
     }
     let platform=sales_channel_platform_key(row);
     if platform.is_empty()&&old.is_none_or(|r|sales_channel_platform_key(r)!=platform){return Some("플랫폼을 선택하세요.");}
+    // Existing raw platform values are preserved; validate new combinations
+    // at the Rust save boundary, including custom platform text aliases.
+    if row["policy"]["version"].as_u64()==Some(crate::rules::sales_channel_policy::CURRENT_VERSION)&&
+        old.is_none_or(|r|r["policy"]["version"]!=row["policy"]["version"]||
+            r["policy"]["transactionType"]!=row["policy"]["transactionType"]||r["platform"]!=row["platform"]){
+        let transaction=dispatch_text(&row["policy"],"transactionType");
+        if !matches!(transaction,"B2B"|"B2C"){return Some("거래 유형을 먼저 선택하세요.");}
+        if !crate::rules::settings_accounts::platform_allowed_for_transaction(&platform,transaction){
+            return Some("거래 유형에 맞는 플랫폼을 선택하세요.");
+        }
+    }
     let business=dispatch_text(row,"businessId");
     if row["active"]!=false&&old.is_none_or(|r|r["businessId"]!=row["businessId"]||r["active"]==false)&&
         (business.is_empty()||!dispatch_list(&settings["businessProfiles"]).iter().any(|r|dispatch_text(r,"id")==business&&r["active"]!=false)){
@@ -1457,16 +1598,34 @@ fn current_channel_policy_stages_and_edits_independent_platform_without_activati
     let state=json!({"settings":{"businessProfiles":[{"id":"b","name":"사업자","active":true}],
         "salesChannels":[]},"orders":[],"shipping":{}});
     let mut next=state["settings"].clone();
-    next["salesChannels"]=json!([{"id":"c","name":"경로","businessId":"b","platform":"B2B 접수","active":false,
+    next["salesChannels"]=json!([{"id":"c","name":"경로","businessId":"b","platform":"발주서 접수","active":false,
         "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP","pricing":"RETAIL_PRICE",
             "sender":null,"freight":null,"vat":{"enabled":true,"rateBps":1000}}}]);
     assert!(validate_sales_channel_transition(&state,&next).is_ok());
     assert!(validate_business_directory(&next).is_ok());
     let mut saved=state.clone();saved["settings"]=next.clone();
-    next["salesChannels"][0]["platform"]=json!("카카오톡");
+    next["salesChannels"][0]["platform"]=json!("카페24");
     next["salesChannels"][0]["policy"]["transactionType"]=json!("B2B");
     next["salesChannels"][0]["policy"]["pricing"]=json!("CLIENT_TIER");
     assert!(validate_sales_channel_transition(&saved,&next).is_ok());
+    for forbidden in ["네이버 스마트스토어","naver","쿠팡","coupang","B2B 접수","카카오톡"]{
+        let mut invalid=next.clone();invalid["salesChannels"][0]["platform"]=json!(forbidden);
+        assert!(validate_sales_channel_transition(&saved,&invalid).is_err());
+    }
+    for allowed in ["발주서 접수","오프라인","카페24","합성 기타"]{
+        let mut valid=next.clone();valid["salesChannels"][0]["platform"]=json!(allowed);
+        assert!(validate_sales_channel_transition(&saved,&valid).is_ok());
+    }
+    let mut historic=saved.clone();
+    historic["settings"]["salesChannels"][0]["platform"]=json!("B2B 접수");
+    let mut retained=historic["settings"].clone();
+    retained["salesChannels"][0]["name"]=json!("기존 경로 수정");
+    assert!(validate_sales_channel_transition(&historic,&retained).is_ok());
+    let mut consumer=saved["settings"].clone();
+    consumer["salesChannels"][0]["platform"]=json!("네이버 스마트스토어");
+    assert!(validate_sales_channel_transition(&saved,&consumer).is_ok());
+    consumer["salesChannels"][0]["platform"]=json!("쿠팡");
+    assert!(validate_sales_channel_transition(&saved,&consumer).is_ok());
     let mut busy=saved.clone();busy["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
     assert!(validate_sales_channel_transition(&busy,&next).is_err());
     next["salesChannels"][0]["active"]=json!(true);

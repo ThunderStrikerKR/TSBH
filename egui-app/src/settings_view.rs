@@ -93,7 +93,8 @@ impl ChannelModal{
     fn from_row(row:Value,business_locked:bool)->Self{
         let pending=bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(&row).map(str::to_owned);
         let platform=bando_data_access::sales_channel_platform_key(&row);
-        let other_platform=!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang");
+        let other_platform=!platform.is_empty()&&!matches!(platform.as_str(),"b2b"|"kakao")&&
+            !bando_data_access::CURRENT_PLATFORMS.iter().any(|(key,_)|*key==platform.as_str());
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
         let mut modal=Self{row,other_platform,business_locked,error:None,legacy_template:String::new(),
             tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false};
@@ -101,7 +102,7 @@ impl ChannelModal{
             // Prepare the existing editor draft, not the stored row. Cancel
             // retains the unconfigured registration and its stable identity.
             let mut template=Self::new();
-            template.select_legacy_intake_route(&key);
+            template.prepare_legacy_intake_draft(&key);
             modal.row["policy"]=template.row["policy"].clone();
             modal.vat_rate=template.vat_rate;
             if key=="AGENCY"{channel_set_transaction(&mut modal.row,"B2B");apply_channel_sender_choice(&mut modal.row,"client");}
@@ -120,34 +121,24 @@ impl ChannelModal{
                 "transactionType":null,"fulfillmentMethod":null,"pricing":null,
                 "sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}}),false)
     }
-    fn select_legacy_intake_route(&mut self,selected:&str){
-        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,LEGACY_TEMPLATES,PARCEL_QUICK,WorkflowPolicy};
-        // Only an explicitly selected old button on a new untouched policy
-        // supplies the existing defaults. Never overwrite registered or
-        // already edited policies, or infer the actual master references.
-        let pristine=field(&self.row,"id").is_empty()&&self.row["policy"]==Self::new().row["policy"];
-        if pristine{
-            if let (Some((_,label)),Ok(template))=(LEGACY_TEMPLATES.iter().find(|(key,_)|*key==selected),legacy_template_policy(selected)){
-                let transaction=match template.workflow{
-                    WorkflowPolicy::ClientOrder=>"B2B",WorkflowPolicy::DirectShipment=>"B2C"
-                };
-                if let Ok(defaults)=template.to_value(){
-                    if field(&self.row,"name").trim().is_empty(){self.row["name"]=json!(label);}
-                    channel_set_transaction(&mut self.row,transaction);
-                    channel_set_fulfillment(&mut self.row,PARCEL_QUICK);
-                    self.row["policy"]["pricing"]=defaults["pricing"].clone();
-                    self.row["policy"]["vat"]=defaults["vat"].clone();
-                    self.vat_rate=crate::vat_rate_text(template.vat.rate_bps as i64);
-                    // Delivery-group policy needs no external registry ID.
-                    // The direct tariff, sender, business and platform still
-                    // require explicit selection through the existing form.
-                    if defaults["freight"]=="DELIVERY_GROUP"{
-                        self.row["policy"]["freight"]=defaults["freight"].clone();
-                    }
+    // Only an existing migration record supplies these defaults.
+    fn prepare_legacy_intake_draft(&mut self,key:&str){
+        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,PARCEL_QUICK,WorkflowPolicy};
+        if let Ok(template)=legacy_template_policy(key){
+            let transaction=match template.workflow{
+                WorkflowPolicy::ClientOrder=>"B2B",WorkflowPolicy::DirectShipment=>"B2C"
+            };
+            if let Ok(defaults)=template.to_value(){
+                channel_set_transaction(&mut self.row,transaction);
+                channel_set_fulfillment(&mut self.row,PARCEL_QUICK);
+                self.row["policy"]["pricing"]=defaults["pricing"].clone();
+                self.row["policy"]["vat"]=defaults["vat"].clone();
+                self.vat_rate=crate::vat_rate_text(template.vat.rate_bps as i64);
+                if defaults["freight"]=="DELIVERY_GROUP"{
+                    self.row["policy"]["freight"]=defaults["freight"].clone();
                 }
             }
         }
-        self.row["legacyIntakeRoute"]=json!(selected);
     }
 }
 fn channel_set_transaction(row:&mut Value,selected:&str){
@@ -216,12 +207,15 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
 }
 #[cfg(test)]
 #[test]
-fn explicit_legacy_intake_selection_prefills_only_unedited_new_policy(){
+fn migration_defaults_are_not_a_general_channel_setting(){
     use bando_data_access::native_rules::sales_channel_policy::{read_channel_policy,LEGACY_TEMPLATES};
+    assert!(ChannelModal::new().row.get("legacyIntakeRoute").is_none());
     for (key,label) in LEGACY_TEMPLATES{
-        let mut modal=ChannelModal::new();
-        modal.select_legacy_intake_route(key);
+        let row=json!({"id":format!("legacy-intake:{key}"),"name":label,"active":false,
+            "showInReception":true,"legacyIntakeRoute":key,"platform":"발주서 접수"});
+        let mut modal=ChannelModal::from_row(row.clone(),false);
         let direct=key=="DIRECT_SHIPMENT_V1";
+        assert_eq!(modal.row["id"],row["id"]);
         assert_eq!(modal.row["name"],label);
         assert_eq!(modal.row["legacyIntakeRoute"],key);
         assert_eq!(modal.row["policy"]["transactionType"],if direct{"B2C"}else{"B2B"});
@@ -229,31 +223,20 @@ fn explicit_legacy_intake_selection_prefills_only_unedited_new_policy(){
         assert_eq!(modal.row["policy"]["pricing"],if direct{"RETAIL_PRICE"}else{"CLIENT_TIER"});
         assert_eq!(modal.row["policy"]["vat"],if direct{json!({"enabled":true,"rateBps":0})}else{json!({"enabled":false,"rateBps":1000})});
         assert_eq!(modal.row["policy"]["freight"],if direct{Value::Null}else{json!("DELIVERY_GROUP")});
-        assert!(modal.row["policy"]["sender"].is_null());
-        for key in ["businessId","senderId","accountId","defaultDispatchLocationId","platform"]{
-            assert!(modal.row.get(key).is_none());
+        assert_eq!(modal.row["policy"]["sender"],if key=="AGENCY"{json!("RECOGNIZED_CLIENT")}else{Value::Null});
+        for field in ["businessId","accountId","defaultDispatchLocationId"]{
+            assert!(modal.row.get(field).is_none());
         }
+        assert!(field(&modal.row,"senderId").is_empty());
         assert_eq!(modal.row["active"],false);
-        assert_eq!(modal.row["showInReception"],false);
-        assert!(read_channel_policy(&modal.row).is_err());
-        let policy=modal.row["policy"].clone();
-        modal.select_legacy_intake_route("");
-        assert_eq!(modal.row["policy"],policy);
-        assert_eq!(modal.row["name"],label);
+        assert_eq!(modal.row["showInReception"],true);
+        assert!(row.get("policy").is_none());
+        channel_set_fulfillment(&mut modal.row,"PICKUP");
+        assert!(read_channel_policy(&modal.row).is_ok());
+        assert_eq!(modal.row["legacyIntakeRoute"],key);
+        let changed=modal.row.clone();
+        assert_eq!(ChannelModal::from_row(changed.clone(),false).row,changed);
     }
-    let mut modal=ChannelModal::new();
-    modal.row["name"]=json!("사용자 명칭");
-    modal.row["policy"]["vat"]["rateBps"]=json!(300);
-    let before=modal.row.clone();
-    modal.select_legacy_intake_route("AGENCY");
-    assert_eq!(modal.row["policy"],before["policy"]);
-    assert_eq!(modal.row["name"],before["name"]);
-    let mut existing=ChannelModal::from_row(before,false);
-    existing.row["id"]=json!("existing");
-    let before=existing.row.clone();
-    existing.select_legacy_intake_route("DEALER");
-    assert_eq!(existing.row["policy"],before["policy"]);
-    assert_eq!(existing.row["name"],before["name"]);
 }
 #[cfg(test)]
 #[test]
@@ -1778,13 +1761,29 @@ impl SettingsView{
                                 let mut name=field(&modal.row,"name");
                                 let response=settings_layout::form_text_controls(ui,"판매 경로 명칭",FieldRow::Editor,FormTextRole::ChannelName,&mut name,false);
                                 if response.changed(){modal.row["name"]=json!(name);}
-                                let choices=[("b2b","B2B 접수"),("offline","오프라인"),("kakao","카카오톡"),("cafe24","카페24"),("smartstore","네이버 스마트스토어"),("coupang","쿠팡"),("other","기타")];
+                                if current_policy{
+                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false,FieldRow::Editor);});
+                                    let types=[("B2B","사업자 간 거래 (B2B)"),("B2C","소비자 판매 (B2C)")];
+                                    let mut selected=field(&modal.row["policy"],"transactionType");
+                                    let caption=types.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
+                                    if settings_layout::form_selection_controls(ui,"거래 유형",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
+                                        types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
+                                        channel_set_transaction(&mut modal.row,&selected);
+                                    }
+                                }
+                                let transaction=field(&modal.row["policy"],"transactionType");
+                                let choices=bando_data_access::CURRENT_PLATFORMS.iter().copied().filter(|(key,_)|
+                                    if current_policy{bando_data_access::platform_allowed_for_transaction(key,&transaction)}
+                                    else{*key!="order_document"}).collect::<Vec<_>>();
                                 let current=bando_data_access::sales_channel_platform_key(&modal.row);
                                 let mut selected=if modal.other_platform{"other".to_owned()}else{current};
                                 let previous=selected.clone();
-                                let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
-                                settings_layout::form_selection_controls(ui,"플랫폼",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
-                                    choices.iter().map(|(key,label)|(key.to_string(),label.to_string())));
+                                let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|(*label).to_owned())
+                                    .unwrap_or_else(||if selected.is_empty(){"선택".into()}else{format!("{} (기존 / 확인 필요)",field(&modal.row,"platform"))});
+                                ui.add_enabled_ui(!current_policy||matches!(transaction.as_str(),"B2B"|"B2C"),|ui|{
+                                    settings_layout::form_selection_controls(ui,"플랫폼",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,
+                                        choices.iter().map(|(key,label)|(key.to_string(),label.to_string())));
+                                });
                                 if selected!=previous{
                                     modal.other_platform=selected=="other";
                                     modal.row["platform"]=json!(if modal.other_platform{String::new()}else{choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|(*label).to_owned()).unwrap_or_default()});
@@ -1794,9 +1793,6 @@ impl SettingsView{
                                     let response=settings_layout::form_text_controls(ui,"기타 플랫폼",FieldRow::Editor,FormTextRole::Full,&mut custom,false);
                                     if response.changed(){modal.row["platform"]=json!(custom);}
                                 }
-                                if current_policy{
-                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false,FieldRow::Editor);});
-                                }
                             });
                             }
                             if current_policy&&modal.tab==0{
@@ -1805,16 +1801,6 @@ impl SettingsView{
                                     if settings_layout::form_checkbox_controls(ui,"접수창 표시",&mut visible).changed(){
                                         modal.row["showInReception"]=json!(visible);
                                     }
-                                    use bando_data_access::native_rules::sales_channel_policy::LEGACY_TEMPLATES;
-                                    let mut selected=field(&modal.row,"legacyIntakeRoute");
-                                    let caption=LEGACY_TEMPLATES.iter().find(|(key,_)|*key==selected.as_str())
-                                        .map(|(_,label)|*label).unwrap_or("연결 안 함");
-                                    let choices=std::iter::once((String::new(),"연결 안 함".to_owned())).chain(
-                                        LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
-                                    if settings_layout::form_selection_controls(ui,"기존 접수 버튼",FieldRow::Editor,
-                                        FormSelectionRole::Directory,caption,&mut selected,choices){
-                                        modal.select_legacy_intake_route(&selected);
-                                    }
                                 });
                             }
                             if !current_policy||modal.tab==1{
@@ -1822,13 +1808,6 @@ impl SettingsView{
                                 if !current_policy{
                                     ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false,FieldRow::Editor);});
                                 }else{
-                                    let types=[("B2B","사업자 간 거래 (B2B)"),("B2C","소비자 판매 (B2C)")];
-                                    let mut selected=field(&modal.row["policy"],"transactionType");
-                                    let caption=types.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
-                                    if settings_layout::form_selection_controls(ui,"거래 유형",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
-                                        types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
-                                        channel_set_transaction(&mut modal.row,&selected);
-                                    }
                                     let choices=channel_price_choices(&modal.row,&self.draft);
                                     let mut selected=channel_price_selection(&modal.row["policy"]["pricing"]);
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,label)|label.clone()).unwrap_or_else(||"선택".into());

@@ -6,7 +6,7 @@ type Finding=(Vec<String>,Value,String);
 
 #[path="sales_channel_platform.rs"]
 mod sales_channel_platform;
-pub use sales_channel_platform::sales_channel_platform_key;
+pub use sales_channel_platform::{sales_channel_platform_key,platform_allowed_for_transaction,CURRENT_PLATFORMS};
 
 
 pub fn validate(state: &Value) -> Result<(), String> {

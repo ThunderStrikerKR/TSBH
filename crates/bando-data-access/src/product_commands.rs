@@ -242,6 +242,11 @@ fn validate_product_brand_selection(before:&Value,product:&Value)->Result<(),Str
 // before-image. New links must target active registered channels; unchanged
 // inactive links survive edits and can be removed explicitly.
 fn validate_product_sales_channels(state:&Value,prior:&Value,product:&Value)->Result<(),String>{
+    validate_product_sales_channels_with_staged(state,prior,product,&[])
+}
+
+fn validate_product_sales_channels_with_staged(state:&Value,prior:&Value,product:&Value,
+    staged:&[String])->Result<(),String>{
     let Some(value)=product.get("salesChannelIds") else{return Ok(());};
     let ids=value.as_array().ok_or("상품 판매 경로 목록 형식 오류")?;
     let previous=prior["salesChannelIds"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -253,9 +258,52 @@ fn validate_product_sales_channels(state:&Value,prior:&Value,product:&Value)->Re
         let channel=state["settings"]["salesChannels"].as_array().into_iter().flatten()
             .find(|row|row["id"].as_str()==Some(id))
             .ok_or("선택한 판매 경로가 삭제되었거나 등록되어 있지 않습니다. 다시 조회한 후 선택하세요.")?;
-        if channel["active"]==false&&!previous.contains(value){
+        if channel["active"]==false&&!previous.contains(value)&&!staged.iter().any(|allowed|allowed==id){
             return Err("사용 중지된 판매 경로에는 상품을 신규 연결할 수 없습니다.".into());
         }
+    }
+    Ok(())
+}
+
+/// The approved first legacy upgrade is the only caller allowed to stage
+/// product membership on newly registered, inactive B2B routes. Ordinary
+/// product edits and bulk links continue to require active routes.
+/// Preserve explicit lists (even empty), all prices and historical records.
+pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::legacy_intake_route;
+    let Some(products)=before.get("products")else{return Ok(());};
+    let products=products.as_array().ok_or("상품 목록 오류")?;
+    let previous=before["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let channels=next["settings"]["salesChannels"].as_array().ok_or("판매 경로 목록 오류")?;
+    let profiles=next["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let mut groups=std::collections::HashMap::<&str,Vec<String>>::new();
+    for group in ["BANDOSTAND","BANDOMALL"]{
+        let mut owners=profiles.iter().filter(|b|b["legacyCatalogKey"]==group&&b["active"]!=false);
+        let Some(owner)=owners.next()else{continue;};
+        if owners.next().is_some(){continue;}
+        let Some(owner_id)=owner["id"].as_str().filter(|id|!id.is_empty())else{continue;};
+        let mut ids=Vec::new();
+        for slot in ["AGENCY","DEALER"]{
+            let reserved=format!("legacy-intake:{group}:{slot}");
+            if previous.iter().any(|row|row["id"]==reserved){continue;}
+            if let Some(row)=channels.iter().find(|row|row["id"]==reserved&&
+                row["businessId"].as_str()==Some(owner_id)&&row["active"]==false&&
+                matches!(legacy_intake_route(row),Ok(Some(key)) if key==slot)){
+                ids.push(row["id"].as_str().ok_or("이전 판매 경로 ID 오류")?.to_owned());
+            }
+        }
+        if !ids.is_empty(){groups.insert(group,ids);}
+    }
+    for (index,prior) in products.iter().enumerate(){
+        if !crate::registered_product(prior)||prior.get("salesChannelIds").is_some(){continue;}
+        // Only the recorded legacy catalog identity authorizes this initial
+        // membership. Never infer it from name, price, origin or category text.
+        let Some(group)=prior["catalog"].as_str()else{continue;};
+        let Some(ids)=groups.get(group)else{continue;};
+        let mut row=prior.clone();
+        row["salesChannelIds"]=json!(ids);
+        validate_product_sales_channels_with_staged(next,prior,&row,ids)?;
+        next["products"][index]=row;
     }
     Ok(())
 }
