@@ -1,0 +1,85 @@
+# 별무리 — 구버전 운영 의존성 전수감사 업무추적표
+
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: PARTIAL / 조사 진행 중**
+>
+> 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
+>
+> 기존 [사업 범용화 추적표](../business-generalization/work-tracker.md), [인식 추적표](../rust-migration/recognition-work-tracker.md), [AGENTS.md](../../AGENTS.md)를 대체하지 않는다. 본 문서는 **현행 업무의 구버전 의존성 제거**만 추적한다. 해당 기능의 구현·검증 종결 상태를 임의 변경하지 않는다.
+
+## 사용자 확정 원칙 및 안전 경계
+
+1. 현행 UI·접수·업무 판단·가격·설정·저장은 **현행 스키마와 현행 경로만** 사용한다. 구버전 식별자 또는 필드를 정상 운영의 필수 입력·보완 경로로 사용하지 않는다.
+2. 구버전 사용자가 입력한 설정은 **한 번만** 현행 설정 항목에 복사·변환한다. 현행 수정값 우선, 중복·손실 방지. 일반 저장에서 구버전 필드로 역투영하거나 이관을 재실행하지 않는다. 사용자에게 불필요한 수동 연결을 요구하지 않는다.
+3. 과거 확정 주문·결산·회신·감사·백업 자료의 **읽기 전용 호환**은 보존한다. SQLite 스키마 업그레이드·백업 복구·안전 fallback·회귀테스트를 구버전 운영 의존성과 혼동하지 않는다.
+4. 기존 운영 DB·설정·원본 자료 변경, 검사 삭제·완화, EXE 빌드, 신규 브랜치, Work 모드 금지. 현 단계는 소스 정적 조사이며 실제 실행/Windows/CI 검증은 **미실시**.
+5. 발견 위치는 정적 검색의 후보이다. 실제 결함 확정은 호출자·진입 조건·저장 흐름과 사용자 행동을 대조한 후 한다. 코드 수정·삭제는 별도 승인 및 AGENTS.md 작업 계약을 준수한다.
+
+## 진행 상황
+
+| 차수 | 파일 순번 | 수량 | 누적 | 결과 요약 |
+|---|---:|---:|---:|---|
+| 1 | 1–16 | 16 | 16 | data-access: 카탈로그 구버전 그룹·상품 판매경로 이관, 백업·회신 호환 후보 |
+| 2 | 17–32 | 16 | 32 | `settings_commands.rs`의 일반 설정/이관 결합; 구버전 송하인·판매경로 처리 |
+| 3 | 33–48 | 16 | 48 | `business_state.rs` 판매경로 이관 호출부; 분류 UI의 기존 루트 표시 |
+| 4 | 49–64 | 16 | 64 | 거래처 이름 v2 이관; 과거 회신 기반 Excel 집계 |
+| 5 | 65–80 | 16 | 80 | Excel 출고·과거 보관 상태; `gateway.rs` 접수 검토 투영에 구버전 식별자 |
+| 6 | 81–96 | 16 | 96 | `main.rs` 접수경로 구성에 구버전 판매경로·카탈로그 키; 시작 시 이관 |
+| 7 | 97–112 | 16 | 112 | `pricing_basis.rs` 구버전 상품 ID로 거래처 단가 매핑; 보관 출고 필터 |
+| 8 | 113–128 | 16 | 128 | `settings_store.rs` 일반 저장에서 구버전 송하인 보존·역투영; 설정 UI 구버전 편집 |
+| 9 | 129–144 | 16 | **144** | UI 공통 컴포넌트·회귀테스트 위주; 신규 운영 의존성 후보 미확인 |
+| 10–17 | 145–260 | 116 | — | **미조사** (7개 16파일 묶음 + 마지막 4파일) |
+
+**진행률: 144/260 = 55.4%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+
+## 우선 조사 항목 (미종결)
+
+| ID | 위치 (기준 SHA) | 관찰된 동작 | 분류/상태 | 다음 확인 |
+|---|---|---|---|---|
+| LD-01 | `egui-app/src/settings_store.rs:192–215,301–335` | 일반 설정 변경 시 `preserve_legacy_sender_import`, `complete_edited_legacy_sender`, `project_legacy_sender` 호출. 구 송하인 필드 읽기/갱신 | **운영 의존성 확인 / 수정 범위 미확정** | 현행 `senderProfiles` 저장과 이관을 분리; 호출자·값 보존·역투영 제거 시 회귀 확인 |
+| LD-02 | `egui-app/src/settings_view.rs:43–164` | `LegacyEdit`, `pending_legacy_intake_route`, `prepare_legacy_intake_draft` 및 기존 운임 기본값 분기 | **운영 후보 / OPEN** | 현행 판매경로 편집기 진입 조건과 자동 연결 여부 확인 |
+| LD-03 | `egui-app/src/main.rs:217–263` | 접수경로 생성에서 `compatible_legacy_intake_route`, `legacyIntakeRoute`, `legacyCatalogKey`, `legacySalesRoutesMigrated` 참조 | **운영 후보 / OPEN** | 대리발송·대리점납품·직접발송·퀵 경로의 실제 버튼 생성과 현행 `salesChannels` 연결 추적 |
+| LD-04 | `egui-app/src/gateway.rs:160–168,423` | 접수 검토/캐시 투영에 구 판매경로·카탈로그 키 포함 | **운영 후보 / OPEN** | `main.rs` 및 native 판매경로 정책과 호출 관계 확인 |
+| LD-05 | `crates/bando-data-access/src/settings_commands.rs:166–343,517,793–830,1003–1009` | 판매경로·송하인·상품 경로 이관/보정과 일반 설정 명령 결합 | **운영 후보 / OPEN** | 일회성 가져오기와 일반 변경 분리, 반복 실행·수동 확인 필요성 점검 |
+| LD-06 | `egui-app/src/business_state.rs:950–964`, `egui-app/src/main.rs:12131` | 시작 경로에서 `migrate_bound_legacy_sales_routes` 호출 | **이관 경계 / OPEN** | 완료 플래그·재시작·부분 실패·기존 사용자 수정값 보존 확인 |
+| LD-07 | `egui-app/src/pricing_basis.rs:111–131`, `src-tauri/src/business_core/rules/pricing.rs` | `legacyIds`로 거래처별 가격 override를 매핑 | **가격 운영 후보 / OPEN** | 단가 산출의 실제 의존성과 일회성 상품 ID 변환 구분 |
+| LD-08 | `crates/bando-data-access/src/category_assignment.rs:13–96`, `egui-app/src/category_manager.rs:947–954,1129–1133` | `LEGACY_GROUPS`, `legacyCatalogKey`, 기존 루트 표시 | **카탈로그 운영 후보 / OPEN** | 현행 사업자·상품 카테고리 루트 선택의 독립성 확인 |
+| LD-09 | `egui-app/src/settings_store.rs:18–29,478` | 기본 설정에 `senderName` 등 구 필드, `legacyCatalogs` 사용량 제공 | **설정 표면 후보 / OPEN** | 읽는 UI·저장소 소비자 전수 추적 |
+| LD-10 | `egui-app/src/settings_layout.rs:668–671` | 기존/현행 판매경로 편집기 높이 계산 구분 | **UI 후보 / OPEN** | 실제 화면 진입 여부와 중복 편집기 필요성 |
+| LD-11 | `egui-app/src/preview_store.rs:863`, `crates/bando-data-access/src/reception_commands.rs:95` | `legacy-working-source` 식별자 | **접수 후보 / OPEN** | 현행 원문 입력·재조회·임시 상태의 실제 사용 확인 |
+| LD-12 | `src-tauri/src/business_core/rules/reconciliation.rs:122–132,369`, `sender_profile.rs` | 구 송하인 이름·주소 필드 기반 거래처/송하인 선택 | **업무 엔진 후보 / OPEN** | 현행 송하인 프로필만으로 계산·출력되는지 확인 |
+| LD-13 | `src-tauri/src/business_core/rules/sales_channel_policy.rs` | `ChannelPolicy::Legacy`, `LEGACY_DIRECT_ROUTE`, 기존 접수 슬롯/템플릿 | **정책 엔진 후보 / OPEN** | LD-02~06과 동일 원인인지 호출 그래프로 통합 |
+| LD-14 | `src-tauri/src/business_core/rules/order_edit.rs`, `workflow_issues.rs` | `legacyArchived`, 기존 결제/청구 fallback | **혼합 후보 / OPEN** | 과거 기록 읽기와 신규 주문 편집·청구 경계 분리 |
+
+## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
+
+| ID | 위치 | 이유/잔여 |
+|---|---|---|
+| LC-01 | `crates/bando-data-access/src/backup_service.rs`, `recovery.rs`, `storage.rs` | 백업·SQLite 업그레이드·과거 자료 복원; 안전성과 쓰기 범위 검증 필요 |
+| LC-02 | `crates/bando-data-access/src/excel_aggregate_jobs.rs`, `egui-app/src/excel_aggregate.rs:142–234` | 기존 공장 회신 원본 재조회 및 집계; 과거 원장 호환인지 확인 |
+| LC-03 | `egui-app/src/excel_manager.rs`, `preview_store.rs`, `order_history_*.rs`, `folder_image_inbox.rs` | `legacyArchived`로 보관/활성 출고 구분; 이력 보존 계약 검증 |
+| LC-04 | `egui-app/src/native_workbooks.rs:11,411–430` | 구 거래처 Excel 가져오기 포맷; 명시적 파일 가져오기 호환 |
+| LC-05 | `egui-app/src/layout.rs:21–114` | 이전 레이아웃 설정을 현행 배치로 변환; 사용자 저장값 보존 |
+| LC-06 | `egui-app/src/product_images.rs:85–239` | 기능 플래그 기반 이미지 이관; 운영 활성 여부 확인 |
+| LC-07 | `egui-app/src/client_master.rs:34`, `crates/bando-data-access/src/client_names.rs` | 거래처 이름 v2 스키마 이관 |
+| LC-08 | `egui-app/src/ui_regressions.rs:1665`, `test_workspace_init.rs:20` | 현행 판매경로 편집기 이관 UI 비노출 회귀 및 테스트 설정 |
+| LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
+
+## 사용자 증상과 연결할 회귀 시나리오 (미실행)
+
+- **R-01:** 접수에서 '대리발송' 선택 후 발주서 분석 시 등록된 B2B 판매경로가 있음에도 'B2B 판매 경로 등록 필요'가 출력되는지.
+- **R-02:** '대리점납품 (기존)' 중복 버튼이 현행 등록 경로와 동시에 표시되는지. 제거 전 기능/퀵·택배/직접 인계 퇴행 검증.
+- **R-03:** 판매경로 이관 뒤 '이관확인 필요' 표시와 누락된 기본 출고지·송하인·운임 정책이 있는지.
+- **R-04:** 처리 중 주문 카드에 불필요한 '(부가세 별도)' 문구가 나타나는지. 출력 호출자 전수 확인.
+- **R-05:** 구버전 송하인 이름만 있고 주소가 비어 있는 경우에도 현행 프로필에 안전하게 한 번 복사되는지.
+- **R-06:** 현행 송하인·판매경로 수정 → 저장 → 재시작 후 구버전 필드에 의한 값 덮어쓰기/역투영이 없는지.
+- **R-07:** 과거 주문·결산·회신·백업은 원형 보존되고 읽기 전용 조회가 유지되는지.
+
+## 다음 실행 순서 및 종결 조건
+
+1. 10차부터 **145–260번** 나머지 116개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
+3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
+4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
+5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
+
+**현재 판정: 1단계 조사 PARTIAL, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
