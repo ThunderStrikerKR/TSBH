@@ -1685,7 +1685,7 @@ pub(crate) mod general_screen_geometry_tests {
                 else{page.geometry_open_current_channel(true);}
                 for _ in 0..4{let _=draw(&mut page,vec![]);}
                 let (_,before)=draw(&mut page,vec![]);
-                let baseline=before.iter().find(|s|s.role=="stable form viewport").expect("channel form").rect;
+                let baseline=before.iter().find(|s|s.role=="stable form viewport").and_then(|s|s.form).expect("channel form").outer;
                 click(&mut page,"배송 설정");
                 click(&mut page,"택배");
                 for _ in 0..4{let _=draw(&mut page,vec![]);}
