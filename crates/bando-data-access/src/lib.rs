@@ -423,10 +423,23 @@ fn read_metadata_fields(conn:&Connection,fields:&[&str])->Result<Value,String>{
     Ok(Value::Object(projected))
 }
 
+/// Startup directory admission needs no client master or workflow hydration.
+pub fn read_v2_settings_metadata(conn:&Connection)->Result<Value,String>{
+    read_metadata_fields(conn,&["revision","settings"])
+}
+
+/// Product maintenance uses the same authoritative product/variant
+/// projector as the catalog, without unrelated clients or workflow history.
+pub fn read_v2_product_maintenance_snapshot(conn:&Connection)->Result<Value,String>{
+    let mut state=read_metadata_fields(conn,&["revision"])?;
+    state["products"]=Value::Array(read_product_entities(conn)?);
+    Ok(state)
+}
+
 /// Settings needs the current client account references but no product,
 /// order, recipient, item or historical workflow rows.
 pub fn read_v2_settings_snapshot(conn:&Connection)->Result<Value,String>{
-    let mut state=read_metadata_fields(conn,&["revision","settings"])?;
+    let mut state=read_v2_settings_metadata(conn)?;
     state["clients"]=Value::Array(read_entities(conn,CORE_CLIENTS_SQL)?);
     Ok(state)
 }
@@ -460,6 +473,21 @@ mod metadata_snapshot_cost_tests{
         assert_eq!(read_v2_export_metadata(&conn).unwrap(),
             json!({"revision":7,"settings":root["settings"],"exports":root["exports"]}));
         assert!(read_v2_settings_snapshot(&conn).is_err());
+        assert_eq!(read_v2_settings_metadata(&conn).unwrap(),
+            json!({"revision":7,"settings":root["settings"]}));
+        // The product-only startup reader shares the actual variant projector
+        // and does not need client, order or workflow tables.
+        conn.execute_batch("CREATE TABLE core_products(id TEXT PRIMARY KEY,position INTEGER,payload TEXT);
+            CREATE TABLE core_product_prices(product_id TEXT,payload TEXT);").unwrap();
+        let product=json!({"id":"p","defaultColor":"색상 미표기"});
+        let variant=json!({"id":"v","color":"색상 미표기","retail":1000});
+        conn.execute("INSERT INTO core_products VALUES('p',0,?1)",[product.to_string()]).unwrap();
+        conn.execute("INSERT INTO core_product_prices VALUES('p',?1)",[variant.to_string()]).unwrap();
+        let mut actual=read_v2_product_maintenance_snapshot(&conn).unwrap();
+        assert_eq!(actual,json!({"revision":7,"products":[{"id":"p",
+            "defaultColor":"색상 미표기","variants":[variant]}]}));
+        assert_eq!(product_colors::normalize_catalog_attributes(&mut actual).unwrap(),2);
+        assert_eq!(product_colors::normalize_catalog_attributes(&mut actual).unwrap(),0);
     }
 
     #[test]

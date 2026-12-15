@@ -937,8 +937,9 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     // Inspect a consistent catalog snapshot without a write connection.
     // The shared migration rechecks current data and keeps its backup/CAS
     // contract if normalization is required.
-    let mut catalog=load_catalog()?;
+    let mut catalog=load_product_maintenance_snapshot()?;
     if bando_data_access::product_colors::normalize_catalog_attributes(&mut catalog)?==0{return Ok(0);}
+    drop(catalog);
     let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
     let base=conn.backup_base(true)?.ok_or("상품 색상 정리 백업 경로를 확인할 수 없습니다.")?;
@@ -948,7 +949,12 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
 /// Run only on the existing authorized local startup maintenance path.
 pub fn migrate_bound_legacy_sales_routes()->Result<bool,String>{
     let path=authorized_business_write_path()?;
-    let metadata=load_settings_metadata()?;
+    let metadata={
+        let conn=open_read_projection()?;
+        let metadata=bando_data_access::read_v2_settings_metadata(&conn)?;
+        finish_read_projection(&conn,&metadata)?;
+        metadata
+    };
     if !bando_data_access::legacy_directory_upgrade_needed(&metadata["settings"]){return Ok(false);}
     let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
@@ -1095,6 +1101,15 @@ pub fn load_reception_catalog()->Result<Value,String>{
 
 pub fn load_settings_metadata()->Result<Value,String>{
     load_projection(ReadScope::Settings)
+}
+
+/// Read-only startup product admission. Preserve the same connection and
+/// revision checks as the normal catalog reader, without its wider scope.
+pub(crate) fn load_product_maintenance_snapshot()->Result<Value,String>{
+    let conn=open_read_projection()?;
+    let snapshot=bando_data_access::read_v2_product_maintenance_snapshot(&conn)?;
+    finish_read_projection(&conn,&snapshot)?;
+    Ok(snapshot)
 }
 
 pub fn load_export_metadata()->Result<Value,String>{

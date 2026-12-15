@@ -11,6 +11,6 @@
     "egui-app/src/clipboard_intake.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Windows Release 실화면 검증 미실시",
+  "reason": "Windows Release 실화면 검증 미실시 343차 상품 이미지 이전의 시작 읽기 범위만 축소. 기존 이미지 표시/등록/삭제 및 Windows Release 시작과 복구 실제 실행 미검증.",
   "releaseDecision": "NOT_APPROVED"
 }

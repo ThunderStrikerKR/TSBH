@@ -246,7 +246,7 @@ pub fn migrate_bound_default_photos()->Result<usize,String>{
     let plan=if exe.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case("BANDO-HUB.exe")){
         pack_cleanup_plan(&pack)?
     }else{None};
-    let catalog=crate::business_state::load_catalog()?;
+    let catalog=crate::business_state::load_product_maintenance_snapshot()?;
     let needed=catalog["products"].as_array().ok_or("상품 목록 오류")?.iter()
         .any(|p|default_import_filename(p).is_some());
     if !needed && plan.is_none(){return Ok(0);}
