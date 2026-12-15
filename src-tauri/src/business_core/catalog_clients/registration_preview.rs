@@ -166,7 +166,7 @@ pub(super) fn preview(payload:&Value)->Result<Value,String>{
         }
         let url=strval(values,"상품 링크");
         if !url.is_empty()&&!product_url_ok(url){
-            errors.push("반도스탠드 / 반도몰 공식 상품 링크만 허용됩니다.".into())
+            errors.push("상품 링크는 올바른 HTTPS 주소를 입력하세요.".into())
         }
         let color=normalized_color(strval(values,"색상"));
         let identifier=identity(values,catalog.as_deref().unwrap_or("UNKNOWN"),&color);

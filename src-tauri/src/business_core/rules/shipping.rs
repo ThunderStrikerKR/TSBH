@@ -393,11 +393,16 @@ fn quote_items<'a>(recipient:&'a Value,state:&Value)->Result<Vec<(&'a str,Vec<&'
 }
 
 pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
+    let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
     let fallback;
     let shipping = if has_value(field(state,"shipping")) { field(state,"shipping") }
-        else { fallback = initial_shipping(); &fallback };
+        else {
+            // A current channel cannot inherit an unpersisted historical
+            // instrument tariff merely because its shipping ledger is absent.
+            fallback=if current.is_some(){json!({})}else{initial_shipping()};
+            &fallback
+        };
     let epoch = field(shipping,"epoch").as_i64().unwrap_or(1);
-    let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
     use super::sales_channel_policy::FreightPolicy;
     let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|(_,_,freight)|freight.as_ref())
         .filter(|_|current.as_ref().is_some_and(|(_,methods,_)|
@@ -1581,6 +1586,18 @@ fn new_basis_preserves_nonregistered_product_and_deleted_group_tariffs(){
 #[cfg(test)]
 mod frozen_channel_freight_tests{
     use super::*;
+    #[test]
+    fn current_channel_missing_ledger_does_not_inherit_instrument_tariff(){
+        let state=json!({"products":[{"id":"p","origin":"FACTORY","shippingGroupId":"music","variants":[{"id":"v"}]}]});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","confirmedAt":"2026-12-14","pricesLocked":true,
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+                "transactionType":"B2B","fulfillmentMethod":"PARCEL","freight":"DELIVERY_GROUP"}},
+            "recipients":[{"id":"r","items":[{"productId":"p","variantId":"v","origin":"FACTORY","quantity":1}]}]});
+        assert!(recommend(&order,&state).unwrap()["total"].is_null());
+        order.as_object_mut().unwrap().remove("confirmationSnapshot");
+        order.as_object_mut().unwrap().remove("salesChannelId");
+        assert_eq!(recommend(&order,&state).unwrap()["total"],3000);
+    }
     #[test]
     fn first_freight_uses_current_version_of_frozen_tariff_not_changed_channel(){
         let mut state=json!({"settings":{"salesChannels":[{"id":"c","active":false,

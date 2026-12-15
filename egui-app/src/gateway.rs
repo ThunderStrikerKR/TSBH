@@ -150,13 +150,22 @@ pub struct ReceptionMetadata {
     pub business_directory:Value,
     pub price_tiers:Value,
 }
-fn directory_metadata(settings:&Value)->Value{
+pub(crate) fn directory_metadata(settings:&Value)->Value{
     let project=|key:&str|settings[key].as_array().into_iter().flatten()
-        .map(|row|serde_json::json!({"id":row["id"],"name":row["name"],"active":row["active"],
-            "businessId":row["businessId"],"defaultDispatchLocationId":row["defaultDispatchLocationId"],
-            "platform":row["platform"]})).collect::<Vec<_>>();
+        .map(|row|{
+            let mut result=serde_json::json!({"id":row["id"],"name":row["name"],"active":row["active"],
+                "businessId":row["businessId"],"defaultDispatchLocationId":row["defaultDispatchLocationId"],
+                "platform":row["platform"]});
+            // Intake reads the actual policy and provenance. Absence is
+            // significant: a null legacy marker/sender is not a valid ID.
+            let keys:&[&str]=if key=="salesChannels"{
+                &["policy","showInReception","legacyIntakeRoute","senderId"]
+            }else{&["legacyCatalogKey"]};
+            for &field in keys{if let Some(value)=row.get(field){result[field]=value.clone();}}
+            result
+        }).collect::<Vec<_>>();
     serde_json::json!({"businessProfiles":project("businessProfiles"),"salesChannels":project("salesChannels"),
-        "defaultBusinessId":settings["defaultBusinessId"]})
+        "defaultBusinessId":settings["defaultBusinessId"],"legacySalesRoutesMigrated":settings["legacySalesRoutesMigrated"]})
 }
 fn inbox_path(settings:&Value)->Option<String>{
     settings.get("orderImageInboxDirectory").and_then(Value::as_str)

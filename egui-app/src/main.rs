@@ -237,6 +237,17 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         if decision["status"]!="MANUAL"||!seen.insert(id){return None;}
         Some((slot,c["showInReception"]==true,IntakeRoute{label:label.into(),kind,directory:Some((business.into(),id.into()))}))
     }).collect::<Vec<_>>();
+    // A fresh initialized directory carries the existing completed marker
+    // but no historical route or seller provenance. Do not create a legacy
+    // intake route in that case. Older/unresolved migration evidence keeps
+    // the compatibility paths below.
+    let settings=&directory["settings"];
+    let historical=rows.iter().any(|row|row["legacyIntakeRoute"].as_str().is_some_and(|key|!key.is_empty()))
+        ||settings["businessProfiles"].as_array().into_iter().flatten().any(|business|
+            matches!(business["legacyCatalogKey"].as_str(),Some("BANDOSTAND"|"BANDOMALL")));
+    if settings["legacySalesRoutesMigrated"]==true&&!historical{
+        return registered.into_iter().filter_map(|(_,visible,route)|visible.then_some(route)).collect();
+    }
     let mut routes=Vec::new();
     for (key,label,kind) in [("AGENCY","대리발송",OrderType::Agency),
         ("DEALER","대리점 납품",OrderType::Dealer),("DIRECT_SHIPMENT_V1","직접발송",OrderType::Retail)]{
@@ -4992,7 +5003,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // ownership of an empty working receipt. Activation belongs to
         // the settings writer, not the intake button.
         if !intake_routes(&self.business_directory).contains(&route){return;}
-        if route.directory.is_some()&&!self.reception_metadata_ready{return;}
+        if !self.reception_metadata_ready{return;}
         let method=self.intake_method;
         let available=match method{
             IntakeMethod::Clipboard=>self.clipboard_monitor.kind().has_intake(),
@@ -7994,10 +8005,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         };
                         // One shared row for every tab. Wrapping is owned by
                         // the existing native buttons, not the chosen method.
+                        if routes.is_empty()&&self.reception_metadata_ready{
+                            crate::composite_reception::intake_description(intake,"설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.");
+                        }
                         intake.horizontal_wrapped(|row|{
                             for route in routes{
                                 if crate::button::action(row,&route.label,ButtonRole::Emphasized,
-                                    enabled&&(route.directory.is_none()||self.reception_metadata_ready)).clicked(){
+                                    enabled&&self.reception_metadata_ready).clicked(){
                                     start_route=Some(route);
                                 }
                             }
@@ -13908,6 +13922,27 @@ mod reception_item_editor_integration_tests{
 #[cfg(test)]
 mod sc08_intake_routes_tests{
     use super::*;
+    #[test]
+    fn initialized_directory_uses_real_gateway_projection_and_no_implicit_legacy_buttons(){
+        let mut settings=serde_json::json!({"legacySalesRoutesMigrated":true,
+            "businessProfiles":[{"id":"b","active":true,"name":"등록 사업자"}],
+            "salesChannels":[]});
+        let project=|settings:&serde_json::Value|serde_json::json!({"settings":gateway::directory_metadata(settings)});
+        assert!(intake_routes(&project(&settings)).is_empty());
+        settings["salesChannels"]=serde_json::json!([{"id":"new","name":"등록 판매경로","active":true,
+            "showInReception":true,"businessId":"b","platform":"오프라인","senderId":"s",
+            "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL",
+                "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]);
+        let projected=project(&settings);
+        assert!(projected["settings"]["salesChannels"][0].get("legacyIntakeRoute").is_none());
+        let routes=intake_routes(&projected);
+        assert_eq!(routes.len(),1);
+        assert_eq!(routes[0].directory,Some(("b".into(),"new".into())));
+        settings["salesChannels"][0]["showInReception"]=serde_json::json!(false);
+        assert!(intake_routes(&project(&settings)).is_empty());
+        settings["businessProfiles"][0]["legacyCatalogKey"]=serde_json::json!("BANDOSTAND");
+        assert_eq!(intake_routes(&project(&settings)).len(),3);
+    }
     #[test]
     fn current_intake_routes_follow_registry_visibility_and_identity(){
         let mut directory=serde_json::json!({"settings":{"businessProfiles":[{"id":"b","active":true}],

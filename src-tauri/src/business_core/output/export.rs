@@ -109,7 +109,7 @@ fn validate_factory_product(state: &Value, item: &Value) -> Result<(), String> {
         None => {
             if let Some(older) = find_by_id(children(state, "products"), product_id) {
                 if children(older, "variants").len() != 1 {
-                    return Err("복수 판매 구성이 묶인 옛 상품은 공장 발송할 수 없습니다. 독립 상품을 확인하세요.".into());
+                    return Err("복수 판매 구성이 묶인 옛 상품은 출고할 수 없습니다. 독립 상품을 확인하세요.".into());
                 }
             }
             return Err("과거 주문의 상품 ID와 가격 기록 ID가 현재 독립 상품에 연결되지 않습니다. 발송 전 확인하세요.".into());
@@ -117,10 +117,10 @@ fn validate_factory_product(state: &Value, item: &Value) -> Result<(), String> {
     };
     let variants = children(product, "variants");
     if variants.len() != 1 {
-        return Err("복수 판매 구성이 묶인 옛 상품은 공장 발송할 수 없습니다. 독립 상품을 확인하세요.".into());
+        return Err("복수 판매 구성이 묶인 옛 상품은 출고할 수 없습니다. 독립 상품을 확인하세요.".into());
     }
     if variant_id != text(&variants[0], "id") {
-        return Err("공장 출고 상품과 가격 기록의 식별자가 다릅니다.".into());
+        return Err("출고 상품과 가격 기록의 식별자가 다릅니다.".into());
     }
 
     let stored_name = text(product, "name");
@@ -158,7 +158,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     let mode=super::super::rules::queue_dispatch_mode(entry)
         .ok_or("확정된 출고 방식이 없습니다.")?;
     let factory=mode=="REQUEST";
-    let label=match origin{"FACTORY"=>"공장","STORE"=>"매장",_=>origin};
+    let label=super::super::rules::shipping::dispatch_location_label(&state["settings"],origin);
     if text(entry, "origin") != origin
         || text(entry, "status") != "QUEUED"
         || !entry.get("snapshot").is_some_and(Value::is_object)
@@ -291,7 +291,7 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
     }
     let ids = ids.as_array().ok_or("배송 건 선택 목록이 올바르지 않습니다.")?;
     if ids.is_empty() || ids.len() > 500 {
-        return Err(if origin == "FACTORY" { "공장 배송 1~500건을 선택하세요." } else { "매장 배송 1~500건을 선택하세요." }.into());
+        return Err(format!("{} 배송 1~500건을 선택하세요.",super::super::rules::shipping::dispatch_location_label(&state["settings"],origin)));
     }
     let mut selected = HashSet::new();
     let mut shipments = HashSet::new();
@@ -303,13 +303,9 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
         if !selected.insert(id) {
             return Err("중복 선택한 배송 건이 있습니다.".into());
         }
-        let entry = find_by_id(queue, id).ok_or(
-            if origin == "FACTORY" {
-                "이전 방식의 주문 또는 존재하지 않는 배송 건입니다. 주문 이관 상태를 확인하세요."
-            } else {
-                "존재하지 않거나 이관 전인 매장 배송 건입니다."
-            }
-        )?;
+        let entry = find_by_id(queue, id).ok_or_else(||
+            format!("존재하지 않거나 이관 전인 {} 배송 건입니다. 주문 이관 상태를 확인하세요.",
+                super::super::rules::shipping::dispatch_location_label(&state["settings"],origin)))?;
         let mode=super::super::rules::queue_dispatch_mode(entry)
             .ok_or("확정된 출고 방식이 없습니다.")?;
         if batch_mode.is_some_and(|prior|prior!=mode){
@@ -319,9 +315,7 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
         let row = export_row(state, entry, origin)?;
         let shipment_id = row["shipmentId"].as_str().unwrap_or("");
         if !shipments.insert(shipment_id.to_owned()) {
-            return Err(if origin == "FACTORY" {
-                "동일 배송 건을 두 번 선택했습니다."
-            } else { "동일 배송 건이 두 번 선택됐습니다." }.into());
+            return Err("동일 배송 건을 두 번 선택했습니다.".into());
         }
         rows.push(row);
     }
@@ -364,6 +358,12 @@ mod sender_review_tests {
         }
     }
 
+    #[test]
+    fn export_errors_use_registered_dispatch_name(){
+        let state=json!({"settings":{"dispatchLocations":[{"id":"custom","name":"외부 물류센터","mode":"REQUEST"}]}});
+        assert_eq!(prepare(&state,&json!([]),"custom").unwrap_err(),"외부 물류센터 배송 1~500건을 선택하세요.");
+        assert!(prepare(&state,&json!(["missing"]),"custom").unwrap_err().contains("외부 물류센터"));
+    }
     #[test]
     fn current_parcel_export_uses_four_stages_and_frozen_fulfillment(){
         let mut state=json!({
