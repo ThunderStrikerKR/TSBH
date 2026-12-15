@@ -688,7 +688,7 @@ fn manual_view_quote(
     let mut updated=preview.get("order")?.clone();
     let state=gateway.load_business_state().ok()?;
     let company=crate::gateway::rules::is_direct_shipment(&updated)
-        .then(||crate::gateway::rules::direct_shipment_party(&state));
+        .then(||crate::gateway::rules::reception_retail_party(&state,&updated)).transpose().ok()?;
     let client=if let Some(company)=company.as_ref(){company}
         else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};
     crate::gateway::rules::resolve_reception_sales_channel(&state,&mut updated,client).ok()?;
@@ -1206,7 +1206,7 @@ pub(crate) fn apply_inline_with_selection(
         let result=(||->Result<Value,String>{
             let state=gateway.load_business_state()?;
             let company=crate::gateway::rules::is_direct_shipment(&updated)
-                .then(||crate::gateway::rules::direct_shipment_party(&state));
+                .then(||crate::gateway::rules::reception_retail_party(&state,&updated)).transpose()?;
             let client=if let Some(company)=company.as_ref(){company}
                 else{state["clients"].as_array().and_then(|clients|
                 clients.iter().find(|client|client["id"].as_str()==Some(id))
@@ -2090,7 +2090,7 @@ impl ManualWorkspace {
                     let result=(||->Result<Value,String>{
                         let state=service.load_business_state()?;
                         let company=crate::gateway::rules::is_direct_shipment(&order)
-                            .then(||crate::gateway::rules::direct_shipment_party(&state));
+                            .then(||crate::gateway::rules::reception_retail_party(&state,&order)).transpose()?;
                         let client=if let Some(company)=company.as_ref(){company}
                             else{state["clients"].as_array()
                             .and_then(|clients|clients.iter().find(|client|

@@ -177,6 +177,17 @@ pub use workflow::{external_payment_covered,bank_notice_shipments};
 pub fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
     reconciliation::company_client(state)
 }
+/// The current receipt's selected business, not the legacy dispatch sender,
+/// owns the temporary retail party. Keep the legacy shape for old routes.
+/// This is the same master projection used by first confirmation.
+pub fn reception_retail_party(state:&Value,order:&Value)->Result<Value,String>{
+    if sales_channel_decision::selected_current_channel(state,order).is_some(){
+        sales_channel_decision::current_reception_policy(state,order,&Value::Null)?;
+        return reconciliation::directory_company_party(state,order)
+            .ok_or_else(||"판매 경로와 연결 사업자를 확인하세요.".to_owned());
+    }
+    Ok(direct_shipment_party(state))
+}
 pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),String>{
     if flag(recipient,"quickDelivery")==quick{return Ok(());}
     set(recipient,"quickDelivery",json!(quick))?;

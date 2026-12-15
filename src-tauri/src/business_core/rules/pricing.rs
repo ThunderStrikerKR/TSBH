@@ -325,6 +325,12 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     // override always wins. Store the resolved default for the UI and the
     // first-confirmation workflow; do not modify any confirmed order.
     let current=super::sales_channel_decision::current_reception_policy(state,&order,client)?;
+    if current.is_some()&&super::direct_shipment_policy::enabled(&order){
+        // The quote and final host validation derive exactly the same
+        // selected business, even if the caller supplied an old draft shell.
+        let party=super::reception_retail_party(state,&order)?;
+        set(&mut order,"clientSnapshot",party)?;
+    }
     if let Some(policy)=current.as_ref(){
         set(&mut order,"applyVat",json!(policy.vat.enabled))?;
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
@@ -974,6 +980,31 @@ mod current_channel_freight_vat_tests{
     fn order()->Value{
         json!({"id":"o","orderType":"AGENCY","salesChannelId":"c","freightCode":"010",
             "recipients":[{"id":"r","name":"테스트","items":[{"id":"i","productId":"p","variantId":"v","origin":"STORE","quantity":1}]}]})
+    }
+    #[test]
+    fn current_retail_party_uses_selected_business_not_legacy_sender(){
+        let mut state=state();
+        state["settings"]["senderName"]=json!("구형 송하인");
+        state["settings"]["senderAddress"]=json!("구형 송하인 주소");
+        state["settings"]["businessProfiles"][0]["name"]=json!("등록 사업자");
+        state["settings"]["businessProfiles"][0]["address"]=json!("사업자 주소");
+        let mut order=order();
+        order["orderType"]=json!("RETAIL");
+        order["directShipmentVersion"]=json!(1);
+        let legacy=super::super::direct_shipment_party(&state);
+        let expected=super::super::reception_retail_party(&state,&order).unwrap();
+        assert_eq!(expected["name"],"등록 사업자");
+        assert_eq!(expected["address"],"사업자 주소");
+        for key in ["id","tier","payment","shippingFeeExcluded","overrides"]{
+            assert_eq!(expected[key],legacy[key]);
+        }
+        order["clientSnapshot"]=legacy.clone();
+        let quoted=reception_quote(&json!({"state":&state,"order":&order,"client":legacy})).unwrap();
+        assert_eq!(quoted["order"]["clientSnapshot"],expected);
+        state["settings"]["salesChannels"][0]["active"]=json!(false);
+        assert!(super::super::reception_retail_party(&state,&order).is_err());
+        order.as_object_mut().unwrap().remove("salesChannelId");
+        assert_eq!(super::super::reception_retail_party(&state,&order).unwrap(),legacy);
     }
     #[test]
     fn selected_amount_tariff_and_vat_feed_common_quote(){

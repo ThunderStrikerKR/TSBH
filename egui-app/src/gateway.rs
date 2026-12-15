@@ -1037,7 +1037,7 @@ impl BandoGateway for LocalGateway {
             }
             if direct{
                 if draft["clientId"].as_str()!=Some("") ||
-                    draft["clientSnapshot"]!=rules::direct_shipment_party(before){
+                    draft["clientSnapshot"]!=rules::reception_retail_party(before,draft)?{
                     return Err("직접발송의 주문처 정보가 현재 설정과 일치하지 않습니다.".into());
                 }
             }else{

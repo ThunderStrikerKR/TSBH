@@ -230,7 +230,9 @@ pub fn prepare_cancellable(
             return Err("운영 DB에 이미 존재하는 주문은 egui 미확정 발주서로 수정할 수 없습니다.".into());
         }
         let direct=source.order_type=="RETAIL";
-        let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+        let mut directory=json!({"orderType":source.order_type,"directShipmentVersion":1});
+        source.attach_directory(&mut directory);
+        let company=direct.then(||crate::gateway::rules::reception_retail_party(&state,&directory)).transpose()?;
         let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
             .and_then(|clients|clients.iter().find(|client|
                 client.get("id").and_then(Value::as_str)==Some(target_id) &&
@@ -313,7 +315,9 @@ pub fn prepare_cancellable(
     // already calculates fresh prices from the latest native business state;
     // blocking on the unrelated global revision only prevents valid edits.
     let direct=source.order_type=="RETAIL";
-    let company=direct.then(||crate::gateway::rules::direct_shipment_party(&state));
+    let mut directory=json!({"orderType":source.order_type,"directShipmentVersion":1});
+        source.attach_directory(&mut directory);
+        let company=direct.then(||crate::gateway::rules::reception_retail_party(&state,&directory)).transpose()?;
     let client=if let Some(company)=company.as_ref(){company}else{state.get("clients").and_then(Value::as_array)
         .and_then(|clients|clients.iter().find(|c|
             c.get("id").and_then(Value::as_str)==Some(target_id) &&
