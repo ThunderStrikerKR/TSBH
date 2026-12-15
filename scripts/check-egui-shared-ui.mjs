@@ -890,6 +890,8 @@ const approvedUiCopy=new Map([
   ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1],
   // 317차 transferred the already approved empty-field hint to its shared owner.
   ['settings_layout.rs:form_text_controls:flexible_text_field_with_required:"해당 시 입력"',1],
+  // 342차: same baseline report caption and role; only the approved freight term changed.
+  ['daily_settlement_manager.rs:show_page:caption:"미수·입금 배분 누계·발생 운임은 현재 조회 시점 기준"',1],
   // SC-04 existing delete decision only, not permanent screen instructions.
   ["freight_manager.rs:show_amount_delete_confirmation:body:\"'{}' 정책을 삭제할까요?\"",1],
   ["freight_manager.rs:show_amount_delete_confirmation:body:\"사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다.\"",1]
