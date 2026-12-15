@@ -53,7 +53,7 @@ pub mod native_rules {
         correction_change_line, correction_fee_text, factory_conflict_message,
         ReceptionEditQuoteCache, vat_applies, sender_for_export,
         refresh_pending_freight_preview, install_document_review,
-        refresh_material_states_display, is_direct_shipment, legacy_direct_payment, external_payment_covered, direct_shipment_party,
+        refresh_material_states_display, is_direct_shipment, legacy_direct_payment, external_payment_covered, bank_notice_shipments, direct_shipment_party,
         workflow_party, directory_account, directory_business_name, quantity_user_approved, scope_recognition_rows_for_order,
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
