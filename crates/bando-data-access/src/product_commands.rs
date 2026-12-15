@@ -265,15 +265,30 @@ fn validate_product_sales_channels_with_staged(state:&Value,prior:&Value,product
     Ok(())
 }
 
-/// The approved first legacy upgrade is the only caller allowed to stage
-/// product membership on newly registered, inactive B2B routes. Ordinary
-/// product edits and bulk links continue to require active routes.
-/// Preserve explicit lists (even empty), all prices and historical records.
-pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Value)->Result<(),String>{
+/// Identify the two reserved seller-scoped B2B slots, not arbitrary routes
+/// named after the former catalogs.
+pub(crate) fn legacy_scoped_product_route(row:&Value,group:&str)->bool{
     use crate::rules::sales_channel_policy::legacy_intake_route;
+    matches!(group,"BANDOSTAND"|"BANDOMALL")&&
+        matches!(legacy_intake_route(row),Ok(Some(key @ ("AGENCY"|"DEALER")))
+            if row["id"].as_str()==Some(format!("legacy-intake:{group}:{key}").as_str()))
+}
+
+/// First migration, or recovery with its exact verified before-image, may
+/// stage membership on its newly registered B2B routes. Ordinary product
+/// edits and bulk links continue to require active routes.
+/// Preserve explicit lists (even empty), all prices and historical records.
+pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Value,
+    proof:Option<&Value>)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{legacy_intake_route,pending_legacy_intake_route,
+        read_channel_policy,compatible_legacy_intake_route,ChannelPolicy};
     let Some(products)=before.get("products")else{return Ok(());};
     let products=products.as_array().ok_or("상품 목록 오류")?;
-    let previous=before["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let original=proof.unwrap_or(before);
+    let previous=original["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let original_products:std::collections::HashMap<&str,&Value>=proof.into_iter()
+        .flat_map(|state|state["products"].as_array().into_iter().flatten())
+        .filter_map(|row|row["id"].as_str().map(|id|(id,row))).collect();
     let channels=next["settings"]["salesChannels"].as_array().ok_or("판매 경로 목록 오류")?;
     let profiles=next["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut groups=std::collections::HashMap::<&str,Vec<String>>::new();
@@ -287,15 +302,26 @@ pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Valu
             let reserved=format!("legacy-intake:{group}:{slot}");
             if previous.iter().any(|row|row["id"]==reserved){continue;}
             if let Some(row)=channels.iter().find(|row|row["id"]==reserved&&
-                row["businessId"].as_str()==Some(owner_id)&&row["active"]==false&&
+                row["businessId"].as_str()==Some(owner_id)&&
                 matches!(legacy_intake_route(row),Ok(Some(key)) if key==slot)){
-                ids.push(row["id"].as_str().ok_or("이전 판매 경로 ID 오류")?.to_owned());
+                let eligible=if proof.is_some(){
+                    // Active or inactive rows may already have been prepared
+                    // by the proven first upgrade. Never trust identity alone.
+                    row["showInReception"]==true&&
+                        (pending_legacy_intake_route(row)==Some(slot)||
+                         matches!(read_channel_policy(row),Ok(Some(ChannelPolicy::Current(policy)))
+                            if matches!(compatible_legacy_intake_route(row,&policy),Ok(Some(key)) if key==slot)))
+                }else{row["active"]==false};
+                if eligible{ids.push(row["id"].as_str().ok_or("이전 판매 경로 ID 오류")?.to_owned());}
             }
         }
         if !ids.is_empty(){groups.insert(group,ids);}
     }
     for (index,prior) in products.iter().enumerate(){
         if !crate::registered_product(prior)||prior.get("salesChannelIds").is_some(){continue;}
+        if proof.is_some()&&prior["id"].as_str().and_then(|id|original_products.get(id)).copied()!=Some(prior){
+            continue;
+        }
         // Only the recorded legacy catalog identity authorizes this initial
         // membership. Never infer it from name, price, origin or category text.
         let Some(group)=prior["catalog"].as_str()else{continue;};

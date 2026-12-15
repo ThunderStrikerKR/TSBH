@@ -608,6 +608,67 @@ fn legacy_sender_recovery_keeps_incomplete_or_conflicting_values_for_review(){
 }
 
 #[test]
+fn first_upgrade_backup_recovers_omitted_catalog_membership_and_price_tiers(){
+    for stale_proof in [false,true]{
+        let (isolated,mut conn)=IsolatedDatabase::open();
+        let initial=get_snapshot(&conn).unwrap();
+        let mut fixture=stage_three(&initial,"POSTPAID");
+        fixture["settings"].as_object_mut().unwrap().remove("legacySalesRoutesMigrated");
+        fixture["settings"].as_object_mut().unwrap().remove("priceTiers");
+        fixture["settings"]["dispatchLocations"]=json!([
+            {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","QUICK"]},
+            {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+        ]);
+        fixture["settings"]["businessProfiles"][0]["legacyCatalogKey"]=json!("BANDOSTAND");
+        fixture["settings"]["senderProfiles"]=json!([{
+            "id":"sender:upgrade","name":"합성 기존 송하인","active":true,
+            "legacyDefault":true,"address":"가상로 1","phone":"02-1234-5678"
+        }]);
+        let empty_index=fixture["products"].as_array().unwrap().iter().position(|row|
+            row["catalog"]=="BANDOSTAND"&&bando_data_access::registered_product(row)&&row.get("salesChannelIds").is_none()).unwrap();
+        fixture["products"][empty_index]["salesChannelIds"]=json!([]);
+        let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+        let complete=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
+        let mut old=complete.clone();
+        old["settings"].as_object_mut().unwrap().remove("priceTiers");
+        let mut omitted=0;
+        for (row,prior) in old["products"].as_array_mut().unwrap().iter_mut().zip(before["products"].as_array().unwrap()){
+            if prior.get("salesChannelIds").is_none()&&row.get("salesChannelIds").is_some(){
+                row.as_object_mut().unwrap().remove("salesChannelIds");
+                omitted+=1;
+            }
+        }
+        assert!(omitted>0);
+        bando_data_access::backup_service::manual_backup(&conn,&isolated.root).unwrap();
+        let mut old=write_snapshot(&mut conn,old,before["revision"].as_u64().unwrap(),true).unwrap();
+        if stale_proof{
+            let mut later=old.clone();
+            later["settings"]["operatorName"]=json!("이관 후 변경");
+            old=write_snapshot(&mut conn,later,old["revision"].as_u64().unwrap(),true).unwrap();
+        }
+        assert!(bando_data_access::legacy_directory_upgrade_needed(&old["settings"]));
+        assert_eq!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap(),!stale_proof);
+        let saved=get_snapshot(&conn).unwrap();
+        if stale_proof{assert_eq!(saved,old);}
+        else{
+            let mut expected=old.clone();
+            expected["revision"]=json!(old["revision"].as_u64().unwrap()+1);
+            expected["settings"]["priceTiers"]=complete["settings"]["priceTiers"].clone();
+            expected["products"]=complete["products"].clone();
+            assert_eq!(saved,expected);
+            assert_eq!(saved["settings"]["priceTiers"][2]["name"],"반도매");
+            assert_eq!(saved["products"][empty_index]["salesChannelIds"],json!([]));
+        }
+        assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),if stale_proof{1}else{2});
+        drop(conn);
+        let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    }
+}
+
+#[test]
 fn first_upgrade_backup_proves_untouched_inactive_dealer_but_not_later_user_edits(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();

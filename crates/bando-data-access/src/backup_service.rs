@@ -62,7 +62,7 @@ fn filename(kind: &str, date: NaiveDate) -> Result<String, String> {
         date.format("%Y%m%d"), unix.as_nanos(), std::process::id()))
 }
 
-fn validate_database(conn: &Connection) -> Result<(), String> {
+fn validate_database_snapshot(conn: &Connection) -> Result<serde_json::Value, String> {
     let integrity: String = conn.query_row("PRAGMA integrity_check", [], |row| row.get(0)).map_err(err)?;
     if integrity != "ok" { return Err(format!("SQLite 데이터 무결성 오류: {integrity}")); }
     let state = get_snapshot(conn)?;
@@ -73,7 +73,11 @@ fn validate_database(conn: &Connection) -> Result<(), String> {
         conn.query_row(&sql, [], |row| row.get::<_, i64>(0)).map_err(|e|
             format!("백업 파일의 필수 데이터 테이블 {table}을 확인할 수 없습니다: {e}"))?;
     }
-    Ok(())
+    Ok(state)
+}
+
+fn validate_database(conn:&Connection)->Result<(),String>{
+    validate_database_snapshot(conn).map(|_|())
 }
 
 pub fn read_backup(path: &Path) -> Result<Connection, String> {
@@ -158,8 +162,7 @@ pub(crate) fn recent_first_upgrade_before_image(base:&Path,current_revision:u64)
     let metadata=crate::read_metadata_fields(&conn,&["revision","settings"]).ok()?;
     if metadata["revision"].as_u64().and_then(|rev|rev.checked_add(1))!=Some(current_revision)||
         metadata["settings"]["legacySalesRoutesMigrated"]==true{return None;}
-    validate_database(&conn).ok()?;
-    Some(metadata)
+    validate_database_snapshot(&conn).ok()
 }
 
 fn name_date(name: &str, prefix: &str) -> Option<NaiveDate> {

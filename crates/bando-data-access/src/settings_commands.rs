@@ -485,23 +485,42 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
             apply_legacy_b2b_account(settings,owner,row);
         }
     }
-    // The old UI called the stable semi slot 반도매. Only materialize an
-    // absent registry on this legacy-upgrade path, never rename a saved slot.
-    if settings.get("priceTiers").is_none(){
-        let mut slots=crate::price_tiers::slots(settings);
-        let semi=slots.as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"]=="semi"))
-            .ok_or("기존 반도매 가격 단계 누락")?;
-        semi["name"]=serde_json::json!("반도매");
-        next["settings"]["priceTiers"]=slots;
-    }
+    materialize_legacy_price_tiers(&mut next["settings"])?;
     next["settings"]["salesChannels"]=serde_json::json!(channels);
     repair_pending_legacy_sales_routes(state,&mut next)?;
     // A deleted or renamed row must not be silently recreated on next launch.
     next["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
     validate_business_directory(&next["settings"])?;
-    crate::product_commands::migrate_legacy_product_sales_channels(state,&mut next)?;
+    crate::product_commands::migrate_legacy_product_sales_channels(state,&mut next,None)?;
     activate_completed_legacy_routes(state,&mut next)?;
     Ok(Some(next))
+}
+
+/// The old UI called the stable semi slot 반도매. Only materialize an
+/// absent registry; never rename a stored price slot or alter prices.
+fn materialize_legacy_price_tiers(settings:&mut Value)->Result<(),String>{
+    if settings.get("priceTiers").is_none(){
+        let mut slots=crate::price_tiers::slots(settings);
+        let semi=slots.as_array_mut().and_then(|rows|rows.iter_mut().find(|r|r["id"]=="semi"))
+            .ok_or("기존 반도매 가격 단계 누락")?;
+        semi["name"]=serde_json::json!("반도매");
+        settings["priceTiers"]=slots;
+    }
+    Ok(())
+}
+
+fn legacy_price_recovery_candidate(settings:&Value)->bool{
+    use crate::rules::sales_channel_policy::legacy_intake_route;
+    settings.get("priceTiers").is_none()&&dispatch_list(&settings["salesChannels"]).iter().any(|row|{
+        matches!(legacy_intake_route(row),Ok(Some(key))
+            if row["id"].as_str()==Some(format!("legacy-intake:{key}").as_str()))||
+        ["BANDOSTAND","BANDOMALL"].iter().any(|group|crate::product_commands::legacy_scoped_product_route(row,group))
+    })
+}
+
+fn legacy_scoped_membership_candidate(settings:&Value)->bool{
+    dispatch_list(&settings["salesChannels"]).iter().any(|row|
+        ["BANDOSTAND","BANDOMALL"].iter().any(|group|crate::product_commands::legacy_scoped_product_route(row,group)))
 }
 
 /// A reserved identity is necessary, but does not by itself prove that
@@ -660,6 +679,7 @@ pub fn legacy_directory_upgrade_needed(settings:&Value)->bool{
     settings["legacySalesRoutesMigrated"]!=true||legacy_location_upgrade_needed(settings)||direct_handover_upgrade_needed(settings)||
         (legacy_sender(settings).is_none()&&
             crate::rules::sender_profile::sender_complete(&crate::rules::sender_profile::legacy_sender_row(settings)))||
+        legacy_price_recovery_candidate(settings)||legacy_scoped_membership_candidate(settings)||
         dispatch_list(&settings["salesChannels"]).iter().any(|row|
             crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()||
             configured_legacy_candidate(row).is_some())
@@ -695,12 +715,34 @@ fn pending_legacy_metadata_change(metadata:&Value)->bool{
     })
 }
 
+/// Probe only missing membership fields in the relational product payloads;
+/// the exact backup proof and full product comparison are still mandatory.
+fn missing_legacy_product_membership(conn:&Connection,settings:&Value)->Result<bool,String>{
+    for group in ["BANDOSTAND","BANDOMALL"]{
+        if !dispatch_list(&settings["salesChannels"]).iter().any(|row|
+            crate::product_commands::legacy_scoped_product_route(row,group)){continue;}
+        let missing:bool=conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM core_products
+             WHERE json_extract(payload,'$.catalog')=?1
+             AND json_type(payload,'$.salesChannelIds') IS NULL)",
+            [group],|row|row.get(0)).map_err(|e|e.to_string())?;
+        if missing{return Ok(true);}
+    }
+    Ok(false)
+}
+
+fn legacy_recovery_proof_needed(conn:&Connection,settings:&Value)->Result<bool,String>{
+    Ok(settings["legacySalesRoutesMigrated"]==true&&
+        (legacy_price_recovery_candidate(settings)||
+         dispatch_list(&settings["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some())||
+         missing_legacy_product_membership(conn,settings)?))
+}
+
 pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::Path)->Result<bool,String>{
     let metadata=crate::read_metadata_fields(conn,&["revision","settings","shipping"])?;
     let settings=&metadata["settings"];
     let metadata_revision=metadata["revision"].as_u64().ok_or("업무 DB revision 누락")?;
-    let configured=dispatch_list(&settings["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some());
-    let proof=if settings["legacySalesRoutesMigrated"]==true&&configured{
+    let proof=if legacy_recovery_proof_needed(conn,settings)?{
         crate::backup_service::recent_first_upgrade_before_image(backup_base,metadata_revision)
     }else{None};
     if settings.is_object()&&settings["legacySalesRoutesMigrated"]==true&&
@@ -714,13 +756,20 @@ pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::
     repair_legacy_location_capabilities(&mut working)?;
     let mut prepared=prepare_legacy_sales_routes(&working)?;
     if prepared.is_none()&&working!=before{prepared=Some(working);}
-    if before["settings"]["legacySalesRoutesMigrated"]==true&&
-        dispatch_list(&before["settings"]["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some()){
-        let proof=if revision==metadata_revision{proof}else{
-            crate::backup_service::recent_first_upgrade_before_image(backup_base,revision)
-        };
-        if let Some(proof)=proof{
-            let next=prepared.get_or_insert_with(||before.clone());
+    let proof=if revision==metadata_revision{proof}else if legacy_recovery_proof_needed(conn,&before["settings"])?{
+        crate::backup_service::recent_first_upgrade_before_image(backup_base,revision)
+    }else{None};
+    if let Some(proof)=proof{
+        let next=prepared.get_or_insert_with(||before.clone());
+        if legacy_price_recovery_candidate(&before["settings"])&&proof["settings"].get("priceTiers").is_none(){
+            materialize_legacy_price_tiers(&mut next["settings"])?;
+        }
+        // Recover only products identical to their pre-upgrade rows, and
+        // only routes newly created in that verified transition.
+        if legacy_scoped_membership_candidate(&before["settings"]){
+            crate::product_commands::migrate_legacy_product_sales_channels(&before,next,Some(&proof))?;
+        }
+        if dispatch_list(&before["settings"]["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some()){
             repair_proven_first_upgrade(&before,&proof,next)?;
         }
     }
