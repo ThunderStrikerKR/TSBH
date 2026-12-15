@@ -395,6 +395,25 @@ fn reception_catalog_projection(full:&Value)->Result<Value,String>{
     }
     Ok(catalog)
 }
+// Staff review must use the same channel identity and policy as intake.
+// Dropping policy.version or senderId turns an explicitly selected current
+// channel into a legacy platform candidate, causing false directory issues.
+fn reception_review_catalog_projection(full:&Value,client_id:Option<&str>)->Result<Value,String>{
+    let mut catalog=management_catalog_projection(full)?;
+    let directory=directory_metadata(&full["settings"]);
+    catalog["settings"]["businessProfiles"]=directory["businessProfiles"].clone();
+    catalog["settings"]["salesChannels"]=directory["salesChannels"].clone();
+    if let Some(id)=client_id{
+        if let Some(client)=full["clients"].as_array().into_iter().flatten()
+            .find(|client|client["id"].as_str()==Some(id)){
+            if let Some(row)=catalog["clients"].as_array_mut().and_then(|rows|
+                rows.iter_mut().find(|row|row["id"].as_str()==Some(id))){
+                row["defaultBusinessId"]=client["defaultBusinessId"].clone();
+            }
+        }
+    }
+    Ok(catalog)
+}
 fn product_catalog_projection(full:&Value)->Result<Value,String>{
     let mut catalog=management_catalog_projection(full)?;
     catalog["settings"]["priceTiers"]=full["settings"]["priceTiers"].clone();
@@ -688,25 +707,7 @@ impl BandoGateway for LocalGateway {
     }
     fn load_reception_review_catalog(&self,client_id:Option<&str>)->Result<Value,String>{
         if std::env::var_os("BANDO_EGUI_BUSINESS_DB").is_some_and(|p|!p.is_empty()){
-            let full=crate::business_state::load_catalog()?;
-            let mut catalog=management_catalog_projection(&full)?;
-            let directory=directory_metadata(&full["settings"]);
-            catalog["settings"]["businessProfiles"]=directory["businessProfiles"].clone();
-            catalog["settings"]["salesChannels"]=serde_json::json!(full["settings"]["salesChannels"]
-                .as_array().into_iter().flatten().map(|row|serde_json::json!({
-                    "id":row["id"],"name":row["name"],"active":row["active"],
-                    "businessId":row["businessId"],"platform":row["platform"]
-                })).collect::<Vec<_>>());
-            if let Some(id)=client_id{
-                if let Some(client)=full["clients"].as_array().into_iter().flatten()
-                    .find(|client|client["id"].as_str()==Some(id)){
-                    if let Some(row)=catalog["clients"].as_array_mut().and_then(|rows|
-                        rows.iter_mut().find(|row|row["id"].as_str()==Some(id))){
-                        row["defaultBusinessId"]=client["defaultBusinessId"].clone();
-                    }
-                }
-            }
-            Ok(catalog)
+            reception_review_catalog_projection(&crate::business_state::load_catalog()?,client_id)
         }else{self.load_catalog()}
     }
     fn load_client_master(&self) -> Result<Value,String> {
@@ -1718,6 +1719,82 @@ mod shipping_gateway_direct_roundtrip_tests {
 #[cfg(test)]
 mod reception_metadata_tests {
     use super::*;
+    #[test]
+    fn reception_review_uses_same_current_policy_as_intake_and_preserves_legacy_validation(){
+        use serde_json::json;
+        let mut full=json!({
+            "clients":[{"id":"c","name":"가상 거래처","defaultBusinessId":"other"}],
+            "products":[{"id":"p","name":"가상 상품","variants":[{"id":"v"}],"salesChannelIds":[]}],
+            "settings":{"legacySalesRoutesMigrated":true,
+                "businessProfiles":[{"id":"b","name":"가상 사업자","active":true}],
+                "salesChannels":[
+                    {"id":"agency","name":"대리발송","businessId":"b","platform":"발주서 접수",
+                        "active":true,"showInReception":true,
+                        "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+                            "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
+                            "vat":{"enabled":false,"rateBps":1000}}},
+                    {"id":"dealer","name":"대리점 납품","businessId":"b","platform":"발주서 접수",
+                        "active":true,"showInReception":true,"senderId":"registered-sender",
+                        "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+                            "pricing":"CLIENT_TIER","sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP",
+                            "vat":{"enabled":false,"rateBps":1000}}},
+                    {"id":"retail","name":"직접발송","businessId":"b","platform":"오프라인",
+                        "active":true,"showInReception":true,
+                        "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP",
+                            "pricing":"RETAIL_PRICE","sender":null,"freight":null,
+                            "vat":{"enabled":true,"rateBps":1000}}}
+                ]}
+        });
+        let catalog=reception_review_catalog_projection(&full,Some("c")).unwrap();
+        let intake=json!({"settings":directory_metadata(&full["settings"])});
+        assert_eq!(catalog["settings"]["salesChannels"],intake["settings"]["salesChannels"]);
+        assert_eq!(catalog["clients"][0]["defaultBusinessId"],"other");
+        let review=|state:&Value,order:&Value|{
+            rules::execute("order_issues_with_actions",json!({"state":state,"order":order})).unwrap()
+        };
+        let directory_issue=|result:&Value|result["issues"].as_array().unwrap().iter()
+            .find(|issue|issue["kind"]=="SALES_DIRECTORY").cloned();
+        let routes=crate::intake_routes(&intake);
+        for (index,(id,kind)) in [("agency","AGENCY"),("dealer","DEALER"),("retail","RETAIL")].into_iter().enumerate(){
+            let route=routes.iter().find(|route|route.directory.as_ref()
+                .is_some_and(|(_,channel)|channel==id)).expect("registered intake button");
+            assert_eq!(route.kind.as_str(),kind);
+            let (business,channel)=route.directory.as_ref().unwrap();
+            let mut order=json!({"id":"o","orderType":kind,"businessId":business,"salesChannelId":channel,
+                "clientId":if kind=="RETAIL"{""}else{"c"},"recipients":[{"id":"r","name":"가상 수취인",
+                    "address":"서울특별시 중구 세종대로 1","phone":"02-1234-5678",
+                    "items":[{"id":"i","name":"가상 상품","productId":"p","variantId":"v",
+                        "quantity":1,"quantityConfirmed":true,"unitPrice":1000}]}]});
+            if kind=="RETAIL"{order["directShipmentVersion"]=json!(1);}
+            let mut resolved=order.clone();
+            assert_eq!(rules::resolve_reception_sales_channel(&catalog,&mut resolved,&catalog["clients"][0]).unwrap()["status"],"MANUAL");
+            assert!(directory_issue(&review(&catalog,&order)).is_none(),"{id}");
+            // An inactive selected current route must still fail review.
+            let mut invalid=catalog.clone();
+            invalid["settings"]["salesChannels"][index]["active"]=json!(false);
+            assert_eq!(directory_issue(&review(&invalid,&order)).unwrap()["title"],"판매 경로 확인 필요");
+            if id=="agency"{
+                // Reproduce the original production projection's lost policy.
+                let mut lossy=catalog.clone();
+                for row in lossy["settings"]["salesChannels"].as_array_mut().unwrap(){
+                    row.as_object_mut().unwrap().remove("policy");
+                }
+                assert_eq!(directory_issue(&review(&lossy,&order)).unwrap()["title"],"B2B 판매 경로 등록 필요");
+                // A real missing legacy B2B directory must still be reported.
+                order.as_object_mut().unwrap().remove("salesChannelId");
+                order.as_object_mut().unwrap().remove("businessId");
+                assert_eq!(directory_issue(&review(&catalog,&order)).unwrap()["title"],"B2B 판매 경로 등록 필요");
+                // Historical product-based attribution still works when present.
+                full["settings"]["salesChannels"].as_array_mut().unwrap().push(json!({
+                    "id":"legacy","name":"가상 기존 B2B","businessId":"b","platform":"B2B 접수","active":true
+                }));
+                full["products"][0]["salesChannelIds"]=json!(["legacy"]);
+                let legacy=reception_review_catalog_projection(&full,Some("c")).unwrap();
+                assert!(directory_issue(&review(&legacy,&order)).is_none());
+            }
+        }
+    }
+
     #[test]
     fn unchanged_revision_skips_client_and_setting_projection(){
         let conn=rusqlite::Connection::open_in_memory().unwrap();
