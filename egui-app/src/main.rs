@@ -8792,7 +8792,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         let origins=confirmed_freight_origins(ship);
                                         let current_method=ship.recipient["_fulfillmentMethod"].as_str();
                                         let collect_visible=current_method!=Some("DIRECT_HANDOVER");
-                                        let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                         let remote_origin=if current_method.is_some_and(|method|method!="PARCEL"){None}
                                         else if origins.iter().any(|origin|origin.as_str()=="FACTORY"){
                                             Some("FACTORY".to_owned())
