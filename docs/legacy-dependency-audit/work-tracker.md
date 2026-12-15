@@ -29,9 +29,10 @@
 | 9 | 129–144 | 16 | **144** | UI 공통 컴포넌트·회귀테스트 위주; 신규 운영 의존성 후보 미확인 |
 | 10 | 145–160 | 16 | **160** | `catalog_clients.rs` 구버전 분류 명령 디스패치, `categories.rs` 별도 구현; `model_groups.rs` 수동 확인; `workflow_board.rs` 과거 결제 판단·보관 상태 |
 | 11 | 161–176 | 16 | **176** | `automatic_full.rs` 구 직접결제에 따른 안내 생성 분기; `export.rs` 택배 출력에서 구 인도 방식·결제 단계 판단; 상품 동기화/검색 테스트 |
-| 12–17 | 177–260 | 84 | — | **미조사** (5개 16파일 묶음 + 마지막 4파일) |
+| 12 | 177–192 | 16 | **192** | 결산 과거 소매·확정일 호환; OCR 분류·가격에서 구버전 상품 ID/카테고리 추론; 학습 모델 v3 호환 |
+| 13–17 | 193–260 | 68 | — | **미조사** (4개 16파일 묶음 + 마지막 4파일) |
 
-**진행률: 176/260 = 67.7%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+**진행률: 192/260 = 73.8%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
 
 ## 우선 조사 항목 (미종결)
 
@@ -59,6 +60,10 @@
 | LD-18 | `src-tauri/src/business_core/output/automatic_full.rs:155–166,341,377` | 현행 `current_order_terms`가 없으면 구 `order_issues`로 분기하고, 계좌 안내 생성/차단에서 `legacy_direct_payment` 사용 | **현재 안내 생성 후보 / OPEN** | 현행 판매경로가 있는 주문에서 구 직접결제 정책 진입 여부, 결제 완료·직접 인계·계좌 안내와 일치 여부 추적. 구 주문의 읽기 전용 출력은 보존 |
 | LD-19 | `src-tauri/src/business_core/output/export.rs:172,190–205` | 택배 Excel 출력 시 `method.is_legacy_pair()`와 `legacy_direct_payment`로 실제 인도 방식·필요 완료 단계 분기 | **현재 출력 정책 후보 / OPEN** | `FulfillmentMethods::Legacy`와 현행 혼합 인도 정책의 실행 조건, 2/4단계 기준·확정 배송 보호 비교. 과거 출고 제외는 보존 후보 |
 
+| LD-20 | `src-tauri/src/business_core/recognition/mod.rs:5369–5427` | 현재 OCR 상품 적용 `apply_registered_item`에서 `legacy_recognition_price` 호출, `legacyIds`를 거래처 가격 override 조회에 사용 | **현행 OCR 가격 의존 후보 / OPEN** | 현행 가격 엔진·단가 결정과 결과 일치 여부, 구 ID 가격 키의 일회성 이관 및 OCR의 가격 표시 책임 확인. LD-07과 중복 원인 통합 검토 |
+| LD-21 | `src-tauri/src/business_core/recognition/category_evidence.rs:20–84`, `recognition/model.rs:573,800,902,1608`, `recognition/mod.rs:954` | `categories` 배열이 없으면 상품의 문자열 `category`로 가상 카테고리 구성, 어휘 추론·후보 선택에 반영 | **현행 인식 경계 후보 / OPEN** | 운영 스냅샷에서 구조화 카테고리가 항상 존재하는지, 구 입력만 읽기 전용 호환인지, 현행 등록 카테고리만 인식하는지 확인 |
+| LD-22 | `src-tauri/src/business_core/output/settlement.rs:190–255` | 현행 판매경로 판단이 없으면 구 소매 주문의 결제 조건·미수금·작성일을 별도 처리 | **과거 결산 호환 우선 / OPEN** | 기존 주문 읽기 전용 호환과 신규 주문의 판매경로 누락을 구 정책으로 가리는 경우를 구분; 기존 원장·날짜/입금 불변 보존 |
+
 ## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
 
 | ID | 위치 | 이유/잔여 |
@@ -75,6 +80,8 @@
 | LC-11 | `egui-app/src/workflow_board.rs:106–120` | 수취인 배송 건 탐색의 일반 안전 fallback; 구버전 의존성 아님 |
 | LC-12 | `src-tauri/src/business_core/catalog_clients/product_sync_preview.rs:540,580` | 구 상품 메타데이터 보존 회귀테스트. 상품 변경 시 기존 필드 손실 방지 |
 | LC-13 | `src-tauri/src/business_core/catalog_clients/title_clients.rs:497` | `fallback`은 명시적 발주처 우선·모호한 카카오 제목 매칭 방지 테스트로, 구버전 운영 의존성 아님 |
+| LC-14 | `src-tauri/src/business_core/recognition/features.rs:607,858–865`, `learning_context.rs:192–213,427–441`, `learning_profile.rs:551`, `observations.rs:993,1208–1213` | OCR 학습 v3 패턴·구 digest·과거 관측 근거 호환. 기존 학습 기록을 변경하지 않는 계약 검증 |
+| LC-15 | `src-tauri/src/business_core/recognition/corrections.rs:217`, `learning_evaluation.rs:92–124` | 학습 컨텍스트 스키마 버전·평가 보고서의 `legacyRoute`/baseline 지표. 운영 정책과 혼동 금지 |
 | LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
 
 ## 사용자 증상과 연결할 회귀 시나리오 (미실행)
@@ -133,9 +140,32 @@
 
 **11차 결론:** 운영 출력 경로에 구 정책 호출이 존재한다는 점은 소스로 확인했으나, 실제 현행 주문 진입 여부와 결함 여부는 미확정. 신규 조사 항목 LD-18~19. 과거 배송·회신·테스트를 보존. 소스·운영 DB 변경, 빌드·CI·실사용 테스트 없음.
 
+## 12차 파일별 분류 (177–192, 기준 `d948628`)
+
+| 순번 | 파일 | 정적 분류 |
+|---:|---|---|
+| 177 | `src-tauri/src/business_core/output/export_history.rs` | 검색 기준 해당 없음 |
+| 178 | `src-tauri/src/business_core/output/factory_review.rs` | 검색 기준 해당 없음 |
+| 179 | `src-tauri/src/business_core/output/messages.rs` | 검색 기준 해당 없음 |
+| 180 | `src-tauri/src/business_core/output/mod.rs` | 검색 기준 해당 없음 |
+| 181 | `src-tauri/src/business_core/output/settlement.rs` | LD-22; 과거 소매 결제/미수금·확정일 없는 주문의 날짜 호환 |
+| 182 | `src-tauri/src/business_core/postcode.rs` | 검색 기준 해당 없음 |
+| 183 | `src-tauri/src/business_core/recognition/category_evidence.rs` | LD-21; 구조화 카테고리 부재 시 구 문자열 경로 추론 |
+| 184 | `src-tauri/src/business_core/recognition/corrections.rs` | LC-15; 이전 컨텍스트 스키마 구분 |
+| 185 | `src-tauri/src/business_core/recognition/features.rs` | LC-14; 학습 v3 고정 직렬화 호환, `compatible_delivery_hypotheses`는 인도 방식이 아닌 OCR 텍스트 배열 가설 |
+| 186 | `src-tauri/src/business_core/recognition/learning_context.rs` | LC-14; 이전 학습 패턴 고정 사실과 관측 분류 |
+| 187 | `src-tauri/src/business_core/recognition/learning_evaluation.rs` | LC-15; 학습 평가용 이전 기준선과 후보 비교 |
+| 188 | `src-tauri/src/business_core/recognition/learning_profile.rs` | LC-14; 이전 digest, 학습 모델 fallback/실험 비교. 업무 판매경로와 별개 |
+| 189 | `src-tauri/src/business_core/recognition/mod.rs` | LD-20, LD-21; OCR 상품 단가에서 구 ID override 참조, 구 카테고리 분기. 주소 `legacy_detail` 등은 인식 규칙 호환 후보 |
+| 190 | `src-tauri/src/business_core/recognition/model.rs` | LD-21; 카테고리 구조 유무에 따라 구 어휘 추론 및 상품 후보 필터 적용 |
+| 191 | `src-tauri/src/business_core/recognition/observations.rs` | LC-14; 학습 관측 증거 digest 및 과거 검증 상태 |
+| 192 | `src-tauri/src/business_core/recognition/product_text_evidence.rs` | 검색 기준 해당 없음 |
+
+**12차 결론:** LD-20~22 등록. OCR 가격·카테고리 추론은 현재 인식 경로에서 구 필드를 읽는다는 점 확인, 실제 신규 주문/카탈로그의 진입 여부는 미확정. 과거 결산·학습 증거는 보존 우선. 16개 소스 정적 조회만 수행했으며 운영 소스·DB 수정, 빌드·CI·실사용 테스트 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
-1. 12차부터 **177–260번** 나머지 84개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+1. 13차부터 **193–260번** 나머지 68개 파일을 같은 main 경로 정렬 기준으로 조사한다.
 2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
 3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
 4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
