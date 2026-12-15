@@ -1159,6 +1159,13 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         assert_eq!(allocations.len(),2);
         assert!(allocations.iter().any(|a|a["shipmentId"]==quick_id&&a["amount"]==56000));
         assert!(allocations.iter().any(|a|a["shipmentId"]==shipment_id&&a["amount"]==33000));
+        if external_payment {
+            // The original approval remains historical; only the latest
+            // valid allocation for each shipment belongs in settlement.
+            let latest=&saved["workflow"]["confirmations"][2];
+            assert_eq!(latest["id"],"external:partial-approval");
+            assert_eq!(latest["allocations"],json!([{"shipmentId":quick_id,"amount":57000}]));
+        }
     }
     let preview=output("prepare_factory_export",json!({"state":saved,"ids":[queue_id]}));
     assert_eq!(preview["rows"][0]["values"][11],
@@ -1184,8 +1191,22 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         assert_eq!(saved["workflow"]["queue"].as_array().unwrap().len(),1);
         drop(reopened);
         let final_reopen=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
-        assert_eq!(get_snapshot(&final_reopen).unwrap(),saved);
+        let reopened_state=get_snapshot(&final_reopen).unwrap();
+        assert_eq!(reopened_state,saved);
         assert_eq!(saved["orders"][0]["confirmationSnapshot"],first_confirmation);
+        if external_payment {
+            let history=rust("list_order_history",json!({"state":reopened_state,"query":"","date":"2026-11-25"})).unwrap();
+            assert_eq!(history.as_array().unwrap().len(),1);
+            let report=output("prepare_settlement",json!({"state":reopened_state,"date":"2026-11-25","historyRows":history}));
+            assert_eq!(report["orderRows"].as_array().unwrap().len(),1);
+            assert_eq!(report["billedKnown"],90000);
+            assert_eq!(report["approvedPaymentKnown"],90000);
+            assert_eq!(report["orderRows"][0]["paymentApproved"],90000);
+            assert_eq!(report["orderRows"][0]["outstanding"],0);
+            assert_eq!(report["paidCash"],0);
+            assert_eq!(report["allocatedCash"],0);
+            assert_eq!(report["paymentRows"],json!([]));
+        }
         return;
     }
     let report=|state:&Value| {
