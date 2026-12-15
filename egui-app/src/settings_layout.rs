@@ -75,18 +75,15 @@ pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option
 }
 
 /// Modal rows must consume the owner grid. Non-modal pages retain their
-/// existing compact/wide field roles.
+/// existing wide field role.
 #[derive(Clone,Copy)]
-pub(crate) enum FieldRow{Editor,CompactPage,WidePage}
+pub(crate) enum FieldRow{Editor,WidePage}
 impl FieldRow{
     pub(super) fn render<R>(self,ui:&mut Ui,label:&str,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
         match self{
             Self::Editor=>crate::popup::modal_grid_row(ui,label,control),
-            Self::CompactPage|Self::WidePage=>{
-                let preferred=match self{
-                    Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,
-                    _=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,
-                };
+            Self::WidePage=>{
+                let preferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;
                 let width=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));
                 crate::popup::modal_labeled_row_with_width(ui,label,width,control)
             }
@@ -96,20 +93,19 @@ impl FieldRow{
 
 /// Text roles own the native control, hint and existing width policy.
 #[derive(Clone,Copy)]
-pub(crate) enum FormTextRole{Full,Identity,Date,Operator,SenderName,ContactText,ContactPhone,FullPhone,SubBusinessNumber,ChannelName}
+pub(crate) enum FormTextRole{Full,Identity,Date,Operator,ContactText,FullPhone,SubBusinessNumber,ChannelName}
 pub(crate) fn form_text_controls(ui:&mut Ui,label:&str,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
     row.render(ui,label,60.0,|line|{
         let preferred=match role{
             FormTextRole::Full|FormTextRole::FullPhone|FormTextRole::ChannelName=>f32::INFINITY,
             FormTextRole::Identity|FormTextRole::Date|FormTextRole::SubBusinessNumber=>theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
             FormTextRole::Operator=>theme::SETTINGS_OPERATOR_FIELD_WIDTH,
-            FormTextRole::SenderName=>theme::SETTINGS_SENDER_NAME_WIDTH,
-            FormTextRole::ContactText|FormTextRole::ContactPhone=>theme::RECIPIENT_MOBILE_INPUT_WIDTH,
+            FormTextRole::ContactText=>theme::RECIPIENT_MOBILE_INPUT_WIDTH,
         };
         let width=preferred.min(line.available_width());
         match role{
             FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required),
-            FormTextRole::ContactPhone|FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None),
+            FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None),
             FormTextRole::SubBusinessNumber=>crate::input::flexible_text_field_with_required(line,value,width,"해당 시 입력",required),
             FormTextRole::ChannelName=>crate::input::flexible_text_field_with_required(line,value,width,"내부 사용자의 업무용 식별 명칭",required),
             _=>crate::input::flexible_text_field_with_required(line,value,width,"",required),

@@ -252,7 +252,6 @@
     "module | pub const SETTINGS_HELP_ICON_SIZE : f32 =",
     "module | pub const SETTINGS_OPERATOR_FIELD_WIDTH : f32 =",
     "module | pub const SETTINGS_SENDER_ADDRESS_WIDTH : f32 =",
-    "module | pub const SETTINGS_SENDER_NAME_WIDTH : f32 =",
     "module | pub const SETTINGS_SENDER_PHONE_WIDTH : f32 =",
     "module | pub const SETTINGS_SENDER_POSTCODE_WIDTH : f32 =",
     "module | pub const SETTLEMENT_DATE_FIELD_WIDTH : f32 =",

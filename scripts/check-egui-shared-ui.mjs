@@ -4383,7 +4383,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_layout.rs","form_text_controls",[
     ["row.render(ui,label,60.0,",1],["let width=preferred.min(line.available_width());",1],
     ["FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required)",1],
-    ["FormTextRole::ContactPhone|FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None)",1],
+    ["FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None)",1],
     ['crate::input::flexible_text_field_with_required(line,value,width,"",required)',1]
   ]);
   check("settings_layout.rs","form_selection_controls",[

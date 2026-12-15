@@ -3985,9 +3985,8 @@ mod inline_labeled_form_contract_tests{
             let Some((owner,_))=owners.split_once("enum FormTextRole")else{return false;};
             let compact=owner.split_whitespace().collect::<String>();
             compact.contains("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),")
-                &&compact.contains("Self::CompactPage|Self::WidePage=>{")
-                &&compact.contains("Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,")
-                &&compact.contains("_=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,")
+                &&compact.contains("Self::WidePage=>{")
+                &&compact.contains("letpreferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;")
                 &&compact.contains("letwidth=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));")
                 &&compact.contains("crate::popup::modal_labeled_row_with_width(ui,label,width,control)")
                 &&!compact.contains(".label(")
@@ -3996,8 +3995,8 @@ mod inline_labeled_form_contract_tests{
         for (from,to) in [
             ("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),",
                 "Self::Editor=>control(ui),"),
-            ("Self::CompactPage=>theme::MODAL_FORM_LABEL_WIDTH,",
-                "Self::CompactPage=>theme::MODAL_FORM_WIDE_LABEL_WIDTH,"),
+            ("let preferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;",
+                "let preferred=theme::MODAL_FORM_LABEL_WIDTH;"),
             ("crate::popup::modal_labeled_row_with_width(ui,label,width,control)",
                 "control(ui)"),
         ]{
