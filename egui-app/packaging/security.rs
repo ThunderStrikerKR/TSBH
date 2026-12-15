@@ -163,7 +163,7 @@ pub fn source_checkout(repo:&Path)->Result<String>{
 pub fn source_ci(repo:&Path,commit:&str)->Result<()>{
     same_checkout(repo,commit)?;
     let client=reqwest::blocking::Client::builder().timeout(Duration::from_secs(60)).user_agent("BANDO-HUB-packager").redirect(reqwest::redirect::Policy::none()).build()?;
-    let api="https://api.github.com/repos/ThunderStrikerKR/Asterism";
+    let api="https://api.github.com/repos/ThunderstrikerAsterism/7f3c9a82e6d14b50";
     let token=std::env::var("ASTERISM_RELEASE_CI_TOKEN").ok().filter(|value|!value.is_empty());
     let get=|url:&str|->Result<Value>{
         let request=client.get(url).header("Accept","application/vnd.github+json");
