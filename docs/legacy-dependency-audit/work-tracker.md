@@ -32,9 +32,10 @@
 | 12 | 177–192 | 16 | **192** | 결산 과거 소매·확정일 호환; OCR 분류·가격에서 구버전 상품 ID/카테고리 추론; 학습 모델 v3 호환 |
 | 13 | 193–208 | 16 | **208** | 구 소매 운임 상수·등록 및 현행 계산 fallback; 구 카탈로그 식별자; 과거 이력·공장 회신 호환 |
 | 14 | 209–224 | 16 | **224** | 주소 승인 구버전 예외; 명령 디스패처에 과거 workflow 이관 노출; 현행 단가의 `legacyIds` fallback; 혼합 인도 정책 구 분기 |
-| 15–17 | 225–260 | 36 | — | **미조사** (2개 16파일 묶음 + 마지막 4파일) |
+| 15 | 225–240 | 16 | **240** | 송하인 구 설정 역투영·검증, 판매경로 구 정책 연결, 결제 단계/이관 경계, 과거 운임 보존 |
+| 16–17 | 241–260 | 20 | — | **미조사** (16파일 + 마지막 4파일) |
 
-**진행률: 224/260 = 86.2%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+**진행률: 240/260 = 92.3%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
 
 ## 우선 조사 항목 (미종결)
 
@@ -74,6 +75,11 @@
 | LD-27 | `src-tauri/src/business_core/rules/pricing.rs:49–80,329–403`, `manual_classification.rs:330–339` | 현행 단가 `resolve_unit_price`가 `legacyIds` override fallback 사용; 현행 견적·운임 편집에 `is_legacy_pair()` 분기 | **현행 가격·인도 정책 후보 / OPEN** | LD-07/20과 가격 중복 원인 통합, 구 `FulfillmentMethods`의 현행 판매경로 진입 여부와 직원 선택 제약 확인 |
 | LD-28 | `src-tauri/src/business_core/rules/order_mutations.rs:108,202` | 현재 주문 변경 경로에서 `legacyApproval=false` 기록 | **현행 쓰기 스키마 후보 / OPEN** | 실제 새 주문/기존 주문 호출 경계와 불필요한 구 필드 쓰기 여부 확인 |
 
+| LD-29 | `src-tauri/src/business_core/rules/sender_profile.rs:31–59,126–155,177–213`, `validation.rs:586–600`, `reconciliation.rs:122–139` | 현행 송하인 프로필을 구 설정으로 역투영하고, 회사 주소·연락처 검증/회사 거래처 생성은 여전히 `senderAddress` 등 구 필드 참조 | **현행 송하인 운영 의존성 / OPEN** | LD-01/05/09/12와 호출 관계 통합. 현행 프로필·사업자 설정만으로 검증/생성하고 단발 이관 후 역투영 중단; 주소 없는 이름만 입력된 경우도 안전하게 보존 |
+| LD-30 | `src-tauri/src/business_core/rules/sales_channel_policy.rs:241–311,388–476`, `sales_channel_decision.rs:85–87` | 현행 정책 파서·판매경로 연결에 `Legacy` 방식, `legacyIntakeRoute` 및 호환성 검사를 유지. 직접결제 shortcut은 현행 주문 제외 조건 있음 | **현행 정책 경계 / OPEN** | LD-02/03/13/27과 통합해 대리발송·대리점납품·직접발송의 실제 경로 선택/정책 연결 확인. 구 직접결제는 과거 주문에만 적용되는지 검증 |
+| LD-31 | `src-tauri/src/business_core/rules/workflow.rs:515,971,1210,1229–1252,1298,1402,1462,1693,1988`, `workflow_issues.rs:326,628` | 처리·입금 안내·실제 운임 입력에서 구 직접결제/승인/구 입력 형식 분기. 일부 구 필드 재기록 | **처리 흐름 혼합 후보 / OPEN** | LD-17~19/28과 통합, 현재 주문은 현행 결제/인도/운임 정책만 따르는지 확인. 과거 확정 배송·결제 기록 보존 |
+| LD-32 | `src-tauri/src/business_core/rules/shipping.rs:397–403,692,799,1291–1293` | 배송 계산의 현재 정책 부재 시 기존 초기 운임 fallback, 구 직접결제 참조 및 구 소매 운임 등록 명령 | **운임 경계 후보 / OPEN** | LD-23과 중복 원인 확인, 현행 판매경로 미등록/운임 정책 누락 시 자동 기본값 대체 여부 확인 |
+
 ## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
 
 | ID | 위치 | 이유/잔여 |
@@ -96,6 +102,8 @@
 | LC-17 | `src-tauri/src/business_core/rules/factory_reply.rs:973–1097`, `recognition/ts_semantics.rs:111` | 과거 방식 대비 성능 회귀 벤치마크 및 인식 파서 오류 테스트. 구 운영 의존성으로 단정하지 않음 |
 | LC-18 | `src-tauri/src/business_core/rules/order_edit.rs:43–73,258,370,411`, `order_save.rs:109`, `message_audit.rs:27` | `legacyArchived` 보관 배송을 활성 주문 편집·감사·저장에서 제외; 기존 출고 기록 불변 확인 |
 | LC-19 | `src-tauri/src/business_core/rules/raw_corrections.rs:58–64`, `order_save.rs:215` | 원본 접수 영수증이 없는 과거 주문의 읽기용 `receipt` 투영, 현행 저장에 구 결제 플래그 금지 테스트 |
+| LC-20 | `src-tauri/src/business_core/rules/remote_delivery.rs:172–181,302–314`, `reconciliation.rs:514–531,929–948` | 과거 확정 운임을 소급 두 배로 변경하지 않으며 기존 송하인 서명과 과거 증빙 보존 |
+| LC-21 | `src-tauri/src/business_core/rules/reply_rules.rs:59`, `workflow.rs:647,733,780,849`, `validation.rs:55,139,186,193–202`, `workflow_issues.rs:228–250` | 과거 보관 배송 제외·구 대기열 정리·기존 청구 총액 보존. 현재 흐름과 분리 검증 |
 | LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
 
 ## 사용자 증상과 연결할 회귀 시나리오 (미실행)
@@ -223,9 +231,32 @@
 
 **14차 결론:** LD-25~28 신규 등록. 주소 검증, 현행 단가·인도 정책, 과거 workflow 이관 명령과 현재 주문 쓰기를 구분해 조사할 필요가 있다. 기존 이력·원본 receipt·보관 배송은 보존 우선. 실제 호출자 전수 및 실행 검증 전 결함 확정/삭제 불가. 운영 소스·DB 변경, 빌드·CI·실사용 테스트 없음.
 
+## 15차 파일별 분류 (225–240, 기준 `62f51f3`)
+
+| 순번 | 파일 | 정적 분류 |
+|---:|---|---|
+| 225 | `src-tauri/src/business_core/rules/reception_merge.rs` | 검색 기준 해당 없음 |
+| 226 | `src-tauri/src/business_core/rules/reception_operations.rs` | 검색 기준 해당 없음 |
+| 227 | `src-tauri/src/business_core/rules/reconciliation.rs` | LD-29, LC-20; 구 송하인 설정으로 회사 거래처 생성·과거 서명 보존·`legacyApproval` 기록 |
+| 228 | `src-tauri/src/business_core/rules/remote_delivery.rs` | LC-20; 과거 운임 소급 재계산 방지 |
+| 229 | `src-tauri/src/business_core/rules/reply_rules.rs` | LC-21; 보관 배송 제외 |
+| 230 | `src-tauri/src/business_core/rules/retail_operations.rs` | 신규 소매 접수의 `allowLegacyAddressConfirmation:false`, 신규 receipt `legacy:false`; 구 허용을 명시적으로 차단 |
+| 231 | `src-tauri/src/business_core/rules/sales_channel_decision.rs` | LD-30; 구 직접결제 판정은 `!is_current_order`로 현행 주문 제외. 별도 결함 확정 아님 |
+| 232 | `src-tauri/src/business_core/rules/sales_channel_platform.rs` | 이전 플랫폼 입력을 현행 경로로 잘못 재분류하지 않는 테스트 |
+| 233 | `src-tauri/src/business_core/rules/sales_channel_policy.rs` | LD-30; 구 정책·버튼 연결·판매경로 파서의 운영 분기 |
+| 234 | `src-tauri/src/business_core/rules/sender_profile.rs` | LD-29; 일회성 이관과 구 설정 역투영이 같은 모듈에 존재 |
+| 235 | `src-tauri/src/business_core/rules/settings_accounts.rs` | 검색 기준 해당 없음 |
+| 236 | `src-tauri/src/business_core/rules/shipping.rs` | LD-32; 현행 운임 선택 누락 시 초기 운임 fallback 및 구 직접결제/구 소매 운임 등록 |
+| 237 | `src-tauri/src/business_core/rules/shipping_read.rs` | 은퇴 카탈로그 식별자 제외 테스트만 확인 |
+| 238 | `src-tauri/src/business_core/rules/validation.rs` | LD-29, LC-21; 구 송하인 설정 필드 직접 검증, 구 운임 이벤트·보관 배송 보호 |
+| 239 | `src-tauri/src/business_core/rules/workflow.rs` | LD-31, LC-21; 구 직접결제·승인 필드, 구 운임 입력과 과거 대기열 정리 |
+| 240 | `src-tauri/src/business_core/rules/workflow_issues.rs` | LD-31, LC-21; 구 직접결제에 따른 입금 알림 제외 및 과거 청구 총액 복원 |
+
+**15차 결론:** LD-29~32 신규 등록. 송하인 구 필드 역투영은 소스상 실제 쓰기 경로이며, 현행 업무 검증도 구 필드를 직접 참조한다. 구 직접결제 함수 자체는 현행 주문을 제외하므로 함수명만으로 결함 확정 금지. 기존 운임·결산·송하인 서명·출고 기록은 보존. 운영 소스·DB 변경, 빌드·CI·실사용 테스트 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
-1. 15차부터 **225–260번** 나머지 36개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+1. 16차부터 **241–260번** 나머지 20개 파일을 같은 main 경로 정렬 기준으로 조사한다.
 2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
 3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
 4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
