@@ -1,3 +1,7 @@
+# 별무리 (Asterism)
+
+> 공식 제품명은 별무리(Asterism)로 변경한다. 336차부터 작업 채팅 제목은 '별무리 N차'를 사용한다. 아래 구 명칭 및 실행 파일 이름은 호환 경로나 역사적 안내이며, 실제 소스·배포물 전환은 검증 전까지 미완료다.
+
 > **현행 Windows 정식 배포 (egui v0.8.0):** 저장소 루트의 `PACKAGE_WINDOWS_EGUI.cmd`로 네이티브 EXE와 오프라인 OCR을 포함한 ZIP을 생성한다. 운영 실행은 압축 해제 후 `RUN_BANDO_HUB.cmd`를 사용한다. [Windows 배포 절차](docs/windows-egui-release.md). 기존 DB는 별도 백업 및 유지하며 패키징에 포함하지 않는다.
 
 > **2026-11-26 TypeScript 퇴역:** main에서 TypeScript/TSX/MTS 소스와 npm 패키지 의존성을 제거했다. 과거 TS 비교용 실행·검증은 완전한 이전 소스 `869de27b942928cd0474ef065ee5b91b3a273c3f`의 별도 체크아웃에서만 재현한다. 현행 UI/업무/SQLite는 Rust/egui이며 Node는 외부 패키지 없는 개발용 정적 검사에 한정한다. Tauri Rust 라이브러리 및 현행 native CI는 유지하고, 남은 역사적 JS 검사 정리는 별도 범위다.
