@@ -28,9 +28,10 @@
 | 8 | 113–128 | 16 | 128 | `settings_store.rs` 일반 저장에서 구버전 송하인 보존·역투영; 설정 UI 구버전 편집 |
 | 9 | 129–144 | 16 | **144** | UI 공통 컴포넌트·회귀테스트 위주; 신규 운영 의존성 후보 미확인 |
 | 10 | 145–160 | 16 | **160** | `catalog_clients.rs` 구버전 분류 명령 디스패치, `categories.rs` 별도 구현; `model_groups.rs` 수동 확인; `workflow_board.rs` 과거 결제 판단·보관 상태 |
-| 11–17 | 161–260 | 100 | — | **미조사** (6개 16파일 묶음 + 마지막 4파일) |
+| 11 | 161–176 | 16 | **176** | `automatic_full.rs` 구 직접결제에 따른 안내 생성 분기; `export.rs` 택배 출력에서 구 인도 방식·결제 단계 판단; 상품 동기화/검색 테스트 |
+| 12–17 | 177–260 | 84 | — | **미조사** (5개 16파일 묶음 + 마지막 4파일) |
 
-**진행률: 160/260 = 61.5%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+**진행률: 176/260 = 67.7%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
 
 ## 우선 조사 항목 (미종결)
 
@@ -55,6 +56,9 @@
 | LD-16 | `src-tauri/src/business_core/catalog_clients/model_groups.rs:87–90` | 대표모델·멤버 조건이 비어 있는 기존 그룹에 수동 선택/확인 메시지 생성 | **구 데이터 검증 후보 / OPEN** | 신규 그룹에서도 해당 분기가 실행되는지, 자동이관 대상인지 및 유효성 검사 보존 여부 확인 |
 | LD-17 | `egui-app/src/workflow_board.rs:347,396,431` | 보관 배송 제외 및 `legacy_direct_payment(state,order)`로 현재 표시 `_directShipment` 생성 | **혼합 업무/이력 후보 / OPEN** | 현재 주문에서 구버전 결제 판단이 실행되는지, 과거 원장 조회와 현재 UI 투영 분리 검증 |
 
+| LD-18 | `src-tauri/src/business_core/output/automatic_full.rs:155–166,341,377` | 현행 `current_order_terms`가 없으면 구 `order_issues`로 분기하고, 계좌 안내 생성/차단에서 `legacy_direct_payment` 사용 | **현재 안내 생성 후보 / OPEN** | 현행 판매경로가 있는 주문에서 구 직접결제 정책 진입 여부, 결제 완료·직접 인계·계좌 안내와 일치 여부 추적. 구 주문의 읽기 전용 출력은 보존 |
+| LD-19 | `src-tauri/src/business_core/output/export.rs:172,190–205` | 택배 Excel 출력 시 `method.is_legacy_pair()`와 `legacy_direct_payment`로 실제 인도 방식·필요 완료 단계 분기 | **현재 출력 정책 후보 / OPEN** | `FulfillmentMethods::Legacy`와 현행 혼합 인도 정책의 실행 조건, 2/4단계 기준·확정 배송 보호 비교. 과거 출고 제외는 보존 후보 |
+
 ## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
 
 | ID | 위치 | 이유/잔여 |
@@ -69,6 +73,8 @@
 | LC-08 | `egui-app/src/ui_regressions.rs:1665`, `test_workspace_init.rs:20` | 현행 판매경로 편집기 이관 UI 비노출 회귀 및 테스트 설정 |
 | LC-10 | `src-tauri/src/backup_manager.rs:108,318–489` | 구버전 백업 복원·확정 주문·가격·별칭 보존과 충돌 시 롤백 회귀테스트; 삭제 금지 |
 | LC-11 | `egui-app/src/workflow_board.rs:106–120` | 수취인 배송 건 탐색의 일반 안전 fallback; 구버전 의존성 아님 |
+| LC-12 | `src-tauri/src/business_core/catalog_clients/product_sync_preview.rs:540,580` | 구 상품 메타데이터 보존 회귀테스트. 상품 변경 시 기존 필드 손실 방지 |
+| LC-13 | `src-tauri/src/business_core/catalog_clients/title_clients.rs:497` | `fallback`은 명시적 발주처 우선·모호한 카카오 제목 매칭 방지 테스트로, 구버전 운영 의존성 아님 |
 | LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
 
 ## 사용자 증상과 연결할 회귀 시나리오 (미실행)
@@ -104,9 +110,32 @@
 
 **10차 결론:** 신규 운영 명령 후보 1묶음(LD-15), 구 데이터 검증 후보 1건(LD-16), 혼합 업무/이력 후보 1건(LD-17). 실제 호출자·실행 검증 전 결함 확정/삭제 불가. 운영 소스·DB 변경 및 테스트·CI 실행 없음.
 
+## 11차 파일별 분류 (161–176, 기준 `af350a0`)
+
+| 순번 | 파일 | 정적 분류 |
+|---:|---|---|
+| 161 | `src-tauri/src/business_core/catalog_clients/official_import.rs` | 검색 기준 해당 없음 |
+| 162 | `src-tauri/src/business_core/catalog_clients/price_tiers.rs` | 검색 기준 해당 없음 |
+| 163 | `src-tauri/src/business_core/catalog_clients/product_sync_preview.rs` | LC-12; 상품 메타데이터 보존 테스트 |
+| 164 | `src-tauri/src/business_core/catalog_clients/product_url.rs` | 검색 기준 해당 없음 |
+| 165 | `src-tauri/src/business_core/catalog_clients/queries.rs` | 삭제·은퇴 상품을 나타내는 테스트 데이터만 확인 |
+| 166 | `src-tauri/src/business_core/catalog_clients/queries/resolution_suggestions.rs` | 검색 기준 해당 없음 |
+| 167 | `src-tauri/src/business_core/catalog_clients/queries/sale_order_counts.rs` | 검색 기준 해당 없음 |
+| 168 | `src-tauri/src/business_core/catalog_clients/queries/selection_history.rs` | 검색 기준 해당 없음 |
+| 169 | `src-tauri/src/business_core/catalog_clients/registration.rs` | 검색 기준 해당 없음 |
+| 170 | `src-tauri/src/business_core/catalog_clients/registration_preview.rs` | 검색 기준 해당 없음 |
+| 171 | `src-tauri/src/business_core/catalog_clients/title_clients.rs` | LC-13; 이름 fallback 테스트 |
+| 172 | `src-tauri/src/business_core/mod.rs` | 검색 기준 해당 없음 |
+| 173 | `src-tauri/src/business_core/output/automatic_full.rs` | LD-18; 현재 안내·계좌 메시지 생성에서 구 직접결제 판정 사용. `legacyArchived`는 보관 출고 구분, `senderAddress`는 테스트 입력 |
+| 174 | `src-tauri/src/business_core/output/automatic_request.rs` | 검색 기준 해당 없음 |
+| 175 | `src-tauri/src/business_core/output/corrections.rs` | 검색 기준 해당 없음 |
+| 176 | `src-tauri/src/business_core/output/export.rs` | LD-19; 택배 출력에서 구 인도 방식·직접결제 분기. `legacyArchived`는 보관 출고 제외 |
+
+**11차 결론:** 운영 출력 경로에 구 정책 호출이 존재한다는 점은 소스로 확인했으나, 실제 현행 주문 진입 여부와 결함 여부는 미확정. 신규 조사 항목 LD-18~19. 과거 배송·회신·테스트를 보존. 소스·운영 DB 변경, 빌드·CI·실사용 테스트 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
-1. 11차부터 **161–260번** 나머지 100개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+1. 12차부터 **177–260번** 나머지 84개 파일을 같은 main 경로 정렬 기준으로 조사한다.
 2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
 3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
 4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
