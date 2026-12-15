@@ -160,24 +160,14 @@ impl ChannelModal{
     }
     // Only an existing migration record supplies these defaults.
     fn prepare_legacy_intake_draft(&mut self,key:&str){
-        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,FulfillmentMethods,WorkflowPolicy};
-        if let Ok(template)=legacy_template_policy(key){
-            let transaction=match template.workflow{
-                WorkflowPolicy::ClientOrder=>"B2B",WorkflowPolicy::DirectShipment=>"B2C"
-            };
-            if let Ok(defaults)=template.to_value(){
-                channel_set_transaction(&mut self.row,transaction);
-                let methods=FulfillmentMethods::legacy_intake_default(key);
-                self.row["policy"].as_object_mut().unwrap().remove("fulfillmentMethod");
-                self.row["policy"].as_object_mut().unwrap().remove("fulfillmentMethods");
-                methods.write_to(&mut self.row["policy"]);
-                self.row["policy"]["pricing"]=defaults["pricing"].clone();
-                self.row["policy"]["vat"]=defaults["vat"].clone();
-                self.vat_rate=crate::vat_rate_text(template.vat.rate_bps as i64);
-                if defaults["freight"]=="DELIVERY_GROUP"{
-                    self.row["policy"]["freight"]=defaults["freight"].clone();
-                }
-            }
+        use bando_data_access::native_rules::sales_channel_policy::current_legacy_template_policy;
+        if let Ok(defaults)=current_legacy_template_policy(key).and_then(|policy|policy.to_value()){
+            self.vat_rate=defaults["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
+            self.row["policy"]=defaults;
+            // The editor selects a real sender and waits for an exact
+            // registered direct tariff; template defaults alone are not proof.
+            self.row["policy"]["sender"]=Value::Null;
+            if self.row["policy"]["freight"]!="DELIVERY_GROUP"{self.row["policy"]["freight"]=Value::Null;}
         }
     }
 }

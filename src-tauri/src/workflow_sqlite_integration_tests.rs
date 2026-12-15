@@ -434,6 +434,36 @@ fn existing_pending_direct_route_recovers_missing_tariff_with_backup(){
 }
 
 #[test]
+fn blocked_legacy_route_startup_does_not_hydrate_unrelated_tables(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["legacySalesRoutesMigrated"]=json!(true);
+    fixture["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","QUICK"]},
+        {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+    ]);
+    fixture["settings"]["salesChannels"].as_array_mut().unwrap().push(json!({
+        "id":"legacy-intake:DIRECT_SHIPMENT_V1","name":"직접발송","active":false,
+        "showInReception":true,"legacyIntakeRoute":"DIRECT_SHIPMENT_V1","platform":"발주서 접수"
+    }));
+    fixture["shipping"]["amountTariffs"]=json!([{
+        "id":"legacy-direct-amount","name":"기본 소매 운임","active":true,
+        "current":{"version":"legacy-v","at":"2026-12-14T00:00:00Z","freeThreshold":80000,"baseFee":3000},"history":[]
+    }]);
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    assert!(bando_data_access::legacy_directory_upgrade_needed(&before["settings"]));
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&conn).unwrap(),before);
+    // The old full snapshot requires core_orders. A blocked route without
+    // seller/default sender and with an existing tariff does not.
+    conn.execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE core_orders;").unwrap();
+    assert!(get_snapshot(&conn).is_err());
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().is_empty());
+}
+
+#[test]
 fn corrected_legacy_sender_is_registered_by_normal_settings_save(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();

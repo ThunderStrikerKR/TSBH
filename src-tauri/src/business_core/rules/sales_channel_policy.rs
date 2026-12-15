@@ -556,6 +556,23 @@ pub fn legacy_template_policy(key:&str)->Result<SalesChannelPolicy,String>{
     })
 }
 
+/// Single current-policy interpretation of the historical intake defaults.
+/// Callers must separately establish real sender, tariff and business
+/// references before persisting; the editor may leave those fields unset.
+pub fn current_legacy_template_policy(key:&str)->Result<CurrentSalesChannelPolicy,String>{
+    let template=legacy_template_policy(key)?;
+    Ok(CurrentSalesChannelPolicy{
+        transaction_type:match template.workflow{
+            WorkflowPolicy::ClientOrder=>TransactionType::B2B,
+            WorkflowPolicy::DirectShipment=>TransactionType::B2C,
+        },
+        fulfillment_methods:FulfillmentMethods::legacy_intake_default(key),
+        pricing:template.pricing,
+        sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),
+        freight:Some(template.freight),vat:template.vat,
+    })
+}
+
 /// Stage a policy on the explicitly selected existing or new channel row.
 /// Preserve every other field. Existing explicit sender overrides need
 /// separate review: never discard them while applying a template.
