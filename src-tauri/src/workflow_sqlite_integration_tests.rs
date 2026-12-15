@@ -659,7 +659,9 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
                 json!({"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"})
             }else{json!("DELIVERY_GROUP")},
             "vat":{"enabled":consumer&&mixed,"rateBps":if consumer&&mixed{0}else{1000}}});
-        if consumer&&mixed{channel["platform"]=json!("오프라인");}
+        // Every current-policy lifecycle uses an admitted current platform;
+        // only the historical baseline retains the legacy B2B identity.
+        channel["platform"]=json!("발주서 접수");
         channel["defaultDispatchLocationId"]=json!("FACTORY");
         if registered_sender{channel["senderId"]=json!("sender:lifecycle");}
         // A temporary fixture is the only place a current active channel

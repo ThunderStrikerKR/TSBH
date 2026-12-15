@@ -470,6 +470,15 @@ mod tests{
         let mut converted=legacy.clone();
         converted["policy"]=json!({"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
             "pricing":"CLIENT_TIER","sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}});
+        // The obsolete B2B platform must be rejected independently of
+        // historical receipt protection. Then use a valid current platform
+        // to reach the actual history guard rather than the earlier validator.
+        let invalid_platform=json!([converted.clone()]);
+        let error=crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":invalid_platform}),&json!({"salesChannels":channels.clone()})).unwrap_err();
+        assert!(error.contains("거래 유형에 맞는 플랫폼"));
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),before);
+        converted["platform"]=json!("발주서 접수");
         let same_id=json!([converted.clone()]);
         let error=crate::patch_settings_v2(&mut conn,false,
             &json!({"salesChannels":same_id}),&json!({"salesChannels":channels.clone()})).unwrap_err();

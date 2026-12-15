@@ -1646,8 +1646,12 @@ pub(crate) mod general_screen_geometry_tests {
                 assert_eq!(page.geometry_current_channel_state().0,&original);
                 let viewport=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
                 assert_rect_geometry("channel tab viewport",viewport,initial,0.5);
-                let expected=match tab{0=>"판매 경로 명칭",1=>"거래 유형",_=>"상품 인도 방식"};
+                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인도 방식"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
+                assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
+                    "transaction type belongs only to basic information");
+                assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
+                    "normal current-channel editor must not expose migration mapping");
                 if tab==2{
                     assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
                     assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
