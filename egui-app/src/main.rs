@@ -10388,17 +10388,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         match result{
             Ok(Ok(mut saved))=>{
                 self.workflow_action=None;
+                // Only a committed local freight confirmation or edit of a
+                // previously financially reviewed group may request the choice.
+                // The verified native projection owns active shipment membership,
+                // stage and payment eligibility (including archived shipments).
+                if self.workflow_snapshot.as_ref().is_some_and(|board|board.groups.iter().any(|g|
+                    g.id==group_id&&((action=="advance_group"&&g.step==1)||
+                        (matches!(action.as_str(),"edit_confirmed_recipient"|"set_shipment_freight")&&g.step>=3)))){
+                    self.pending_payment_choice=Some(group_id.clone());
+                }
                 if action=="advance_group"{
-                    // A successful local transition from order to freight approval
-                    // is the only trigger. A read or a failed write must not prompt.
-                    if self.workflow_snapshot.as_ref().is_some_and(|board|board.groups.iter().any(|g|
-                        g.id==group_id&&g.step==1))&&saved["workflow"]["shipments"].as_array().is_some_and(|ships|{
-                            let mut group=ships.iter().filter(|s|s["groupId"].as_str()==Some(group_id.as_str()));
-                            group.next().is_some_and(|s|s["step"]==2&&!s["transferred"].as_bool().unwrap_or(false))&&
-                                group.all(|s|s["step"]==2&&!s["transferred"].as_bool().unwrap_or(false))
-                        }){
-                        self.pending_payment_choice=Some(group_id.clone());
-                    }
                     if let Some(event)=saved["workflow"]["events"].as_array().and_then(|events|events.last()){
                         if event["action"]=="주문 금액 변경 안내" && event["groupId"].as_str()==Some(group_id.as_str()){
                             if let (Some(before),Some(after))=(event["before"].as_i64(),event["after"].as_i64()){
@@ -13418,7 +13417,10 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{
             group_id:id.into(),action:"advance_group".into(),notice_origin:None,receiver:rx
         });
-        tx.send(Ok(serde_json::json!({"workflow":{"shipments":[{"groupId":id,"step":2,"transferred":false}]}}))).unwrap();
+        tx.send(Ok(serde_json::json!({"workflow":{"shipments":[
+            {"groupId":id,"step":2,"transferred":false},
+            {"groupId":id,"step":0,"legacyArchived":true}
+        ]}}))).unwrap();
         app.poll_workflow_action(&ctx);
         assert_eq!(app.pending_payment_choice.as_deref(),Some(id));
         app.open_pending_payment_choice();
@@ -13438,6 +13440,43 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_snapshot=Some(Arc::new(stage_test_board()));
         app.open_pending_payment_choice();
         assert!(app.workflow_dialog.is_none());
+
+        // An edit may invalidate a paid order without invalidating freight.
+        // Do not demand an unnecessary second freight confirmation.
+        let mut approved=stage_test_board();
+        approved.groups[0].step=4;
+        approved.groups[0].stage_validity=[true,true,true,true];
+        app.workflow_snapshot=Some(Arc::new(approved));
+        let (tx,rx)=mpsc::channel();
+        app.workflow_action=Some(PendingWorkflowAction{
+            group_id:id.into(),action:"edit_confirmed_recipient".into(),notice_origin:None,receiver:rx
+        });
+        tx.send(Ok(serde_json::json!({}))).unwrap();
+        app.poll_workflow_action(&ctx);
+        assert_eq!(app.pending_payment_choice.as_deref(),Some(id));
+        app.open_pending_payment_choice();
+        assert!(app.workflow_dialog.is_none());
+        let mut recheck=stage_test_board();
+        recheck.groups[0].step=2;
+        recheck.groups[0].stage_validity=[true,true,false,false];
+        recheck.groups[0].shipments[0].recipient["_externalPaymentAmount"]=serde_json::json!(90000);
+        app.workflow_snapshot=Some(Arc::new(recheck));
+        app.workflow_read.verified();
+        app.open_pending_payment_choice();
+        assert!(matches!(app.workflow_dialog.as_ref(),Some(WorkflowDialog::PaymentChoice(target)) if target==id));
+        assert!(app.pending_payment_choice.is_none());
+
+        // A non-eligible bank-payment or still-approved group cannot open
+        // the external payment choice merely because the employee edited it.
+        app.workflow_dialog=None;
+        app.pending_payment_choice=Some(id.into());
+        let mut bank=stage_test_board();
+        bank.groups[0].step=2;
+        bank.groups[0].stage_validity=[true,true,false,false];
+        app.workflow_snapshot=Some(Arc::new(bank));
+        app.open_pending_payment_choice();
+        assert!(app.workflow_dialog.is_none());
+        assert!(app.pending_payment_choice.is_none());
     }
 
     #[test]
