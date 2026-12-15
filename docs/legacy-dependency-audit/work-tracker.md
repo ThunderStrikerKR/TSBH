@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 원인·호출자 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01 주요 호출·저장 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -332,6 +332,51 @@
 4. R-05~07의 분류·주소·이력·UI 호출 관계를 검증하고 LC 보존 범위를 유지한다.
 
 **2단계 현재 판정: 원인 7개 작업군으로 예비 통합, 일부 핵심 호출 관계 소스 확인. LD-01~36 호출자 전수 감사 미완료 / 실제 결함 수정 0건 / 운영 DB·코드 변경 없음 / 테스트 미실행.**
+
+## 2단계 2차 — R-01 송하인 설정 호출·저장·검증 추적 (기준 `41ee547`)
+
+**범위:** 최신 `main`에서 `settings_view.rs`, `gateway.rs`, `settings_store.rs`, `settings_commands.rs`, `sender_profile.rs`, `validation.rs`, `reconciliation.rs`의 함수 본문과 호출부를 직접 대조. LD-01/05/09/12/29/35의 **동일 원인 R-01**을 구체화. 운영 소스·DB 변경 없음. 아래 '전수'는 **확인한 송하인 설정 저장의 두 갈래와 관련 업무 함수** 범위이며, 저장소 전체의 모든 간접 호출자·동적 실행 증명은 아님.
+
+### R-01-A — 화면 입력 → 미리보기 → 일반 저장 → 권위 SQLite
+
+1. **화면:** `egui-app/src/settings_view.rs:2069–2110`의 `sender_registry_view_rows`가 `senderProfiles`에 등록된 항목을 보여주면서 미등록 구 필드로 `legacy_sender_row`를 생성해 가상 행을 추가. 이 행을 클릭하면 `SenderModalKind::LegacyEdit`. `settings_view.rs:2326–2332`는 `prepare_legacy_sender_correction`로 구 필드 보정 후 초안에 반영. 정상 `SenderModalKind::Edit/Transfer`에서도 `settings_view.rs:2333–2378`의 `project_legacy_sender`를 호출해 **초안 단계부터 구 필드로 역투영**한다.
+2. **변경 감지:** `settings_view.rs:763–799` `EDIT_KEYS`에 `senderName/senderAddress/senderPostcode/senderPhone/senderMobile/senderOfficialAddress`가 일반 편집 대상으로 남음. `diff`는 최초 구 송하인 연결/보정 시 구 필드와 `senderProfiles`를 한 CAS 묶음으로 구성.
+3. **UI 저장:** `settings_view.rs:1018–1042` `save_keys` → `gateway.patch_settings(changes,expected)`; `gateway.rs:729–730` → `settings_store::patch`. `settings_view.rs:935–982`는 성공한 결과의 `settings`를 `source`와 `draft`에 재반영; 실패 시 에러 유지.
+4. **저장 전 검증/주소 증빙:** `settings_store.rs:298–341` `verify_sender_changes`는 기존 주소/우편번호/공식 주소 증빙을 확인하며 일부 구 필드도 `project_legacy_sender`로 다시 투영. `settings_store.rs:345–368` `patch`에서 호출 후 운영/격리 경로 분기.
+5. **격리 미리보기 저장:** `settings_store.rs:162–260` `patch_local`은 격리 `egui_settings` 트랜잭션에서 필드 CAS → `preserve_legacy_sender_import` → `reconcile_sender_address_metadata` → `complete_edited_legacy_sender` → `project_legacy_sender` → `validate_business_directory` → revision 조건 UPDATE/COMMIT. **격리 설정 DB**이며 운영 SQLite와 동일한 권위 저장소는 아님.
+6. **운영 저장:** `settings_store.rs:265–296` `patch_business` → `bando_data_access::patch_settings_v2_with_working_refs` → `settings_commands.rs:1041–1064` `update_v2_entity_if_changed` 트랜잭션 → `apply_settings_changes_with_working_refs:948–1037`. 권위 CAS는 `settings_commands.rs:960–977`에서 변경 키별 `expected`와 실제 값 비교. 이후 `settings_commands.rs:989–1009`에서 `preserve_legacy_sender_import`, `reconcile_sender_address_metadata`, `complete_edited_legacy_sender`, `project_legacy_sender`를 **운영 스냅샷에 실행**.
+7. **구 설정 역투영 구현:** `src-tauri/src/business_core/rules/sender_profile.rs:141–155`의 `project_legacy_sender`는 `legacyDefault=true` 송하인 하나를 골라 `senderName/senderAddress/senderPostcode/senderPhone/senderMobile/senderOfficialAddress`에 기록. `sender_profile.rs:126–138`의 `preserve_legacy_sender_import`는 첫 연결 시 원본 신원/주소 증빙 검증. **첫 이관의 보호와 일반 저장의 반복 역투영은 분리해야 한다.**
+
+### R-01-B — 현행 업무 검증·회사 거래처·송하인 출력
+
+- `src-tauri/src/business_core/rules/validation.rs:586–600` `company_sender_missing`은 **구** `settings.senderAddress/senderPhone/senderMobile`을 읽고 '반도스탠드 주소/연락처' 메시지를 구성. 이 함수의 실제 신규 주문 호출 여부는 별도 확인 필요.
+- `reconciliation.rs:122–139` `company_client`는 `legacy_company_sender_name`과 구 주소·연락처·우편번호로 회사 거래처를 생성. `directory_company_party`는 `company_client`를 생성한 뒤 현재 `businessProfiles`의 `name/address/phone/mobile/postcode`로 덮어쓴다. **현행 사업자 경로가 정상 선택되면 최종 필드가 현행 값일 수 있으므로 구 필드의 결과 영향은 조건부**.
+- `reconciliation.rs:356–385` `resolve_sender`는 `current_draft_sender`를 우선하고, `DEALER/RETAIL`에서 `directory_company_sender`가 없으면 `company_client`로 fallback. `reconciliation.rs:389–452` 확정 송하인/배송 송하인 스냅샷을 우선하고, `sender_for_export`는 **현행 주문에서 가변 구 기본 송하인 차용을 금지**한다. 따라서 현행 신규 주문의 전체 출력이 구 필드에 의존한다고 일반화하지 않는다.
+- `validation.rs:648–655,706–724` `snapshot_sender`는 `sender_for_confirmation`을 사용하고, 소매 주문 `clientSnapshot`은 `directory_company_party` 우선·과거 직접발송 조건부 `company_client` fallback. 기존 확정 `senderSnapshot`, `senderSnapshotsByRecipient`, `clientSnapshot`의 의미와 불변성을 보호한다.
+
+### R-01-C — 정확한 수정 대상 및 보존 계약 (구현 전 설계)
+
+| 구분 | 수정 지점 | 현행 대체/안전 조건 |
+|---|---|---|
+| **현행 화면** | `settings_view.rs:763–799,2069–2110,2326–2378` | 일반 송하인 목록은 `senderProfiles`만 표시/편집. 구 필드 가상 행과 `LegacyEdit`는 **일회성 이관 검토 UI로만 격리**하거나 성공 후 제거. 일반 수정에서 구 필드 CAS·`project_legacy_sender` 호출 금지 |
+| **화면 저장 전 검증** | `settings_store.rs:298–341` | `senderProfiles`의 `address/detailAddress/postcode/officialAddress`로 검증. 현재의 주소 증빙 유효성·변경 시 우편번호/증빙 초기화·기존 동시 수정 충돌 감지 유지. 구 필드로 역투영하는 분기는 일반 저장에서 제거 |
+| **격리 저장** | `settings_store.rs:162–260` | 일반 `patch_local`은 현행 프로필만 검증/저장. 원본 기반 첫 이관 검증은 별도 명시적·멱등 처리; revision CAS, rollback, 격리 DB 분리 유지 |
+| **권위 저장** | `settings_commands.rs:948–1064` | `patch_settings_v2_with_working_refs`의 필드 CAS/SQLite 원자성·기존 사용중 참조 보호는 유지. `senderProfiles` 수정에서 구 필드 쓰기 금지. 첫 이관은 별도 단발 경로, 일반 설정 변경 중 자동 재실행 금지 |
+| **공유 송하인 규칙** | `sender_profile.rs:126–155,177–213` | `prepare_legacy_sender_import`·`preserve_legacy_sender_import`의 **원본 신원/공식 주소 증빙 보호**는 이관 한정 보존; `project_legacy_sender`의 일반 운영 역투영 호출 제거. 기존 데이터의 주소/상세주소 분리와 이름 보존 검증 |
+| **업무 검증/거래처** | `validation.rs:586–600,648–655,706–724`; `reconciliation.rs:122–139,356–385,389–452` | 신규 주문은 선택된 `salesChannelId` → `businessProfiles/senderProfiles`의 현재 ID·스냅샷으로 검증·회사 거래처/송하인 결정. 구 회사 필드는 **과거 주문의 읽기 전용 보완에만 제한**. 현행 주문이 구 fallback을 타면 명시적 등록/설정 오류로 판정하되 과거 주문은 보존 |
+| **테스트 계약** | `workflow_sqlite_integration_tests.rs:530–638`, `sender_profile.rs:220–299`, `reconciliation.rs:1117–1185` | 일반 저장 시 구 `senderPhone` 동기화 기대는 현행 단독 저장 기대값으로 전환. 최초 이관/주소 증빙/CAS/멱등성, 기존 확정 주문·결산·Excel 출력 불변 검사는 삭제하지 않음 |
+
+### R-01-D — 최소 회귀 시나리오 (미실행)
+
+1. 신규 설치: 구 송하인 필드가 비어 있어도 현행 `senderProfiles`만 등록하면 일반 저장/재실행/접수 검증 성공.
+2. 기존 사용자: 구 `senderName`만 입력했거나 주소·전화가 일부 비어 있어도 **입력 원문 보존**, 완전하지 않다는 이유로 자동 삭제/기본 이름 대체/수동 재입력 강요 금지. 현행 필드에 복사할 수 있는 정보만 안전하게 이전하고 부족한 필드는 운영 단계에서 명시적으로 확인.
+3. 기존 구 주소·전화·우편번호·공식 주소 증빙: 동일 송하인 식별/중복 방지, 공식 주소 증빙 유효성 유지, 상세주소 분리, 재실행 시 추가 생성 없음.
+4. 이관 이후 현행 송하인 이름/주소/전화 변경: 현행 프로필만 바뀌고 구 필드 값은 변하지 않으며, 새 접수/송하인 스냅샷은 현행 값 사용.
+5. 다중 송하인·사업자·판매경로·출고지: 선택한 `senderId/businessId/salesChannelId`에 따라 서로 다른 송하인 검증·출력, 임의의 구 기본 송하인으로 대체 금지.
+6. 동시 설정 수정: `expected` 필드 CAS 및 SQLite revision/트랜잭션 충돌 처리 유지. 실패 시 구/현행 필드 모두 부분 갱신 없음.
+7. 확정 주문/결산/회신/백업: 고정 `senderSnapshot`·배송별 스냅샷·원장·기존 Excel/공장 회신은 수정 없이 읽고 재현. 현행 신규 주문은 구 기본 송하인 차용 금지.
+
+**R-01 판정:** 두 일반 저장 경로의 구 필드 역투영은 **소스상 확정된 운영 의존성**. 신규 주문의 모든 간접 호출자와 실제 실행 재현은 미완료. 원인 R-01을 단일 수정 단위로 유지하되 이관 안전성·주소 증빙·CAS·과거 원장은 보호. 운영 소스·DB 수정 0건, 테스트 실행 0건.
 
 ## 다음 실행 순서 및 종결 조건
 
