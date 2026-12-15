@@ -106,13 +106,22 @@ jobs:
           set -euo pipefail
           umask 077
           root="$RUNNER_TEMP/secret-audit"
-          # 329: two reviewed historical false positives, not credentials.
-          # Check immutable source lines before using commit-specific fingerprints.
-          test "$(git -C "$root/history.git" show '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs' | sed -n '13718p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" = 'if key=="DIRECT_SHIPMENT_V1"{'
-          test "$(git -C "$root/history.git" show '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs' | sed -n '209p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" = 'let direct=key=="DIRECT_SHIPMENT_V1";'
+          # 329: four reviewed historical false positives at immutable source lines.
+          # Compare digests so this audit does not reproduce the flagged literal.
+          verify_reviewed_line() {
+            local actual
+            actual="$(git -C "$root/history.git" show "$1" | sed -n "${2}p" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr -d '\n' | sha256sum | cut -d ' ' -f 1)"
+            test "$actual" = "$3"
+          }
+          verify_reviewed_line '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs' 13718 '2ffc4c392e4f7ae789ef38e4919180d8292645ab5dec4cce9fa610411b1b2ee6'
+          verify_reviewed_line '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs' 209 '073d0653904ef6125234ddb582ec6dd4a6ec9ec4a5b120e7628f69d5604ab489'
+          verify_reviewed_line 'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml' 111 '7fa589622938799b65a22c36f2227ea28db96e869715ce572304e15239cb1bb3'
+          verify_reviewed_line 'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml' 112 '9c1c80025bb4498774a6c06d1231b40a7c1a8b8efa696d4f02670a0391a9a991'
           printf '%s\n' \
             '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs:generic-api-key:13718' \
-            '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs:generic-api-key:209' > "$root/reviewed.gitleaksignore"
+            '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs:generic-api-key:209' \
+            'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml:generic-api-key:111' \
+            'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml:generic-api-key:112' > "$root/reviewed.gitleaksignore"
           code=0
           "$root/bin/gitleaks" git --config "$root/strict.toml" --gitleaks-ignore-path "$root/reviewed.gitleaksignore" --ignore-gitleaks-allow --redact=100 --no-banner --exit-code 42 --log-opts="--all --full-history -m" "$root/history.git" >"$root/history.log" 2>&1 || code=$?
           rm -f "$root/history.log"
