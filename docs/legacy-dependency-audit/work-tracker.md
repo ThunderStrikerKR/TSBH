@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 원인·호출자 검증 미완료**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 원인·호출자 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -300,6 +300,39 @@
 
 **17차 결론:** 260개 운영 Rust 소스의 1차 정적 조회 완료. 테스트 모듈에서 구 설정 필드 역투영·구 판매경로 생성 기대값을 발견하여 LD-35~36 등록. 호출자 전수 확인·동적 검증·운영 결함 수정은 미완료. 소스·운영 DB 변경 없음.
 
+## 2단계 1차 — LD-01~36 원인 통합 및 호출 경로 확인 (기준 `0126357`)
+
+**범위/증거:** 1단계 LD-01~36 전체를 원인별로 재분류하고, 고위험 호출 경로 12개 파일의 실제 함수 본문 및 일부 호출부를 최신 `main`에서 재조회했다. 아래는 **원인 통합 지도**이지 36건의 호출자 전수 검증 완료가 아니다. 운영 코드는 변경하지 않았다.
+
+| 통합 원인 | 관련 LD | 소스상 확인된 호출/데이터 흐름 | 판정 및 남은 검증 |
+|---|---|---|---|
+| R-01 송하인 일반 저장의 구 설정 역투영 | 01,05,09,12,29,35 | `egui-app/src/settings_store.rs:192–215,303–335` 일반 변경 → `preserve_legacy_sender_import` → `complete_edited_legacy_sender` → `project_legacy_sender`; `crates/bando-data-access/src/settings_commands.rs:990–1009` 권위 저장에서도 동일 호출. `src-tauri/src/business_core/rules/sender_profile.rs:141–155` 현행 프로필 → `senderName/senderAddress/senderPhone` 역투영. `validation.rs:586–600` 구 주소·연락처 검증, `reconciliation.rs:122–139` 구 필드로 회사 거래처 생성. `workflow_sqlite_integration_tests.rs:530–566` 구 필드 동시 변경 기대. | **현행 운영 의존성 소스상 확인**. 현행 `senderProfiles`/사업자 설정으로 단일화하되 이관·주소 CAS 검증·과거 주문 증빙 보존. 모든 호출자 및 실제 UI 동작은 미검증 |
+| R-02 판매경로 구 접수 슬롯과 시작 시 이관 결합 | 02,03,04,06,13,30,34,36 | `egui-app/src/main.rs:217–263` `intake_routes` → `compatible_legacy_intake_route`, `legacyIntakeRoute`, `legacyCatalogKey`, `legacySalesRoutesMigrated`로 고정 버튼 생성/대체. `main.rs:12131` → `business_state::migrate_bound_legacy_sales_routes` → `bando_data_access::migrate_legacy_sales_routes` (`business_state.rs:950–964`). `settings_view.rs:131–138` 구 운임 연결. `workflow_sqlite_integration_tests.rs:191–300,963–1055` 기존 경로 생성·연결 기대. | **현행 접수 구성의 구 식별자 의존 확인**, 일회성 이관 자체는 보호 경계. 대리발송·대리점 납품·직접발송·퀵 선택별 실진입/이관 후 중복 확인 미완료 |
+| R-03 가격 override의 구 상품 ID 사용 | 07,20,27(가격 부분) | `src-tauri/src/business_core/rules/pricing.rs:49–80` `legacyIds` 조회, `recognition/mod.rs:5369–5427` OCR 적용 가격 별도 경로, `egui-app/src/pricing_basis.rs:111–131` 가격 근거 투영(1단계 확인). | **현행 가격 의존 후보**, 동일 override 매핑 원인 통합. 현행 상품 ID로 일회성 변환 및 OCR/견적/저장 결과 비교 필요 |
+| R-04 인도·결제·운임의 구 정책 분기 | 14,17,18,19,23,27(인도 부분),28,31,32,33 | `workflow_preview.rs:104–124,178` `current_order_terms`·`is_legacy_pair`·`legacy_direct_payment` 분기. `direct_shipment_policy.rs:25–30,42–62` 선택 운임이 없으면 `LEGACY_DIRECT_TARIFF` 적용. 단 `sales_channel_decision.rs:85–87` `legacy_direct_payment`는 `!is_current_order`를 조건으로 현행 주문을 제외한다. | **혼합 판정**: 구 운임 fallback은 계산 경로에 존재, 구 직접결제 함수 자체는 현행 주문 방어 확인. 실제 신규 주문의 조건·결제/출력/단계·과거 고정 운임 보존을 별도 추적 |
+| R-05 카탈로그/분류 구 고정 루트 | 08,15,16,21,24 | `LEGACY_GROUPS`, `legacyCatalogKey`, `legacy_add_category/rename_category`, OCR 분류의 구 문자열 근거 등 1단계 증거를 동일 영역으로 묶음. | **호출 관계 추가 확인 필요**: 구 분류 명령 운영 진입, 현행 사업자 카탈로그, 과거 카테고리 추론 분리 |
+| R-06 접수·주소·원장 이관 경계 | 11,22,25,26 | `legacy-working-source`, `receptionVersion` 구 확인, `migrate_workflow`, 과거 결산 fallback 등 1단계 증거를 묶음. | **혼합/보존 우선**: 신규 접수 입력과 과거 확정 주문·결산·백업 읽기 경계 호출자 재검증 |
+| R-07 UI 잔존 구 편집/레이아웃 | 10 | 기존 판매경로 편집기 높이 및 구 편집 상태(1단계 증거). | **UI 실진입 미확인**. R-02 수정 단위와 연결하되 독립 결함 확정 금지 |
+
+**36개 LD 배정 확인:** R-01=6, R-02=8, R-03=3, R-04=10, R-05=5, R-06=4, R-07=1로 표시한 중복 소속(LD-27은 R-03/R-04에 공통)을 감안하면 고유 36개. 단일 LD를 둘 이상 원인에 연결한 경우 수정 작업은 호출 단위로 중복 제거한다.
+
+### 실제 함수 호출 확인에 따른 판정 보정
+
+- **확인:** `settings_store.rs`의 화면 저장과 `settings_commands.rs`의 권위 저장이 모두 `project_legacy_sender`를 실행한다. `sender_profile.rs`가 프로필에서 구 필드로 쓰며 `validation.rs`는 구 필드를 읽는다. **구버전 → 현행 일회성 이관**과 **현행 → 구버전 역투영**은 다른 책임이다.
+- **확인:** `main.rs::intake_routes`는 현행 `salesChannels`를 순회하지만 `compatible_legacy_intake_route`로 구 버튼 대체 자격을 판단한다. 시작 시 이관은 `business_state.rs`에서 승인된 기존 DB와 백업 경로를 사용하므로, 이관 명령을 무조건 삭제하는 결론은 부적절하다.
+- **확인:** `sales_channel_decision.rs::legacy_direct_payment`는 `!is_current_order`로 현행 주문을 제외한다. 반면 `workflow_preview.rs`의 `is_legacy_pair`와 `direct_shipment_policy.rs`의 기본 운임 fallback은 별도 진입 조건을 검증해야 한다.
+- **보존:** `startup_recovery.rs`의 비파괴 DB 검사, `relational_store.rs`의 원본 백업, 과거 결산·receipt·이력·회신·OCR 학습 호환 및 관련 테스트는 LC 보존 항목으로 유지한다.
+- **미확인:** LD-01~36 모든 호출자의 전수 조회, 신규 주문 실사용 재현, 동적 테스트, Windows/CI 검증, 실제 결함 수정. 정적 소스 증거와 실행 결과를 혼동하지 않는다.
+
+### 2단계 후속 확인 순서
+
+1. R-01의 송하인 화면 입력 → 미리보기 → `patch_settings_v2` → 검증/거래처 생성까지 호출자를 완성하고, 구 필드 쓰기 제거 시 영향 테스트를 목록화한다.
+2. R-02의 대리발송·대리점 납품·직접발송/퀵 버튼 선택 → `salesChannelId` → 발주서 분석 → B2B 판매경로 검증을 추적하고, 일회성 이관 후 구 버튼 의존성을 분리한다.
+3. R-03/04의 가격·운임·인도·결제 경로를 현재 주문과 과거 주문으로 나눠 추적한다.
+4. R-05~07의 분류·주소·이력·UI 호출 관계를 검증하고 LC 보존 범위를 유지한다.
+
+**2단계 현재 판정: 원인 7개 작업군으로 예비 통합, 일부 핵심 호출 관계 소스 확인. LD-01~36 호출자 전수 감사 미완료 / 실제 결함 수정 0건 / 운영 DB·코드 변경 없음 / 테스트 미실행.**
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -308,4 +341,4 @@
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 원인/호출자 검증 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합 및 핵심 호출부 일부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
