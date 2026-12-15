@@ -412,6 +412,7 @@ enum WorkflowDialog {
     DeleteGroup(String),
     DeletePending(String),
     PaymentNotice(String),
+    PaymentChoice(String),
     AmountChanged(i64,i64),
 }
 
@@ -1291,6 +1292,7 @@ struct BandoEgui {
     submitted_workflow_freight:Option<WorkflowFreightEditor>,
     workflow_stage_after_freight:Option<(String,usize,bool)>,
     workflow_freight_guidance:Option<String>,
+    pending_payment_choice:Option<String>,
     /// Workflow approval requested while this same draft's inline cell is
     /// committing. Resume only after the native edit succeeds.
     pending_draft_confirmation:Option<String>,
@@ -1439,6 +1441,7 @@ impl BandoEgui {
             submitted_workflow_freight:None,
             workflow_stage_after_freight:None,
             workflow_freight_guidance:None,
+            pending_payment_choice:None,
             pending_draft_confirmation:None,
             committed_draft_handoff:None,
             pending_stage_display:None,
@@ -2066,6 +2069,17 @@ impl BandoEgui {
         }
     }
 
+    // Open only after the committed freight stage has been projected by Rust.
+    fn open_pending_payment_choice(&mut self){
+        if self.page!=Page::Reception{self.pending_payment_choice=None;return;}
+        if !self.workflow_mutation_ready()||self.reception_modal_open(){return;}
+        let Some(id)=self.pending_payment_choice.take()else{return;};
+        if self.workflow_snapshot.as_ref().is_some_and(|board|board.groups.iter().any(|g|
+            g.id==id&&g.step==2&&!g.transferred&&g.external_payment_amount().is_some())){
+            self.workflow_dialog=Some(WorkflowDialog::PaymentChoice(id));
+        }
+    }
+
     fn poll_workflow_board(&mut self,ctx:&egui::Context){
         if let Some(result)=self.workflow_read.poll(){
             match result{
@@ -2114,6 +2128,7 @@ impl BandoEgui {
                 }
             }
         }
+        self.open_pending_payment_choice();
         if self.page!=Page::Reception{
             self.workflow_last_fetch=None;
             return;
@@ -10375,6 +10390,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             Ok(Ok(mut saved))=>{
                 self.workflow_action=None;
                 if action=="advance_group"{
+                    // A successful local transition from order to freight approval
+                    // is the only trigger. A read or a failed write must not prompt.
+                    if self.workflow_snapshot.as_ref().is_some_and(|board|board.groups.iter().any(|g|
+                        g.id==group_id&&g.step==1))&&saved["workflow"]["shipments"].as_array().is_some_and(|ships|{
+                            let mut group=ships.iter().filter(|s|s["groupId"].as_str()==Some(group_id.as_str()));
+                            group.next().is_some_and(|s|s["step"]==2&&!s["transferred"].as_bool().unwrap_or(false))&&
+                                group.all(|s|s["step"]==2&&!s["transferred"].as_bool().unwrap_or(false))
+                        }){
+                        self.pending_payment_choice=Some(group_id.clone());
+                    }
                     if let Some(event)=saved["workflow"]["events"].as_array().and_then(|events|events.last()){
                         if event["action"]=="주문 금액 변경 안내" && event["groupId"].as_str()==Some(group_id.as_str()){
                             if let (Some(before),Some(after))=(event["before"].as_i64(),event["after"].as_i64()){
@@ -10412,7 +10437,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if (action=="delete_group" && matches!(self.workflow_dialog.as_ref(),
                     Some(WorkflowDialog::DeleteGroup(id)) if id==&group_id)) ||
                     (matches!(action.as_str(),"advance_group"|"confirm_group_payment") && matches!(self.workflow_dialog.as_ref(),
-                    Some(WorkflowDialog::PaymentNotice(id)) if id==&group_id)){
+                    Some(WorkflowDialog::PaymentNotice(id)|WorkflowDialog::PaymentChoice(id)) if id==&group_id)){
                     self.workflow_dialog=None;
                 }
                 if matches!(action.as_str(),"detach_shipment"|"regroup_shipment")
@@ -10626,6 +10651,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// IDs and emits native workflow commands after the employee clicks.
     fn show_workflow_dialog(&mut self,ctx:&egui::Context,work_area:Rect){
         let Some(dialog)=self.workflow_dialog.clone() else{return;};
+        let payment_choice=matches!(&dialog,WorkflowDialog::PaymentChoice(_));
         let mut close=false;
         let mut delete_pending:Option<String>=None;
         let mut select_pending:Option<String>=None;
@@ -10856,10 +10882,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     });
                 });
             }
-            WorkflowDialog::PaymentNotice(id)=>{
+            WorkflowDialog::PaymentNotice(id)|WorkflowDialog::PaymentChoice(id)=>{
                 let external=self.workflow_snapshot.as_ref().and_then(|board|board.groups.iter()
                     .find(|g|g.id==id)).and_then(|g|g.external_payment_amount());
-                let title=if external.is_some(){"결제 확인"}else{"계좌 안내 완료 확인"};
+                let title=if payment_choice||external.is_some(){"결제 확인"}else{"계좌 안내 완료 확인"};
+                let stage_ready=self.workflow_stage_deadlines.get(&id).is_none_or(|deadline|Instant::now()>=*deadline);
                 crate::popup::show_decision_window(ctx,title,"egui-workflow-payment-confirm",work_area,|ui|{
                     crate::popup::decision_workspace(ui,|decision|{
                         close=decision.header(title,"돌아가기",self.workflow_action.is_none()
@@ -10868,18 +10895,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             if let Some(amount)=external{
                                 ui.label(format!("확정 결제 금액: {}",crate::display_format::display_won(amount)));
                                 ui.label("결제 내역 확인 후 승인");
+                            }else if payment_choice{
+                                ui.label("결제 확인 대상 변경");
                             }else{
                                 ui.label("계좌 안내 메시지를 복사한 기록이 없습니다. 다른 방법으로 안내하셨나요?");
                             }
                         });
                         decision.actions(|buttons|{
                             if let Some(amount)=external{
-                                if crate::button::action(buttons,"결제 완료 확인",ButtonRole::Primary,writable && !busy).clicked(){
+                                if crate::button::action(buttons,"결제 완료 확인",ButtonRole::Primary,writable && !busy && stage_ready).clicked(){
                                     already_paid_amount=Some(amount);
                                     command=Some(("confirm_group_payment".into(),id.clone(),None,None,true));
                                 }
                             }
-                            if crate::button::action(
+                            if payment_choice{
+                                // The committed step-two order already belongs to processing.
+                                // Waiting does not attest that a bank notice was sent.
+                                if crate::button::action(buttons,"입금 대기",ButtonRole::Standard,!busy).clicked(){close=true;}
+                            }else if crate::button::action(
                                 buttons,if external.is_some(){"계좌 안내 완료"}else{"전달 완료로 처리"},if external.is_some(){ButtonRole::Standard}else{ButtonRole::Primary},
                                 writable && !busy
                             ).clicked(){
@@ -13372,6 +13405,39 @@ mod reception_workflow_admission_integration_tests {
         });
         tx.send(Ok(serde_json::json!({}))).unwrap();
         app.poll_workflow_action(&ctx);
+        assert!(app.workflow_dialog.is_none());
+    }
+
+    #[test]
+    fn committed_freight_prompts_only_after_eligible_payment_projection(){
+        let mut app=app();
+        let ctx=egui::Context::default();
+        let id="group:draft-1";
+        app.page=Page::Reception;
+        app.workflow_snapshot=Some(Arc::new(stage_test_board()));
+        let (tx,rx)=mpsc::channel();
+        app.workflow_action=Some(PendingWorkflowAction{
+            group_id:id.into(),action:"advance_group".into(),notice_origin:None,receiver:rx
+        });
+        tx.send(Ok(serde_json::json!({"workflow":{"shipments":[{"groupId":id,"step":2,"transferred":false}]}}))).unwrap();
+        app.poll_workflow_action(&ctx);
+        assert_eq!(app.pending_payment_choice.as_deref(),Some(id));
+        app.open_pending_payment_choice();
+        assert!(app.workflow_dialog.is_none());
+        let mut board=stage_test_board();
+        board.groups[0].step=2;
+        board.groups[0].shipments[0].recipient["_externalPaymentAmount"]=serde_json::json!(89000);
+        app.workflow_snapshot=Some(Arc::new(board));
+        app.workflow_read.verified();
+        app.open_pending_payment_choice();
+        assert!(matches!(app.workflow_dialog.as_ref(),Some(WorkflowDialog::PaymentChoice(target)) if target==id));
+        assert!(app.pending_payment_choice.is_none());
+        app.workflow_dialog=None;
+        app.open_pending_payment_choice();
+        assert!(app.workflow_dialog.is_none());
+        app.pending_payment_choice=Some(id.into());
+        app.workflow_snapshot=Some(Arc::new(stage_test_board()));
+        app.open_pending_payment_choice();
         assert!(app.workflow_dialog.is_none());
     }
 
