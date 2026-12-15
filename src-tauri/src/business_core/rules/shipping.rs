@@ -396,8 +396,8 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     let current=super::sales_channel_decision::current_order_terms(state,order,&Value::Null)?;
     use super::sales_channel_policy::FreightPolicy;
     let amount=if let Some(FreightPolicy::RegisteredTariff(id))=current.as_ref().and_then(|(_,_,freight)|freight.as_ref())
-        .filter(|_|current.as_ref().is_none_or(|(_,method,_)|method!=super::sales_channel_policy::PARCEL_QUICK)||
-            rows(field(order,"recipients")).iter().any(|r|!flag(r,"quickDelivery"))){
+        .filter(|_|current.as_ref().is_some_and(|(_,methods,_)|
+            rows(field(order,"recipients")).iter().any(|r|methods.actual(r).is_ok_and(|m|m=="PARCEL")))){
         // First approval uses the current version of the frozen selected
         // tariff. The existing shipment approval owns the applied version.
         let tariff=if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
@@ -428,15 +428,16 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 .map(|(name, quantity)| format!("{name}:{quantity}"))
                 .collect::<Vec<_>>().join("|"));
             // Retail and non-parcel transport never consult the parcel tariff ledger.
-            let group_allowed=if let Some((_,method,freight))=current.as_ref(){
-                super::sales_channel_policy::shipment_fulfillment_method(method,flag(recipient,"quickDelivery"))=="PARCEL"
+            let actual=current.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?;
+            let group_allowed=if let Some((_,_,freight))=current.as_ref(){
+                actual==Some("PARCEL")
                     &&matches!(freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
                 // Pickup has no automatic delivery charge. An explicit
                 // customer charge remains a manual override, never a cost.
-                let pickup=current.as_ref().is_some_and(|(_,method,_)|method=="PICKUP");
+                let pickup=actual==Some("PICKUP");
                 let default=if pickup{Some(0_i64)}else{None};
                 bundles.push(json!({
                     "key":key,"recipientId":field(recipient,"id"),"origin":origin,
@@ -611,7 +612,8 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
         }
     }
     if let Some((id,version,tariff))=amount{
-        super::direct_shipment_policy::apply_recipient_amount_freight(order,&mut bundles,Some(tariff))?;
+        super::direct_shipment_policy::apply_recipient_amount_freight(order,&mut bundles,Some(tariff),
+            current.as_ref().map(|(_,methods,_)|methods))?;
         // Record the exact selected tariff version in the existing freight
         // basis. Keep it separate from the product/group rule ledger.
         for bundle in &mut bundles{
@@ -702,8 +704,8 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
         let recipient=rows(field(order,"recipients")).iter().find(|r|
             str_field(r,"id")==recipient_id
         ).ok_or("계산할 수취인을 찾을 수 없습니다.")?;
-        let nonparcel=current.as_ref().is_some_and(|(_,method,_)|
-            super::sales_channel_policy::shipment_fulfillment_method(method,flag(recipient,"quickDelivery"))!="PARCEL");
+        let nonparcel=current.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?
+            .is_some_and(|method|method!="PARCEL");
         let manual=if nonparcel{super::manual_freight(recipient,&origin)?}
             else{super::applied_manual_freight(recipient,&origin)?};
         let from_staff=manual.is_some();

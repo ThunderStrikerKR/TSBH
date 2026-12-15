@@ -35,14 +35,16 @@ pub(super) fn automatic_fee(recipient:&Value)->Option<i64>{
 /// Existing per-origin staff overrides and remote rules remain in the
 /// shared shipping pipeline; final recipient-level edit wiring is separate.
 pub(super) fn apply_base_freight(order:&Value,bundles:&mut [Value])->Result<(),String>{
-    apply_recipient_amount_freight(order,bundles,None)
+    apply_recipient_amount_freight(order,bundles,None,None)
 }
 
 /// Share the existing per-recipient allocation and remote multiplier.
 /// None retains the exact historical direct-shipment tariff.
 pub(super) fn apply_recipient_amount_freight(order:&Value,bundles:&mut [Value],
-    selected:Option<super::amount_freight::AmountTariff>)->Result<(),String>{
+    selected:Option<super::amount_freight::AmountTariff>,
+    methods:Option<&super::sales_channel_policy::FulfillmentMethods>)->Result<(),String>{
     for recipient in rows(field(order,"recipients")){
+        if methods.map(|m|m.actual(recipient)).transpose()?.is_some_and(|m|m!="PARCEL"){continue;}
         let id=str_field(recipient,"id");
         let mut indices=bundles.iter().enumerate().filter(|(_,bundle)|
             str_field(bundle,"recipientId")==id).map(|(i,_)|i).collect::<Vec<_>>();

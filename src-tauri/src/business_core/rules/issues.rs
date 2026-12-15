@@ -531,7 +531,8 @@ pub(super) fn address_review_editable(order:&Value)->bool{
 pub(super) fn retain_applicable_delivery_issues(state:&Value,order:&Value,issues:&mut Vec<Value>){
     let client=super::workflow::party(state,order).unwrap_or(&Value::Null);
     if super::sales_channel_decision::current_order_terms(state,order,client)
-        .is_ok_and(|terms|terms.is_some_and(|(_,method,_)|method=="PICKUP")){
+        .is_ok_and(|terms|terms.is_some_and(|(_,methods,_)|methods.has("PICKUP")&&
+            rows(field(order,"recipients")).iter().all(|row|methods.actual(row).is_ok_and(|m|m=="PICKUP")))){
         issues.retain(|issue|!matches!(str_field(issue,"kind"),"ADDRESS"|"ADDRESS_REVIEW"|"CANDIDATE_address"));
     }
 }

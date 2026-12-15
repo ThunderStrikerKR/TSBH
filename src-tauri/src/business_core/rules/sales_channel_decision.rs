@@ -37,8 +37,8 @@ pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
 /// Existing first-confirmation snapshot owns only the terms still needed
 /// by later steps. Price/VAT/sender results already have their own fields.
 pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
-    ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
-    use super::sales_channel_policy::{TransactionType,valid_policy_fulfillment,policy_has_parcel,parse_freight};
+    ->Result<Option<(super::sales_channel_policy::TransactionType,super::sales_channel_policy::FulfillmentMethods,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
+    use super::sales_channel_policy::{TransactionType,FulfillmentMethods,parse_freight};
     if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
         if let Some(terms)=order.pointer("/confirmationSnapshot/salesChannelTerms"){
             if order.pointer("/confirmationSnapshot/data/salesChannelId")!=order.get("salesChannelId"){
@@ -48,35 +48,32 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
                 Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
                 _=>return Err("확정 거래 유형 근거 누락".into()),
             };
-            let method=str_field(terms,"fulfillmentMethod");
-            if !valid_policy_fulfillment(method){
-                return Err("확정 상품 인도 방식 근거 누락".into());
-            }
-            let freight=if policy_has_parcel(method){Some(parse_freight(terms)?)}else{
+            let methods=FulfillmentMethods::parse(terms).map_err(|_|"확정 상품 인도 방식 근거 누락".to_owned())?;
+            let freight=if methods.has("PARCEL"){Some(parse_freight(terms)?)}else{
                 if !terms.get("freight").is_some_and(Value::is_null){
                     return Err("확정 운임 기준이 인도 방식과 일치하지 않습니다.".into());
                 }
                 None
             };
-            return Ok(Some((transaction,method.to_owned(),freight)));
+            return Ok(Some((transaction,methods,freight)));
         }
         if selected_current_channel(state,order).is_some(){
             return Err("최초 확정 판매 경로 정책 근거가 없습니다.".into());
         }
         return Ok(None);
     }
-    Ok(current_reception_policy(state,order,client)?.map(|p|(p.transaction_type,p.fulfillment_method,p.freight)))
+    Ok(current_reception_policy(state,order,client)?.map(|p|(p.transaction_type,p.fulfillment_methods,p.freight)))
 }
 
 /// Resolve the actual delivery from the existing recipient flag, leaving
 /// single-method and historical frozen terms unchanged.
 pub fn current_shipment_terms(state:&Value,order:&Value,client:&Value,row:&Value)
     ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
-    Ok(current_order_terms(state,order,client)?.map(|(transaction,method,freight)|{
-        let actual=super::sales_channel_policy::shipment_fulfillment_method(&method,flag(row,"quickDelivery")).to_owned();
+    current_order_terms(state,order,client)?.map(|(transaction,methods,freight)|{
+        let actual=methods.actual(row)?.to_owned();
         let freight=if actual=="PARCEL"{freight}else{None};
-        (transaction,actual,freight)
-    }))
+        Ok((transaction,actual,freight))
+    }).transpose()
 }
 
 pub fn is_current_order(state:&Value,order:&Value)->bool{
@@ -93,8 +90,13 @@ pub fn legacy_direct_payment(state:&Value,order:&Value)->bool{
 /// on the same narrow evidence projection.
 pub(super) fn confirmation_terms(state:&Value,order:&Value,client:&Value)->Result<Option<Value>,String>{
     Ok(current_reception_policy(state,order,client)?.map(|p|p.to_value()).transpose()?
-        .map(|p|json!({"transactionType":p["transactionType"],
-            "fulfillmentMethod":p["fulfillmentMethod"],"freight":p["freight"]})))
+        .map(|p|{
+            let mut terms=json!({"transactionType":p["transactionType"],"freight":p["freight"]});
+            for key in ["fulfillmentMethod","fulfillmentMethods"]{
+                if let Some(value)=p.get(key){terms[key]=value.clone();}
+            }
+            terms
+        }))
 }
 
 /// Reuse existing dealer payment terms. A consumer sale never creates a

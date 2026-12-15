@@ -153,7 +153,7 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
             let origin=dispatch_text(row,"defaultDispatchLocationId");
             if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
                 dispatch_text(r,"id")==origin&&r["active"]!=false&&
-                crate::rules::sales_channel_policy::dispatch_supports_channel_fulfillment(r,&p.fulfillment_method)){
+                p.fulfillment_methods.supports_location(r)){
                 return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
             }
         }
@@ -182,7 +182,7 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
 /// configured policy, or reinterpret a receipt that already used a route.
 fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),String>{
     use crate::rules::sales_channel_policy::{pending_legacy_intake_route,legacy_template_policy,
-        CurrentSalesChannelPolicy,TransactionType,SenderPolicy,PARCEL_QUICK,LEGACY_DIRECT_ROUTE};
+        CurrentSalesChannelPolicy,TransactionType,SenderPolicy,FulfillmentMethods,PARCEL_QUICK,LEGACY_DIRECT_ROUTE};
     use crate::rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
     let settings=&next["settings"];
     let mut channels=dispatch_list(&settings["salesChannels"]).to_vec();
@@ -232,7 +232,7 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
             let mut configured=candidate.clone();
             configured["policy"]=CurrentSalesChannelPolicy{
                 transaction_type:if key=="AGENCY"{TransactionType::B2B}else{TransactionType::B2C},
-                fulfillment_method:PARCEL_QUICK.into(),pricing:template.pricing,
+                fulfillment_methods:FulfillmentMethods::Legacy(PARCEL_QUICK.into()),pricing:template.pricing,
                 sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),
                 freight:Some(template.freight),vat:template.vat
             }.to_value()?;
@@ -377,10 +377,10 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
                 // instead of making the operator repeat the same choices.
                 if key=="AGENCY"||sender.is_some(){
                     use crate::rules::sales_channel_policy::{legacy_template_policy,CurrentSalesChannelPolicy,
-                        TransactionType,SenderPolicy,PARCEL_QUICK};
+                        TransactionType,SenderPolicy,FulfillmentMethods,PARCEL_QUICK};
                     let template=legacy_template_policy(key)?;
                     row["policy"]=CurrentSalesChannelPolicy{
-                        transaction_type:TransactionType::B2B,fulfillment_method:PARCEL_QUICK.into(),
+                        transaction_type:TransactionType::B2B,fulfillment_methods:FulfillmentMethods::Legacy(PARCEL_QUICK.into()),
                         pricing:template.pricing,sender:Some(if key=="AGENCY"{
                             SenderPolicy::RecognizedClient
                         }else{SenderPolicy::RegisteredSender}),

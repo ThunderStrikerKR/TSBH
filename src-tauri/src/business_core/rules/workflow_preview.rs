@@ -102,7 +102,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             let freight_code = workflow::shipment_freight_code(order, recipient);
             let client=workflow::party(state,order).unwrap_or(&Value::Null);
             let terms=super::sales_channel_decision::current_order_terms(state,order,client)?;
-            let mixed=terms.as_ref().is_some_and(|(_,method,_)|method==super::sales_channel_policy::PARCEL_QUICK);
+            let mixed=terms.as_ref().is_some_and(|(_,methods,_)|methods.is_legacy_pair());
             let current=super::sales_channel_decision::current_shipment_terms(state,order,client,recipient)?;
             let excluded=(if current.is_some(){
                 super::shipping::reception_client_exempt(order,state,client)?
@@ -159,6 +159,9 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 shipment_projection["fulfillmentMethod"]=json!(method);
             }
             if mixed{shipment_projection["quickDeliveryEditable"]=json!(true);}
+            if let Some((_,super::sales_channel_policy::FulfillmentMethods::Choices(methods),_))=terms.as_ref(){
+                shipment_projection["fulfillmentMethods"]=json!(methods);
+            }
             // Omit the optional locality projection for ordinary orders to
             // avoid changing unrelated legacy snapshot contracts.
             if !nonparcel && (matches!(str_field(&remote,"status"),"auto"|"review") ||

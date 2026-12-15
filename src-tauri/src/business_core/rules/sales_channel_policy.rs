@@ -213,10 +213,82 @@ pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
             methods.iter().any(|value|value.as_str()==Some(method)))
 }
 
+/// A policy is a set of allowed methods; a recipient selects one actual method.
+/// Legacy scalar policies and frozen evidence retain their exact stored shape.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum FulfillmentMethods{
+    Legacy(String),
+    Choices(Vec<String>),
+}
+impl FulfillmentMethods{
+    pub fn parse(value:&Value)->Result<Self,String>{
+        match (value.get("fulfillmentMethod"),value.get("fulfillmentMethods")){
+            (Some(old),None)=>{
+                let method=old.as_str().filter(|m|valid_policy_fulfillment(m))
+                    .ok_or("상품 인도 방식을 선택하세요.")?;
+                Ok(Self::Legacy(method.to_owned()))
+            }
+            (None,Some(selected))=>{
+                let entries=selected.as_array().filter(|rows|!rows.is_empty())
+                    .ok_or("상품 인도 방식을 하나 이상 선택하세요.")?;
+                let mut methods=Vec::new();
+                for entry in entries{
+                    let code=entry.as_str().filter(|code|FULFILLMENT_METHODS.iter().any(|(m,_)|m==code))
+                        .ok_or("상품 인도 방식 선택값을 확인하세요.")?;
+                    if methods.iter().any(|m:&String|m==code){
+                        return Err("상품 인도 방식 선택값이 중복되었습니다.".into());
+                    }
+                    methods.push(code.to_owned());
+                }
+                Ok(Self::Choices(methods))
+            }
+            _=>Err("상품 인도 방식 설정 형식을 확인하세요.".into()),
+        }
+    }
+    pub fn has(&self,code:&str)->bool{
+        match self{
+            Self::Legacy(method)=>if method==PARCEL_QUICK{matches!(code,"PARCEL"|"QUICK")}else{method==code},
+            Self::Choices(methods)=>methods.iter().any(|m|m==code),
+        }
+    }
+    pub fn is_legacy_pair(&self)->bool{matches!(self,Self::Legacy(method) if method==PARCEL_QUICK)}
+    pub fn actual<'a>(&'a self,row:&Value)->Result<&'a str,String>{
+        self.actual_with_quick(row,row["quickDelivery"]==true)
+    }
+    pub fn actual_with_quick<'a>(&'a self,row:&Value,quick:bool)->Result<&'a str,String>{
+        match self{
+            Self::Legacy(method)=>Ok(shipment_fulfillment_method(method,quick)),
+            Self::Choices(methods)=>{
+                if let Some(selected)=row.get("fulfillmentMethod").filter(|v|!v.is_null()){
+                    return methods.iter().find(|m|selected.as_str()==Some(m.as_str()))
+                        .map(String::as_str).ok_or_else(||"배송 건의 상품 인도 방식을 확인하세요.".into());
+                }
+                // Match the old parcel/quick behavior when a prior draft has
+                // no explicit method. Otherwise use the first selected method.
+                let preferred=if quick&&self.has("QUICK"){"QUICK"}else{"PARCEL"};
+                methods.iter().find(|m|m.as_str()==preferred).or_else(||methods.first())
+                    .map(String::as_str).ok_or_else(||"상품 인도 방식을 선택하세요.".into())
+            }
+        }
+    }
+    pub fn supports_location(&self,row:&Value)->bool{
+        FULFILLMENT_METHODS.iter().any(|(method,_)|self.has(method)&&dispatch_supports_fulfillment(row,method))
+    }
+    pub fn write_to(&self,value:&mut Value){
+        match self{
+            Self::Legacy(method)=>value["fulfillmentMethod"]=json!(method),
+            Self::Choices(methods)=>value["fulfillmentMethods"]=json!(methods),
+        }
+    }
+    pub fn validate(&self)->Result<(),String>{
+        let mut value=json!({});self.write_to(&mut value);
+        Self::parse(&value).map(|_|())
+    }
+}
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CurrentSalesChannelPolicy{
     pub transaction_type:TransactionType,
-    pub fulfillment_method:String,
+    pub fulfillment_methods:FulfillmentMethods,
     pub pricing:PricingPolicy,
     pub sender:Option<SenderPolicy>,
     pub freight:Option<FreightPolicy>,
@@ -224,13 +296,14 @@ pub struct CurrentSalesChannelPolicy{
 }
 impl CurrentSalesChannelPolicy{
     pub fn parse(value:&Value)->Result<Self,String>{
-        exact_keys(value,&["version","transactionType","fulfillmentMethod","pricing","sender","freight","vat"])?;
+        let method_key=if value.get("fulfillmentMethods").is_some(){"fulfillmentMethods"}else{"fulfillmentMethod"};
+        exact_keys(value,&["version","transactionType",method_key,"pricing","sender","freight","vat"])?;
         if value["version"].as_u64()!=Some(CURRENT_VERSION){return Err("지원하지 않는 판매 경로 정책 버전입니다.".into());}
         let transaction_type=match value["transactionType"].as_str(){
             Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
             _=>return Err("거래 유형을 선택하세요.".into()),
         };
-        let fulfillment_method=value["fulfillmentMethod"].as_str().ok_or("상품 인도 방식을 선택하세요.")?.to_owned();
+        let fulfillment_methods=FulfillmentMethods::parse(value)?;
         let sender=match value["sender"].as_str(){
             Some("RECOGNIZED_CLIENT")=>Some(SenderPolicy::RecognizedClient),
             Some("REGISTERED_SENDER")=>Some(SenderPolicy::RegisteredSender),
@@ -238,15 +311,13 @@ impl CurrentSalesChannelPolicy{
             _=>return Err("송하인을 선택하세요.".into()),
         };
         let freight=if value["freight"].is_null(){None}else{Some(parse_freight(value)?)};
-        let policy=Self{transaction_type,fulfillment_method,pricing:parse_pricing(value)?,
+        let policy=Self{transaction_type,fulfillment_methods,pricing:parse_pricing(value)?,
             sender,freight,vat:parse_vat(value)?};
         policy.validate()?;
         Ok(policy)
     }
     pub fn validate(&self)->Result<(),String>{
-        if !valid_policy_fulfillment(&self.fulfillment_method){
-            return Err("상품 인도 방식을 선택하세요.".into());
-        }
+        self.fulfillment_methods.validate()?;
         if self.transaction_type==TransactionType::B2C&&
             (self.pricing==PricingPolicy::ClientTier||self.sender==Some(SenderPolicy::RecognizedClient)){
             return Err("소비자 판매에는 거래처 기준 정책을 적용할 수 없습니다.".into());
@@ -254,7 +325,7 @@ impl CurrentSalesChannelPolicy{
         if self.sender==Some(SenderPolicy::BusinessDefault){
             return Err("판매 경로에서 송하인을 직접 선택하세요.".into());
         }
-        if policy_has_parcel(&self.fulfillment_method){
+        if self.fulfillment_methods.has("PARCEL"){
             if self.sender.is_none()||self.freight.is_none(){return Err("택배 송하인과 운임 기준을 선택하세요.".into());}
         }else if self.sender.is_some()||self.freight.is_some(){
             return Err("택배를 사용하지 않는 경로에 택배 송하인 또는 운임 정책을 지정할 수 없습니다.".into());
@@ -266,9 +337,8 @@ impl CurrentSalesChannelPolicy{
     }
     pub fn to_value(&self)->Result<Value,String>{
         self.validate()?;
-        Ok(json!({"version":CURRENT_VERSION,
+        let mut value=json!({"version":CURRENT_VERSION,
             "transactionType":match self.transaction_type{TransactionType::B2B=>"B2B",TransactionType::B2C=>"B2C"},
-            "fulfillmentMethod":self.fulfillment_method,
             "pricing":pricing_value(&self.pricing),
             "sender":match self.sender{
                 Some(SenderPolicy::RecognizedClient)=>json!("RECOGNIZED_CLIENT"),
@@ -277,7 +347,9 @@ impl CurrentSalesChannelPolicy{
                 None=>Value::Null,
             },
             "freight":self.freight.as_ref().map(freight_value).unwrap_or(Value::Null),
-            "vat":{"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps}}))
+            "vat":{"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps}});
+        self.fulfillment_methods.write_to(&mut value);
+        Ok(value)
     }
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -331,7 +403,7 @@ pub fn legacy_intake_route(channel:&Value)->Result<Option<&str>,String>{
 pub fn compatible_legacy_intake_route<'a>(channel:&'a Value,policy:&CurrentSalesChannelPolicy)
     ->Result<Option<&'a str>,String>{
     let slot=legacy_intake_route(channel)?;
-    if policy.fulfillment_method!=PARCEL_QUICK{return Ok(None);}
+    if !policy.fulfillment_methods.is_legacy_pair(){return Ok(None);}
     Ok(slot.filter(|key|matches!((*key,policy.transaction_type,policy.sender),
         ("AGENCY",TransactionType::B2B,Some(SenderPolicy::RecognizedClient))|
         ("DEALER",TransactionType::B2B,Some(SenderPolicy::RegisteredSender))|
@@ -649,4 +721,33 @@ fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
     assert_eq!(read_channel_policy(&nonparcel).unwrap().unwrap().to_value().unwrap(),nonparcel["policy"]);
     nonparcel["senderId"]=json!("hidden");
     assert!(read_channel_policy(&nonparcel).is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn multiple_fulfillment_capabilities_preserve_legacy_and_reject_invalid_choices(){
+    let original=json!({"version":2,"transactionType":"B2B","fulfillmentMethods":["PARCEL","QUICK","SELF_DELIVERY"],
+        "pricing":"CLIENT_TIER","sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP",
+        "vat":{"enabled":false,"rateBps":1000}});
+    let policy=CurrentSalesChannelPolicy::parse(&original).unwrap();
+    assert_eq!(policy.to_value().unwrap(),original);
+    let methods=&policy.fulfillment_methods;
+    assert_eq!(methods.actual(&json!({})).unwrap(),"PARCEL");
+    assert_eq!(methods.actual(&json!({"quickDelivery":true})).unwrap(),"QUICK");
+    assert_eq!(methods.actual(&json!({"fulfillmentMethod":"SELF_DELIVERY"})).unwrap(),"SELF_DELIVERY");
+    assert!(methods.actual(&json!({"fulfillmentMethod":"PICKUP"})).is_err());
+    assert!(methods.supports_location(&json!({"fulfillmentMethods":["SELF_DELIVERY"]})));
+    assert!(!methods.supports_location(&json!({"fulfillmentMethods":["PICKUP"]})));
+    for invalid in [json!([]),json!(["PARCEL","PARCEL"]),json!(["PARCEL_QUICK"]),json!(["UNKNOWN"]),json!("PARCEL")]{
+        let mut bad=original.clone();bad["fulfillmentMethods"]=invalid;
+        assert!(CurrentSalesChannelPolicy::parse(&bad).is_err());
+    }
+    let mut dual=original.clone();dual["fulfillmentMethod"]=json!("PARCEL");
+    assert!(CurrentSalesChannelPolicy::parse(&dual).is_err());
+    let mut legacy=original.clone();
+    legacy.as_object_mut().unwrap().remove("fulfillmentMethods");
+    legacy["fulfillmentMethod"]=json!("PARCEL_QUICK");
+    let parsed=CurrentSalesChannelPolicy::parse(&legacy).unwrap();
+    assert_eq!(parsed.to_value().unwrap(),legacy);
+    assert_eq!(parsed.fulfillment_methods.actual(&json!({"quickDelivery":true})).unwrap(),"QUICK");
 }

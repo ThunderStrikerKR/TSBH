@@ -330,8 +330,9 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
             // A mixed channel preserves the employee's per-delivery choice.
             // A fixed policy still owns the existing quick flag.
-            if policy.fulfillment_method!=super::sales_channel_policy::PARCEL_QUICK{
-                super::set_quick_delivery(row,policy.fulfillment_method=="QUICK")?;
+            if !policy.fulfillment_methods.is_legacy_pair(){
+                let quick=policy.fulfillment_methods.actual(row)?=="QUICK";
+                super::set_quick_delivery(row,quick)?;
             }
             set(row,"vatDefault",json!(policy.vat.enabled))?;
             // The existing VAT editor sets vatOverride and vatRateBps
@@ -373,7 +374,7 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
             }));
         }
     }
-    let freight_lines=rows(field(&freight,"bundles")).iter().map(|bundle|{
+    let freight_lines=rows(field(&freight,"bundles")).iter().map(|bundle|->Result<Value,String>{
         let mut line=json!({
         "recipientId":field(bundle,"recipientId"),
         "origin":field(bundle,"origin"),
@@ -386,14 +387,16 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         if let Some(policy)=current.as_ref(){
             let recipient=rows(field(&order,"recipients")).iter()
                 .find(|row|field(row,"id")==field(bundle,"recipientId"));
-            line["fulfillmentMethod"]=json!(super::sales_channel_policy::shipment_fulfillment_method(
-                &policy.fulfillment_method,recipient.is_some_and(|row|flag(row,"quickDelivery"))));
-            if policy.fulfillment_method==super::sales_channel_policy::PARCEL_QUICK{
+            line["fulfillmentMethod"]=json!(policy.fulfillment_methods.actual(recipient.unwrap_or(&Value::Null))?);
+            if policy.fulfillment_methods.is_legacy_pair(){
                 line["quickDeliveryEditable"]=json!(true);
             }
+            if let super::sales_channel_policy::FulfillmentMethods::Choices(methods)=&policy.fulfillment_methods{
+                line["fulfillmentMethods"]=json!(methods);
+            }
         }
-        line
-    }).collect::<Vec<_>>();
+        Ok(line)
+    }).collect::<Result<Vec<_>,String>>()?;
     Ok(json!({
         "order":order,"totals":amounts,"linePrices":lines,
         "freightLines":freight_lines

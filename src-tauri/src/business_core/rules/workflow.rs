@@ -1281,14 +1281,14 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let client=party(&state,order).unwrap_or(&Value::Null);
             let terms=super::sales_channel_decision::current_order_terms(&state,order,client)?;
             let next_quick=requested_quick.unwrap_or_else(||flag(&recipient,"quickDelivery"));
-            let nonparcel=terms.as_ref().is_some_and(|(_,method,_)|
-                super::sales_channel_policy::shipment_fulfillment_method(method,next_quick)!="PARCEL");
+            let actual=terms.as_ref().map(|(_,methods,_)|methods.actual_with_quick(&recipient,next_quick)).transpose()?;
+            let nonparcel=actual.is_some_and(|method|method!="PARCEL");
             if nonparcel&&requested_remote.is_some(){
                 return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
             }
             if let Some(quick)=requested_quick{
-                if terms.as_ref().is_some_and(|(_,method,_)|
-                    method!=super::sales_channel_policy::PARCEL_QUICK&&(method=="QUICK")!=quick){
+                if terms.as_ref().is_some_and(|(_,methods,_)|
+                    !methods.is_legacy_pair()&&actual.is_some_and(|method|(method=="QUICK")!=quick)){
                     return Err("판매 경로에 지정된 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
                 }
             }
