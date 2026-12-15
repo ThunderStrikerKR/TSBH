@@ -371,6 +371,23 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     for key in ["products","orders","workflow","shipping"]{assert_eq!(repaired[key],before[key]);}
     assert_eq!(repaired["settings"]["legacySalesRoutesMigrated"],true);
     assert!(bando_data_access::prepare_legacy_sales_routes(&repaired).unwrap().is_none());
+    // Earlier settings saves may represent an unfilled account as an
+    // explicit empty string. Repair it using the same rule as first upgrade.
+    let mut blank_account=before.clone();
+    blank_account["settings"]["salesChannels"][0]["accountId"]=json!("");
+    blank_account["settings"]["salesChannels"][1]["accountId"]=json!("");
+    let next=bando_data_access::prepare_legacy_sales_routes(&blank_account).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"][0]["accountId"],"a");
+    assert_eq!(next["settings"]["salesChannels"][1]["accountId"],"a");
+    assert!(bando_data_access::prepare_legacy_sales_routes(&next).unwrap().is_none());
+    // A nonempty, independently registered account remains the operator's choice.
+    let mut explicit_account=blank_account.clone();
+    explicit_account["settings"]["accounts"].as_array_mut().unwrap().push(
+        json!({"id":"other-account","bank":"가상 은행","number":"222","holder":"합성"}));
+    explicit_account["settings"]["salesChannels"][0]["accountId"]=json!("other-account");
+    let next=bando_data_access::prepare_legacy_sales_routes(&explicit_account).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"][0]["accountId"],"other-account");
+    assert_eq!(next["settings"]["salesChannels"][1]["accountId"],"a");
     let mut used=before.clone();
     used["orders"]=json!([{"id":"old","salesChannelId":"legacy-intake:AGENCY","confirmedAt":"2026-11-01"}]);
     let next=bando_data_access::prepare_legacy_sales_routes(&used).unwrap().unwrap();

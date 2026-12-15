@@ -210,7 +210,7 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
         }
         // Use the existing explicit legacy account rule. A general default
         // is not evidence of a mall account or a direct-sale seller.
-        if matches!(key,"AGENCY"|"DEALER")&&candidate.get("accountId").is_none(){
+        if matches!(key,"AGENCY"|"DEALER")&&candidate.get("accountId").is_none_or(|v|v.as_str()==Some("")){
             if let Some(business)=active.iter().find(|business|
                 dispatch_text(business,"id")==dispatch_text(&candidate,"businessId")){
                 if let Some(account)=legacy_b2b_account_id(settings,business){
