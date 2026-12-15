@@ -385,7 +385,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "QUANTITY_LINK"=>"수량 연결 확인 필요",
         "OPTION"=>"상품 옵션 확인 필요",
         "MODEL_CONFIRM"=>"추천 상품 확인 필요",
-        "ORIGIN"=>"발송지 미확정",
+        "ORIGIN"=>"출고지 미확정",
         "ACCOUNT"=>"입금 계좌 확인 필요",
         "NOTICE"=>"금액·계좌 재안내 필요",
         "QUANTITY_MISSING" if text(issue,"resolution")=="PROVISIONALLY_APPROVED"=>"수량 잠정 처리 완료",

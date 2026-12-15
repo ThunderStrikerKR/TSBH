@@ -2630,3 +2630,5 @@
 - 사용자 승인 범위: 이름 하드코딩 정정. 기준 MAIN aba93aeae381a8c1c899b50ff96f88387818d316. 기존 business_scope의 read-only 표시 helper로 소매 주문은 최초 확정 businessName, 저장된 businessName, 비범위 과거 주문의 저장 client snapshot 순서로 표시. 범위 ID만 있고 저장 이름이 없으면 다른 사업자/현재 기본값/가상 거래처 추정 금지, 소매 주문 표시. Excel 대기·검색·관리·이력, 처리중 카드, 주문내역/검색, 일일결산의 표시만 연결. 접수 인식의 가상 반도 명칭은 소매 주문으로 정정; 실제 판매경로 카드 기존 resolver 유지. 기존 party/client 계산, 원장 및 저장 snapshot 보존(구 엔진의 합성 company party는 별도 업무 판단 감사 범위).
 - 처리중 수취인 품목의 실제 origin 목록에서 STORE/FACTORY 외 등록 origin도 운임행 및 키보드 접근에 포함; 원래 순서/중복 제거/편집 권한/운임 계산 유지. 기존 출고지 metadata의 전체 목록과 기존 dispatch_location_label 사용(미등록 ID 그대로 표시), 단일 운임 표기 유지. 공통 40pt 라벨 폭은 유지하고 넘치는 명칭을 clip 및 기존 overflow tooltip으로 표시. 등록 출고지 안내 문구 정정. 기존 이동 검사에 제3 출고지 추가, 기존 archive 테스트에 저장 이름/미지정/과거 이름 확인 추가. 실제 화면에서 긴 명칭 시인성 및 다른 UI 제약 재검증 필요.
 - 구 접수 버튼 폐지/파일 경로/기존 사업자·송하인/상품 분류/업무 계산/운임 정책 변경 없음. 최신 자동 CI/Windows/운영 DB 미실행, PATCH/PARTIAL, 배포 BLOCKED. Work/새 브랜치/수동 CI/추가 빌드 없음.
+
+- 후속 정적 대조: 공통 SharedPainterClipExt 경계로 라벨 clip 연결 정정 및 ORIGIN 요약/상세 제목 일치. 기존 tooltip owner 사용, geometry 불변. 추가 검사 실행 없음.

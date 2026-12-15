@@ -482,7 +482,7 @@ pub fn reception_freight_row_controls(
                     theme::text_ink(theme::TextRole::Value,theme::TextState::Normal),
                 );
                 let overflow=galley.size().x>label_rect.width();
-                price.painter().with_clip_rect(label_rect.intersect(price.clip_rect())).galley(
+                price.painter().with_shared_clip(label_rect.intersect(price.clip_rect())).galley(
                     egui::pos2(
                         label_rect.left(),
                         label_rect.center().y-galley.size().y/2.0
