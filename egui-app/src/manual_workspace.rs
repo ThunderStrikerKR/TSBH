@@ -46,7 +46,9 @@ fn rule(gateway:&dyn BandoGateway,mut payload:Value)->Result<Value,String> {
                 .map(|row|text(row,"dispatchOrigin")).unwrap_or(""),
             _=>""
         };
-        if !origin.is_empty()&&!matches!(origin,"STORE"|"FACTORY"){
+        if !text(&payload["order"],"salesChannelId").is_empty(){
+            payload["state"]=gateway.load_business_state()?;
+        }else if !origin.is_empty()&&!matches!(origin,"STORE"|"FACTORY"){
             let saved=gateway.load_settings()?;
             let settings=saved.get("settings").filter(|value|value.is_object())
                 .ok_or("등록된 출고지 설정을 확인할 수 없습니다.")?;
@@ -615,7 +617,7 @@ fn reusable_remote_decision<'a>(previous_model:&Value,previous_rows:&'a [RemoteR
     // The native resolver also consumes a bound official locality.
     // Never reuse a decision after a change of evidence or override.
     if previous["remoteDelivery"]!=row["remoteDelivery"]
-        ||previous["quickDelivery"]!=row["quickDelivery"]
+        ||previous["quickDelivery"]!=row["quickDelivery"]||previous["fulfillmentMethod"]!=row["fulfillmentMethod"]
         ||crate::gateway::rules::official_remote_locality(previous)!=crate::gateway::rules::official_remote_locality(row){return None;}
     remote_for(previous_rows,row)?.as_ref().ok()
 }
@@ -749,7 +751,7 @@ fn price_input_snapshot(order:&Value)->Value{
             "dispatchOrigin":get("dispatchOrigin"),"dispatchOriginSource":get("dispatchOriginSource"),
             "freightCode":get("freightCode"),
             "shippingCharges":get("shippingCharges"),
-            "quickDelivery":get("quickDelivery"),
+            "quickDelivery":get("quickDelivery"),"fulfillmentMethod":get("fulfillmentMethod"),
             "shippingCharge":get("shippingCharge"),
             "remoteDelivery":get("remoteDelivery"),
             "vatDefault":get("vatDefault"),
@@ -992,7 +994,7 @@ pub(crate) fn apply_inline_with_selection(
             "addressReview"=>"resolve_address_review",
             "name"|"address"|"mobile"|"phone"|"note"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
-            "remoteDelivery"|"vatOverride"|"quickDelivery"=>"set_manual_delivery_option",
+            "remoteDelivery"|"vatOverride"|"quickDelivery"|"fulfillmentMethod"=>"set_manual_delivery_option",
             "vatSettings"=>"set_manual_vat_settings",
             "addItem"=>"add_manual_item",
             _=>return Err("지원하지 않는 수취인 입력 항목입니다.".into())
@@ -2834,8 +2836,14 @@ impl ManualWorkspace {
                                                             }
                                                             items_ui.add_space(theme::SPACE_8);
                                                             let origin=text(row,"dispatchOrigin");
-                                                            let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))));
+                                                            let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
+                                                                .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
+                                                            let (next_origin,quick,method)=crate::composite_reception::reception_origin_and_method(
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods);
+                                                            if let Some(method)=method{
+                                                                chosen=Some(("set_manual_delivery_option".into(),
+                                                                    json!({"cell":{"recipientId":rid,"field":"fulfillmentMethod"},"value":method})));
+                                                            }
                                                             if let Some(checked)=quick{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));

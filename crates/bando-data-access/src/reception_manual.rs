@@ -354,6 +354,13 @@ fn edit_fields(
         }
         let resolved_origin=s(&list(native,"rows")?[idx],"dispatchOrigin").to_owned();
         let origin=resolved_origin.as_str();
+        if let Some(method)=row.get("fulfillmentMethod").filter(|v|!v.is_null()){
+            if list(native,"rows")?[idx].get("fulfillmentMethod")!=Some(method){
+                apply_step("set_manual_delivery_option",native,keys,json!({
+                    "cell":{"recipientId":rid,"field":"fulfillmentMethod"},"value":method,"state":state,"order":order
+                }))?;
+            }
+        }
         let code=row.get("freightCode").and_then(Value::as_str)
             .unwrap_or("010");
         if !matches!(code,"010"|"020"){
@@ -376,7 +383,7 @@ fn edit_fields(
                 .ok_or("도서산간 적용값이 잘못되었습니다.")?;
             apply_step("set_manual_delivery_option",native,keys,json!({
                 "cell":{"recipientId":rid,"field":"remoteDelivery"},
-                "value":checked
+                "value":checked,"state":state,"order":order
             }))?;
         }
         if let Some(vat)=row.get("vatOverride") {
@@ -394,7 +401,7 @@ fn edit_fields(
             let enabled=quick.as_bool().ok_or("퀵 배송 선택값이 잘못되었습니다.")?;
             if list(native,"rows")?[idx].get("quickDelivery").and_then(Value::as_bool).unwrap_or(false)!=enabled{
                 apply_step("set_manual_delivery_option",native,keys,json!({
-                    "cell":{"recipientId":rid,"field":"quickDelivery"},"value":enabled
+                    "cell":{"recipientId":rid,"field":"quickDelivery"},"value":enabled,"state":state,"order":order
                 }))?;
             }
         }

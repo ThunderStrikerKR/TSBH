@@ -571,12 +571,33 @@ pub fn reception_item_origin_action_editable(
 pub(crate) fn reception_origin_and_quick(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
 )->(Option<String>,Option<bool>){
+    let (origin,quick,_)=reception_origin_and_method(ui,dispatch_origin,editable,quick,None);
+    (origin,quick)
+}
+pub(crate) fn reception_origin_and_method(
+    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>,
+    methods:Option<(&[serde_json::Value],&str,bool)>
+)->(Option<String>,Option<bool>,Option<String>){
     let labels=crate::display_format::reception_dispatch_labels(ui.ctx());
     let choices=crate::display_format::reception_dispatch_choices(ui.ctx());
     let mut selection=None;
     let mut quick_change=None;
+    let mut method_change=None;
     ui.horizontal(|bar|{
-        if let Some((mut checked,enabled))=quick{
+        if let Some((methods,current,enabled))=methods{
+            let mut selected=current.to_owned();
+            let caption=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+                .find(|(code,_)|*code==current).map(|(_,label)|*label).unwrap_or("인도 방식 선택");
+            let width=bar.available_width().min(115.0).max(1.0);
+            crate::dropdown::management_dropdown(bar,caption,width,enabled&&methods.len()>1,|menu|{
+                for (code,label) in bando_data_access::DISPATCH_FULFILLMENT_METHODS{
+                    if methods.iter().any(|m|m.as_str()==Some(code)){
+                        crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
+                    }
+                }
+            });
+            if selected!=current{method_change=Some(selected);}
+        }else if let Some((mut checked,enabled))=quick{
             if checkbox(bar,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
         }
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
@@ -604,7 +625,7 @@ pub(crate) fn reception_origin_and_quick(
             right.label(typography::caption("출고지:"));
         });
     });
-    (selection,quick_change)
+    (selection,quick_change,method_change)
 }
 
 /// In the dedicated "발주서 합계" card, show the right-aligned total amount

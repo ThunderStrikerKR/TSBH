@@ -180,6 +180,25 @@ pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),Str
     if let Some(map)=recipient.as_object_mut(){map.remove("shippingCharge");}
     Ok(())
 }
+/// Apply an explicit actual-method edit through the existing freight owner.
+pub(super) fn set_fulfillment_method(recipient:&mut Value,methods:&sales_channel_policy::FulfillmentMethods,method:&str)->Result<bool,String>{
+    if !matches!(methods,sales_channel_policy::FulfillmentMethods::Choices(_))||!methods.has(method){
+        return Err("판매 경로에서 허용하는 상품 인도 방식을 선택하세요.".into());
+    }
+    let previous=methods.actual(recipient).ok();
+    let changed=previous!=Some(method);
+    if changed{
+        set(recipient,"shippingCharges",json!({}))?;
+        if let Some(map)=recipient.as_object_mut(){
+            map.remove("shippingCharge");map.remove("actualFreight");map.remove("remoteDelivery");
+        }
+        // A handover is not a carrier collect shipment.
+        if !matches!(method,"PARCEL"|"QUICK"){set(recipient,"freightCode",json!("010"))?;}
+    }
+    set_quick_delivery(recipient,method=="QUICK")?;
+    set(recipient,"fulfillmentMethod",json!(method))?;
+    Ok(changed)
+}
 mod raw_corrections;
 mod reply_rules;
 mod shipping_read;

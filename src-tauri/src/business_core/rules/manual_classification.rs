@@ -323,6 +323,15 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             .ok_or("배송 행을 선택하세요.")?
             .iter_mut().find(|r|str_field(r,"id")==rid)
             .ok_or("배송 행을 선택하세요.")?;
+        if option=="fulfillmentMethod"{
+            if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+                return Err("확정 배송은 처리 중 주문에서 수정하세요.".into());
+            }
+            let (_,methods,_)=terms.as_ref().ok_or("판매 경로를 선택하세요.")?;
+            let method=value.as_str().ok_or("상품 인도 방식을 선택하세요.")?;
+            super::set_fulfillment_method(recipient,methods,method)?;
+            return Ok(json!({"model":model}));
+        }
         let actual=terms.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?;
         if option=="quickDelivery"&&terms.as_ref().is_some_and(|(_,methods,_)|
             !methods.is_legacy_pair()&&value.as_bool()!=actual.map(|method|method=="QUICK")){

@@ -263,7 +263,7 @@ fn apply(payload:&Value)->Result<Value,String>{
             }
         }
         for key in ["confirmedFields","dispatchOrigin","dispatchOriginSource","actualFreight","freightCode",
-                    "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","validationApprovals","customerInquiries"]{
+                    "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","fulfillmentMethod","validationApprovals","customerInquiries"]{
             clone_field(recipient,prior,key)?;
         }
         if rows(field(prior,"confirmedFields")).iter().any(|v|v=="address"){

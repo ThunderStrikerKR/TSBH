@@ -1232,7 +1232,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let requested_code=payload.get("freightCode");
             let requested_remote=payload.get("remoteChecked");
             let requested_quick=payload.get("quickDelivery").map(|v|v.as_bool().ok_or("퀵 배송 선택값 오류")).transpose()?;
-            if !has_amount && requested_code.is_none() && requested_remote.is_none() && requested_quick.is_none(){
+            let requested_method=payload.get("fulfillmentMethod").map(|v|v.as_str().ok_or("상품 인도 방식 선택값 오류")).transpose()?;
+            if requested_method.is_some()&&requested_quick.is_some(){return Err("상품 인도 방식은 하나만 선택하세요.".into());}
+            if !has_amount && requested_code.is_none() && requested_remote.is_none() && requested_quick.is_none()&&requested_method.is_none(){
                 return Err("변경할 운임 정보가 없습니다.".into());
             }
             if let Some(code)=requested_code {
@@ -1272,7 +1274,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 "remoteDelivery":field(&state["orders"][oi]["recipients"][ri],"remoteDelivery"),
                 "shippingCharges":field(&state["orders"][oi]["recipients"][ri],"shippingCharges"),
                 "chargeMode":field(&state["workflow"]["shipments"][si],"chargeMode"),
-                "quickDelivery":field(&state["orders"][oi]["recipients"][ri],"quickDelivery")
+                "quickDelivery":field(&state["orders"][oi]["recipients"][ri],"quickDelivery"),
+                "fulfillmentMethod":field(&state["orders"][oi]["recipients"][ri],"fulfillmentMethod")
             });
             let prior_freight=freight_effect(&state["workflow"]["shipments"][si],
                 &state["orders"][oi]["recipients"][ri],&state["orders"][oi]);
@@ -1280,6 +1283,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let order=&state["orders"][oi];
             let client=party(&state,order).unwrap_or(&Value::Null);
             let terms=super::sales_channel_decision::current_order_terms(&state,order,client)?;
+            let mut method_changed=false;
+            if let Some(method)=requested_method{
+                let (_,methods,_)=terms.as_ref().ok_or("판매 경로를 확인하세요.")?;
+                method_changed=super::set_fulfillment_method(&mut recipient,methods,method)?;
+            }
             let next_quick=requested_quick.unwrap_or_else(||flag(&recipient,"quickDelivery"));
             let actual=terms.as_ref().map(|(_,methods,_)|methods.actual_with_quick(&recipient,next_quick)).transpose()?;
             let nonparcel=actual.is_some_and(|method|method!="PARCEL");
@@ -1307,6 +1315,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if let Some(quick)=requested_quick{
                 if quick!=flag(&recipient,"quickDelivery"){
                     super::set_quick_delivery(&mut recipient,quick)?;
+                    method_changed=true;
+                }
+            }
+            if method_changed{
                     let mut single=state["orders"][oi].clone();
                     set(&mut single,"recipients",json!([recipient.clone()]))?;
                     let recommendation=super::shipping::recommend(&single,&state)?;
@@ -1316,7 +1328,6 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     set(&mut shipment,"charges",Value::Object(charges))?;
                     set(&mut shipment,"chargeMode",json!("AUTO"))?;
                     set(&mut shipment,"freightVersion",field(&recommendation,"version").clone())?;
-                }
             }
             if has_amount {
                 let base_value=if has_applied {
@@ -1367,12 +1378,13 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 "remoteDelivery":field(&recipient,"remoteDelivery"),
                 "shippingCharges":field(&recipient,"shippingCharges"),
                 "chargeMode":field(&shipment,"chargeMode"),
-                "quickDelivery":field(&recipient,"quickDelivery")
+                "quickDelivery":field(&recipient,"quickDelivery"),
+                "fulfillmentMethod":field(&recipient,"fulfillmentMethod")
             });
             if !changed {
                 return Ok(json!({"state":state,"unchanged":true}));
             }
-            let same_freight=previous["quickDelivery"]==recipient["quickDelivery"] &&
+            let same_freight=!method_changed&&previous["quickDelivery"]==recipient["quickDelivery"] &&
                 same_freight_effect(prior_freight,
                 freight_effect(&shipment,&recipient,&state["orders"][oi]));
             state["orders"][oi]["recipients"][ri]=recipient.clone();
@@ -1426,7 +1438,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 "value":field(&state["workflow"]["shipments"][si]["charges"],origin),
                 "freightCode":field(&state["orders"][oi]["recipients"][ri],"freightCode"),
                 "remoteDelivery":field(&state["orders"][oi]["recipients"][ri],"remoteDelivery"),
-                "quickDelivery":field(&state["orders"][oi]["recipients"][ri],"quickDelivery")
+                "quickDelivery":field(&state["orders"][oi]["recipients"][ri],"quickDelivery"),
+                "fulfillmentMethod":field(&state["orders"][oi]["recipients"][ri],"fulfillmentMethod")
             });
             append_event(&mut state,payload,"배송 건 운임 수정",&[ship_id.to_string()],
                 previous,after,&group_id)?;

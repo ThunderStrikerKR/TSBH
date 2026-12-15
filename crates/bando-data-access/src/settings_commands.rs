@@ -182,7 +182,7 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
 /// configured policy, or reinterpret a receipt that already used a route.
 fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),String>{
     use crate::rules::sales_channel_policy::{pending_legacy_intake_route,legacy_template_policy,
-        CurrentSalesChannelPolicy,TransactionType,SenderPolicy,FulfillmentMethods,PARCEL_QUICK,LEGACY_DIRECT_ROUTE};
+        CurrentSalesChannelPolicy,TransactionType,SenderPolicy,FulfillmentMethods,LEGACY_DIRECT_ROUTE};
     use crate::rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
     let settings=&next["settings"];
     let mut channels=dispatch_list(&settings["salesChannels"]).to_vec();
@@ -218,12 +218,10 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
                 }
             }
         }
-        // The approved dealer route now also supports direct handover.
-        // Do not finish a pending dealer with the old two-method policy.
-        // Its known references may be carried forward without activation.
+        // Complete the dealer only with its approved three-method default.
         let business_known=active.iter().any(|business|!dispatch_text(&candidate,"businessId").is_empty()&&
             dispatch_text(business,"id")==dispatch_text(&candidate,"businessId"));
-        let can_complete=business_known&&(key=="AGENCY"||
+        let can_complete=business_known&&(key=="AGENCY"||(key=="DEALER"&&!dispatch_text(&candidate,"senderId").is_empty())||
             (key==LEGACY_DIRECT_ROUTE&&!dispatch_text(&candidate,"senderId").is_empty()&&
                 selectable_amount_tariff(&next["shipping"],LEGACY_DIRECT_TARIFF_ID)
                     .is_ok_and(|tariff|tariff==Some(LEGACY_DIRECT_TARIFF))));
@@ -231,8 +229,8 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
             let template=legacy_template_policy(key)?;
             let mut configured=candidate.clone();
             configured["policy"]=CurrentSalesChannelPolicy{
-                transaction_type:if key=="AGENCY"{TransactionType::B2B}else{TransactionType::B2C},
-                fulfillment_methods:FulfillmentMethods::Legacy(PARCEL_QUICK.into()),pricing:template.pricing,
+                transaction_type:if key==LEGACY_DIRECT_ROUTE{TransactionType::B2C}else{TransactionType::B2B},
+                fulfillment_methods:FulfillmentMethods::legacy_intake_default(key),pricing:template.pricing,
                 sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),
                 freight:Some(template.freight),vat:template.vat
             }.to_value()?;
@@ -377,10 +375,10 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
                 // instead of making the operator repeat the same choices.
                 if key=="AGENCY"||sender.is_some(){
                     use crate::rules::sales_channel_policy::{legacy_template_policy,CurrentSalesChannelPolicy,
-                        TransactionType,SenderPolicy,FulfillmentMethods,PARCEL_QUICK};
+                        TransactionType,SenderPolicy,FulfillmentMethods};
                     let template=legacy_template_policy(key)?;
                     row["policy"]=CurrentSalesChannelPolicy{
-                        transaction_type:TransactionType::B2B,fulfillment_methods:FulfillmentMethods::Legacy(PARCEL_QUICK.into()),
+                        transaction_type:TransactionType::B2B,fulfillment_methods:FulfillmentMethods::legacy_intake_default(key),
                         pricing:template.pricing,sender:Some(if key=="AGENCY"{
                             SenderPolicy::RecognizedClient
                         }else{SenderPolicy::RegisteredSender}),

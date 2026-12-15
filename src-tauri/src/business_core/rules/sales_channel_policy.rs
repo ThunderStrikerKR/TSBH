@@ -252,6 +252,10 @@ impl FulfillmentMethods{
         }
     }
     pub fn is_legacy_pair(&self)->bool{matches!(self,Self::Legacy(method) if method==PARCEL_QUICK)}
+    pub fn legacy_intake_default(key:&str)->Self{
+        if key=="DEALER"{Self::Choices(vec!["PARCEL".into(),"QUICK".into(),"SELF_DELIVERY".into()])}
+        else{Self::Legacy(PARCEL_QUICK.into())}
+    }
     pub fn actual<'a>(&'a self,row:&Value)->Result<&'a str,String>{
         self.actual_with_quick(row,row["quickDelivery"]==true)
     }
@@ -403,7 +407,11 @@ pub fn legacy_intake_route(channel:&Value)->Result<Option<&str>,String>{
 pub fn compatible_legacy_intake_route<'a>(channel:&'a Value,policy:&CurrentSalesChannelPolicy)
     ->Result<Option<&'a str>,String>{
     let slot=legacy_intake_route(channel)?;
-    if !policy.fulfillment_methods.is_legacy_pair(){return Ok(None);}
+    let methods=&policy.fulfillment_methods;
+    let compatible=methods.is_legacy_pair()||
+        matches!(methods,FulfillmentMethods::Choices(codes) if methods.has("PARCEL")&&methods.has("QUICK")&&
+            (codes.len()==2||slot==Some("DEALER")&&codes.len()==3&&methods.has("SELF_DELIVERY")));
+    if !compatible{return Ok(None);}
     Ok(slot.filter(|key|matches!((*key,policy.transaction_type,policy.sender),
         ("AGENCY",TransactionType::B2B,Some(SenderPolicy::RecognizedClient))|
         ("DEALER",TransactionType::B2B,Some(SenderPolicy::RegisteredSender))|

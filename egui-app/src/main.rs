@@ -903,6 +903,10 @@ pub(crate) fn indexed_fulfillment_method<'a>(quote:Option<&'a QuoteDisplayIndex>
     quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?
         ["fulfillmentMethod"].as_str()
 }
+pub(crate) fn indexed_fulfillment_methods<'a>(quote:Option<&'a QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<&'a [serde_json::Value]>{
+    quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?
+        ["fulfillmentMethods"].as_array().map(Vec::as_slice)
+}
 pub(crate) fn indexed_quick_editable(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
     quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
         .is_none_or(|line|line["fulfillmentMethod"].is_null()||line["quickDeliveryEditable"]==true)
@@ -8877,10 +8881,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                         let origin=ship.recipient.get("dispatchOrigin")
                                             .and_then(serde_json::Value::as_str);
-                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
+                                        let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
+                                            .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
+                                        let (next_origin,quick,method)=crate::composite_reception::reception_origin_and_method(
                                             contents,origin,origin_editable,
-                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true)))
+                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true))),methods
                                         );
+                                        if let (Some(method),Some(origin))=(method,origins.first()){
+                                            workflow_freight_option=Some((origin.clone(),serde_json::json!({"fulfillmentMethod":method})));
+                                        }
                                         workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
                                         if let (Some(checked),Some(origin))=(quick,origins.first()){
                                             workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
@@ -9812,8 +9821,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }
                                         items_ui.add_space(theme::SPACE_8);
-                                        let (next_origin,quick)=crate::composite_reception::reception_origin_and_quick(
-                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))));
+                                        let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
+                                            .zip(current_method).map(|(methods,current)|(methods,current,editable));
+                                        let (next_origin,quick,method)=crate::composite_reception::reception_origin_and_method(
+                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),methods);
+                                        if let Some(method)=method{
+                                            inline_command=Some((InlineTarget{recipient_id:recipient_id.to_owned(),item_id:None,field:"fulfillmentMethod"},method));
+                                        }
                                         if let Some(checked)=quick{
                                             inline_command=Some((InlineTarget{
                                                 recipient_id:recipient_id.to_owned(),item_id:None,field:"quickDelivery"

@@ -244,9 +244,11 @@ fn existing_database_upgrade_registers_inactive_legacy_routes_once_with_backup()
     ]);
     for index in 1..=4{
         let sender=if index<=2{"RECOGNIZED_CLIENT"}else{"REGISTERED_SENDER"};
-        exact["settings"]["salesChannels"][index]["policy"]=json!({"version":2,"transactionType":"B2B",
-            "fulfillmentMethod":"PARCEL_QUICK","pricing":"CLIENT_TIER","sender":sender,
-            "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+        let mut policy=json!({"version":2,"transactionType":"B2B",
+            "pricing":"CLIENT_TIER","sender":sender,"freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+        if index<=2{policy["fulfillmentMethod"]=json!("PARCEL_QUICK");}
+        else{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","SELF_DELIVERY"]);}
+        exact["settings"]["salesChannels"][index]["policy"]=policy;
     }
     let mut linked=0;
     for row in exact["products"].as_array_mut().unwrap(){
@@ -359,7 +361,9 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     assert_eq!(rows[1]["businessId"],"b");
     assert_eq!(rows[1]["senderId"],"s");
     assert_eq!(rows[1]["accountId"],"a");
-    assert!(rows[1].get("policy").is_none(),"dealer must not be finished with the old two-method policy");
+    assert_eq!(rows[1]["policy"],json!({"version":2,"transactionType":"B2B",
+        "fulfillmentMethods":["PARCEL","QUICK","SELF_DELIVERY"],"pricing":"CLIENT_TIER",
+        "sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}));
     assert_eq!(rows[2]["policy"],json!({"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL_QUICK",
         "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER","freight":{"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"},
         "vat":{"enabled":true,"rateBps":0}}));
@@ -434,9 +438,11 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
             assert_eq!(row["platform"],"발주서 접수");
             assert_eq!(row["active"],false);
             let expected_sender=if slot=="DEALER"{"REGISTERED_SENDER"}else{"RECOGNIZED_CLIENT"};
-            assert_eq!(row["policy"],json!({"version":2,"transactionType":"B2B",
-                "fulfillmentMethod":"PARCEL_QUICK","pricing":"CLIENT_TIER","sender":expected_sender,
-                "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}));
+            let mut policy=json!({"version":2,"transactionType":"B2B",
+                "pricing":"CLIENT_TIER","sender":expected_sender,"freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+            if slot=="DEALER"{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","SELF_DELIVERY"]);}
+            else{policy["fulfillmentMethod"]=json!("PARCEL_QUICK");}
+            assert_eq!(row["policy"],policy);
             if slot=="DEALER"{assert_eq!(&row["senderId"],sender);}
             else{assert!(row.get("senderId").is_none());}
         }

@@ -158,14 +158,17 @@ impl ChannelModal{
     }
     // Only an existing migration record supplies these defaults.
     fn prepare_legacy_intake_draft(&mut self,key:&str){
-        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,PARCEL_QUICK,WorkflowPolicy};
+        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,FulfillmentMethods,WorkflowPolicy};
         if let Ok(template)=legacy_template_policy(key){
             let transaction=match template.workflow{
                 WorkflowPolicy::ClientOrder=>"B2B",WorkflowPolicy::DirectShipment=>"B2C"
             };
             if let Ok(defaults)=template.to_value(){
                 channel_set_transaction(&mut self.row,transaction);
-                channel_set_fulfillment(&mut self.row,PARCEL_QUICK);
+                let methods=FulfillmentMethods::legacy_intake_default(key);
+                self.row["policy"].as_object_mut().unwrap().remove("fulfillmentMethod");
+                self.row["policy"].as_object_mut().unwrap().remove("fulfillmentMethods");
+                methods.write_to(&mut self.row["policy"]);
                 self.row["policy"]["pricing"]=defaults["pricing"].clone();
                 self.row["policy"]["vat"]=defaults["vat"].clone();
                 self.vat_rate=crate::vat_rate_text(template.vat.rate_bps as i64);
@@ -199,9 +202,21 @@ fn channel_price_choices(row:&Value,settings:&Value)->Vec<(String,String)>{
         .map(|(id,label)|(format!("tier:{id}"),label.to_owned())));
     choices
 }
+#[cfg(test)]
 fn channel_set_fulfillment(row:&mut Value,selected:&str){
-    row["policy"]["fulfillmentMethod"]=json!(selected);
-    if !bando_data_access::native_rules::sales_channel_policy::policy_has_parcel(selected){
+    let selected=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|
+        code==selected||selected=="PARCEL_QUICK"&&matches!(code,"PARCEL"|"QUICK"));
+    channel_set_fulfillments(row,selected);
+}
+fn channel_fulfillment_selection(row:&Value)->[bool;6]{
+    let methods=bando_data_access::native_rules::sales_channel_policy::FulfillmentMethods::parse(&row["policy"]).ok();
+    bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|methods.as_ref().is_some_and(|m|m.has(code)))
+}
+fn channel_set_fulfillments(row:&mut Value,selected:[bool;6]){
+    row["policy"].as_object_mut().unwrap().remove("fulfillmentMethod");
+    row["policy"]["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
+        .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
+    if !channel_fulfillment_selection(row)[0]{
         row["policy"]["sender"]=Value::Null;
         row["policy"]["freight"]=Value::Null;
         row["senderId"]=json!("");
@@ -278,7 +293,8 @@ fn migration_defaults_are_not_a_general_channel_setting(){
         assert_eq!(modal.row["name"],label);
         assert_eq!(modal.row["legacyIntakeRoute"],key);
         assert_eq!(modal.row["policy"]["transactionType"],if direct{"B2C"}else{"B2B"});
-        assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");
+        if key=="DEALER"{assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));}
+        else{assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");}
         assert_eq!(modal.row["policy"]["pricing"],if direct{"RETAIL_PRICE"}else{"CLIENT_TIER"});
         assert_eq!(modal.row["policy"]["vat"],if direct{json!({"enabled":true,"rateBps":0})}else{json!({"enabled":false,"rateBps":1000})});
         assert_eq!(modal.row["policy"]["freight"],if direct{Value::Null}else{json!("DELIVERY_GROUP")});
@@ -305,7 +321,7 @@ fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
     let modal=ChannelModal::from_row(row.clone(),false);
     assert_eq!(modal.row["id"],row["id"]);
     assert_eq!(modal.row["policy"]["transactionType"],"B2B");
-    assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");
+    assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));
     assert_eq!(modal.row["policy"]["sender"],"REGISTERED_SENDER");
     assert_eq!(modal.row["senderId"],"sender:existing");
     assert!(modal.row.get("businessId").is_none());
@@ -354,7 +370,7 @@ fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
 }
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
-        &&row["policy"]["fulfillmentMethod"].as_str().is_some_and(bando_data_access::native_rules::sales_channel_policy::policy_has_parcel)
+        &&bando_data_access::native_rules::sales_channel_policy::FulfillmentMethods::parse(&row["policy"]).is_ok_and(|m|m.has("PARCEL"))
 }
 fn channel_sender_choices(row:&Value,draft:&Value)->(Vec<(String,String)>,String){
     let mut choices=Vec::new();
@@ -841,10 +857,10 @@ fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Valu
     // Keep the stored caption visible even when a changed capability makes
     // that choice invalid. Never silently clear the employee's draft.
     let fulfillment=(key=="defaultDispatchLocationId"&&channel_current_policy(row))
-        .then(||field(&row["policy"],"fulfillmentMethod"));
+        .then(||bando_data_access::native_rules::sales_channel_policy::FulfillmentMethods::parse(&row["policy"]).ok()).flatten();
     let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
         options.iter().filter(|item|item["active"].as_bool()!=Some(false)&&(!account||account_complete(item))&&
-            fulfillment.as_deref().is_none_or(|method|bando_data_access::native_rules::sales_channel_policy::dispatch_supports_channel_fulfillment(item,method)))
+            fulfillment.as_ref().is_none_or(|methods|methods.supports_location(item)))
             .map(|item|(field(item,"id"),display(item))));
     settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices);
     if field(row,key)!=selected{row[key]=json!(selected);}
@@ -1971,14 +1987,12 @@ impl SettingsView{
                             }
                             if current_policy&&modal.tab==2{
                                 sections.section("상품 인도 설정",|ui|{
-                                    let methods=bando_data_access::DISPATCH_FULFILLMENT_METHODS.into_iter()
-                                        .chain(std::iter::once((bando_data_access::native_rules::sales_channel_policy::PARCEL_QUICK,"택배 / 퀵 배송")));
-                                    let mut selected=field(&modal.row["policy"],"fulfillmentMethod");
-                                    let caption=methods.clone().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|label).unwrap_or("선택");
-                                    if settings_layout::form_selection_controls(ui,"상품 인도 방식",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
-                                        methods.map(|(id,label)|(id.to_string(),label.to_string()))){
+                                    let before=channel_fulfillment_selection(&modal.row);
+                                    let mut selected=before;
+                                    settings_layout::fulfillment_choices(ui,&mut selected);
+                                    if selected!=before{
                                         modal.pending_direct_tariff=false;
-                                        channel_set_fulfillment(&mut modal.row,&selected);
+                                        channel_set_fulfillments(&mut modal.row,selected);
                                     }
                                     directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);
                                 });
