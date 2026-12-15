@@ -1300,6 +1300,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
             }
             if let Some(code)=requested_code {
+                if actual==Some(super::sales_channel_policy::DIRECT_HANDOVER)&&code=="020"{
+                    return Err("직접 인계에는 착불 운임을 적용할 수 없습니다.".into());
+                }
                 set(&mut recipient,"freightCode",code.clone())?;
             }
             if let Some(checked)=requested_remote {
@@ -2696,6 +2699,12 @@ fn handover_request_copy_uses_only_pending_requested_origin_items(){
     assert!(request.contains("요청 상품 2개"));
     assert!(!request.contains("직접 상품")&&!request.contains("가상 배송 주소")&&!request.contains("10000"));
     assert!(handover_request_text(&ship,&order,&row,"STORE").is_none());
+    ship["fulfillmentSnapshot"]["method"]=json!("DIRECT_HANDOVER");
+    let request=handover_request_text(&ship,&order,&row,"FACTORY").unwrap();
+    assert!(request.contains("직접 인계 출고 요청")&&request.contains("가상 배송 주소"));
+    assert!(request.contains("요청 상품 2개")&&!request.contains("직접 상품"));
+    let mut no_address=row.clone();no_address["address"]=json!("");
+    assert!(!handover_request_text(&ship,&order,&no_address,"FACTORY").unwrap().contains("주소:"));
     ship["delivery"]=json!({"at":"2026-12-14"});
     assert!(handover_request_text(&ship,&order,&row,"FACTORY").is_none());
 }

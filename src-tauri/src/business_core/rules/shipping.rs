@@ -1630,7 +1630,10 @@ fn pickup_quote_defaults_to_no_customer_freight_and_preserves_manual_charge(){
     assert_eq!(base_recommendation(&first,"STORE"),0);
     order["recipients"][0]["shippingCharges"]=json!({"STORE":3000});
     assert_eq!(reception_recommend(&order,&state).unwrap()["total"],3000);
+    order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("DIRECT_HANDOVER");
+    assert_eq!(reception_recommend(&order,&state).unwrap()["total"],3000);
     order["recipients"][0].as_object_mut().unwrap().remove("shippingCharges");
+    assert_eq!(reception_recommend(&order,&state).unwrap()["total"],0);
     order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("CARGO");
     assert!(reception_recommend(&order,&state).unwrap()["total"].is_null());
 }

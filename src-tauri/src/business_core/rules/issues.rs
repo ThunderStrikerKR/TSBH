@@ -1300,4 +1300,16 @@ fn pickup_ignores_only_delivery_address_requirements(){
     let mut cargo=before.clone();
     retain_applicable_delivery_issues(&state,&order,&mut cargo);
     assert_eq!(cargo,before);
+    // A mixed order must not exempt the parcel recipient's address.
+    let terms=&mut order["confirmationSnapshot"]["salesChannelTerms"];
+    terms.as_object_mut().unwrap().remove("fulfillmentMethod");
+    terms["fulfillmentMethods"]=json!(["PARCEL","DIRECT_HANDOVER"]);
+    terms["freight"]=json!("DELIVERY_GROUP");
+    order["recipients"][0]["fulfillmentMethod"]=json!("DIRECT_HANDOVER");
+    order["recipients"].as_array_mut().unwrap().push(json!({"id":"parcel","name":"검증","items":[],"fulfillmentMethod":"PARCEL"}));
+    let mut mixed=order_issues(&order);
+    retain_applicable_delivery_issues(&state,&order,&mut mixed);
+    assert!(!mixed.iter().any(|i|i["recipientId"]=="r"&&i["kind"]=="ADDRESS"));
+    assert!(mixed.iter().any(|i|i["recipientId"]=="parcel"&&i["kind"]=="ADDRESS"));
+    assert!(mixed.iter().any(|i|i["recipientId"]=="r"&&i["kind"]=="CONTACT"));
 }

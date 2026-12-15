@@ -382,6 +382,9 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 if !matches!(code,"010"|"020"){
                     return Err("선불(010) 또는 착불(020)만 선택할 수 있습니다.".into());
                 }
+                if actual==Some(super::sales_channel_policy::DIRECT_HANDOVER)&&code=="020"{
+                    return Err("직접 인계에는 착불 운임을 적용할 수 없습니다.".into());
+                }
                 set(recipient,"freightCode",json!(code))?;
             },
             "quickDelivery" => {

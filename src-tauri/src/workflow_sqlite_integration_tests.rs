@@ -1027,7 +1027,7 @@ fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle()
 fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery:bool,external_payment:bool){
     let current=transaction.is_some();
     let consumer=transaction==Some("B2C");
-    let pickup=method=="PICKUP";
+    let pickup=matches!(method,"PICKUP"|"DIRECT_HANDOVER");
     let mixed=method=="PARCEL_QUICK";
     let button_payment=dealer_delivery||mixed;
     let prepaid=consumer||button_payment;
@@ -1081,7 +1081,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     if current{
         initial["settings"]["dispatchLocations"]=json!([
             {"id":"STORE","name":"매장","active":true,"mode":"DIRECT","fulfillmentMethods":["PARCEL"]},
-            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":if mixed{json!(["PARCEL","PICKUP","QUICK"])}else{json!(["PARCEL","PICKUP"])}}
+            {"id":"FACTORY","name":"공장","active":true,"mode":"REQUEST","fulfillmentMethods":if method=="DIRECT_HANDOVER"{json!(["PARCEL","DIRECT_HANDOVER"])}else if mixed{json!(["PARCEL","PICKUP","QUICK"])}else{json!(["PARCEL","PICKUP"])}}
         ]);
         initial["settings"]["senderProfiles"]=json!([{"id":"sender:lifecycle","active":true,
             "name":if dealer_delivery{json!("합성 등록 송하인")}else{client["name"].clone()},
@@ -1209,6 +1209,10 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         if pickup{
             draft["recipients"][0]["address"]=json!("");
             draft["recipients"][0]["addressStatus"]=json!("INCOMPLETE");
+            if method=="DIRECT_HANDOVER"{
+                draft["recipients"][0]["fulfillmentMethod"]=json!("PICKUP");
+                draft["recipients"][0]["freightCode"]=json!("020");
+            }
         }else{draft["recipients"][0]["shippingCharges"]=json!({"FACTORY":charge});}
         if mixed{
             let mut quick=draft["recipients"][0].clone();
@@ -1279,6 +1283,10 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     assert_eq!(confirmed["orders"][0]["clientSnapshot"]["id"],if consumer{json!("")}else{client["id"].clone()});
     assert_eq!(confirmed["orders"][0]["orderType"],if consumer{"RETAIL"}else if dealer_delivery{"DEALER"}else{"AGENCY"});
     if pickup{
+        if method=="DIRECT_HANDOVER"{
+            assert_eq!(confirmed["orders"][0]["recipients"][0]["fulfillmentMethod"],method);
+            assert_eq!(confirmed["orders"][0]["recipients"][0]["freightCode"],"010");
+        }
         assert_eq!(confirmed["orders"][0]["senderSnapshot"],json!({}));
         assert!(confirmed["orders"][0].get("senderSnapshotsByRecipient").is_none());
     }else{
@@ -1552,7 +1560,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         // The previous handover fixture tried to save a new order without
         // receptionVersion. Use the actual first approval and transfer above.
         assert_eq!(saved["workflow"]["queue"],json!([]));
-        assert_eq!(saved["workflow"]["shipments"][0]["fulfillmentSnapshot"]["method"],"PICKUP");
+        assert_eq!(saved["workflow"]["shipments"][0]["fulfillmentSnapshot"]["method"],method);
         let call=|s:&Value,name:&str,event:&str,value:Value|json!({
             "state":s,"action":name,"groupId":group_id,"shipmentId":shipment_id,
             "origin":"FACTORY","eventId":event,"now":at,"actor":"검증 담당자","value":value});
@@ -1561,7 +1569,7 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         let prior=saved.clone();
         let result=action(call(&saved,"complete_delivery","handover",json!({"handoverConfirmed":true})));
         saved=persist(&mut reopened,&saved,result["state"].clone());
-        assert_eq!(saved["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],"PICKUP");
+        assert_eq!(saved["workflow"]["shipments"][0]["delivery"]["fulfillmentMethod"],method);
         assert!(saved["workflow"]["shipments"][0]["actualFreight"].is_null());
         assert_eq!(saved["workflow"]["queue"],json!([]));
         assert!(write_snapshot(&mut reopened,prior.clone(),prior["revision"].as_u64().unwrap(),true).is_err());
@@ -3373,4 +3381,5 @@ fn queued_order_deletion_removes_only_linked_payment_and_sales(){
 #[test]
 fn nonparcel_handover_snapshot_and_completion_survive_sqlite_reopen(){
     receipt_lifecycle_sqlite(Some("B2B"),"PICKUP",false,false);
+    receipt_lifecycle_sqlite(Some("B2B"),"DIRECT_HANDOVER",false,false);
 }

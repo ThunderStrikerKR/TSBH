@@ -331,8 +331,14 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
             // A mixed channel preserves the employee's per-delivery choice.
             // A fixed policy still owns the existing quick flag.
             if !policy.fulfillment_methods.is_legacy_pair(){
-                let quick=policy.fulfillment_methods.actual(row)?=="QUICK";
-                super::set_quick_delivery(row,quick)?;
+                let actual=policy.fulfillment_methods.actual(row)?;
+                super::set_quick_delivery(row,actual=="QUICK")?;
+                if actual==super::sales_channel_policy::DIRECT_HANDOVER{
+                    set(row,"fulfillmentMethod",json!(actual))?;
+                    // A direct handover is not a carrier collect shipment,
+                    // even if recognition or a legacy draft supplied 020.
+                    set(row,"freightCode",json!("010"))?;
+                }
             }
             set(row,"vatDefault",json!(policy.vat.enabled))?;
             // The existing VAT editor sets vatOverride and vatRateBps
