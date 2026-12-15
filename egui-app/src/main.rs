@@ -10867,8 +10867,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         decision.body(|ui|{
                             if let Some(amount)=external{
                                 ui.label(format!("확정 결제 금액: {}",crate::display_format::display_won(amount)));
-                                ui.label("이미 결제가 완료된 주문은 실제 결제 내역을 확인한 후 결제 완료로 처리하세요.");
-                                ui.label("계좌를 안내했다면 전달 완료로 처리하세요.");
+                                ui.label("결제 내역 확인 후 승인");
                             }else{
                                 ui.label("계좌 안내 메시지를 복사한 기록이 없습니다. 다른 방법으로 안내하셨나요?");
                             }
@@ -10881,7 +10880,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 }
                             }
                             if crate::button::action(
-                                buttons,"전달 완료로 처리",if external.is_some(){ButtonRole::Standard}else{ButtonRole::Primary},
+                                buttons,if external.is_some(){"계좌 안내 완료"}else{"전달 완료로 처리"},if external.is_some(){ButtonRole::Standard}else{ButtonRole::Primary},
                                 writable && !busy
                             ).clicked(){
                                 command=Some((

@@ -1589,7 +1589,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let total=external_payment_amount(&state,group_id)?
                     .ok_or("이미 결제된 소비자 주문의 주문 / 운임 / 결제 기록을 확인하세요.")?;
                 if payload["ack"]!=true||safe(field(payload,"alreadyPaidAmount"))!=Some(total){
-                    return Err("실제 결제 완료 금액을 다시 확인하세요.".into());
+                    return Err("결제 확인 금액 또는 승인 정보가 일치하지 않습니다.".into());
                 }
                 let issues=stage_issues(&state,group_id,2)?;
                 if !issues.is_empty(){return Err(issues.join("\n"));}
