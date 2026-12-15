@@ -30,9 +30,10 @@
 | 10 | 145–160 | 16 | **160** | `catalog_clients.rs` 구버전 분류 명령 디스패치, `categories.rs` 별도 구현; `model_groups.rs` 수동 확인; `workflow_board.rs` 과거 결제 판단·보관 상태 |
 | 11 | 161–176 | 16 | **176** | `automatic_full.rs` 구 직접결제에 따른 안내 생성 분기; `export.rs` 택배 출력에서 구 인도 방식·결제 단계 판단; 상품 동기화/검색 테스트 |
 | 12 | 177–192 | 16 | **192** | 결산 과거 소매·확정일 호환; OCR 분류·가격에서 구버전 상품 ID/카테고리 추론; 학습 모델 v3 호환 |
-| 13–17 | 193–260 | 68 | — | **미조사** (4개 16파일 묶음 + 마지막 4파일) |
+| 13 | 193–208 | 16 | **208** | 구 소매 운임 상수·등록 및 현행 계산 fallback; 구 카탈로그 식별자; 과거 이력·공장 회신 호환 |
+| 14–17 | 209–260 | 52 | — | **미조사** (3개 16파일 묶음 + 마지막 4파일) |
 
-**진행률: 192/260 = 73.8%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+**진행률: 208/260 = 80.0%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
 
 ## 우선 조사 항목 (미종결)
 
@@ -64,6 +65,9 @@
 | LD-21 | `src-tauri/src/business_core/recognition/category_evidence.rs:20–84`, `recognition/model.rs:573,800,902,1608`, `recognition/mod.rs:954` | `categories` 배열이 없으면 상품의 문자열 `category`로 가상 카테고리 구성, 어휘 추론·후보 선택에 반영 | **현행 인식 경계 후보 / OPEN** | 운영 스냅샷에서 구조화 카테고리가 항상 존재하는지, 구 입력만 읽기 전용 호환인지, 현행 등록 카테고리만 인식하는지 확인 |
 | LD-22 | `src-tauri/src/business_core/output/settlement.rs:190–255` | 현행 판매경로 판단이 없으면 구 소매 주문의 결제 조건·미수금·작성일을 별도 처리 | **과거 결산 호환 우선 / OPEN** | 기존 주문 읽기 전용 호환과 신규 주문의 판매경로 누락을 구 정책으로 가리는 경우를 구분; 기존 원장·날짜/입금 불변 보존 |
 
+| LD-23 | `src-tauri/src/business_core/rules/amount_freight.rs:7–28,102–106,172–215`, `direct_shipment_policy.rs:25–30,42–62` | 구 소매 운임 `LEGACY_DIRECT_TARIFF`(8만 원 이상 무료/기본 3천 원)를 등록·보호하고, 운임 정책 미선택 시 현재 자동 계산에서 사용 | **현행 운임 fallback 후보 / OPEN** | 현재 `salesChannels`에 연결된 운임 정책이 없는 경우와 과거 소매 주문의 구분, 명시적 정책 연결/일회성 이관, 기존 견적 불변성 확인. 사용자 운임 설정을 임의 변경하지 않음 |
+| LD-24 | `src-tauri/src/business_core/rules/catalog_membership.rs:6` | `LEGACY_GROUPS`에 BANDOSTAND/BANDOMALL 고정 식별자 유지 | **카탈로그 호환 후보 / OPEN** | 현행 사업자별 카탈로그가 구 고정 루트를 필수로 사용하는지 LD-08과 통합 조사 |
+
 ## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
 
 | ID | 위치 | 이유/잔여 |
@@ -82,6 +86,8 @@
 | LC-13 | `src-tauri/src/business_core/catalog_clients/title_clients.rs:497` | `fallback`은 명시적 발주처 우선·모호한 카카오 제목 매칭 방지 테스트로, 구버전 운영 의존성 아님 |
 | LC-14 | `src-tauri/src/business_core/recognition/features.rs:607,858–865`, `learning_context.rs:192–213,427–441`, `learning_profile.rs:551`, `observations.rs:993,1208–1213` | OCR 학습 v3 패턴·구 digest·과거 관측 근거 호환. 기존 학습 기록을 변경하지 않는 계약 검증 |
 | LC-15 | `src-tauri/src/business_core/recognition/corrections.rs:217`, `learning_evaluation.rs:92–124` | 학습 컨텍스트 스키마 버전·평가 보고서의 `legacyRoute`/baseline 지표. 운영 정책과 혼동 금지 |
+| LC-16 | `src-tauri/src/business_core/rules/history.rs:389–391`, `client_change.rs:14`, `factory_reply.rs:111,659` | 과거 소매 주문 입금 증빙과 `legacyArchived` 배송 필터. 역사적 조회·공장 회신 무결성 보존 |
+| LC-17 | `src-tauri/src/business_core/rules/factory_reply.rs:973–1097`, `recognition/ts_semantics.rs:111` | 과거 방식 대비 성능 회귀 벤치마크 및 인식 파서 오류 테스트. 구 운영 의존성으로 단정하지 않음 |
 | LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
 
 ## 사용자 증상과 연결할 회귀 시나리오 (미실행)
@@ -163,9 +169,32 @@
 
 **12차 결론:** LD-20~22 등록. OCR 가격·카테고리 추론은 현재 인식 경로에서 구 필드를 읽는다는 점 확인, 실제 신규 주문/카탈로그의 진입 여부는 미확정. 과거 결산·학습 증거는 보존 우선. 16개 소스 정적 조회만 수행했으며 운영 소스·DB 수정, 빌드·CI·실사용 테스트 없음.
 
+## 13차 파일별 분류 (193–208, 기준 `b93a31b`)
+
+| 순번 | 파일 | 정적 분류 |
+|---:|---|---|
+| 193 | `src-tauri/src/business_core/recognition/quantity.rs` | 검색 기준 해당 없음 |
+| 194 | `src-tauri/src/business_core/recognition/recipient_projection.rs` | 검색 기준 해당 없음 |
+| 195 | `src-tauri/src/business_core/recognition/sender_context.rs` | `compatible`는 주소·송하인 증거 일치도 평가. 구버전 호환과 무관 |
+| 196 | `src-tauri/src/business_core/recognition/ts_semantics.rs` | LC-17; 파서 테스트의 구 오류 문구 |
+| 197 | `src-tauri/src/business_core/recognition/weights.rs` | 검색 기준 해당 없음 |
+| 198 | `src-tauri/src/business_core/rules/amount_freight.rs` | LD-23; 구 소매 운임 상수·명시적 등록·보호·변경 경계. 과거 정책 이력은 보존 |
+| 199 | `src-tauri/src/business_core/rules/catalog_item.rs` | 검색 기준 해당 없음 |
+| 200 | `src-tauri/src/business_core/rules/catalog_membership.rs` | LD-24; 기존 카탈로그 고정 식별자. 과거 상품 판매 상태 표시는 호환 후보 |
+| 201 | `src-tauri/src/business_core/rules/client_change.rs` | LC-16; `legacyArchived` 보관 배송 제외 |
+| 202 | `src-tauri/src/business_core/rules/correction_rules.rs` | 검색 기준 해당 없음 |
+| 203 | `src-tauri/src/business_core/rules/direct_shipment_enabled.rs` | 검색 기준 해당 없음 |
+| 204 | `src-tauri/src/business_core/rules/direct_shipment_policy.rs` | LD-23; 현행 자동 운임 계산에서 선택 정책 없으면 `LEGACY_DIRECT_TARIFF` 사용. 과거 소매 주문 고정 견적 보존 테스트 |
+| 205 | `src-tauri/src/business_core/rules/document_review.rs` | 검색 기준 해당 없음 |
+| 206 | `src-tauri/src/business_core/rules/factory_reply.rs` | LC-16~17; 과거 보관 배송 제외·인덱스 성능 비교 테스트 |
+| 207 | `src-tauri/src/business_core/rules/group_operations.rs` | 검색 기준 해당 없음 |
+| 208 | `src-tauri/src/business_core/rules/history.rs` | LC-16; 구 소매 주문과 현행 주문의 입금 증빙 구분, 과거 출력 테스트 |
+
+**13차 결론:** LD-23~24 등록. 운임 선택이 없는 경로에서 구 소매 운임이 실제 계산에 쓰인다는 점은 확인. 신규 주문의 해당 경로 진입·오류 여부는 미확정. 이력·공장 회신 및 기존 운임 기록 보존 우선. 소스·운영 DB 수정, 빌드·CI·실사용 테스트 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
-1. 13차부터 **193–260번** 나머지 68개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+1. 14차부터 **209–260번** 나머지 52개 파일을 같은 main 경로 정렬 기준으로 조사한다.
 2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
 3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
 4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
