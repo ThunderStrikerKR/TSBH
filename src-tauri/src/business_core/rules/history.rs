@@ -167,7 +167,8 @@ fn list_filtered(
                 !has_value(field(order,"confirmedAt"))){continue}
         if !matches_date(order){continue}
         let client=client_for(state,order);
-        let client_name=client.as_ref().map(|v|str_field(v,"name")).unwrap_or("");
+        let client_name=if str_field(order,"orderType")=="RETAIL"{super::retail_order_display_name(order)}
+            else{client.as_ref().map(|v|str_field(v,"name")).unwrap_or("")};
         if !query_lower.is_empty(){
             let searchable=format!("{client_name} {}",str_field(order,"raw")).to_lowercase();
             if !searchable.contains(&query_lower){continue}

@@ -25,3 +25,22 @@ impl<'a> Scope<'a>{
             && self.channel.is_none_or(|id|order["salesChannelId"].as_str().unwrap_or("")==id)
     }
 }
+
+/// Read-only label for a retail order. A scoped order must not inherit the
+/// synthetic legacy company party or today's default business name.
+pub fn retail_order_display_name(order:&Value)->&str{
+    let frozen=&order["confirmationSnapshot"]["data"];
+    let nonempty=|v:&Value|v.as_str().is_some_and(|s|!s.trim().is_empty());
+    for name in [&frozen["businessName"],&order["businessName"]]{
+        if nonempty(name){return name.as_str().unwrap().trim();}
+    }
+    if [&frozen["businessId"],&frozen["salesChannelId"],&order["businessId"],&order["salesChannelId"]].into_iter().any(nonempty){
+        return "소매 주문";
+    }
+    for client in [&order["confirmationSnapshot"]["client"],&order["clientSnapshot"]]{
+        for name in [&client["displayName"],&client["name"]]{
+            if nonempty(name){return name.as_str().unwrap().trim();}
+        }
+    }
+    "소매 주문"
+}

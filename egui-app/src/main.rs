@@ -464,7 +464,7 @@ fn confirmed_freight_origins(ship:&workflow_board::ShipmentRow)->Vec<String>{
     if let Some(items)=ship.recipient["items"].as_array(){
         for item in items{
             let origin=reception_service::text(item,"origin");
-            if ["FACTORY","STORE"].contains(&origin) &&
+            if !origin.trim().is_empty() &&
                 !origins.iter().any(|saved|saved.as_str()==origin){
                 origins.push(origin.to_owned());
             }
@@ -567,7 +567,7 @@ fn confirmed_navigation_uses_shared_geometry_and_skips_ineligible_freight(){
         transferred:false,recipient_name:String::new(),products:vec![],
         completed_step:Some(1),paid:None,source_raw:String::new(),
         recipient:serde_json::json!({"id":"r1","items":[
-            {"id":"i1","origin":"FACTORY"},{"id":"i2","origin":"STORE"}]}),
+            {"id":"i1","origin":"FACTORY"},{"id":"i2","origin":"STORE"},{"id":"i3","origin":"warehouse:3"}]}),
         remote:None,display_charges:Default::default(),freight_editing_blocked:false,freight_exempt:false,
         collect:false,shipment_count:1,order_total:None
     };
@@ -580,14 +580,16 @@ fn confirmed_navigation_uses_shared_geometry_and_skips_ineligible_freight(){
     assert_eq!(resolve_inline_navigation(&entries,&note,CellNavigationKey::Down),Some(first_qty.clone()));
     assert_eq!(resolve_inline_navigation(&entries,&first_qty,CellNavigationKey::Up),Some(note.clone()));
     assert_eq!(resolve_inline_navigation(&entries,&first_price,CellNavigationKey::Up),Some(note));
-    let price=InlineTarget{recipient_id:"r1".into(),item_id:Some("i2".into()),field:"unitPrice"};
+    let price=InlineTarget{recipient_id:"r1".into(),item_id:Some("i3".into()),field:"unitPrice"};
     let factory=confirmed_freight_target(&ship,"FACTORY");
     let store=confirmed_freight_target(&ship,"STORE");
     assert_eq!(resolve_inline_navigation(&entries,&price,CellNavigationKey::Down),Some(factory.clone()));
-    assert_eq!(resolve_inline_navigation(&entries,&factory,CellNavigationKey::Down),Some(store));
+    assert_eq!(resolve_inline_navigation(&entries,&factory,CellNavigationKey::Down),Some(store.clone()));
+    assert_eq!(resolve_inline_navigation(&entries,&store,CellNavigationKey::Down),Some(confirmed_freight_target(&ship,"warehouse:3")));
     let collect=confirmed_navigation_entries(&ship,true,false);
-    assert_eq!(resolve_inline_navigation(&collect,&price,CellNavigationKey::Next),None);
-    assert_eq!(resolve_inline_navigation(&collect,&price,CellNavigationKey::Down),None);
+    let last_price=InlineTarget{recipient_id:"r1".into(),item_id:Some("i3".into()),field:"unitPrice"};
+    assert_eq!(resolve_inline_navigation(&collect,&last_price,CellNavigationKey::Next),None);
+    assert_eq!(resolve_inline_navigation(&collect,&last_price,CellNavigationKey::Down),None);
     let locked=confirmed_navigation_entries(&ship,false,false);
     assert_eq!(resolve_inline_navigation(&locked,&phone,CellNavigationKey::Up),None);
 }
@@ -1615,7 +1617,8 @@ impl BandoEgui {
                         }
                         let tier_settings=serde_json::json!({"priceTiers":metadata.price_tiers});
                         if let Some(locations)=metadata.dispatch_locations{
-                            crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":locations}));
+                            crate::display_format::publish_dispatch_labels(ctx,&serde_json::json!({"dispatchLocations":&locations}));
+                            self.business_directory["settings"]["dispatchLocations"]=locations;
                         }
                         match metadata.inbox{
                             Ok(path)=>{
@@ -5345,7 +5348,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if let (Some(analysis),Some(recognition))=(self.analysis.as_mut(),result.recognition.as_ref()){
                         analysis.recognition=recognition.clone();
                         analysis.linked_spans=source_highlight::collect(&self.raw_source,recognition);
-                        analysis.chosen_client_name=Some("반도스탠드".into());
+                        analysis.chosen_client_name=Some("소매 주문".into());
                     }
                 }else if let (Some(analysis),Some(order))=(self.analysis.as_mut(),result.order.as_ref()){
                     crate::manual_workspace::project_dispatch_rows(&mut analysis.recognition["recipients"],order);
@@ -8805,9 +8808,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             && self.workflow_freight_editor.is_none()
                                             && self.confirmed_cell.is_none();
                                         for origin in &origins{
-                                            let label=if origins.len()==1{"운임"}
-                                                else if origin.as_str()=="FACTORY"{"공장 운임"}
-                                                else{"매장 운임"};
+                                            let label=if origins.len()==1{"운임".to_owned()}
+                                                else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))};
                                             let amount=ship.display_charges.get(origin)
                                                 .copied().flatten();
                                             let remote=if remote_origin.as_deref()==Some(origin.as_str()){
@@ -8824,7 +8826,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     e.group_id.as_str()==group.id.as_str() && e.shipment_id.as_str()==ship.id.as_str() &&
                                                     e.origin.as_str()==origin.as_str());
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
-                                                contents,label,amount,collect_visible.then_some(ship.collect),remote,
+                                                contents,&label,amount,collect_visible.then_some(ship.collect),remote,
                                                 amount_editable,collect_visible,
                                                 controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
                                             );

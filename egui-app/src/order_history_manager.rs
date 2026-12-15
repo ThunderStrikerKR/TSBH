@@ -127,7 +127,8 @@ fn order_date(row:&Value)->String{
     seoul_date(raw)
 }
 fn order_client(row:&Value)->&str{
-    row["client"]["name"].as_str().unwrap_or("과거 거래처")
+    if row["order"]["orderType"]=="RETAIL"{crate::gateway::rules::retail_order_display_name(&row["order"])}
+    else{row["client"]["name"].as_str().unwrap_or("과거 거래처")}
 }
 fn display_client_name(name:&str)->String{
     name.chars().take(10).collect()

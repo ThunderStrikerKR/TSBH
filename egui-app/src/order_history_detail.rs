@@ -93,7 +93,8 @@ fn overview(ui:&mut Ui,rect:Rect,row:&Value,shipment_count:usize){
             panel.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,inner.width());
             panel.horizontal_wrapped(|line|{
                 line.label(typography::section_heading(
-                    display_or(field(&row["client"],"name"),"거래처 미확인")
+                    if field(order,"orderType")=="RETAIL"{crate::gateway::rules::retail_order_display_name(order)}
+                    else{display_or(field(&row["client"],"name"),"거래처 미확인")}
                 ));
                 line.label(typography::status(
                     display_or(field(row,"status"),"상태 미확인"),

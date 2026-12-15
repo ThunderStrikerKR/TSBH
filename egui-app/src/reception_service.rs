@@ -250,7 +250,7 @@ pub fn analyze_raw_with_sender_review(
         "windows": windows,
         "activeChatHandle": active_chat_handle,
     });
-    let client_match = if direct{json!({"clientId":"","name":"반도스탠드","source":"DIRECT_RETAIL"})}
+    let client_match = if direct{json!({"clientId":"","name":"소매 주문","source":"DIRECT_RETAIL"})}
         else{gateway.execute(ReadOperation::AutoMatchReceptionClient,context.clone())?};
     let candidates = if direct{json!({"candidates":[]})}
         else{gateway.execute(ReadOperation::ReceptionClientCandidates, context)?};
@@ -266,9 +266,9 @@ pub fn analyze_raw_with_sender_review(
     };
     let automatic = if direct{None}else{client_match.get("clientId").and_then(Value::as_str)
         .and_then(client_for)};
-    let matched_client_name = if direct{Some("반도스탠드".into())}else{automatic.map(|client| text(client, "name").to_owned())};
+    let matched_client_name = if direct{Some("소매 주문".into())}else{automatic.map(|client| text(client, "name").to_owned())};
     let selected = if direct{None}else{manual_client_id.as_deref().and_then(client_for).or(automatic)};
-    let chosen_client_name = if direct{Some("반도스탠드".into())}else{selected.map(|client| text(client, "name").to_owned())};
+    let chosen_client_name = if direct{Some("소매 주문".into())}else{selected.map(|client| text(client, "name").to_owned())};
 
     // The client ID is valid for Rust product aliases, but this name-only
     // index has NO price tier. Passing only the ID deliberately leaves price

@@ -481,12 +481,14 @@ pub fn reception_freight_row_controls(
                     egui::FontId::proportional(typography::FONT_RECEPTION_ITEM_TEXT),
                     theme::text_ink(theme::TextRole::Value,theme::TextState::Normal),
                 );
-                price.painter().galley(
+                let overflow=galley.size().x>label_rect.width();
+                price.painter().with_clip_rect(label_rect.intersect(price.clip_rect())).galley(
                     egui::pos2(
                         label_rect.left(),
                         label_rect.center().y-galley.size().y/2.0
                     ),galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
                 );
+                crate::ui_primitives::overflow_region_tooltip(price,label_rect,price.make_persistent_id(("freight-label",label)),overflow,label);
                 // Prevent editing without greying out an already entered
                 // amount. The disabled parent Ui was dimming valid freight.
                 let role=crate::highlight::freight_role(required,crate::one_touch::stage(price).freight());

@@ -277,6 +277,7 @@ pub fn valid_quick_phone(phone:&str)->bool{
 
 #[path="../business_scope.rs"]
 mod business_scope;
+pub use business_scope::retail_order_display_name;
 
 pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
     match operation {

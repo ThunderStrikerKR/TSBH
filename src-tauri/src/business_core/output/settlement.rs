@@ -222,7 +222,8 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         } else if let Some(total) = total {
             Some(total.saturating_sub(recognized).max(0))
         } else { None };
-        let client_name = if !s(client,"name").is_empty() { s(client,"name") }
+        let client_name = if s(order,"orderType")=="RETAIL" { super::business_scope::retail_order_display_name(order) }
+            else if !s(client,"name").is_empty() { s(client,"name") }
             else if !s(&order["clientSnapshot"],"name").is_empty() { s(&order["clientSnapshot"],"name") }
             else { "거래처 미확인" };
         let legacy = s(order,"confirmedAt").is_empty();

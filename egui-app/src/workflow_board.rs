@@ -360,8 +360,8 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             .find(|row|text(row,"shipmentId")==text(first,"id"))
             .map(|row|field(row,"client")).filter(|v|!v.is_null())
             .or_else(||id_row(field(&state,"clients"),text(order,"clientId")));
-        let dealer_name=client.and_then(company_name)
-            .unwrap_or_else(||"거래처 확인 필요".to_owned());
+        let dealer_name=if text(order,"orderType")=="RETAIL"{crate::gateway::rules::retail_order_display_name(order).to_owned()}
+            else{client.and_then(company_name).unwrap_or_else(||"거래처 확인 필요".to_owned())};
         let mut display_shipments=Vec::with_capacity(ships.len());
         for ship in ships{
             let order=id_row(orders,text(ship,"orderId"))

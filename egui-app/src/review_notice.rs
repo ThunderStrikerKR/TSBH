@@ -418,7 +418,7 @@ pub(crate) fn review_instruction(kind:&str)->Option<&'static str>{
         "OPTION"=>Some("색상과 옵션을 확인하고 발주서에 맞게 수정하세요."),
         "MODEL_CONFIRM"=>Some("추천 상품이 발주서와 일치하는지 확인하세요."),
         "SALE_STATUS"=>Some("상품 관리에서 판매 상태를 확인하세요."),
-        "ORIGIN"=>Some("품목의 발송지를 매장 또는 공장으로 지정하세요."),
+        "ORIGIN"=>Some("품목의 출고지를 지정하세요."),
         "ACCOUNT"=>Some("사용할 입금 계좌를 등록하거나 선택하세요."),
         "NOTICE"=>Some("변경된 금액과 계좌를 확인하고 복사용 메시지로 다시 안내하세요."),
         _=>None
@@ -627,7 +627,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
             }
             None
         },
-        "ORIGIN"=>card("발송지 미확정",format!("{owner} 주문 상품 중 매장 또는 공장으로 발송지가 지정되지 않은 상품이 있습니다.")),
+        "ORIGIN"=>card("출고지 미확정",format!("{owner} 주문 상품 중 출고지가 지정되지 않은 상품이 있습니다.")),
         "FREIGHT"=>card("운임 미확정",format!("{owner} 배송 운임을 확정하지 못했습니다.")),
         "ACCOUNT"=>card("입금 계좌 확인 필요","안내할 입금 계좌가 등록되지 않았거나 계좌 정보가 부족합니다.".into()),
         "NOTICE"=>card("금액·계좌 재안내 필요","이전에 안내한 청구 금액 또는 입금 계좌 정보가 변경되었습니다.".into()),

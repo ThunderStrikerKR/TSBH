@@ -138,7 +138,7 @@ impl QueueRow{
     fn order_id(&self)->&str{text(&self.order,"id")}
     fn customer(&self)->String{
         if text(&self.order,"orderType")=="RETAIL"{
-            "반도스탠드".into()
+            crate::gateway::rules::retail_order_display_name(&self.order).into()
         }else{
             let name=text(&self.client,"displayName");
             if !name.is_empty(){name.to_owned()}
@@ -191,7 +191,7 @@ fn queue_records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:
                 find(&state["workflow"]["shipments"],text(q,"shipmentId"))
                     .is_some_and(|ship|text(ship,"orderId")==id)){continue}
             let Some(order)=find(&state["orders"],id) else{continue};
-            let customer=text(&order["clientSnapshot"],"name");
+            let customer=if text(order,"orderType")=="RETAIL"{crate::gateway::rules::retail_order_display_name(order)}else{text(&order["clientSnapshot"],"name")};
             if !format!("{} {}",customer,text(order,"raw")).to_lowercase().contains(&query){
                 continue
             }
@@ -256,7 +256,7 @@ fn history_projection(state:&Value,export:&Value)->HistoryRow{
         let client=if snapshot.is_object(){snapshot}
             else{&order["clientSnapshot"]};
         let name=if text(order,"orderType")=="RETAIL"{
-            "반도스탠드"
+            crate::gateway::rules::retail_order_display_name(order)
         }else if !text(client,"displayName").is_empty(){
             text(client,"displayName")
         }else{text(client,"name")};
@@ -787,7 +787,7 @@ impl ExcelManager{
             bando_data_access::queue_dispatch_mode(&r.queue)==Some("REQUEST")&&
             r.queue["fileOnly"]==true&&text(&r.queue,"factoryDeliveredAt").is_empty()).collect::<Vec<_>>();
         let customer=entry.map(QueueRow::customer).unwrap_or_else(||{
-            if text(order,"orderType")=="RETAIL"{"반도스탠드".to_owned()}
+            if text(order,"orderType")=="RETAIL"{crate::gateway::rules::retail_order_display_name(order).to_owned()}
             else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
         });
         let delivery_summary=management_delivery_summary(state,order);
@@ -1577,6 +1577,11 @@ mod table_state_tests {
         let rows=export_history(&state,"","","");
         assert_eq!(rows.len(),1);
         assert_eq!(rows[0].clients,"확정 당시 A / 거래처 B");
+        let retail=json!({"orderType":"RETAIL","businessId":"b","businessName":"현재 이름",
+            "confirmationSnapshot":{"data":{"businessName":"확정 사업자"},"client":{"name":"구 거래처"}}});
+        assert_eq!(crate::gateway::rules::retail_order_display_name(&retail),"확정 사업자");
+        assert_eq!(crate::gateway::rules::retail_order_display_name(&json!({"businessId":"b","clientSnapshot":{"name":"구 거래처"}})),"소매 주문");
+        assert_eq!(crate::gateway::rules::retail_order_display_name(&json!({"clientSnapshot":{"name":"구 거래처"}})),"구 거래처");
         assert_eq!(rows[0].products,
             "◆ 709 보면대 × 3  ◆ GT-1 × 1  ◆ Desk TS × 5");
         assert!(!rows[0].products.contains("수정 후 상품"));
