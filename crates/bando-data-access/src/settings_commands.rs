@@ -548,6 +548,7 @@ fn activate_completed_legacy_routes(before:&Value,next:&mut Value)->Result<(),St
     let settings=&next["settings"];
     let old=dispatch_list(&before["settings"]["salesChannels"]);
     let original=dispatch_list(&settings["salesChannels"]);
+    if !original.iter().any(|row|configured_legacy_candidate(row).is_some()){return Ok(());}
     let roots=crate::catalog_roots(next);
     let unknown_owner=["BANDOSTAND","BANDOMALL"].iter().any(|group|{
         let root=crate::category_root_id(group);
@@ -718,17 +719,18 @@ fn pending_legacy_metadata_change(metadata:&Value)->bool{
 /// Probe only missing membership fields in the relational product payloads;
 /// the exact backup proof and full product comparison are still mandatory.
 fn missing_legacy_product_membership(conn:&Connection,settings:&Value)->Result<bool,String>{
-    for group in ["BANDOSTAND","BANDOMALL"]{
-        if !dispatch_list(&settings["salesChannels"]).iter().any(|row|
-            crate::product_commands::legacy_scoped_product_route(row,group)){continue;}
-        let missing:bool=conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM core_products
-             WHERE json_extract(payload,'$.catalog')=?1
-             AND json_type(payload,'$.salesChannelIds') IS NULL)",
-            [group],|row|row.get(0)).map_err(|e|e.to_string())?;
-        if missing{return Ok(true);}
-    }
-    Ok(false)
+    let channels=dispatch_list(&settings["salesChannels"]);
+    let eligible=|group:&'static str|channels.iter().any(|row|
+        crate::product_commands::legacy_scoped_product_route(row,group)).then_some(group);
+    let groups=[eligible("BANDOSTAND"),eligible("BANDOMALL")];
+    if groups.iter().all(Option::is_none){return Ok(false);}
+    // NULL placeholders do not match a catalog. One EXISTS scan covers
+    // both eligible catalogs, retaining the missing-vs-explicit-null test.
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM core_products
+         WHERE json_extract(payload,'$.catalog') IN (?1,?2)
+         AND json_type(payload,'$.salesChannelIds') IS NULL)",
+        rusqlite::params![groups[0],groups[1]],|row|row.get(0)).map_err(|e|e.to_string())
 }
 
 fn legacy_recovery_proof_needed(conn:&Connection,settings:&Value)->Result<bool,String>{
@@ -752,10 +754,17 @@ pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::
     }
     let before=crate::read_v2_snapshot(conn)?;
     let revision=before["revision"].as_u64().ok_or("업무 DB revision 누락")?;
-    let mut working=before.clone();
-    repair_legacy_location_capabilities(&mut working)?;
-    let mut prepared=prepare_legacy_sales_routes(&working)?;
-    if prepared.is_none()&&working!=before{prepared=Some(working);}
+    // Most recovery paths already have a complete location registry. Avoid
+    // cloning the entire hydrated DB solely for an inapplicable repair.
+    let mut prepared=if legacy_location_upgrade_needed(&before["settings"]){
+        let mut working=before.clone();
+        repair_legacy_location_capabilities(&mut working)?;
+        match prepare_legacy_sales_routes(&working)?{
+            Some(next)=>Some(next),
+            None if working!=before=>Some(working),
+            None=>None,
+        }
+    }else{prepare_legacy_sales_routes(&before)?};
     let proof=if revision==metadata_revision{proof}else if legacy_recovery_proof_needed(conn,&before["settings"])?{
         crate::backup_service::recent_first_upgrade_before_image(backup_base,revision)
     }else{None};

@@ -609,7 +609,9 @@ fn legacy_sender_recovery_keeps_incomplete_or_conflicting_values_for_review(){
 
 #[test]
 fn first_upgrade_backup_recovers_omitted_catalog_membership_and_price_tiers(){
-    for stale_proof in [false,true]{
+    // Membership-only omission must reach recovery without the price-tier
+    // preflight shortcut; a later revision still must reject stale proof.
+    for (stale_proof,missing_price) in [(false,true),(false,false),(true,false)]{
         let (isolated,mut conn)=IsolatedDatabase::open();
         let initial=get_snapshot(&conn).unwrap();
         let mut fixture=stage_three(&initial,"POSTPAID");
@@ -630,7 +632,7 @@ fn first_upgrade_backup_recovers_omitted_catalog_membership_and_price_tiers(){
         let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
         let complete=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
         let mut old=complete.clone();
-        old["settings"].as_object_mut().unwrap().remove("priceTiers");
+        if missing_price{old["settings"].as_object_mut().unwrap().remove("priceTiers");}
         let mut omitted=0;
         for (row,prior) in old["products"].as_array_mut().unwrap().iter_mut().zip(before["products"].as_array().unwrap()){
             if prior.get("salesChannelIds").is_none()&&row.get("salesChannelIds").is_some(){

@@ -286,9 +286,6 @@ pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Valu
     let products=products.as_array().ok_or("상품 목록 오류")?;
     let original=proof.unwrap_or(before);
     let previous=original["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let original_products:std::collections::HashMap<&str,&Value>=proof.into_iter()
-        .flat_map(|state|state["products"].as_array().into_iter().flatten())
-        .filter_map(|row|row["id"].as_str().map(|id|(id,row))).collect();
     let channels=next["settings"]["salesChannels"].as_array().ok_or("판매 경로 목록 오류")?;
     let profiles=next["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut groups=std::collections::HashMap::<&str,Vec<String>>::new();
@@ -317,15 +314,19 @@ pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Valu
         }
         if !ids.is_empty(){groups.insert(group,ids);}
     }
+    if groups.is_empty(){return Ok(());}
+    let original_products:std::collections::HashMap<&str,&Value>=proof.into_iter()
+        .flat_map(|state|state["products"].as_array().into_iter().flatten())
+        .filter_map(|row|row["id"].as_str().map(|id|(id,row))).collect();
     for (index,prior) in products.iter().enumerate(){
         if !crate::registered_product(prior)||prior.get("salesChannelIds").is_some(){continue;}
-        if proof.is_some()&&prior["id"].as_str().and_then(|id|original_products.get(id)).copied()!=Some(prior){
-            continue;
-        }
         // Only the recorded legacy catalog identity authorizes this initial
         // membership. Never infer it from name, price, origin or category text.
         let Some(group)=prior["catalog"].as_str()else{continue;};
         let Some(ids)=groups.get(group)else{continue;};
+        if proof.is_some()&&prior["id"].as_str().and_then(|id|original_products.get(id)).copied()!=Some(prior){
+            continue;
+        }
         let mut row=prior.clone();
         row["salesChannelIds"]=json!(ids);
         validate_product_sales_channels_with_staged(next,prior,&row,ids)?;
