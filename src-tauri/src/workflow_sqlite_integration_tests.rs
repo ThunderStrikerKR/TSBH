@@ -303,6 +303,56 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
 }
 
 #[test]
+fn first_upgrade_backup_proves_untouched_inactive_dealer_but_not_later_user_edits(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"].as_object_mut().unwrap().remove("legacySalesRoutesMigrated");
+    fixture["settings"]["defaultBusinessId"]=json!("business:synthetic");
+    fixture["settings"]["businessProfiles"][0]["legacyCatalogKey"]=json!("BANDOSTAND");
+    fixture["settings"]["senderProfiles"]=json!([{
+        "id":"sender:upgrade","name":"합성 기존 송하인","active":true,
+        "legacyDefault":true,"address":"가상로 1","phone":"02-1234-5678"
+    }]);
+    let before=write_snapshot(&mut conn,fixture,0,true).unwrap();
+    let mut old=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
+    for row in old["settings"]["salesChannels"].as_array_mut().unwrap(){
+        if matches!(row["legacyIntakeRoute"].as_str(),Some("AGENCY"|"DEALER"))&&row["policy"]["version"]==2{
+            row["active"]=json!(false);
+            if row["legacyIntakeRoute"]=="DEALER"{
+                row["policy"].as_object_mut().unwrap().remove("fulfillmentMethods");
+                row["policy"]["fulfillmentMethod"]=json!("PARCEL_QUICK");
+            }
+        }
+    }
+    bando_data_access::backup_service::manual_backup(&conn,&isolated.root).unwrap();
+    let old=write_snapshot(&mut conn,old,before["revision"].as_u64().unwrap(),true).unwrap();
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let repaired=get_snapshot(&conn).unwrap();
+    for row in repaired["settings"]["salesChannels"].as_array().unwrap(){
+        if row["legacyIntakeRoute"]=="DEALER"{
+            assert_eq!(row["active"],true);
+            assert_eq!(row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));
+        }
+    }
+    assert_eq!(repaired["orders"],old["orders"]);
+    assert_eq!(repaired["products"],old["products"]);
+    assert_eq!(repaired["workflow"],old["workflow"]);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let mut edited=repaired.clone();
+    let row=edited["settings"]["salesChannels"].as_array_mut().unwrap().iter_mut()
+        .find(|row|row["legacyIntakeRoute"]=="DEALER").unwrap();
+    row["active"]=json!(false);
+    row["policy"].as_object_mut().unwrap().remove("fulfillmentMethods");
+    row["policy"]["fulfillmentMethod"]=json!("PARCEL_QUICK");
+    let edited=write_snapshot(&mut conn,edited,repaired["revision"].as_u64().unwrap(),true).unwrap();
+    drop(conn);
+    let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&conn).unwrap(),edited);
+}
+
+#[test]
 fn upgrade_with_unresolved_or_existing_route_preserves_names_and_never_guesses_owner(){
     let untouched=json!({"settings":{"senderName":"","brandAccounts":{"BANDOSTAND":"","BANDOMALL":""}},"shipping":{}});
     assert!(bando_data_access::prepare_legacy_sales_routes(&untouched).unwrap().is_none());
@@ -472,6 +522,24 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
             assert_eq!(row["active"],false);
         }
     }
+    let mut partial=saved.clone();
+    partial["settings"]["senderProfiles"][0].as_object_mut().unwrap().remove("legacyDefault");
+    for row in partial["settings"]["salesChannels"].as_array_mut().unwrap(){
+        if row["legacyIntakeRoute"]=="DEALER"{
+            row["active"]=json!(false);
+            row.as_object_mut().unwrap().remove("policy");
+            if row["id"]=="legacy-intake:BANDOMALL:DEALER"{row.as_object_mut().unwrap().remove("senderId");}
+        }
+    }
+    let mut first=bando_data_access::prepare_legacy_sales_routes(&partial).unwrap().unwrap();
+    assert_eq!(first["settings"]["salesChannels"][2]["active"],true);
+    assert_eq!(first["settings"]["salesChannels"][3]["active"],false);
+    assert!(first["settings"]["salesChannels"][3].get("policy").is_none());
+    first["settings"]["senderProfiles"][0]["legacyDefault"]=json!(true);
+    let second=bando_data_access::prepare_legacy_sales_routes(&first).unwrap().unwrap();
+    assert_eq!(second["settings"]["salesChannels"][2],first["settings"]["salesChannels"][2]);
+    assert_eq!(second["settings"]["salesChannels"][3]["active"],true);
+    assert!(bando_data_access::prepare_legacy_sales_routes(&second).unwrap().is_none());
     let mut conflict=before.clone();
     conflict["settings"]["businessProfiles"]=json!([{"id":"unverified","name":"반도스탠드","active":true}]);
     let next=bando_data_access::prepare_legacy_sales_routes(&conflict).unwrap().unwrap();

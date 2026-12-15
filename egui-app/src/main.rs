@@ -244,17 +244,25 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         let mut owners=std::collections::HashSet::new();
         let valid=!matches.is_empty()&&(key!=gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE||matches.len()==1)&&
             matches.iter().all(|(_,_,route)|route.directory.as_ref().is_some_and(|(owner,_)|owners.insert(owner.clone())));
+        let uncovered=key!=gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE&&valid&&(
+            directory["settings"]["businessProfiles"].as_array().into_iter().flatten().any(|business|
+                business["active"]!=false&&matches!(business["legacyCatalogKey"].as_str(),Some("BANDOSTAND"|"BANDOMALL"))&&
+                business["id"].as_str().is_some_and(|id|!owners.contains(id)))||
+            rows.iter().any(|row|
+                matches!(gateway::rules::sales_channel_policy::legacy_intake_route(row),Ok(Some(slot)) if slot==key)&&
+                row["businessId"].as_str().is_none_or(|id|!owners.contains(id))));
+        if !valid||uncovered{
+            // Retain the fixed entry for an uncovered seller, alongside
+            // the usable mapped sibling. Keep hidden active routes hidden.
+            let collision=registered.iter().any(|(slot,visible,route)|
+                (slot.is_none()||valid&&*slot==Some(key))&&*visible&&route.label==label);
+            let label=if collision{format!("{label} (기존)")}else{label.into()};
+            routes.push(IntakeRoute{label,kind,directory:None});
+        }
         if valid{
             for (_,visible,route) in matches{
                 if *visible{routes.push(route.clone());}
             }
-        }else{
-            // Keep the old entry when no compatible active migration owns
-            // the slot. Distinguish independent routes with a colliding name.
-            let collision=registered.iter().any(|(slot,visible,route)|
-                slot.is_none()&&*visible&&route.label==label);
-            let label=if collision{format!("{label} (기존)")}else{label.into()};
-            routes.push(IntakeRoute{label,kind,directory:None});
         }
     }
     routes.extend(registered.into_iter().filter_map(|(slot,visible,route)|
@@ -13975,6 +13983,16 @@ mod sc08_intake_routes_tests{
         assert_eq!(routes.len(),4);
         directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
         assert_eq!(intake_routes(&directory).len(),3);
+        directory["settings"]["businessProfiles"][0]["legacyCatalogKey"]=serde_json::json!("BANDOSTAND");
+        directory["settings"]["businessProfiles"][1]["legacyCatalogKey"]=serde_json::json!("BANDOMALL");
+        directory["settings"]["salesChannels"][3]["active"]=serde_json::json!(false);
+        let routes=intake_routes(&directory);
+        assert_eq!(routes[0].directory,None);
+        assert_eq!(routes[1].directory,Some(("b".into(),"agency".into())));
+        directory["settings"]["salesChannels"][3]["active"]=serde_json::json!(true);
+        assert_eq!(intake_routes(&directory)[0].directory,Some(("b".into(),"agency".into())));
+        directory["settings"]["businessProfiles"][0].as_object_mut().unwrap().remove("legacyCatalogKey");
+        directory["settings"]["businessProfiles"][1].as_object_mut().unwrap().remove("legacyCatalogKey");
         let mut edited=mapped("AGENCY","edited","변경한 판매 경로");
         edited["policy"]["fulfillmentMethod"]=serde_json::json!("PICKUP");
         edited["policy"]["sender"]=serde_json::Value::Null;

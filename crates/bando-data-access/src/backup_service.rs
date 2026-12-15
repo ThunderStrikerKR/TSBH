@@ -146,6 +146,22 @@ pub fn list_backups(base: &Path) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// Read the latest manual backup's metadata first; run the existing full
+/// integrity check only for the exact immediately preceding migration image.
+/// Missing or ambiguous evidence must not authorize a settings overwrite.
+pub(crate) fn recent_first_upgrade_before_image(base:&Path,current_revision:u64)->Option<serde_json::Value>{
+    let path=list_backups(base).ok()?.into_iter().find(|name|
+        Path::new(name).file_name().and_then(|name|name.to_str()).is_some_and(|name|name.starts_with("manual-")))?;
+    let path=Path::new(&path);
+    plain_entry(path,false).ok()?;
+    let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let metadata=crate::read_metadata_fields(&conn,&["revision","settings"]).ok()?;
+    if metadata["revision"].as_u64().and_then(|rev|rev.checked_add(1))!=Some(current_revision)||
+        metadata["settings"]["legacySalesRoutesMigrated"]==true{return None;}
+    validate_database(&conn).ok()?;
+    Some(metadata)
+}
+
 fn name_date(name: &str, prefix: &str) -> Option<NaiveDate> {
     let date = name.strip_prefix(prefix)?.get(..8)?;
     NaiveDate::parse_from_str(date, "%Y%m%d").ok()

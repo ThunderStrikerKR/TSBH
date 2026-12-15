@@ -199,8 +199,7 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
         let id=dispatch_text(row,"id");
         // Product membership is an intentional part of the migration; it
         // is not evidence that a receipt ever executed this inactive row.
-        if ["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
-            .any(|name|channel_record_reference(&before[*name],id)){continue;}
+        if legacy_route_has_receipts(before,id){continue;}
         let mut candidate=row.clone();
         if dispatch_text(&candidate,"businessId").is_empty(){
             if let Some(owner)=owner{candidate["businessId"]=serde_json::json!(owner);}
@@ -456,69 +455,114 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     Ok(Some(next))
 }
 
-/// Activate only a route created or completed by this upgrade itself.
-/// A configured inactive row is indistinguishable from a deliberately disabled
-/// route. Never re-enable it merely because its policy resembles a template.
-/// Keep the fixed legacy entry available while another known seller in the
-/// same slot is unresolved; the current intake projection replaces by slot.
+/// A reserved identity is necessary, but does not by itself prove that
+/// the operator has not subsequently changed the inactive policy.
+fn configured_legacy_candidate(row:&Value)->Option<&str>{
+    use crate::rules::sales_channel_policy::{pending_legacy_intake_route,CURRENT_VERSION};
+    if row["active"]!=false||row["showInReception"]!=true||
+        row["policy"]["version"]!=CURRENT_VERSION{return None;}
+    let mut reserved=row.clone();
+    reserved.as_object_mut()?.remove("policy");
+    pending_legacy_intake_route(&reserved)?;
+    row["legacyIntakeRoute"].as_str()
+}
+fn legacy_route_has_receipts(state:&Value,id:&str)->bool{
+    ["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
+        .any(|name|channel_record_reference(&state[*name],id))
+}
+
+/// Activate each newly completed row. The reception projection retains the
+/// fixed entry until the other identified sellers have compatible routes.
 fn activate_completed_legacy_routes(before:&Value,next:&mut Value)->Result<(),String>{
-    use crate::rules::sales_channel_policy::{legacy_intake_route,pending_legacy_intake_route,
-        read_channel_policy,compatible_legacy_intake_route,ChannelPolicy,LEGACY_TEMPLATES,LEGACY_DIRECT_ROUTE};
+    use crate::rules::sales_channel_policy::{pending_legacy_intake_route,read_channel_policy,
+        compatible_legacy_intake_route,ChannelPolicy,FreightPolicy,LEGACY_DIRECT_ROUTE};
+    use crate::rules::amount_freight::selectable_amount_tariff;
     let settings=&next["settings"];
     let old=dispatch_list(&before["settings"]["salesChannels"]);
-    let mut rows=dispatch_list(&settings["salesChannels"]).to_vec();
-    let original=rows.clone();
-    for (slot,_) in LEGACY_TEMPLATES{
-        let mut candidates=Vec::new();
-        let mut owners=std::collections::HashSet::new();
-        let mut ready=true;
-        for (index,row) in original.iter().enumerate(){
-            if legacy_intake_route(row)?!=Some(slot){continue;}
-            let Some(ChannelPolicy::Current(policy))=read_channel_policy(row)?else{ready=false;break;};
-            if compatible_legacy_intake_route(row,&policy)?!=Some(slot){ready=false;break;}
-            let business=dispatch_text(row,"businessId");
-            if !owners.insert(business)||business.is_empty(){ready=false;break;}
-            if row["active"]==true{
-                if row["showInReception"]!=true{ready=false;break;}
-                continue;
-            }
-            let prior=old.iter().find(|r|r["id"]==row["id"]);
-            if row["showInReception"]!=true||prior.is_some_and(|r|pending_legacy_intake_route(r)!=Some(slot)){
-                ready=false;break;
-            }
-            let mut activated=row.clone();
-            activated["active"]=serde_json::json!(true);
-            if validate_channel_policy_refs(settings,&activated).is_err()||
-                sales_channel_error(settings,&original,&activated).is_some(){ready=false;break;}
-            candidates.push((index,activated));
+    let original=dispatch_list(&settings["salesChannels"]);
+    let roots=crate::catalog_roots(next);
+    let unknown_owner=["BANDOSTAND","BANDOMALL"].iter().any(|group|{
+        let root=crate::category_root_id(group);
+        roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()))&&
+            !dispatch_list(&settings["businessProfiles"]).iter().any(|b|
+                b["legacyCatalogKey"].as_str()==Some(*group)&&b["active"]!=false)
+    });
+    let mut rows=original.to_vec();
+    for row in &mut rows{
+        let Some(slot)=configured_legacy_candidate(row)else{continue;};
+        if slot!=LEGACY_DIRECT_ROUTE&&unknown_owner{continue;}
+        let id=dispatch_text(row,"id");
+        let prior=old.iter().find(|r|r["id"]==row["id"]);
+        if prior.is_some_and(|r|pending_legacy_intake_route(r)!=Some(slot))||
+            legacy_route_has_receipts(next,id){continue;}
+        let Some(ChannelPolicy::Current(policy))=read_channel_policy(row)?else{continue;};
+        if compatible_legacy_intake_route(row,&policy)?!=Some(slot){continue;}
+        if let Some(FreightPolicy::RegisteredTariff(tariff))=&policy.freight{
+            if selectable_amount_tariff(&next["shipping"],tariff)?.is_none(){continue;}
         }
-        if !ready||candidates.is_empty(){continue;}
-        if slot!=LEGACY_DIRECT_ROUTE{
-            // Each known catalog seller must still have its old entry covered.
-            // Do not guess which seller owns an unassigned or colliding slot.
-            let roots=crate::catalog_roots(next);
-            for group in ["BANDOSTAND","BANDOMALL"]{
-                let root=crate::category_root_id(group);
-                if roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()))&&
-                    !dispatch_list(&settings["businessProfiles"]).iter().any(|b|
-                        b["legacyCatalogKey"]==group&&b["active"]!=false&&owners.contains(dispatch_text(b,"id"))){
-                    ready=false;break;
-                }
-            }
+        let mut activated=row.clone();
+        activated["active"]=serde_json::json!(true);
+        if validate_channel_policy_refs(settings,&activated).is_ok()&&
+            sales_channel_error(settings,original,&activated).is_none(){
+            *row=activated;
         }
-        if ready{for (index,activated) in candidates{rows[index]=activated;}}
     }
-    if rows!=original{
+    if rows.as_slice()!=original{
         next["settings"]["salesChannels"]=serde_json::json!(rows);
         validate_business_directory(&next["settings"])?;
     }
     Ok(())
 }
 
+/// Only the immediately preceding verified backup and first migration
+/// marker transition can distinguish untouched old defaults from user edits.
+fn repair_proven_first_upgrade(before:&Value,proof:&Value,next:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{FulfillmentMethods,PARCEL_QUICK,pending_legacy_intake_route,
+        legacy_template_policy,CurrentSalesChannelPolicy,TransactionType,SenderPolicy};
+    if before["settings"]["legacySalesRoutesMigrated"]!=true||
+        proof["settings"]["legacySalesRoutesMigrated"]==true||
+        proof["revision"].as_u64().and_then(|rev|rev.checked_add(1))!=before["revision"].as_u64(){
+        return Ok(());
+    }
+    let prior=dispatch_list(&proof["settings"]["salesChannels"]);
+    let current=dispatch_list(&before["settings"]["salesChannels"]);
+    let mut rows=dispatch_list(&next["settings"]["salesChannels"]).to_vec();
+    let template=legacy_template_policy("DEALER")?;
+    let mut policy=CurrentSalesChannelPolicy{
+        transaction_type:TransactionType::B2B,fulfillment_methods:FulfillmentMethods::Legacy(PARCEL_QUICK.into()),
+        pricing:template.pricing,sender:Some(SenderPolicy::RegisteredSender),freight:Some(template.freight),vat:template.vat};
+    let old_policy=policy.to_value()?;
+    policy.fulfillment_methods=FulfillmentMethods::legacy_intake_default("DEALER");
+    let corrected=policy.to_value()?;
+    for row in &mut rows{
+        let Some("DEALER")=configured_legacy_candidate(row)else{continue;};
+        let id=dispatch_text(row,"id");
+        if !current.iter().any(|r|r==&*row)||
+            prior.iter().find(|r|r["id"]==row["id"]).is_some_and(|r|pending_legacy_intake_route(r)!=Some("DEALER"))||
+            legacy_route_has_receipts(before,id)||row["policy"]!=old_policy{continue;}
+        let mut candidate=row.clone();
+        candidate["policy"]=corrected.clone();
+        if validate_channel_policy_refs(&next["settings"],&candidate).is_ok(){*row=candidate;}
+    }
+    if rows.as_slice()!=dispatch_list(&next["settings"]["salesChannels"]){
+        next["settings"]["salesChannels"]=serde_json::json!(rows);
+        validate_business_directory(&next["settings"])?;
+    }
+    activate_completed_legacy_routes(proof,next)
+}
+
 pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::Path)->Result<bool,String>{
     let before=crate::read_v2_snapshot(conn)?;
-    let Some(next)=prepare_legacy_sales_routes(&before)?else{return Ok(false);};
     let revision=before["revision"].as_u64().ok_or("업무 DB revision 누락")?;
+    let mut prepared=prepare_legacy_sales_routes(&before)?;
+    if before["settings"]["legacySalesRoutesMigrated"]==true&&
+        dispatch_list(&before["settings"]["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some()){
+        if let Some(proof)=crate::backup_service::recent_first_upgrade_before_image(backup_base,revision){
+            let next=prepared.get_or_insert_with(||before.clone());
+            repair_proven_first_upgrade(&before,&proof,next)?;
+        }
+    }
+    let Some(next)=prepared.filter(|next|next!=&before)else{return Ok(false);};
     // The existing verified backup and authoritative revision CAS writer
     // preserve the old DB and reject a concurrent update.
     crate::backup_service::manual_backup(conn,backup_base)?;
