@@ -377,7 +377,7 @@ mod tests{
             ("NO_MATCH","일치하는 공장 발송 배송 건이 없습니다."),
             ("AMBIGUOUS_TARGET","배송 건이 여러 개입니다. 연결 대상 확인 필요"),
             ("INVALID_TRACKING","Q열 운송장번호가 없거나 올바르지 않습니다."),
-            ("INVALID_FREIGHT","G열 출고 운임은 0 이상의 정수로 입력하세요."),
+            ("INVALID_FREIGHT","G열 발생 운임은 0 이상의 정수로 입력하세요."),
             ("DUPLICATE_TRACKING","운송장번호가 다른 배송 건에 이미 연결되어 있습니다."),
         ];
         let mut entries=vec![json!({"row":2,"applied":true})];
@@ -418,7 +418,7 @@ mod tests{
             {"row":4,"issue":"일치하는 공장 발송 배송 건이 없습니다."},{"row":5,"issue":"운송장번호가 다른 배송 건에 이미 연결되어 있습니다."}]}]});
         record_factory_reply(&conn,&state).unwrap();record_factory_reply(&conn,&state).unwrap();
         assert_eq!(load(&conn).unwrap().len(),3);
-        assert!(load(&conn).unwrap().iter().any(|n|n["id"]=="reply:3"&&n["title"]=="출고 운임 변경"));
+        assert!(load(&conn).unwrap().iter().any(|n|n["id"]=="reply:3"&&n["title"]=="발생 운임 변경"));
         mark_read(&conn,Some("reply:3")).unwrap();
         assert!(load(&conn).unwrap().iter().any(|n|n["id"]=="reply:3"&&n["read"]==true));
         dismiss(&conn,Some("reply:3")).unwrap();

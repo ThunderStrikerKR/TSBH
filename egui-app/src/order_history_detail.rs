@@ -266,7 +266,7 @@ fn shipment_entry(
         card.add_space(theme::SPACE_4);
         if let Some(ship)=ship{
             let (freight,tracking)=shipment_values(ship);
-            money_kv(card,"출고 운임",&freight,theme::TextState::value(ship["actualFreight"].as_object().is_some_and(|o|o.values().any(|v|v.as_i64().is_some()))));
+            money_kv(card,"발생 운임",&freight,theme::TextState::value(ship["actualFreight"].as_object().is_some_and(|o|o.values().any(|v|v.as_i64().is_some()))));
             if ship["fulfillmentSnapshot"].is_object(){
                 let method=field(&ship["fulfillmentSnapshot"],"method");
                 let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");

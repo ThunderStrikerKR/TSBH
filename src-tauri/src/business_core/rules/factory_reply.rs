@@ -254,7 +254,7 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
             Some((ReplyHold::InvalidTracking,"Q열 운송장번호가 없거나 올바르지 않습니다."))
         }else if !field(&current,"actual").as_i64().is_some_and(|n|
                 (0..=9_007_199_254_740_991).contains(&n)){
-            Some((ReplyHold::InvalidFreight,"G열 출고 운임은 0 이상의 정수로 입력하세요."))
+            Some((ReplyHold::InvalidFreight,"G열 발생 운임은 0 이상의 정수로 입력하세요."))
         }else{None};
         if let Some((kind,detail))=invalid{
             kind.set(&mut reply["rows"][index],detail);
@@ -499,7 +499,7 @@ fn parse_reply(payload:&Value)->Result<Value,String>{
         }else if !valid_tracking(&tracking){
             Some((ReplyHold::InvalidTracking,"Q열 운송장번호가 없거나 올바르지 않습니다."))
         }else if freight.is_none(){
-            Some((ReplyHold::InvalidFreight,"G열 출고 운임은 0 이상의 정수로 입력하세요."))
+            Some((ReplyHold::InvalidFreight,"G열 발생 운임은 0 이상의 정수로 입력하세요."))
         }else{None};
         let mut row=json!({"row":n,"name":name,"address":address,
             "contacts":contacts,"goods":goods,"matchDate":field(payload,"businessDate"),

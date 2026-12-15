@@ -69,7 +69,8 @@ def self_test():
     assert violations(path, legacy, allowed), "duplicated legacy line must fail"
     assert violations(path, 'ui.label("직원 확인");', Counter())
     assert violations(path, 'ui.label("실제 입금");', Counter())
-    assert not violations(path, 'ui.label("출고 운임");', Counter())
+    assert not violations(path, 'ui.label("발생 운임");', Counter())
+    assert not violations(path, 'ui.label("청구 운임");', Counter())
     assert violations(path, r'ui.label("\u{C2E4}\u{C81C}");', Counter())
     assert violations(path, r'ui.label("\u{C9C1}\u{C6D0}");', Counter())
     assert violations(path, r'{"label":"\uc9c1\uc6d0"}', Counter())

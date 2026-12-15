@@ -108,7 +108,7 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
         }
     }
     for v in field(s,"actualFreight").as_object().into_iter().flat_map(|m|m.values()) {
-        if !v.is_null() && safe(v).is_none() {return Err("출고 운임 금액 오류".into());}
+        if !v.is_null() && safe(v).is_none() {return Err("발생 운임 금액 오류".into());}
     }
     for v in field(s,"charges").as_object().into_iter().flat_map(|m|m.values()) {
         if !v.is_null() && safe(v).is_none() {return Err("운임 금액 오류".into());}
@@ -333,7 +333,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                             field(field(event,"after"),"amount")==current_freight
                         });
                     if !has_evidence {
-                        return Err("출고 운임의 수정 근거를 확인하세요.".into());
+                        return Err("발생 운임의 수정 근거를 확인하세요.".into());
                     }
                 }
                 if field(old,"fulfillmentSnapshot").is_object() && flag(current,"transferred") &&
@@ -568,7 +568,7 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
             && !evidence.iter().any(|e|str_field(e,"action")==LEGACY_FREIGHT_INPUT_EVENT
                 && field(e,"before")==&previous_actual&&str_field(field(e,"after"),"origin")==dispatch_origin
                 && field(field(e,"after"),"amount")==field(row,"actual")){
-            return Err("출고 운임의 수정 근거를 확인하세요.".into());
+            return Err("발생 운임의 수정 근거를 확인하세요.".into());
         }
         if ship!=previous&&!evidence.iter().any(|e|matches!(str_field(e,"action"),"공장 회신 반영"|"공장 송장 / 운임 정정")
             && field(field(e,"before"),"tracking")==field(field(previous,"tracking"),dispatch_origin)

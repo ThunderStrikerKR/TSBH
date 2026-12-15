@@ -263,7 +263,7 @@ pub(super) fn prepare_scoped(state:&Value,date:&str,history_rows:&Value,
         warnings.push("소매 주문은 이 결산에 결제 수단 기록이 없어 별도 입금으로 추정하지 않습니다.".into());
     }
     if orders.iter().any(|r|r["freightComplete"]==false) {
-        warnings.push("출고 운임은 현재 기록된 값이며 해당 날짜의 현금 지출액을 의미하지 않습니다.".into());
+        warnings.push("발생 운임은 현재 기록된 값이며 해당 날짜의 현금 지출액을 의미하지 않습니다.".into());
     }
     if orders.iter().any(|r|r["paymentApproved"].as_i64().unwrap_or(0)>0 && r["paidAllocated"].as_i64().unwrap_or(0)>0){
         warnings.push("입금 승인과 계좌 입금이 함께 있는 경우 배송 건별 큰 금액만 미수 차감에 반영합니다. 별도 입금 여부는 입금 배분 기록으로 확인하세요.".into());

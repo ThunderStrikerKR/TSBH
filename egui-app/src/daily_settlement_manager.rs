@@ -456,18 +456,18 @@ impl DailySettlementManager{
                         crate::ui_layout::apply_spacing_role(line,crate::ui_layout::SpacingRole::ReportMetrics);
                         for (title,key) in [
                             ("확정 주문 상품대금","billedProductKnown"),
-                            ("확정 주문 청구 배송비","billedShippingKnown"),
+                            ("확정 주문 청구 운임","billedShippingKnown"),
                             ("확정 주문 부가세","billedVatKnown"),
                             ("후불 확정 청구액","postpaidKnown"),
                             ("현재 미수 확인분","outstandingKnown"),
-                            ("현재 공장 운임 확인분","actualFreightKnown"),
+                            ("현재 발생 운임 확인분","actualFreightKnown"),
                         ]{
                             metric(line,title,if visible_report.is_some(){won(&report[key])}else{"—".to_owned()},
                                 if visible_report.is_some(){theme::TextState::value(report[key].as_i64().is_some())}else{theme::TextState::Pending});
                         }
                     });
                     section.label(typography::caption(
-                        "미수·입금 배분 누계·공장 운임은 현재 조회 시점 기준"
+                        "미수·입금 배분 누계·발생 운임은 현재 조회 시점 기준"
                     ));
                     section.horizontal_wrapped(|review|{
                         crate::ui_layout::apply_spacing_role(review,crate::ui_layout::SpacingRole::FormColumns);
@@ -476,16 +476,16 @@ impl DailySettlementManager{
                             report["outstandingUnknown"].as_u64().map(|n|format!("{n}건")).unwrap_or_else(||"—".into())
                         )));
                         review.label(typography::caption(&format!(
-                            "공장 운임 미확정 {}",
+                            "발생 운임 미확정 {}",
                             report["freightUnknown"].as_u64().map(|n|format!("{n}건")).unwrap_or_else(||"—".into())
                         )));
-                        settings_help::icon(review,"미수금과 출고 운임");
+                        settings_help::icon(review,"미수금과 발생 운임");
                     });
                     let indices=self.order_cache.get((self.order_sort,visible_report.is_some()),||sorted_indices(orders,self.order_sort,false));
                     let scroll_keys=|i:usize|crate::scrollbar::row_key(field(&orders[indices[i]],"orderId"));
                     report_table(
                         section,"settlement-orders",
-                        ["거래처","관리 상태","결제 방식","상품대금","청구 배송비",
+                        ["거래처","관리 상태","결제 방식","상품대금","청구 운임",
                          "부가세","청구 합계","입금 배분 누계","현재 미수"],
                         theme::SETTLEMENT_ORDER_COL_WIDTHS,
                         [Align2::LEFT_CENTER,Align2::CENTER_CENTER,Align2::CENTER_CENTER,

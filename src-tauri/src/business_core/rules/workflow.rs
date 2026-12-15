@@ -888,7 +888,7 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     }
     let value=req(payload,"value")?;
     if !value.is_null() && safe(value).is_none() {
-        return Err("출고 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
+        return Err("발생 운임은 0 이상의 원 단위 정수로 입력하세요.".into());
     }
     if !row_origins(&state["orders"][oi]["recipients"][ri]).contains(&origin) {
         return Err("출고지와 배송 건을 확인하세요.".into());
@@ -2147,7 +2147,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let value=req(payload,"value")?;
             let tracking=required_str(value,"tracking")?.chars().filter(|c|*c!='-'&&!c.is_whitespace()).collect::<String>();
             if !super::factory_reply::valid_tracking(&tracking)||safe(field(value,"actual")).is_none(){
-                return Err("운송장번호와 출고 운임을 확인하세요.".into());
+                return Err("운송장번호와 발생 운임을 확인하세요.".into());
             }
             if rows(field(&state["workflow"],"shipments")).iter().any(|other|
                 str_field(other,"id")!=shipment_id&&str_field(field(other,"tracking"),origin)==tracking){

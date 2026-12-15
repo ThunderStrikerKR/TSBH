@@ -618,11 +618,11 @@ impl ExcelManager{
                         "restore_queued_order"=>"접수 화면으로 되돌렸습니다.",
                         "delete_queued_order"|"delete_history_order"=>"주문 및 해당 입금 내역을 삭제했습니다.",
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
-                        "record_direct_dispatch"=>"운송장번호와 출고 운임을 저장했습니다.",
+                        "record_direct_dispatch"=>"운송장번호와 발생 운임을 저장했습니다.",
                         "complete_delivery" if find(&result["state"]["workflow"]["shipments"],text(&result,"shipmentId"))
                             .is_some_and(|s|s["fulfillmentSnapshot"].is_object())=>"상품 인도 완료 기록을 저장했습니다.",
                         "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
-                        "record_actual_freight"=>"출고 운임을 저장했습니다.",
+                        "record_actual_freight"=>"발생 운임을 저장했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
                     }.into());
                     self.queue_cache.invalidate();self.history_cache.invalidate();
@@ -886,16 +886,16 @@ impl ExcelManager{
                                                 }
                                             }
                                             let mode=if mode=="REQUEST"{"출고 요청"}else{"직접 처리"};
-                                            let caption=format!("{name} / {} ({mode}) 출고 운임: {}",origin_name(state,origin),
+                                            let caption=format!("{name} / {} ({mode}) 발생 운임: {}",origin_name(state,origin),
                                                 actual.map(crate::display_format::display_won).unwrap_or_else(||"미확인".into()));
                                             if crate::button::action_with_min_width(ui,&caption,theme::ButtonRole::Standard,writable,width).clicked(){
                                                 draft=Some((key.clone(),String::new(),actual.map(|n|n.to_string()).unwrap_or_default()));
                                             }
                                             if let Some((_,_,actual))=draft.as_mut().filter(|(k,_,_)|k==&key){
-                                                ui.label(typography::caption("출고 운임 (원)"));
+                                                ui.label(typography::caption("발생 운임 (원)"));
                                                 crate::input::compact_text_field(ui,actual,width,writable);
                                                 let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
-                                                if crate::button::action_with_min_width(ui,"출고 운임 저장",theme::ButtonRole::Primary,writable&&value.is_some(),width).clicked(){
+                                                if crate::button::action_with_min_width(ui,"발생 운임 저장",theme::ButtonRole::Primary,writable&&value.is_some(),width).clicked(){
                                                     handover_cost=Some((sid.to_owned(),origin.clone(),json!(value)));
                                                 }
                                             }
@@ -934,7 +934,7 @@ impl ExcelManager{
                                     if let Some((key,number,actual))=draft.as_mut().filter(|(key,_,_)|key==sent.id()){
                                         ui.label(typography::caption("운송장번호"));
                                         crate::input::compact_text_field(ui,number,width,writable&&tracking.is_empty());
-                                        ui.label(typography::caption("출고 운임 (원)"));
+                                        ui.label(typography::caption("발생 운임 (원)"));
                                         crate::input::compact_text_field(ui,actual,width,writable);
                                         let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
                                         if crate::button::action_with_min_width(ui,"송장·운임 저장",theme::ButtonRole::Primary,

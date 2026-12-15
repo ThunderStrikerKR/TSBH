@@ -663,7 +663,7 @@ impl ClientManager {
         }
         client_form_row(ui,"",|value|{
             value.horizontal_wrapped(|flags|{
-                bool_edit(flags,draft,"shippingFeeExcluded","배송비 청구 제외");
+                bool_edit(flags,draft,"shippingFeeExcluded","운임 청구 제외");
                 bool_edit(flags,draft,"defaultApplyVat","부가세 포함");
             });
         });

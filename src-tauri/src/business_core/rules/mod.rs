@@ -64,7 +64,7 @@ pub mod terminology {
     pub const SHIPMENT_LINK_REQUIRED: &str = "배송 건의 발주서 / 수취인 / 거래처 연결을 확인하세요.";
     pub const EXCEL_DIRECTORY_REQUIRED: &str = "설정에서 Excel 보관함 위치를 먼저 지정하고 저장하세요.";
     pub const FACTORY_REPLY_WRITE_DENIED: &str = "공장 회신 저장 권한 없음";
-    pub const DISPATCH_FREIGHT_REQUIRED: &str = "출고 운임을 확인하세요.";
+    pub const DISPATCH_FREIGHT_REQUIRED: &str = "발생 운임을 확인하세요.";
     pub fn settings_changed(field:&str)->String{
         format!("다른 화면에서 {field} 설정이 변경됐습니다. 다시 불러온 뒤 저장하세요.")
     }
@@ -82,7 +82,7 @@ pub mod terminology {
     /// Translate persisted action names for display only; identity checks stay unchanged.
     pub fn display_event_action(action:&str)->&str{
         match action{
-            "실제 출고 운임 입력"=>"출고 운임 입력",
+            "실제 출고 운임 입력"=>"발생 운임 입력",
             "실제 입금 기록"=>"입금 기록",
             "실제 배송 완료 / 운임 검증"=>"배송 완료 / 운임 검증",
             _=>canonical_event_action(action),
@@ -92,13 +92,15 @@ pub mod terminology {
     /// Only translate known, generated factory-reply messages, not source text.
     pub fn display_factory_issue(issue:&str)->String{
         issue.replace("직원 확인 필요","확인 필요")
-            .replace("실제 운임","출고 운임")
-            .replace("실제 택배운임","출고 운임")
+            .replace("실제 운임","발생 운임")
+            .replace("실제 택배운임","발생 운임")
+            .replace("출고 운임","발생 운임")
     }
 
     pub fn display_factory_field(field:&str)->&str{
         match field{
-            "실제 운임 변경"=>"출고 운임 변경",
+            "실제 운임 변경"=>"발생 운임 변경",
+            "출고 운임 변경"=>"발생 운임 변경",
             _=>field,
         }
     }
@@ -127,11 +129,14 @@ pub mod terminology {
             assert_eq!(canonical_event_action("공장 전달 직원 확인"),FACTORY_DELIVERY_CONFIRMED);
             assert_eq!(canonical_event_action(FACTORY_DELIVERY_CONFIRMED),FACTORY_DELIVERY_CONFIRMED);
             assert_eq!(canonical_event_action("공장 전달"),"공장 전달");
-            assert_eq!(display_event_action("실제 출고 운임 입력"),"출고 운임 입력");
+            assert_eq!(display_event_action("실제 출고 운임 입력"),"발생 운임 입력");
             assert_eq!(display_event_action("실제 입금 기록"),"입금 기록");
             assert_eq!(display_event_action("실제 배송 완료 / 운임 검증"),"배송 완료 / 운임 검증");
-            assert_eq!(display_factory_issue("기존 송장 / 실제 운임과 충돌합니다. 직원 확인 필요"),"기존 송장 / 출고 운임과 충돌합니다. 확인 필요");
-            assert_eq!(display_factory_field("실제 운임 변경"),"출고 운임 변경");
+            assert_eq!(display_factory_issue("기존 송장 / 실제 운임과 충돌합니다. 직원 확인 필요"),"기존 송장 / 발생 운임과 충돌합니다. 확인 필요");
+            assert_eq!(display_factory_field("실제 운임 변경"),"발생 운임 변경");
+            assert_eq!(display_factory_field("출고 운임 변경"),"발생 운임 변경");
+            assert_eq!(display_factory_issue("G열 출고 운임은 0 이상의 정수로 입력하세요."),"G열 발생 운임은 0 이상의 정수로 입력하세요.");
+            assert_eq!(display_factory_issue("발생 운임 미확정"),"발생 운임 미확정");
             assert_eq!(display_actor("직원"),UNASSIGNED_ACTOR);
             assert_eq!(display_actor("직원(이름 미설정)"),UNASSIGNED_ACTOR);
             assert_eq!(display_actor("김작업자"),"김작업자");
