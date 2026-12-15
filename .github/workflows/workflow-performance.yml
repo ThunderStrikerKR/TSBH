@@ -12,7 +12,7 @@ concurrency:
 jobs:
   native-projection:
     if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced != true && github.event.commits[0].id == github.sha && github.event.commits[1] == null && contains(github.event.head_commit.message, '[ci defer]') && !contains(github.event.head_commit.message, '[ci checkpoint]')) }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -27,5 +27,8 @@ jobs:
       - name: Verify pricing and message caches and freight issues
         run: |
           cargo test --manifest-path tests/rust-migration/output/Cargo.toml --release --lib reception_edit_cache_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path tests/rust-migration/output/Cargo.toml --release --lib automatic_preview_cache_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path tests/rust-migration/output/Cargo.toml --release --lib freight_issue_tests -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

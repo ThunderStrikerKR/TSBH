@@ -12,7 +12,7 @@ concurrency:
 jobs:
   egui-geometry-windows-check:
     name: Isolated egui geometry regression (Windows)
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -70,7 +70,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
   native-data-access-windows-check:
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

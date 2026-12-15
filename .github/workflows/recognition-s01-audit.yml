@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   differential:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +19,9 @@ jobs:
           set -euo pipefail
           umask 077
           root=tests/rust-migration/recognition
-          scratch="$(mktemp -d)"
+          temp_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then temp_root="$(cygpath -u "$temp_root")"; fi
+          scratch="$(mktemp -d "$temp_root/s01-audit.XXXXXX")"
           trap 'rm -rf "$scratch"' EXIT
           cat >> src-tauri/src/business_core/recognition/model.rs <<'RS'
           

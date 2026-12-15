@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   state-layout:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -23,7 +23,7 @@ jobs:
       - name: Report conditional layout allocations for rendered geometry review
         env:
           UI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: node scripts/check-egui-state-layout.mjs --base "$UI_DIFF_BASE" --require-base --advisory
+        run: node scripts/check-egui-state-layout.mjs --base "$env:UI_DIFF_BASE" --require-base --advisory
 
       - name: Reject shared UI bypasses in all production screens
         if: ${{ !cancelled() }}

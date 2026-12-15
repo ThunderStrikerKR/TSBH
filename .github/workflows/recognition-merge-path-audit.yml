@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   merge-path:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -13,17 +13,22 @@ jobs:
           ref: 264c31535912a8462a586bb11b274b80518e8eaa
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
       - name: Trace candidate generation and selection from raw orders
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          scratch="$(mktemp -d)"
+          temp_root="$RUNNER_TEMP"
+          if [[ "$RUNNER_OS" == Windows ]]; then temp_root="$(cygpath -u "$temp_root")"; fi
+          scratch="$(mktemp -d "$temp_root/merge-audit.XXXXXX")"
           trap 'rm -rf "$scratch"' EXIT
-          python3 - <<'PY'
+          python - <<'PY'
           from pathlib import Path
           p=Path("src-tauri/src/business_core/recognition/mod.rs")
-          s=p.read_text()
+          s=p.read_text(encoding="utf-8")
           def patch(a,b):
               global s
               assert s.count(a)==1
@@ -60,7 +65,7 @@ jobs:
                       log.push(json!({"kind":"mergeAuditIndependent","count":bridges.len()}));
                   }
                   if bridges.is_empty(){continue;}''')
-          p.write_text(s)
+          p.write_text(s,encoding="utf-8")
           PY
           cat >> src-tauri/src/business_core/recognition/mod.rs <<'RS'
 

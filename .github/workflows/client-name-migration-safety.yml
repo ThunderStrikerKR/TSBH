@@ -17,7 +17,7 @@ concurrency:
 jobs:
 
   client-name-safety:
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON((github.event.repository.private == true && vars.ASTERISM_LOCAL_CI_ENABLED == 'true' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) && '["self-hosted","Windows","X64"]' || '["windows-latest"]') }}
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     timeout-minutes: 45
