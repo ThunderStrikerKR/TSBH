@@ -422,27 +422,53 @@ pub fn external_payment_covered(state:&Value,group_id:&str)->Result<bool,String>
     }
     Ok(true)
 }
-/// Offer the existing approval action at step two only for a complete,
-/// frozen B2C group with no bank allocations or still-valid approvals.
-pub(super) fn external_payment_amount(state:&Value,group_id:&str)->Result<Option<i64>,String>{
+/// Bank notices cover only shipments without valid account-free payment.
+/// Keep the normal bank-only path and the immutable original group intact.
+fn bank_notice_indices(state:&Value,group_id:&str)->Result<(usize,Vec<usize>),String>{
+    let (gi,ships)=group_indices(state,group_id)?;
+    if !rows(field(&state["workflow"],"confirmations")).iter().any(|c|
+        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id){
+        return Ok((gi,ships));
+    }
+    let mut pending=Vec::new();
+    for si in ships{
+        let ship=&state["workflow"]["shipments"][si];
+        let (_,oi,_)=shipment_indices(state,str_field(ship,"id"))?;
+        if !external_payment_for(state,ship,&state["orders"][oi])?{pending.push(si);}
+    }
+    Ok((gi,pending))
+}
+pub fn bank_notice_shipments<'a>(state:&'a Value,group_id:&str)->Result<(usize,Vec<&'a Value>),String>{
+    let (gi,ships)=bank_notice_indices(state,group_id)?;
+    Ok((gi,ships.into_iter().map(|si|&state["workflow"]["shipments"][si]).collect()))
+}
+/// Reuse valid per-shipment approvals; the remaining exact amount is the
+/// only amount eligible for a new account-free confirmation.
+fn external_payment_targets(state:&Value,group_id:&str)->Result<Option<Vec<(usize,i64)>>,String>{
     let (gi,ships)=group_indices(state,group_id)?;
     if !rows(field(&state["workflow"]["groups"][gi],"notices")).is_empty(){return Ok(None);}
-    let mut totals=Vec::new();
+    let mut pending=Vec::new();
     for si in ships{
         let ship=&state["workflow"]["shipments"][si];
         let id=str_field(ship,"id");
         let (_,oi,_)=shipment_indices(state,id)?;
-        if flag(ship,"transferred")||stages::read(ship)!=[true,true,false,false]||
-            !frozen_consumer(state,&state["orders"][oi])||
+        let order=&state["orders"][oi];
+        if flag(ship,"transferred")||!frozen_consumer(state,order){return Ok(None);}
+        if stages::read(ship)==[true;4]&&external_payment_for(state,ship,order)?{continue;}
+        if stages::read(ship)!=[true,true,false,false]||
             rows(field(&state["workflow"],"payments")).iter().any(|p|
                 rows(field(p,"allocations")).iter().any(|a|str_field(a,"shipmentId")==id))||
             rows(field(&state["workflow"],"confirmations")).iter().any(|c|active_confirmation_for(state,c,id)){
             return Ok(None);
         }
         let Some(amount)=safe(field(&shipment_totals(state,id)?,"total")).filter(|v|*v>0)else{return Ok(None);};
-        totals.push(amount);
+        pending.push((si,amount));
     }
-    Ok(checked_sum(totals))
+    Ok((!pending.is_empty()).then_some(pending))
+}
+pub(super) fn external_payment_amount(state:&Value,group_id:&str)->Result<Option<i64>,String>{
+    Ok(external_payment_targets(state,group_id)?.and_then(|targets|
+        checked_sum(targets.into_iter().map(|(_,amount)|amount))))
 }
 pub(super) fn payment_due(state:&Value,ship:&Value,order:&Value,client:&Value)->Result<Option<i64>,String>{
     if external_payment_for(state,ship,order)?{return Ok(Some(0));}
@@ -964,8 +990,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 .ok_or_else(||"거래처 정보를 확인하세요.".to_string())?.clone();
             let payment=super::sales_channel_decision::payment_method(&state,&state["orders"][oi],&client)?.to_owned();
             let mut notices:Option<Value>=None;
+            let stage_ships=if next==3{bank_notice_indices(&state,id)?.1}else{ships.clone()};
+            if stage_ships.is_empty(){return Err("결제 확인 상태를 다시 확인하세요.".into());}
             if next==3 && notice{
-                super::reconciliation::invalidate_notice_approvals(&mut state,payload,&ships)?;
+                super::reconciliation::invalidate_notice_approvals(&mut state,payload,&stage_ships)?;
             }
             if next==3 {
                 let group=&state["workflow"]["groups"][gi];
@@ -977,7 +1005,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // the output crate for isolated TS/Rust differential tests.
                 let payment_message=required_str(payload,"paymentMessage")?;
                 let mut amounts=serde_json::Map::new();
-                for si in &ships {
+                for si in &stage_ships {
                     let id=str_field(&state["workflow"]["shipments"][*si],"id");
                     let amount=safe(field(&shipment_totals(&state,id)?,"total"))
                         .ok_or("청구액 미확정")?;
@@ -986,7 +1014,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let total=checked_sum(amounts.values().filter_map(safe))
                     .ok_or("금액 합계를 확인하세요.")?;
                 notices=Some(json!({"id":notice_id,"at":now,"actor":actor,
-                    "shipmentIds":ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id"))
+                    "shipmentIds":stage_ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id"))
                         .collect::<Vec<_>>(),
                     "amounts":Value::Object(amounts),"total":total,"account":account,
                     "message":payment_message}));
@@ -1054,8 +1082,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     .ok_or("안내 이력 누락")?.push(notice_value);
                 set(&mut state["workflow"]["groups"][gi],"needsNotice",json!(false))?;
             }
-            let ship_ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_string()).collect::<Vec<_>>();
-            for si in &ships {
+            let external_approval=next==4&&external_payment_covered(&state,id)?;
+            let ship_ids=stage_ships.iter().filter(|i|
+                !external_approval||!stages::read(&state["workflow"]["shipments"][**i])[3])
+                .map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_string()).collect::<Vec<_>>();
+            for si in &stage_ships {
                 // Only repeat a stage whose own approval is missing. Notice
                 // renewal is a group-level operation and always refreshes 3.
                 if stages::read(&state["workflow"]["shipments"][*si])[(next-1) as usize] && next!=3{
@@ -1124,7 +1155,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let label=match next {1=>"주문 확인 완료",2=>"운임 적용",
                 3=>"계좌 안내 완료",4=>if payment=="POSTPAID" {"후불 출고 승인"}
-                    else if external_payment_covered(&state,id)?{"외부 결제 확인 완료"}
+                    else if external_approval{"외부 결제 확인 완료"}
                     else {"입금 확인 완료"}, _=>return Err("잘못된 진행 단계".into())};
             append_event(&mut state,payload,label,&ship_ids,json!(step),json!(next),id)?;
             if next==2 && !direct{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
@@ -1145,7 +1176,16 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if step==0 {return Err("첫 단계입니다.".into());}
             let ships=ships.into_iter().filter(|i|stages::read(&state["workflow"]["shipments"][*i])
                 [(step-1) as usize]).collect::<Vec<_>>();
-            let external_undo=step==4&&external_payment_covered(&state,id)?;
+            let mut external_undo=std::collections::HashSet::new();
+            if step==4{
+                for si in &ships{
+                    let sid=str_field(&state["workflow"]["shipments"][*si],"id");
+                    if rows(field(&state["workflow"],"confirmations")).iter().any(|c|
+                        flag(c,"externalPayment")&&active_confirmation_for(&state,c,sid)){
+                        external_undo.insert(*si);
+                    }
+                }
+            }
             if step==4 {
                 // Preserve the original approval as historical evidence.
                 // Existing billing/settlement rules already exclude an
@@ -1164,7 +1204,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     validity[(step-1) as usize]=false;
                     // Stage three was not a bank notice; undo it together
                     // with the account-free confirmation.
-                    if external_undo{validity[2]=false;}
+                    if external_undo.contains(si){validity[2]=false;}
                     stages::write(ship,validity)?;
                     if step==4{set(ship,"legacyApproval",json!(false))?;}
                 }
@@ -1174,7 +1214,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let ship_ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_string()).collect::<Vec<_>>();
             append_event(&mut state,payload,"이전 단계 취소",&ship_ids,
-                json!(step),json!(if external_undo{2}else{step-1}),id)?;
+                json!(step),json!(if external_undo.is_empty(){step-1}else{2}),id)?;
             let current=group_step(&state,id)?;
             Ok(json!({"state":state,"step":current}))
         }
@@ -1586,8 +1626,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let first_id=str_field(&state["workflow"]["shipments"][ships[0]],"id");
             let (_si,oi,_ri)=shipment_indices(&state,first_id)?;
             if payload.get("alreadyPaidAmount").is_some(){
-                let total=external_payment_amount(&state,group_id)?
+                let targets=external_payment_targets(&state,group_id)?
                     .ok_or("이미 결제된 소비자 주문의 주문 / 운임 / 결제 기록을 확인하세요.")?;
+                let total=checked_sum(targets.iter().map(|(_,amount)|*amount))
+                    .ok_or("금액 합계를 확인하세요.")?;
                 if payload["ack"]!=true||safe(field(payload,"alreadyPaidAmount"))!=Some(total){
                     return Err("결제 확인 금액 또는 승인 정보가 일치하지 않습니다.".into());
                 }
@@ -1600,10 +1642,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let mut amounts=serde_json::Map::new();
                 let mut allocations=Vec::new();
                 let mut ids=Vec::new();
-                for si in &ships{
+                for (si,amount) in &targets{
                     let ship=&state["workflow"]["shipments"][*si];
                     let id=str_field(ship,"id").to_owned();
-                    let amount=safe(field(&shipment_totals(&state,&id)?,"total")).ok_or("청구액 미확정")?;
                     amounts.insert(id.clone(),json!(amount));
                     allocations.push(json!({"shipmentId":id,"amount":amount}));
                     ids.push(id);
@@ -1620,7 +1661,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 // Keep the four-stage storage compatibility. Stage 3 is
                 // satisfied by the explicit account-free evidence, NOT a
                 // fabricated notice, message or bank receipt.
-                for si in &ships{
+                for (si,_) in &targets{
                     let signature=super::reconciliation::billing(&state,*si)?;
                     let ship=&mut state["workflow"]["shipments"][*si];
                     set(ship,"billingSignature",json!(signature))?;
@@ -1911,7 +1952,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let old_stages=stages::read(&state["workflow"]["shipments"][*si]);
                 let old_step=old_stages.iter().rposition(|done|*done).map_or(0,|i|i as i64+1);
                 if old_step < 3 || same_account {continue;}
-                let ship_id=str_field(&state["workflow"]["shipments"][*si],"id").to_string();
+                let ship=&state["workflow"]["shipments"][*si];
+                let (_,order_index,_)=shipment_indices(&state,str_field(ship,"id"))?;
+                if external_payment_for(&state,ship,&state["orders"][order_index])?{continue;}
+                let ship_id=str_field(ship,"id").to_string();
                 let active_confirms=rows(field(&state["workflow"],"confirmations")).iter()
                     .filter(|c| {
                         rows(field(c,"shipmentIds")).iter().any(|sid|sid.as_str()==Some(&ship_id)) &&

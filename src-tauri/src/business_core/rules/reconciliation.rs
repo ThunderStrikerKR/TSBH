@@ -573,15 +573,13 @@ fn same_billing_effect(state:&Value,index:usize,old:&str,new:&str)->Result<bool,
         if previous==current{return Ok(true);}
     }
     let ship=&state["workflow"]["shipments"][index];
+    let order=find_by_id(field(state,"orders"),str_field(ship,"orderId"))
+        .ok_or("배송 건의 발주서를 찾을 수 없습니다.")?;
+    // A bank notice for another shipment cannot revoke account-free proof.
+    if super::workflow::external_payment_for(state,ship,order)?{return Ok(true);}
     let group=find_by_id(field(&state["workflow"],"groups"),str_field(ship,"groupId"))
         .ok_or("현재 주문 묶음을 찾지 못했습니다.")?;
-    let Some(notice)=rows(field(group,"notices")).last()else{
-        // An account-free confirmation binds the same immutable shipment
-        // and actual amount instead of a bank-notice account identity.
-        let order=find_by_id(field(state,"orders"),str_field(ship,"orderId"))
-            .ok_or("배송 건의 발주서를 찾을 수 없습니다.")?;
-        return super::workflow::external_payment_for(state,ship,order);
-    };
+    let Some(notice)=rows(field(group,"notices")).last()else{return Ok(false);};
     let sid=str_field(ship,"id");
     if !rows(field(notice,"shipmentIds")).iter().any(|id|id.as_str()==Some(sid)){
         return Ok(false);
@@ -684,14 +682,15 @@ pub(super) fn proven_financial_preservation(state:&Value,index:usize)->Result<bo
     let gid=str_field(ship,"groupId");
     let group=find_by_id(field(&state["workflow"],"groups"),gid)
         .ok_or("현재 주문 묶음을 찾지 못했습니다.")?;
-    if (rows(field(group,"notices")).is_empty()&&!super::workflow::external_payment_covered(state,gid)?) ||
-        super::workflow_issues::notice_pending(state,gid)?{return Ok(false);}
+    let order=find_by_id(field(state,"orders"),str_field(ship,"orderId"))
+        .ok_or("배송 건의 발주서를 찾을 수 없습니다.")?;
+    if !super::workflow::external_payment_for(state,ship,order)?&&
+        (rows(field(group,"notices")).is_empty()||
+            super::workflow_issues::notice_pending(state,gid)?){return Ok(false);}
     let old=serde_json::from_str::<Value>(str_field(ship,"billingSignature")).ok();
     let Some(old)=old else{return Ok(false);};
     let old_info=serde_json::from_str::<Value>(str_field(&old,"info")).ok();
     let Some(old_info)=old_info else{return Ok(false);};
-    let order=find_by_id(field(state,"orders"),str_field(ship,"orderId"))
-        .ok_or("배송 건의 발주서를 찾을 수 없습니다.")?;
     if str_field(&old_info,"dealer")!=str_field(order,"clientId"){return Ok(false);}
     let client=party(state,order).ok_or("거래처 정보를 확인하세요.")?;
     let new=billing(state,index)?;

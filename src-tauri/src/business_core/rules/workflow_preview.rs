@@ -189,6 +189,18 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             }
         }
         let group_total = sum_field(&totals, "total");
+        let notice_total=if rows(field(group,"notices")).is_empty(){group_total.clone()}
+            else{
+                let pending=workflow::bank_notice_shipments(state,group_id)?.1;
+                if pending.len()==ships.len(){group_total.clone()}
+                else{
+                    totals.iter().zip(&ships).filter(|(_,ship)|pending.iter().any(|p|
+                        str_field(p,"id")==str_field(ship,"id")))
+                        .map(|(amount,_)|safe(field(amount,"total")))
+                        .collect::<Option<Vec<_>>>().and_then(checked_sum)
+                        .map_or(Value::Null,|total|json!(total))
+                }
+            };
         let mut projection=json!({
             "groupId": group_id,
             "step": step,
@@ -203,7 +215,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 "vat": sum_field(&totals, "vat"),
                 "total": group_total,
             },
-            "noticeDelta": notice_delta(group, &group_total),
+            "noticeDelta": notice_delta(group, &notice_total),
             "vatLabel": if all_vat { "부가세 포함" }
                 else if any_vat { "부가세 포함/별도" }
                 else { "부가세 별도" },

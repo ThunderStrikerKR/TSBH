@@ -1000,7 +1000,66 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             e["action"]=="입금 승인 재확인 필요"&&e["before"]=="external:approval"));
         assert!(rust("apply_workflow_action",json!({"state":saved,"action":"process_group",
             "groupId":group_id,"eventId":"external:undone","now":at})).is_err());
-        action(request(&saved,"external:reapproved",amount,true))
+        let reapproved=action(request(&saved,"external:reapproved",amount,true));
+        saved=persist(&mut reopened,&saved,reapproved["state"].clone());
+
+        // Exercise the native reconciliation of a changed amount on only
+        // one recipient. The other shipment's frozen approval must survive.
+        let mut changed=saved["orders"][0].clone();
+        let row=changed["recipients"].as_array_mut().unwrap().iter_mut()
+            .find(|r|r["id"]=="recipient:unconfirmed-draft-quick").unwrap();
+        row["items"][0]["unitPrice"]=json!(31000);
+        row["items"][0]["manualUnitPrice"]=json!(31000);
+        let rechecked=rust("reconcile_workflow",json!({"state":saved,"draft":changed,
+            "now":at,"eventIds":(0..128).map(|i|format!("external:partial-recheck:{i}")).collect::<Vec<_>>()
+        })).unwrap();
+        saved=persist(&mut reopened,&saved,rechecked["state"].clone());
+        let parcel=saved["workflow"]["shipments"].as_array().unwrap().iter()
+            .find(|s|s["id"]==shipment_id).unwrap();
+        assert_eq!(parcel["step"],4);
+        let quick=saved["workflow"]["shipments"].as_array().unwrap().iter()
+            .find(|s|s["id"]==quick_id).unwrap();
+        assert_eq!(quick["step"],2);
+        assert_eq!(rust("preview_workflow",json!({"state":saved})).unwrap()
+            ["groups"][0]["externalPaymentAmount"],57000);
+        assert!(rust("apply_workflow_action",request(&saved,"external:whole-group-duplicate",90000,true)).is_err());
+        assert!(rust("apply_workflow_action",json!({"state":saved,"action":"process_group",
+            "groupId":group_id,"eventId":"external:partial-unpaid","now":at})).is_err());
+        assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+
+        // The existing bank workflow is the alternate choice, with its
+        // own notice and approval limited to the uncovered shipment.
+        let mut bank=saved.clone();
+        bank["settings"]["accounts"]=json!([{"id":"account:partial","bank":"가상은행",
+            "holder":"합성 계좌","number":"123-456"}]);
+        let bank=action(json!({"state":bank,"action":"set_group_account","groupId":group_id,
+            "accountId":"account:partial","eventId":"external:partial-account","now":at,
+            "actor":"검증 담당자"}))["state"].clone();
+        assert_eq!(bank["workflow"]["shipments"].as_array().unwrap().iter()
+            .find(|s|s["id"]==shipment_id).unwrap()["step"],4);
+        let message=output("render_payment_notice",json!({"state":bank,"groupId":group_id}));
+        assert!(message["payment"].as_str().unwrap().contains("57,000원"));
+        assert!(!message["payment"].as_str().unwrap().contains("90,000원"));
+        let notice=action(json!({"state":bank,"action":"advance_group","groupId":group_id,
+            "noticeId":"external:partial-notice","eventId":"external:partial-notice-event",
+            "paymentMessage":message["payment"],"now":at,"actor":"검증 담당자"}));
+        assert_eq!(notice["step"],3);
+        assert_eq!(notice["state"]["workflow"]["groups"][0]["notices"][0]["shipmentIds"],json!([quick_id]));
+        assert_eq!(notice["state"]["workflow"]["groups"][0]["notices"][0]["total"],57000);
+        let bank_approved=action(json!({"state":notice["state"],"action":"confirm_group_payment",
+            "groupId":group_id,"confirmationId":"external:partial-bank-approval",
+            "eventId":"external:partial-bank-event","now":at,"actor":"검증 담당자"}));
+        assert_eq!(bank_approved["step"],4);
+        rust("validate_workflow",json!({"state":bank_approved["state"],"before":notice["state"]})).unwrap();
+
+        let partial=action(request(&saved,"external:partial-approval",57000,true));
+        assert_eq!(partial["step"],4);
+        let records=partial["state"]["workflow"]["confirmations"].as_array().unwrap();
+        assert_eq!(records.len(),3);
+        assert_eq!(records[2]["shipmentIds"],json!([quick_id]));
+        assert_eq!(records[2]["allocations"],json!([{"shipmentId":quick_id,"amount":57000}]));
+        assert_eq!(records[1],saved["workflow"]["confirmations"][1]);
+        partial
     }else if button_payment{
         action(json!({"state":saved,"action":"confirm_group_payment","groupId":group_id,
             "confirmationId":"lifecycle:button-confirmation",

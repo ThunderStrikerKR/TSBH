@@ -190,7 +190,8 @@ fn context<'a>(state:&'a Value,ship:&Value)->Result<(&'a Value,&'a Value),String
 /// Copy-time billing evidence uses the same integer shipment totals as the
 /// payment message. Resolve the account from the group's recipient subset.
 pub(super) fn payment_copy_basis(state:&Value,group_id:&str)->Result<Value,String>{
-    let (gi,ships)=active_shipments(state,group_id)?;
+    let (gi,ships)=w::bank_notice_shipments(state,group_id)?;
+    if ships.is_empty(){return Ok(json!({"total":0,"account":null}));}
     let group=&state["workflow"]["groups"][gi];
     let (order,_)=context(state,ships[0])?;
     let total=ships.iter().map(|ship|{
@@ -269,7 +270,8 @@ fn payment_copy_changed(state:&Value,group_id:&str)->Result<bool,String>{
 pub(super) fn renotice_approval_basis(state:&Value,group_id:&str)->Result<Option<Value>,String>{
     let Some(event)=latest_payment_copy(state,group_id) else{return Ok(None);};
     if str_field(event,"id").is_empty() || !payment_copy_changed(state,group_id)?{return Ok(None);}
-    let (gi,ships)=active_shipments(state,group_id)?;
+    let (gi,ships)=w::bank_notice_shipments(state,group_id)?;
+    if ships.is_empty(){return Ok(None);}
     let group=&state["workflow"]["groups"][gi];
     let current=payment_copy_basis(state,group_id)?;
     let account=field(&current,"account");
@@ -318,10 +320,10 @@ fn payment_renotice_required(state:&Value,group_id:&str)->Result<bool,String>{
 /// dirty flag alone is insufficient when all notice amounts and allocation
 /// identities can be proven unchanged. Missing evidence stays conservative.
 pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
-    let (gi,ships)=active_shipments(state,group_id)?;
-    let (order,_)=context(state,ships[0])?;
-    if super::sales_channel_decision::legacy_direct_payment(state,order)||
-        w::external_payment_covered(state,group_id)?{return Ok(false);}
+    let (gi,ships)=w::bank_notice_shipments(state,group_id)?;
+    let Some(first)=ships.first()else{return Ok(false);};
+    let (order,_)=context(state,first)?;
+    if super::sales_channel_decision::legacy_direct_payment(state,order){return Ok(false);}
     let group=&state["workflow"]["groups"][gi];
     if payment_renotice_required(state,group_id)?{return Ok(true);}
     let Some(notice)=rows(field(group,"notices")).last()else{

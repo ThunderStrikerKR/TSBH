@@ -104,7 +104,7 @@ impl ChannelModal{
             modal.row["policy"]=template.row["policy"].clone();
             modal.vat_rate=template.vat_rate;
             if key=="AGENCY"{channel_set_transaction(&mut modal.row,"B2B");apply_channel_sender_choice(&mut modal.row,"client");}
-            else if !field(&modal.row,"senderId").is_empty(){
+            else if !field(&modal.row,"senderId").trim().is_empty(){
                 let selected=format!("registered:{}",field(&modal.row,"senderId"));
                 apply_channel_sender_choice(&mut modal.row,&selected);
             }
@@ -116,7 +116,7 @@ impl ChannelModal{
         // A sender may have been registered after the first upgrade.
         // Only an unconfigured migrated company-sender route may reuse it.
         if matches!(pending_legacy_intake_route(&row),Some("DEALER"|LEGACY_DIRECT_ROUTE))&&
-            row.get("senderId").is_none_or(|v|v.as_str()==Some("")){
+            row.get("senderId").is_none_or(|v|v.is_null()||v.as_str().is_some_and(|id|id.trim().is_empty())){
             if let Some(id)=bando_data_access::native_rules::sender_profile::selectable_legacy_sender_id(settings){
                 row["senderId"]=json!(id);
             }
@@ -279,6 +279,10 @@ fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
     let draft=json!({"senderProfiles":[{"id":"s","legacyDefault":true,"active":true,
         "name":"합성 송하인","address":"가상로 1","phone":"02-1234-5678"}]});
     assert_eq!(ChannelModal::from_registry_row(pending.clone(),false,&draft).row["senderId"],"s");
+    for missing in [Value::Null,json!(""),json!("   ")]{
+        let mut empty=pending.clone();empty["senderId"]=missing;
+        assert_eq!(ChannelModal::from_registry_row(empty,false,&draft).row["senderId"],"s");
+    }
     assert_eq!(ChannelModal::from_registry_row(row.clone(),false,&draft).row["senderId"],"sender:existing");
     let mut ambiguous=draft.clone();
     ambiguous["senderProfiles"].as_array_mut().unwrap().push(json!({"id":"other","legacyDefault":true}));

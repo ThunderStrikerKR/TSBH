@@ -50,15 +50,16 @@ fn account_for<'a>(state:&'a Value,view:&Value,client:&Value)->Option<&'a Value>
     }
     None
 }
-fn group_view(state:&Value,group_id:&str)->Result<(Value,Vec<(Value,Value)>,i64),String>{
+fn group_view(state:&Value,group_id:&str,bank_only:bool)->Result<(Value,Vec<(Value,Value)>,i64),String>{
     let workflow=&state["workflow"];
     let group=by_id(rows(workflow,"groups"),group_id)
         .ok_or("현재 주문 묶음을 찾지 못했습니다.")?;
     if !not_removed(group){return Err("묶음의 배송 건이 없습니다.".into());}
-    let ships=rows(workflow,"shipments").iter().filter(|s|
-        string(s,"groupId")==group_id&&!is_true(s,"legacyArchived")&&
-        !by_id(rows(state,"orders"),string(s,"orderId"))
-            .is_some_and(|o|!not_removed(o))).collect::<Vec<_>>();
+    let ships=if bank_only{rules::bank_notice_shipments(state,group_id)?.1}
+        else{rows(workflow,"shipments").iter().filter(|s|
+            string(s,"groupId")==group_id&&!is_true(s,"legacyArchived")&&
+            !by_id(rows(state,"orders"),string(s,"orderId"))
+                .is_some_and(|o|!not_removed(o))).collect::<Vec<_>>()};
     if ships.is_empty(){return Err("묶음의 배송 건이 없습니다.".into());}
     let first=by_id(rows(state,"orders"),string(ships[0],"orderId"))
         .ok_or("배송 건의 발주서 / 수취인 / 거래처 연결을 확인하세요.")?;
@@ -335,9 +336,9 @@ pub(super) fn payment_notice(payload:&Value)->Result<Value,String>{
     let state=payload.get("state").ok_or("메시지 생성 상태가 없습니다.")?;
     let gid=string(payload,"groupId");
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
-    let (view,amounts,_)=group_view(state,gid)?;
-    if rules::legacy_direct_payment(state,&view){return Err("직접발송 주문은 계좌 안내를 하지 않습니다.".into());}
     if rules::external_payment_covered(state,gid)?{return Err("이미 결제된 주문은 계좌 안내를 하지 않습니다.".into());}
+    let (view,amounts,_)=group_view(state,gid,true)?;
+    if rules::legacy_direct_payment(state,&view){return Err("직접발송 주문은 계좌 안내를 하지 않습니다.".into());}
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
     }));
@@ -372,7 +373,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     let gid=string(payload,"groupId");
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
     let include_links=is_true(payload,"includeLinks");
-    let (view,amounts,step)=group_view(state,gid)?;
+    let (view,amounts,step)=group_view(state,gid,false)?;
     if rules::legacy_direct_payment(state,&view)||rules::external_payment_covered(state,gid)?{
         if string(payload,"mode")=="payment_copy_status"{return Ok(json!({"copied":false}));}
         let wf=rules::execute("workflow_issues",json!({"state":state,"groupId":gid}))?;
@@ -403,27 +404,35 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
     }));
-    let account=account_for(state,&view,&client);
     let wf=rules::execute("workflow_issues",json!({
         "state":state,"groupId":gid
     }))?;
     let request=automatic_request::execute(&json!({
         "settings":state["settings"],"order":view,"issues":wf["issues"],"step":step
     }))?;
+    // Render only the bank-notice scope when part of this group has a valid
+    // account-free approval. Request text still reviews the entire group.
+    let partial=if rules::bank_notice_shipments(state,gid)?.1.len()!=amounts.len(){
+        Some(group_view(state,gid,true)?)
+    }else{None};
+    let (payment_view,payment_amounts)=partial.as_ref()
+        .map(|(v,a,_)|(v,a.as_slice())).unwrap_or((&view,amounts.as_slice()));
+    let account=account_for(state,payment_view,&client);
     // The link toggle changes formatting, not recipient calculations or
     // provisional product detection. Build the native payment input once.
-    let mut payment_data=payment_input(state,&view,&amounts,account,true)?;
-    let settings=business_message_settings(state,&view,&client);
+    let mut payment_data=payment_input(state,payment_view,payment_amounts,account,true)?;
+    let settings=business_message_settings(state,payment_view,&client);
     let payment_with_links=payment(&payment_data,&settings)?;
     payment_data["includeLinks"]=json!(false);
     let payment_without_links=payment(&payment_data,&settings)?;
-    let issues=price_issues(state,&view,&client,account,&amounts,&wf)?;
+    let issues=price_issues(state,payment_view,&client,account,payment_amounts,&wf)?;
     let greeting=render(&settings,"paymentGreeting",&Value::Null)?;
     let payment_body=|value:&Value|{
         let pay=string(value,"payment");
         pay.strip_prefix(greeting.as_str()).map(str::trim_start).unwrap_or(pay).to_owned()
     };
-    let valid_links=distinct(rows(&view,"recipients").iter()
+    let link_view=if string(&request,"phase")=="payment"{payment_view}else{&view};
+    let valid_links=distinct(rows(link_view,"recipients").iter()
         .flat_map(|r|rows(r,"items")).filter(|i|product_url_ok(string(i,"url")))
         .map(|i|format!("{}\n{}",string(i,"name"),string(i,"url"))));
     let (plain,with_links)=if string(&request,"phase")=="payment"{
@@ -435,7 +444,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         (plain,linked)
     };
     let text=if include_links{&with_links}else{&plain};
-    let signature=payment_signature(&view,string(&payment_with_links,"payment"),
+    let signature=payment_signature(payment_view,string(&payment_with_links,"payment"),
         account,rows(payload,"accountWire"))?;
     let copied=||payment_was_copied(state,gid,&signature);
     if string(payload,"mode")=="payment_copy_status"{
