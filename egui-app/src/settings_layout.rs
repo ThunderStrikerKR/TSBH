@@ -245,6 +245,13 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;5]){
     });
 }
 
+// Both directory and channel editors render the same five native choices.
+fn fulfillment_choice_height(ctx:&Context,value_width:f32)->f32{
+    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+    crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2
+        .max(theme::INPUT_HEIGHT)
+}
+
 /// The dispatch form has a finite maximum: three field rows, all five
 /// fulfillment choices, all three management commands in edit mode, and
 /// one reserved status row. Values, validation, and permissions cannot
@@ -253,9 +260,7 @@ pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;5]){
 pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
         let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
-        let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
-        let checkbox_height=crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2
-            .max(theme::INPUT_HEIGHT);
+        let checkbox_height=fulfillment_choice_height(ctx,value_width);
         let address_height=theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width);
         [
             (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
@@ -302,7 +307,7 @@ pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,
         match tab{
             0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)],
             1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],
-            2=>[field_rows(2),managed,(0,0.0),(0,0.0)],
+            2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],
             _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],
         }
     });

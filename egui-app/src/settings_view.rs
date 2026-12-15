@@ -3023,6 +3023,11 @@ impl SettingsView {
         }
         self.channel_modal=Some(modal);
     }
+    pub(crate) fn geometry_reopen_last_current_channel(&mut self){
+        let row=self.draft["salesChannels"].as_array().and_then(|rows|rows.last())
+            .expect("registered channel fixture").clone();
+        self.channel_modal=Some(ChannelModal::from_row(row,false));
+    }
     pub(crate) fn geometry_current_channel_state(&self)->(&Value,Option<(usize,&Value)>){
         (&self.draft["salesChannels"],self.channel_modal.as_ref().map(|modal|(modal.tab,&modal.row)))
     }

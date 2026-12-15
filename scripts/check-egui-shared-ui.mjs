@@ -1388,7 +1388,9 @@ const compositeContracts = {
   "settings_layout.rs:button_width":{".button_width_at":1},
   "settings_layout.rs:button_width_at":{"button::registry_action_width_at":1},
   "settings_layout.rs:fulfillment_choices":reviewedComposition({"popup::modal_grid_row":1,"checkbox::compact_choice_group":1}),
-  "settings_layout.rs:dispatch_editor_body_height":{"checkbox::compact_choice_layout":1},
+  "settings_layout.rs:fulfillment_choice_height":{"checkbox::compact_choice_layout":1},
+  "settings_layout.rs:dispatch_editor_body_height":{"fulfillment_choice_height":1},
+  "settings_layout.rs:channel_editor_body_height":{"fulfillment_choice_height":1},
   "checkbox/mod.rs:compact_choice_group":{"compact_choice_placement":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
@@ -3456,10 +3458,11 @@ function auditMaximumFormHeight(source,file){
     exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
     exact("detail_rows","{field_rows(if editing{count}else{0})}");
     exact("input_action_extra_height","{ if input_action_is_stacked ( value_width , button_width ) { theme :: ACTION_STANDARD_HEIGHT . max ( theme :: INPUT_HEIGHT ) + theme :: SPACING } else { 0.0 } }");
-    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let labels = bando_data_access :: DISPATCH_FULFILLMENT_METHODS . map ( | ( _ , label ) | label ) ; let checkbox_height = crate :: checkbox :: compact_choice_layout ( ctx , & ctx . style ( ) , value_width , & labels ) . 2 . max ( theme :: INPUT_HEIGHT ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let checkbox_height = fulfillment_choice_height ( ctx , value_width ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("fulfillment_choice_height","{let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2.max(theme::INPUT_HEIGHT)}");
     exact("fulfillment_choices","{\n    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);\n    crate::popup::modal_grid_row(ui,\"상품 인도 방식\",|line|{\n        crate::checkbox::compact_choice_group(line,\"dispatch-fulfillment\",selected,&labels,true);\n    });\n}");
     exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 6 , 6.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
-    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=editor_value_widths(ctx,body_width);\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[field_rows(2),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
+    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=editor_value_widths(ctx,body_width);\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
     exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
     exact("mode_labels","{ match self { Self::Account=>Some([\"등록된 계좌 선택\",\"신규 계좌 등록\"]), Self::Sender=>Some([\"등록된 송하인 선택\",\"신규 송하인 등록\"]), Self::Dispatch=>None, } }");
@@ -3559,7 +3562,7 @@ function maximumFormHeightSelfTest(root){
     ["popup/mod.rs","let label_rect=form_field_label_sized(line,label,width).rect;","line.spacing_mut().item_spacing.x=theme::SPACE_12;let label_rect=form_field_label_sized(line,label,width).rect;"],
     ["popup/mod.rs","let clip=run.clip.intersect(ui.clip_rect());","let clip=ui.clip_rect();"],
     ["popup/mod.rs","last.clip==clip&&bounds.top()>=last.bounds.top()","bounds.top()>=last.bounds.top()"],
-    ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let labels=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let labels="],
+    ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let checkbox_height=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let checkbox_height="],
     ["checkbox/mod.rs","group.apply_shared_width(CardWidthPolicy::Fixed,width);","group.apply_shared_width(CardWidthPolicy::FillAvailable,width);"],
     ["checkbox/mod.rs","let (columns,width,_)=compact_choice_placement(ui.ctx(),ui.style(),ui.available_width(),labels);","let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);"],
     ["checkbox/mod.rs","let (columns,width,needs_wrapped_height)=compact_choice_placement(ctx,style,available,labels);","let (columns,width,needs_wrapped_height)=(1,available,false);"],
@@ -3567,6 +3570,7 @@ function maximumFormHeightSelfTest(root){
     ["checkbox/mod.rs","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_24;"],
     ["checkbox/mod.rs","draw(group,selected,0,1);","draw(group,selected,1,2);"],
     ["settings_layout.rs","crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2","80.0"],
+    ["settings_layout.rs","2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)]","2=>[field_rows(2),managed,(0,0.0),(0,0.0)]"],
     ["settings_layout.rs",'crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);',"crate::checkbox::checkbox(line,&mut selected[0],labels[0],true);"],
     ["settings_layout.rs","let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);","let minimum=detail_action_min_at(ctx,style);"],
     ["settings_layout.rs","let address_extra=input_action_extra_height(value_width,address_width);","let address_extra=input_action_extra_height(value_width,lookup_width);"],
@@ -3701,30 +3705,35 @@ function auditNavigationStrip(source,file){
     for(let i=0;i<v.length;i++)if(roles.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ButtonRole")flag("direct tab role outside shared button owner");
     if(v.includes("navigation_strip_frame"))flag("strip frame cannot be recreated by consumer");
   }
-  // Raw navigation primitives belong to the existing role owners only.
-  // New modal forms must compose the section-stack role rather than draw a
-  // bare strip and reserve their own gap. In-section mode switches and the
-  // existing management subtab retain their distinct layout roles.
+  // The layout role owns the primitive; business actions in its caller do
+  // not belong to a navigation geometry contract.
   if(file!=="button/mod.rs"){
-    const approved={
-      "management_tabs":{"popup/mod.rs":1,"ui_layout.rs":1},
-      "management_subtabs":{"settings_layout.rs":1,"automatic_message_manager.rs":1,"main.rs":1},
-      "main_navigation_tabs":{"main.rs":1}
+    const owners={
+      "popup/mod.rs":{management_tabs:"navigation_tabs"},
+      "ui_layout.rs":{management_tabs:"management_page_header"},
+      "settings_layout.rs":{management_subtabs:"transfer_mode_tabs"},
+      "automatic_message_manager.rs":{management_subtabs:"show"},
+      "main.rs":{management_subtabs:"source_section",main_navigation_tabs:"top_bar"}
     };
-    for(const [symbol,owners] of Object.entries(approved)){
-      if(v.filter(x=>x===symbol).length!==(owners[file]||0))
-        flag("raw navigation primitive must stay in its approved layout owner: "+symbol);
+    const approved=owners[file]||{};
+    const symbols=new Set(["management_tabs","management_subtabs","main_navigation_tabs"]);
+    const found=new Map();
+    if(Object.keys(approved).length||v.some(x=>symbols.has(x))){
+      const scopes=functionScopes(v,delimiterPairs(v));
+      for(let i=0;i<v.length;i++){
+        const symbol=v[i];
+        if(!symbols.has(symbol))continue;
+        if(scopes[i]!==approved[symbol]||v[i+1]!=="(")
+          flag("raw navigation primitive outside its approved layout role: "+symbol);
+        found.set(symbol,(found.get(symbol)||0)+1);
+      }
+      for(const symbol of Object.keys(approved))
+        if(found.get(symbol)!==1)flag("layout role requires one shared navigation call: "+symbol);
     }
   }
   if(file==="theme.rs"&&contractCount(code,"pub const MODAL_MASTER_WORKSPACE_GAP: f32 = SPACE_12;")!==1)
     flag("modal workspace gap must remain 12pt");
-  if(file==="main.rs"){
-    if(contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
-    const scopes=functionScopes(v,delimiterPairs(v));
-    const intake=code.filter((_,i)=>scopes[i]==="source_section");
-    if(contractCount(intake,"if let Some(index)=crate::button::management_subtabs(intake,&labels){if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}}")!==1)
-      flag("reception intake subtabs must retain their approved source-section role");
-  }
+  if(file==="main.rs"&&contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
   const pages=new Set(["product_manager.rs","freight_manager.rs","client_manager.rs","excel_manager.rs",
     "settings_view.rs","order_history_manager.rs","daily_settlement_manager.rs"]);
   if(pages.has(file)){
@@ -3733,8 +3742,6 @@ function auditNavigationStrip(source,file){
       flag("header gap belongs to shared management header");
     if(v.includes("management_page_title_top_gap")||v.includes("freight_top_content")||v.includes("page_heading"))
       flag("page-specific title geometry is forbidden");
-    if(v.includes("management_tabs"))
-      flag("page-specific tab viewport is forbidden");
   }
   if(file==="ui_layout.rs"){
     for(const pattern of ["management_page_title_top_gap(ui);","ui.add_space(theme::MANAGEMENT_TITLE_TAB_GAP);","ui.add_space(theme::MANAGEMENT_HEADER_CONTENT_GAP);","fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|heading|{",
@@ -3751,8 +3758,10 @@ function navigationStripSelfTest(){
   assert.ok(auditNavigationStrip("fn render(){button::action(ui,title,ButtonRole::Navigation,true);}","new_screen.rs").length>0);
   assert.ok(auditNavigationStrip("fn render(){theme::navigation_strip_frame();}","new_screen.rs").length>0);
   assert.ok(auditNavigationStrip("fn main_navigation_tabs(){}","button/mod.rs").length>0);
-  const intake="fn header(){crate::button::main_navigation_tabs(bar,&tabs);} fn source_section(){if let Some(index)=crate::button::management_subtabs(intake,&labels){if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}}}";
+  const intake="fn top_bar(){crate::button::main_navigation_tabs(bar,&tabs);} fn source_section(){if let Some(index)=crate::button::management_subtabs(intake,&labels){if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}}}";
   assert.deepEqual(auditNavigationStrip(intake,"main.rs"),[]);
+  assert.deepEqual(auditNavigationStrip(intake.replace("self.intake_method=*method;","self.apply_method(method);"),"main.rs"),[]);
+  assert.ok(auditNavigationStrip(intake.replace("crate::button::management_subtabs(intake,&labels)","alias(intake,&labels)")+" use crate::button::management_subtabs as alias;","main.rs").length>0);
   assert.ok(auditNavigationStrip(intake.replace("fn source_section","fn other_modal"),"main.rs").length>0);
   assert.ok(auditNavigationStrip(intake+" fn other_modal(){crate::button::management_subtabs(ui,labels);}","main.rs").length>0);
 }

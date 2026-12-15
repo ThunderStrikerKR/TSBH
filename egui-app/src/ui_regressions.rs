@@ -1598,7 +1598,7 @@ pub(crate) mod general_screen_geometry_tests {
     #[test]
     fn actual_current_channel_tabs_preserve_draft_and_close_only_on_valid_apply(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,assert_rect_geometry};
-        for (width,scale) in [(1000.0,1.0),(620.0,1.25)]{
+        for (width,scale) in [(1000.0,1.0),(620.0,1.25),(420.0,1.0)]{
             let ctx=test_context();
             let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
             let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),4,2,false);
@@ -1677,6 +1677,41 @@ pub(crate) mod general_screen_geometry_tests {
             assert_eq!(row["policy"],draft["policy"]);
             assert_eq!(rows.as_array().unwrap().len(),original.as_array().unwrap().len()+1);
             assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
+            let saved=rows.clone();
+            // The maximum shipping branch must fit both new and registered
+            // editors, without resizing when parcel controls become visible.
+            for editing in [false,true]{
+                if editing{page.geometry_reopen_last_current_channel();}
+                else{page.geometry_open_current_channel(true);}
+                for _ in 0..4{let _=draw(&mut page,vec![]);}
+                let (_,before)=draw(&mut page,vec![]);
+                let baseline=before.iter().find(|s|s.role=="stable form viewport").expect("channel form").rect;
+                click(&mut page,"배송 설정");
+                click(&mut page,"택배");
+                for _ in 0..4{let _=draw(&mut page,vec![]);}
+                let (output,samples)=draw(&mut page,vec![]);
+                let form=samples.iter().find(|s|s.role=="stable form viewport").and_then(|s|s.form)
+                    .expect("shipping form");
+                assert_rect_geometry("parcel tab viewport",form.outer,baseline,0.5);
+                assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
+                    "ample height must fit the full shipping branch without rail");
+                let choices=samples.iter().filter(|s|s.role=="checkbox"&&s.form.is_some()).collect::<Vec<_>>();
+                assert_eq!(choices.len(),5,"all fulfillment choices");
+                for sample in &choices{
+                    assert!(form.inner.expand(0.5).contains_rect(sample.rect)
+                        &&sample.clip.expand(0.5).contains_rect(sample.rect),"clipped shipping choice");
+                }
+                for label in ["기본 출고지","송하인","운임 기준"]{
+                    assert!(painted_text_rects(&output,label).iter().any(|(rect,clip)|
+                        form.inner.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)),
+                        "shipping branch field must fit: {label}");
+                }
+                let status=samples.iter().find(|s|s.role=="settings editor status").expect("reserved status");
+                assert!(form.inner.expand(0.5).contains_rect(status.rect));
+                click(&mut page,"취소");
+                assert!(page.geometry_current_channel_state().1.is_none());
+                assert_eq!(page.geometry_current_channel_state().0,&saved,"cancel preserves registered rows");
+            }
         }
     }
 
