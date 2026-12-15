@@ -10,6 +10,6 @@
     "egui-app/src/holiday_calendar.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "7열 6주, 주말·공휴일 색상, 오늘 선택 및 고정 너비의 실제 Windows 검수 미실시. 공식 API 인증 및 데이터 수신 또한 미확인.",
+  "reason": "7열 6주, 주말·공휴일 색상, 오늘 선택 및 고정 너비의 실제 Windows 검수 미실시. 공식 API 인증 및 데이터 수신 또한 미확인. 336차: 공개 데이터 저장소 이전에 따른 공휴일 데이터 URL의 소유자만 정정. 기존 UI/캐시/검증 정책 및 이전 visual 판정 유지. 실제 Windows 수신·화면 재검증 미실시.",
   "releaseDecision": "NOT_APPROVED"
 }

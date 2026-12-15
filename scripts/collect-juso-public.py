@@ -18,7 +18,9 @@ import urllib.request
 import zipfile
 
 BASE = "https://business.juso.go.kr"
-REPO = "ThunderStrikerKR/TSBH"
+# The public-data repository owns address publication. Run its own workflow;
+# the application repository GITHUB_TOKEN does not grant cross-repository writes.
+REPO = "ThunderstrikerAsterism/asterism-public-data"
 TAG = "address-data-v1"
 spec = importlib.util.spec_from_file_location("prepare_juso", Path(__file__).with_name("prepare-juso-release.py"))
 prepare = importlib.util.module_from_spec(spec)
