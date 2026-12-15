@@ -158,7 +158,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
     let mode=super::super::rules::queue_dispatch_mode(entry)
         .ok_or("확정된 출고 방식이 없습니다.")?;
     let factory=mode=="REQUEST";
-    let label=super::super::rules::shipping::dispatch_location_label(&state["settings"],origin);
+    let label=bando_data_access::dispatch_location_label(&state["settings"],origin);
     if text(entry, "origin") != origin
         || text(entry, "status") != "QUEUED"
         || !entry.get("snapshot").is_some_and(Value::is_object)
@@ -291,7 +291,7 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
     }
     let ids = ids.as_array().ok_or("배송 건 선택 목록이 올바르지 않습니다.")?;
     if ids.is_empty() || ids.len() > 500 {
-        return Err(format!("{} 배송 1~500건을 선택하세요.",super::super::rules::shipping::dispatch_location_label(&state["settings"],origin)));
+        return Err(format!("{} 배송 1~500건을 선택하세요.",bando_data_access::dispatch_location_label(&state["settings"],origin)));
     }
     let mut selected = HashSet::new();
     let mut shipments = HashSet::new();
@@ -305,7 +305,7 @@ pub(super) fn prepare(state: &Value, ids: &Value, origin: &str) -> Result<Value,
         }
         let entry = find_by_id(queue, id).ok_or_else(||
             format!("존재하지 않거나 이관 전인 {} 배송 건입니다. 주문 이관 상태를 확인하세요.",
-                super::super::rules::shipping::dispatch_location_label(&state["settings"],origin)))?;
+                bando_data_access::dispatch_location_label(&state["settings"],origin)))?;
         let mode=super::super::rules::queue_dispatch_mode(entry)
             .ok_or("확정된 출고 방식이 없습니다.")?;
         if batch_mode.is_some_and(|prior|prior!=mode){
