@@ -6,7 +6,7 @@
     "egui-app/src/freight_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "사용자 지정 #292929 기존 Standard 버튼 역할 적용. 표시 조건, 비활성 팔레트, 버튼 크기 및 운임 설정 동작 유지. Windows 실화면과 CI 미검증. 315차 SC-04 복수 금액별 운임 ID별 등록·편집 1단계: 실제 Windows 다건 목록/폼/저장·스크롤 검증 없음. 315차 SC-04 공통 운임 관리 목록/판매 경로 선택 연결. Windows 팝업 크기·선택·저장·스크롤 미검증. 315차 SC-04 기존 공통 상세관리 버튼, 상태 표시 및 삭제 확인 연결. 실제 Windows 사용 중지·삭제 차단·재개 검증 미확인. 315차 e5368dff CI 콘텐츠 고정 레이아웃 위반 수리: 공통 toolbar_list_region으로 교체, 실제 Windows 이중 스크롤 및 10행 공간 미검증. 319차 SC-04 삭제 확인의 기존 공통 show_delete_confirmation 직접 소비, 판매 경로 초안 참조/저장 중 차단 및 취소·정확한 ID 동작 검사 추가. 최신 Windows 실화면 및 실행 테스트 미확인.",
+  "reason": "사용자 지정 #292929 기존 Standard 버튼 역할 적용. 표시 조건, 비활성 팔레트, 버튼 크기 및 운임 설정 동작 유지. Windows 실화면과 CI 미검증. 315차 SC-04 복수 금액별 운임 ID별 등록·편집 1단계: 실제 Windows 다건 목록/폼/저장·스크롤 검증 없음. 315차 SC-04 공통 운임 관리 목록/판매 경로 선택 연결. Windows 팝업 크기·선택·저장·스크롤 미검증. 315차 SC-04 기존 공통 상세관리 버튼, 상태 표시 및 삭제 확인 연결. 실제 Windows 사용 중지·삭제 차단·재개 검증 미확인. 315차 e5368dff CI 콘텐츠 고정 레이아웃 위반 수리: 공통 toolbar_list_region으로 교체, 실제 Windows 이중 스크롤 및 10행 공간 미검증. 319차 SC-04 삭제 확인의 기존 공통 show_delete_confirmation 직접 소비, 판매 경로 초안 참조/저장 중 차단 및 취소·정확한 ID 동작 검사 추가. 최신 Windows 실화면 및 실행 테스트 미확인. 340차 사용자 승인 기존 운임 등록 버튼 제거(자동 이관으로 이전), 운임 관리 및 판매 경로의 공통 금액별 운임 팝업에서 신규 등록/기존 편집 유지. 실제 Windows 화면/조작 및 최신 CI 미확보.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

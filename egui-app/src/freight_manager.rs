@@ -2335,26 +2335,20 @@ impl FreightManager {
             }
             return false;
         }
-        use bando_data_access::native_rules::amount_freight::{registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID};
+        use bando_data_access::native_rules::amount_freight::registered_amount_tariff;
         let missing=Value::Null;
         let shipping=&state.unwrap_or(&missing)["shipping"];
         let records=rows(&shipping["amountTariffs"]);
         let ready=enabled&&shipping.is_object()&&!writing;
-        let legacy_missing=shipping.is_object()&&matches!(registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID),Ok(None));
         let status=error.or(if !shipping.is_object(){Some("운임 정책을 불러오는 중입니다.")}else{None});
         let mut close=false;
         crate::popup::modal_backdrop(ctx,"amount-tariff-registry-backdrop",false);
         crate::popup::bounded_modal_window(ctx,"금액별 운임 관리","amount-tariff-registry",area,560.0).show(ctx,|ui|{
             crate::popup::modal_flow_workspace(ui,|workspace|{
-                let actions=[("신규 등록",ready),("기존 운임 등록",ready&&legacy_missing)];
-                let (closed,event)=workspace.header_with_status_actions("금액별 운임 관리","닫기",!writing,status,
-                    if legacy_missing{&actions[..]}else{&actions[..1]});
+                let actions=[("신규 등록",ready)];
+                let (closed,event)=workspace.header_with_status_actions("금액별 운임 관리","닫기",!writing,status,&actions);
                 close=closed;
-                match event{
-                    Some(0)=>*editor=Some(AmountTariffEditor::create()),
-                    Some(1)=>*action=Some(("save_amount_tariff".into(),json!({}))),
-                    _=>{}
-                }
+                if event==Some(0){*editor=Some(AmountTariffEditor::create());}
                 workspace.toolbar_body_region(area.height(),|body,body_budget|{
                     crate::table::registry_table_reserved_rows_with_budget(body,"amount-tariff-list",["정책명","기본 배송비","무료배송 기준","상태"],
                         crate::table::RegistryColumns::balanced_text([145.0,95.0,110.0,80.0],0).left_text_headings(),

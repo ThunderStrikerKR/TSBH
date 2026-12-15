@@ -381,6 +381,59 @@ fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
 }
 
 #[test]
+fn existing_pending_direct_route_recovers_missing_tariff_with_backup(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","QUICK"]},
+        {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+    ]);
+    fixture["settings"]["senderProfiles"]=json!([{
+        "id":"sender:upgrade","name":"합성 기존 송하인","active":true,
+        "legacyDefault":true,"address":"가상로 1","phone":"02-1234-5678"
+    }]);
+    fixture["settings"]["salesChannels"].as_array_mut().unwrap().push(json!({
+        "id":"legacy-intake:DIRECT_SHIPMENT_V1","name":"직접발송","active":false,
+        "showInReception":true,"legacyIntakeRoute":"DIRECT_SHIPMENT_V1",
+        "businessId":"business:synthetic","senderId":"sender:upgrade","platform":"발주서 접수"
+    }));
+    fixture["shipping"]["amountTariffs"]=json!([{
+        "id":"other-amount","name":"별도 운임","current":{"version":"other-v","at":"2026-12-14T00:00:00Z","freeThreshold":50000,"baseFee":2500},"history":[]
+    }]);
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    assert_eq!(before["settings"]["legacySalesRoutesMigrated"],true);
+    let metadata=bando_data_access::read_v2_settings_snapshot(&conn).unwrap();
+    assert!(bando_data_access::legacy_directory_upgrade_needed(&metadata["settings"]));
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let saved=get_snapshot(&conn).unwrap();
+    let tariff=&saved["shipping"]["amountTariffs"][1];
+    assert_eq!(tariff["id"],"legacy-direct-amount");
+    assert_eq!(tariff["name"],"기본 소매 운임");
+    assert_eq!(tariff["current"]["freeThreshold"],80000);
+    assert_eq!(tariff["current"]["baseFee"],3000);
+    assert_eq!(tariff["history"],json!([]));
+    let mut expected=before.clone();
+    expected["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    expected["shipping"]["amountTariffs"].as_array_mut().unwrap().push(tariff.clone());
+    expected["settings"]["salesChannels"][1]["policy"]=json!({
+        "version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL_QUICK",
+        "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER",
+        "freight":{"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"},
+        "vat":{"enabled":true,"rateBps":0}
+    });
+    expected["settings"]["salesChannels"][1]["active"]=json!(true);
+    assert_eq!(saved,expected);
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+    drop(conn);
+    let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+}
+
+#[test]
 fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker(){
     for (already_migrated,reuse,stored_name) in [
         (false,false,Some("합성 기존 송하인")),(true,false,Some("합성 기존 송하인")),
@@ -650,6 +703,28 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     let next=bando_data_access::prepare_legacy_sales_routes(&edited).unwrap().unwrap();
     assert!(next["settings"]["salesChannels"][2].get("policy").is_none());
     assert_eq!(next["shipping"],edited["shipping"]);
+    let mut inactive=before.clone();
+    inactive["shipping"]["amountTariffs"][0]["active"]=json!(false);
+    let next=bando_data_access::prepare_legacy_sales_routes(&inactive).unwrap().unwrap();
+    assert!(next["settings"]["salesChannels"][2].get("policy").is_none());
+    assert_eq!(next["shipping"],inactive["shipping"]);
+    let mut collision=before.clone();
+    collision["shipping"]["amountTariffs"][0]["id"]=json!("user-amount");
+    let next=bando_data_access::prepare_legacy_sales_routes(&collision).unwrap().unwrap();
+    assert!(next["settings"]["salesChannels"][2].get("policy").is_none());
+    assert_eq!(next["shipping"],collision["shipping"]);
+    let mut used_direct=before.clone();
+    used_direct["shipping"]["amountTariffs"]=json!([]);
+    used_direct["orders"]=json!([{"id":"old-direct","salesChannelId":"legacy-intake:DIRECT_SHIPMENT_V1","confirmedAt":"2026-11-01"}]);
+    let next=bando_data_access::prepare_legacy_sales_routes(&used_direct).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"][2],used_direct["settings"]["salesChannels"][2]);
+    assert_eq!(next["shipping"],used_direct["shipping"]);
+    let mut deleted=before.clone();
+    deleted["shipping"]["amountTariffs"]=json!([]);
+    deleted["settings"]["salesChannels"].as_array_mut().unwrap().remove(2);
+    let next=bando_data_access::prepare_legacy_sales_routes(&deleted).unwrap().unwrap();
+    assert_eq!(next["shipping"],deleted["shipping"]);
+    assert_eq!(next["settings"]["salesChannels"].as_array().unwrap().len(),3);
     let mut ambiguous=before.clone();
     ambiguous["settings"]["businessProfiles"].as_array_mut().unwrap().push(
         json!({"id":"other","name":"다른 사업자","active":true}));

@@ -2556,3 +2556,8 @@
 - 기존 native render/compact choice geometry 테스트의 실제 업무 선택 5개 및 목록 표기/높이 기대 정정, 역사적 code fixture 보존. 기존 SQLite 통합 모듈에 설정만 보완하고 재개방/멱등성/백업 1회/역사 원본 보호 검사 추가. 동일 기존 Rust workflow 완료 및 output 거부 테스트에 신규 code 추가. 소스 PATCH/PARTIAL, 최신 실제 CI/운영 DB/Windows 미검증. Work/새 브랜치/수동 CI/추가 빌드/운영 DB 직접 변경 없음.
 
 - 원자적 main 병행 변경 170a843a3cdf095dbb31eb36c2c59f0ea0a2fe55의 송하인 공란 기본값 및 기존 회귀 검사를 유지하여 재합성. 병행 source 삭제 없음.
+
+#### 340차 후속 Q1 — 기존 금액별 운임 자동이관 및 수동 등록 버튼 폐지 (2026-12-15 KST)
+- 사용자 승인: 기존 운임 등록 버튼 없이 기존 사용 운임을 자동 이관. 기준 MAIN acc68fd9d0a9de3be071566fd3c19c0b6ca7c2d8. freight_manager.rs의 공통 금액별 운임 관리 버튼은 기존 save_amount_tariff 빈 payload로 기본 소매 운임(8만원 이상 무료/미만 3천원)만 등록. 최초 prepare_legacy_sales_routes는 이를 자동 등록했으나 완료 marker 후 pending 복구에서는 누락. 기존 직접발송의 구 고정 운임과 동일한 amount_freight::LEGACY_DIRECT_TARIFF 및 기존 action_payload/저장 검증 사용.
+- 최초 및 완료 marker 이후 repair_pending_legacy_sales_routes 진입에서 명시 예약 pending 직접발송 및 실제 주문/배송 등 사용 참조 없는 경우만 누락 운임을 자동 등록. 신규 DB/삭제된 경로/기존 정책/사용 중 경로/동일 명칭 충돌/변경 또는 사용 중지된 운임은 추정 등록·덮어쓰기·활성화 금지. 송하인·사업자 등 다른 유효 참조도 충족된 경우에만 기존 직접발송 정책 완성 및 활성화. 기존 배송 그룹/개별·조합 운임·이력, 주문/상품·다른 정책 보존. 동일 backup/CAS/startup 경로, 새 marker/이관 관리 기능 없음. 승인된 공통 운임 관리 수동 기존 운임 등록 버튼만 제거. 신규 등록·기존 편집·내부 호환 action 유지.
+- 기존 SQLite 통합 모듈에 완료 marker 이후 운임 누락의 자동 등록/정책 연결/다른 운임과 전체 DB 보호/백업 1회/재개방·멱등성 검증 추가, 기존 modified/inactive/이름 충돌/사용 및 삭제된 경로 보호 검사 보강. 기존 신규 DB 제외 및 최초 이관 fixture 보존. UI 검수 JSON NOT_VERIFIED 갱신. 실제 Rust/SQLite/Windows/운영 DB 실행 미확보, PATCH/PARTIAL, 배포 BLOCKED. 직전 병행 직접 인계 변경 보존. Work/새 브랜치/수동 CI/추가 빌드/운영 DB 변경 없음.

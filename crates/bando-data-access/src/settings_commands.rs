@@ -177,6 +177,26 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
     }
     Ok(())
 }
+/// Register the historical direct-shipment tariff only when an unconfigured,
+/// unused reserved route establishes its need. The same action serves first
+/// upgrade and recovery after the one-time marker. Never replace an existing
+/// policy, even if edited/disabled, or duplicate an existing name.
+fn repair_legacy_direct_tariff(before:&Value,next:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{pending_legacy_intake_route,LEGACY_DIRECT_ROUTE};
+    use crate::rules::amount_freight::{registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF_NAME};
+    if !dispatch_list(&next["settings"]["salesChannels"]).iter().any(|row|
+        pending_legacy_intake_route(row)==Some(LEGACY_DIRECT_ROUTE)&&
+        !legacy_route_has_receipts(before,dispatch_text(row,"id"))){return Ok(());}
+    let shipping=&next["shipping"];
+    if registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID)?.is_none()&&
+        !dispatch_list(&shipping["amountTariffs"]).iter().any(|r|dispatch_name(r)==LEGACY_DIRECT_TARIFF_NAME){
+        let payload=crate::shipping_action::action_payload("save_amount_tariff",&serde_json::json!({}),next)?;
+        let saved=crate::rules::execute("apply_shipping_action",payload)?;
+        next["shipping"]=saved["shipping"].clone();
+    }
+    Ok(())
+}
+
 /// Repair only the reserved incomplete rows left by an earlier upgrade.
 /// Do not reset the one-time marker, recreate deleted routes, change a
 /// configured policy, or reinterpret a receipt that already used a route.
@@ -184,6 +204,7 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
     use crate::rules::sales_channel_policy::{pending_legacy_intake_route,legacy_template_policy,
         CurrentSalesChannelPolicy,TransactionType,SenderPolicy,FulfillmentMethods,LEGACY_DIRECT_ROUTE};
     use crate::rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
+    repair_legacy_direct_tariff(before,next)?;
     let settings=&next["settings"];
     let mut channels=dispatch_list(&settings["salesChannels"]).to_vec();
     let active=dispatch_list(&settings["businessProfiles"]).iter().filter(|row|row["active"]!=false).collect::<Vec<_>>();
@@ -360,7 +381,6 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     }
     // Reuse only an existing or safely imported linked, usable sender.
     let sender=crate::rules::sender_profile::selectable_legacy_sender_id(&next["settings"]);
-    let mut registered_direct=false;
     for (key,label) in LEGACY_TEMPLATES{
         if scoped&&matches!(key,"AGENCY"|"DEALER"){
             for (group,group_label) in [("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")]{
@@ -410,7 +430,6 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         if !scoped{if let Some(id)=business{row["businessId"]=serde_json::json!(id);}}
         if key!="AGENCY"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
         channels.push(row);
-        if key==crate::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE{registered_direct=true;}
     }
     // Connect the old account to each explicitly assigned B2B destination.
     // The old group recommendation is not a bank-account ownership rule.
@@ -439,20 +458,6 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
             .ok_or("기존 반도매 가격 단계 누락")?;
         semi["name"]=serde_json::json!("반도매");
         next["settings"]["priceTiers"]=slots;
-    }
-    // Register the exact old direct-shipment tariff through the existing
-    // freight action. A registered ID (including a user-edited rate) or
-    // another row with the same name is not replaced or duplicated.
-    if registered_direct||channels.iter().any(|row|
-        crate::rules::sales_channel_policy::pending_legacy_intake_route(row)==Some("DIRECT_SHIPMENT_V1")){
-        use crate::rules::amount_freight::{registered_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF_NAME};
-        let shipping=&state["shipping"];
-        if registered_amount_tariff(shipping,LEGACY_DIRECT_TARIFF_ID)?.is_none()&&
-            !dispatch_list(&shipping["amountTariffs"]).iter().any(|r|dispatch_name(r)==LEGACY_DIRECT_TARIFF_NAME){
-            let payload=crate::shipping_action::action_payload("save_amount_tariff",&serde_json::json!({}),state)?;
-            let saved=crate::rules::execute("apply_shipping_action",payload)?;
-            next["shipping"]=saved["shipping"].clone();
-        }
     }
     next["settings"]["salesChannels"]=serde_json::json!(channels);
     repair_pending_legacy_sales_routes(state,&mut next)?;
