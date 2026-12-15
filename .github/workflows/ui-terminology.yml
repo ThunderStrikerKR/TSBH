@@ -18,7 +18,12 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: runner.environment != 'self-hosted'
         with:
           python-version: '3.12'
+      - name: Use installed Python on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: python -c "import sys; print(sys.version); sys.exit(0 if (3, 12) <= sys.version_info < (4,) else 'Python 3.12 or newer (3.x) required')"
       - name: Reject prohibited UI wording and unreviewed exceptions
         run: python scripts/check-ui-terminology.py
