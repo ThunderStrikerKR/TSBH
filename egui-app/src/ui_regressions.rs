@@ -1904,7 +1904,7 @@ pub(crate) mod general_screen_geometry_tests {
                         "settings form {kind} has missing native selectors");
                     if kind==1{
                         let checks=controls.iter().filter(|s|s.role=="checkbox").collect::<Vec<_>>();
-                        assert_eq!(checks.len(),6,"all capability checkboxes must belong to the scroll form");
+                        assert_eq!(checks.len(),5,"all capability checkboxes must belong to the scroll form");
                         for (i,a) in checks.iter().enumerate(){
                             for b in &checks[i+1..]{
                                 let overlap=a.rect.intersect(b.rect);
@@ -2050,17 +2050,17 @@ pub(crate) mod general_screen_geometry_tests {
         assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
         assert!(page.geometry_dispatch_fulfillment_state().0.get("fulfillmentMethods").is_none());
         open(&mut page);
-        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"취소");
+        click(&mut page,"택배");click(&mut page,"직접 인계");click(&mut page,"취소");
         assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
         assert!(page.geometry_dispatch_fulfillment_state().0.get("fulfillmentMethods").is_none());
         open(&mut page);
-        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"적용");
-        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","PICKUP"]));
+        click(&mut page,"택배");click(&mut page,"직접 인계");click(&mut page,"적용");
+        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","DIRECT_HANDOVER"]));
         assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
         open(&mut page);
-        click(&mut page,"택배");click(&mut page,"방문 수령");click(&mut page,"적용");
+        click(&mut page,"택배");click(&mut page,"직접 인계");click(&mut page,"적용");
         assert_eq!(page.geometry_dispatch_fulfillment_state().1.unwrap()["fulfillmentMethods"],serde_json::json!([]));
-        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","PICKUP"]));
+        assert_eq!(page.geometry_dispatch_fulfillment_state().0["fulfillmentMethods"],serde_json::json!(["PARCEL","DIRECT_HANDOVER"]));
         click(&mut page,"취소");
 
         // Exercise the moved management commands through native painted buttons,
@@ -2358,7 +2358,7 @@ pub(crate) mod general_screen_geometry_tests {
     fn assert_dispatch_fulfillment_registry_content(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,
             assert_caption_visibility,assert_rect_geometry,ComponentGeometry};
-        const FULL:&str="택배, 화물, 직접 전달, 퀵 배송, 방문 수령, 기타";
+        const FULL:&str="택배, 화물, 직접 인계, 퀵 배송, 기타";
         fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
             let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
             assert_eq!(cells.len(),12,"three actual dispatch rows with four data columns");
@@ -2448,7 +2448,7 @@ pub(crate) mod general_screen_geometry_tests {
             let muted=typography::management_table_cell_color_with_state(
                 typography::ManagementTableCellRole::Muted,theme::TextState::Normal);
             assert!(!colors.is_empty()&&colors.iter().all(|ink|*ink==muted),"inactive fulfillment ink");
-            // Hover fitting cells first, then the six-method row. Clear
+            // Hover fitting cells first, then the five-method row. Clear
             // hover between cases; no repeated motion may reset native timing.
             for &(index,label,cell_rect,cell_clip,overflow) in captions.iter().skip(1).chain(captions.iter().take(1)){
                 let _=draw(vec![egui::Event::PointerGone]);
@@ -2493,7 +2493,7 @@ pub(crate) mod general_screen_geometry_tests {
                 "click on overflowing fulfillment cell must open the correct original row");
             assert_eq!(page.geometry_dispatch_detail_state().0,&original,"hover/click must not change settings");
         }
-        assert!(exercised_overflow,"at least one real six-method cell must exercise the overflow tooltip");
+        assert!(exercised_overflow,"at least one real five-method cell must exercise the overflow tooltip");
     }
 
     #[test]

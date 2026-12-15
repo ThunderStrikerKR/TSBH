@@ -267,8 +267,7 @@ fn shipment_entry(
             money_kv(card,"출고 운임",&freight,theme::TextState::value(ship["actualFreight"].as_object().is_some_and(|o|o.values().any(|v|v.as_i64().is_some()))));
             if ship["fulfillmentSnapshot"].is_object(){
                 let method=field(&ship["fulfillmentSnapshot"],"method");
-                let label=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
-                    .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+                let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
                 text_kv(card,"상품 인도 방식",label);
                 text_kv(card,"인도 상태",if ship["delivery"].is_object(){"완료"}else{"대기"});
             }else if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true || ship["recipientSnapshot"]["quickDelivery"]==true{

@@ -242,14 +242,14 @@ pub(super) fn business_lookup_controls(
 
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
-pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;6]){
+pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;5]){
     let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
     crate::popup::modal_grid_row(ui,"상품 인도 방식",|line|{
         crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);
     });
 }
 
-/// The dispatch form has a finite maximum: three field rows, all six
+/// The dispatch form has a finite maximum: three field rows, all five
 /// fulfillment choices, all three management commands in edit mode, and
 /// one reserved status row. Values, validation, and permissions cannot
 /// shrink or grow the window. Narrow widths include the responsive fallback

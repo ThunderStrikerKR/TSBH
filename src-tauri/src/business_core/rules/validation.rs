@@ -60,7 +60,7 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
             .collect::<HashSet<_>>();
         let modes=field(snapshot,"dispatchModes");
         if !flag(s,"transferred")||flag(recipient,"quickDelivery")||
-            !matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")||
+            !super::sales_channel_policy::is_noncarrier_handover(method)||
             !terms.is_some_and(|(_,m,_)|m==method)||
             origins.is_empty()||modes.as_object().is_none_or(|m|m.len()!=origins.len())||
             origins.iter().any(|o|!matches!(str_field(modes,o),"DIRECT"|"REQUEST"))||

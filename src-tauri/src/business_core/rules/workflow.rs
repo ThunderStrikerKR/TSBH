@@ -75,10 +75,9 @@ fn handover_request_text(ship:&Value,order:&Value,row:&Value,origin:&str)->Optio
     let method=str_field(snapshot,"method");
     if !flag(ship,"transferred")||flag(ship,"legacyArchived")||
         has_value(field(order,"deletedAt"))||has_value(field(ship,"delivery"))||
-        !matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER")||
+        !super::sales_channel_policy::is_noncarrier_handover(method)||
         str_field(field(snapshot,"dispatchModes"),origin)!="REQUEST"{return None;}
-    let label=super::sales_channel_policy::FULFILLMENT_METHODS.iter()
-        .find(|(code,_)|*code==method).map(|(_,label)|*label)?;
+    let label=super::sales_channel_policy::fulfillment_label(method)?;
     let mut lines=vec![format!("{label} 출고 요청"),format!("수취인: {}",str_field(row,"name"))];
     for key in ["mobile","phone"]{
         let number=str_field(row,key).trim();
@@ -2185,7 +2184,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if field(ship,"fulfillmentSnapshot").is_object(){
                 let snapshot=field(ship,"fulfillmentSnapshot");
                 let method=str_field(snapshot,"method");
-                if !matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"OTHER") ||
+                if !super::sales_channel_policy::is_noncarrier_handover(method) ||
                     flag(ship,"legacyArchived")||has_value(field(&order,"deletedAt")){
                     return Err("인도 완료할 주문을 확인하세요.".into());
                 }
@@ -2616,7 +2615,7 @@ mod quick_delivery_workflow_tests{
         assert!(validate_current_transfer(&state,&parcel,&row).is_err());
         assert!(validate_current_completion(&state,&quick,&row,"QUICK").is_ok());
         row["quickDelivery"]=json!(false);
-        for method in ["CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
+        for method in ["CARGO","SELF_DELIVERY","PICKUP","DIRECT_HANDOVER","OTHER"]{
             let order=frozen_fulfillment(method);
             assert!(validate_current_transfer(&state,&order,&row).is_ok());
             assert!(validate_current_completion(&state,&order,&row,"PARCEL").is_err());
@@ -2640,7 +2639,7 @@ mod quick_delivery_workflow_tests{
 
     #[test]
     fn explicit_nonparcel_handover_is_not_a_parcel_delivery_or_cost_approval(){
-        for method in ["CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
+        for method in ["CARGO","SELF_DELIVERY","PICKUP","DIRECT_HANDOVER","OTHER"]{
             let mut order=frozen_fulfillment(method);
             order["recipients"]=json!([{"id":"r","items":[{"origin":"STORE"}]}]);
             let state=json!({"orders":[order],"workflow":{"queue":[],"events":[],"shipments":[{

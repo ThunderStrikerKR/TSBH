@@ -87,13 +87,13 @@ pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String
     };
     let methods=value.as_array().ok_or("상품 인도 방식 목록 형식 오류")?;
     if methods.is_empty(){return Err("상품 인도 방식을 하나 이상 선택하세요.".into());}
-    let mut seen=[false;DISPATCH_FULFILLMENT_METHODS.len()];
+    let mut seen=std::collections::HashSet::new();
     for method in methods{
         let code=method.as_str().ok_or("상품 인도 방식 코드 형식 오류")?;
-        let index=DISPATCH_FULFILLMENT_METHODS.iter().position(|(known,_)|*known==code)
-            .ok_or("등록되지 않은 상품 인도 방식입니다.")?;
-        if seen[index]{return Err("상품 인도 방식이 중복되었습니다.".into());}
-        seen[index]=true;
+        if crate::rules::sales_channel_policy::fulfillment_label(code).is_none(){
+            return Err("등록되지 않은 상품 인도 방식입니다.".into());
+        }
+        if !seen.insert(code){return Err("상품 인도 방식이 중복되었습니다.".into());}
     }
     Ok(())
 }
@@ -570,10 +570,57 @@ fn legacy_location_upgrade_needed(settings:&Value)->bool{
     settings.get("dispatchLocations").is_none()||
         dispatch_list(&settings["dispatchLocations"]).iter().any(legacy_location_needs_capabilities)
 }
+/// Only mutable directory settings are consolidated. Never rewrite order,
+/// shipment, receipt or confirmation snapshots. Existing explicit options
+/// are mapped, not replaced by an inferred delivery capability.
+fn old_handover_code(value:&Value)->bool{
+    matches!(value.as_str(),Some("SELF_DELIVERY"|"PICKUP"))
+}
+fn has_old_handover(value:&Value)->bool{
+    old_handover_code(&value["fulfillmentMethod"])||
+        dispatch_list(&value["fulfillmentMethods"]).iter().any(old_handover_code)
+}
+fn direct_handover_upgrade_needed(settings:&Value)->bool{
+    dispatch_list(&settings["dispatchLocations"]).iter().any(|row|
+        dispatch_list(&row["fulfillmentMethods"]).iter().any(old_handover_code))||
+    dispatch_list(&settings["salesChannels"]).iter().any(|row|
+        row["policy"]["version"]==crate::rules::sales_channel_policy::CURRENT_VERSION&&has_old_handover(&row["policy"]))
+}
+fn unify_handover_array(value:&mut Value){
+    use crate::rules::sales_channel_policy::{canonical_fulfillment,DIRECT_HANDOVER};
+    let Some(items)=value.as_array_mut()else{return;};
+    let mut handover=false;
+    items.retain_mut(|item|{
+        if item.as_str().is_some_and(|code|canonical_fulfillment(code)==DIRECT_HANDOVER){
+            if handover{return false;}
+            *item=serde_json::json!(DIRECT_HANDOVER);handover=true;
+        }
+        true
+    });
+}
+fn repair_direct_handover_settings(settings:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{read_channel_policy,DIRECT_HANDOVER,CURRENT_VERSION};
+    for row in settings.get_mut("dispatchLocations").and_then(Value::as_array_mut).into_iter().flatten(){
+        if dispatch_list(&row["fulfillmentMethods"]).iter().any(old_handover_code){
+            validate_dispatch_fulfillment(row,true)?;
+            unify_handover_array(&mut row["fulfillmentMethods"]);
+        }
+    }
+    for row in settings.get_mut("salesChannels").and_then(Value::as_array_mut).into_iter().flatten(){
+        if row["policy"]["version"]!=CURRENT_VERSION||!has_old_handover(&row["policy"]){continue;}
+        read_channel_policy(row)?;
+        if old_handover_code(&row["policy"]["fulfillmentMethod"]){
+            row["policy"]["fulfillmentMethod"]=serde_json::json!(DIRECT_HANDOVER);
+        }else{unify_handover_array(&mut row["policy"]["fulfillmentMethods"]);}
+        read_channel_policy(row)?;
+    }
+    Ok(())
+}
+
 /// Shared cheap startup admission; the migration itself owns authoritative
 /// checks, including the previous backup proof for already configured rows.
 pub fn legacy_directory_upgrade_needed(settings:&Value)->bool{
-    settings["legacySalesRoutesMigrated"]!=true||legacy_location_upgrade_needed(settings)||
+    settings["legacySalesRoutesMigrated"]!=true||legacy_location_upgrade_needed(settings)||direct_handover_upgrade_needed(settings)||
         legacy_sender_registry_upgrade(settings).is_some()||
         dispatch_list(&settings["salesChannels"]).iter().any(|row|
             crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()||
@@ -609,6 +656,11 @@ pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::
             let next=prepared.get_or_insert_with(||before.clone());
             repair_proven_first_upgrade(&before,&proof,next)?;
         }
+    }
+    if direct_handover_upgrade_needed(&before["settings"])||
+        prepared.as_ref().is_some_and(|next|direct_handover_upgrade_needed(&next["settings"])){
+        let next=prepared.get_or_insert_with(||before.clone());
+        repair_direct_handover_settings(&mut next["settings"])?;
     }
     let Some(next)=prepared.filter(|next|next!=&before)else{return Ok(false);};
     validate_business_directory(&next["settings"])?;

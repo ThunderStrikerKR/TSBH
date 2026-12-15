@@ -251,7 +251,7 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
         let mut policy=json!({"version":2,"transactionType":"B2B",
             "pricing":"CLIENT_TIER","sender":sender,"freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
         if index<=2{policy["fulfillmentMethod"]=json!("PARCEL_QUICK");}
-        else{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","SELF_DELIVERY"]);}
+        else{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","DIRECT_HANDOVER"]);}
         exact["settings"]["salesChannels"][index]["policy"]=policy;
         exact["settings"]["salesChannels"][index]["active"]=json!(true);
     }
@@ -292,7 +292,7 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
     // Migration identity must not become a hidden editor restriction.
     let expected=json!({"salesChannels":finished["settings"]["salesChannels"]});
     let mut edited=expected.clone();
-    edited["salesChannels"][5]["policy"]["fulfillmentMethod"]=json!("PICKUP");
+    edited["salesChannels"][5]["policy"]["fulfillmentMethod"]=json!("DIRECT_HANDOVER");
     edited["salesChannels"][5]["policy"]["sender"]=Value::Null;
     edited["salesChannels"][5]["policy"]["freight"]=Value::Null;
     edited["salesChannels"][5]["senderId"]=json!("");
@@ -304,6 +304,38 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
     drop(reopened);
     let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+}
+
+#[test]
+fn direct_handover_consolidates_live_settings_without_changing_history(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","SELF_DELIVERY","PICKUP","QUICK"]},
+        {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PICKUP","PARCEL"]}
+    ]);
+    fixture["settings"]["salesChannels"].as_array_mut().unwrap().push(json!({
+        "id":"direct-handover-test","name":"합성 인계","businessId":"business:synthetic","platform":"발주서 접수",
+        "active":false,"showInReception":false,"defaultDispatchLocationId":"STORE",
+        "policy":{"version":2,"transactionType":"B2B","fulfillmentMethods":["PICKUP","SELF_DELIVERY"],
+            "pricing":"CLIENT_TIER","sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}
+    }));
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    assert!(bando_data_access::legacy_directory_upgrade_needed(&before["settings"]));
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let after=get_snapshot(&conn).unwrap();
+    let mut expected=before.clone();
+    expected["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    expected["settings"]["dispatchLocations"][0]["fulfillmentMethods"]=json!(["PARCEL","DIRECT_HANDOVER","QUICK"]);
+    expected["settings"]["dispatchLocations"][1]["fulfillmentMethods"]=json!(["DIRECT_HANDOVER","PARCEL"]);
+    expected["settings"]["salesChannels"][1]["policy"]["fulfillmentMethods"]=json!(["DIRECT_HANDOVER"]);
+    assert_eq!(after,expected);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+    drop(conn);
+    let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),expected);
 }
 
 #[test]
@@ -327,7 +359,7 @@ fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
     for i in 0..2{expected["settings"]["dispatchLocations"][i]["fulfillmentMethods"]=json!(["PARCEL","QUICK"]);}
     assert_eq!(saved,expected);
     // Same predicate used by the settings dropdown and the save boundary.
-    let policy=json!({"version":2,"transactionType":"B2B","fulfillmentMethods":["PARCEL","QUICK","SELF_DELIVERY"],
+    let policy=json!({"version":2,"transactionType":"B2B","fulfillmentMethods":["PARCEL","QUICK","DIRECT_HANDOVER"],
         "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
     for id in ["STORE","FACTORY"]{
         let channel=json!({"id":"c","name":"합성 경로","businessId":"b","platform":"발주서 접수",
@@ -342,7 +374,7 @@ fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
     assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
     // A later explicit selection on a reserved origin is never overwritten.
     let mut edited=saved.clone();
-    edited["settings"]["dispatchLocations"][0]["fulfillmentMethods"]=json!(["PICKUP"]);
+    edited["settings"]["dispatchLocations"][0]["fulfillmentMethods"]=json!(["DIRECT_HANDOVER"]);
     let edited=write_snapshot(&mut conn,edited,saved["revision"].as_u64().unwrap(),true).unwrap();
     assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
     assert_eq!(get_snapshot(&conn).unwrap(),edited);
@@ -483,7 +515,7 @@ fn first_upgrade_backup_proves_untouched_inactive_dealer_but_not_later_user_edit
     for row in repaired["settings"]["salesChannels"].as_array().unwrap(){
         if row["legacyIntakeRoute"]=="DEALER"{
             assert_eq!(row["active"],true);
-            assert_eq!(row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));
+            assert_eq!(row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","DIRECT_HANDOVER"]));
         }
     }
     assert_eq!(repaired["orders"],old["orders"]);
@@ -564,7 +596,7 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     assert_eq!(rows[1]["senderId"],"s");
     assert_eq!(rows[1]["accountId"],"a");
     assert_eq!(rows[1]["policy"],json!({"version":2,"transactionType":"B2B",
-        "fulfillmentMethods":["PARCEL","QUICK","SELF_DELIVERY"],"pricing":"CLIENT_TIER",
+        "fulfillmentMethods":["PARCEL","QUICK","DIRECT_HANDOVER"],"pricing":"CLIENT_TIER",
         "sender":"REGISTERED_SENDER","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}));
     assert_eq!(rows[2]["policy"],json!({"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL_QUICK",
         "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER","freight":{"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"},
@@ -657,7 +689,7 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
             let expected_sender=if slot=="DEALER"{"REGISTERED_SENDER"}else{"RECOGNIZED_CLIENT"};
             let mut policy=json!({"version":2,"transactionType":"B2B",
                 "pricing":"CLIENT_TIER","sender":expected_sender,"freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
-            if slot=="DEALER"{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","SELF_DELIVERY"]);}
+            if slot=="DEALER"{policy["fulfillmentMethods"]=json!(["PARCEL","QUICK","DIRECT_HANDOVER"]);}
             else{policy["fulfillmentMethod"]=json!("PARCEL_QUICK");}
             assert_eq!(row["policy"],policy);
             if slot=="DEALER"{assert_eq!(&row["senderId"],sender);}

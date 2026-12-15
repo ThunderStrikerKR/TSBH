@@ -29,8 +29,7 @@ fn management_delivery_summary(state:&Value,order:&Value)->String{
         text(s,"orderId")==text(order,"id")&&s["legacyArchived"]!=true){
         if ship["fulfillmentSnapshot"].is_object(){
             let method=text(&ship["fulfillmentSnapshot"],"method");
-            let label=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
-                .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+            let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
             *handover.entry(label).or_default()+=1;
         }else if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true ||
             find(&order["recipients"],text(ship,"recipientId")).is_some_and(|r|r["quickDelivery"]==true){
@@ -869,8 +868,7 @@ impl ExcelManager{
                                 let sid=text(ship,"id");
                                 let name=find(&order["recipients"],text(ship,"recipientId")).map(|r|text(r,"name")).unwrap_or("");
                                 let method=text(&ship["fulfillmentSnapshot"],"method");
-                                let label=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
-                                    .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+                                let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
                                 if let Some(modes)=ship["fulfillmentSnapshot"]["dispatchModes"].as_object(){
                                     for (origin,mode) in modes{
                                         let key=format!("handover:{sid}:{origin}");

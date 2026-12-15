@@ -456,8 +456,7 @@ fn tracking_message(state:&Value,order_id:&str,tracking_order:&Value)->(String,b
             .unwrap_or("수취인");
         if field(ship,"fulfillmentSnapshot").is_object(){
             let method=str_field(field(ship,"fulfillmentSnapshot"),"method");
-            let label=super::sales_channel_policy::FULFILLMENT_METHODS.iter()
-                .find(|(code,_)|*code==method).map(|(_,label)|*label).unwrap_or("상품 인도");
+            let label=super::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
             let complete=field(ship,"delivery").is_object();
             let line=format!("{recipient_name} {label} {}",if complete{"인도 완료"}else{"인도 대기"});
             ready|=complete;

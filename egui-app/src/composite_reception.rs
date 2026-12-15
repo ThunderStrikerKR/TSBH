@@ -586,12 +586,13 @@ pub(crate) fn reception_origin_and_method(
     ui.horizontal(|bar|{
         if let Some((methods,current,enabled))=methods{
             let mut selected=current.to_owned();
-            let caption=bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
-                .find(|(code,_)|*code==current).map(|(_,label)|*label).unwrap_or("인도 방식 선택");
+            let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
             let width=bar.available_width().min(115.0).max(1.0);
             crate::dropdown::management_dropdown(bar,caption,width,enabled&&methods.len()>1,|menu|{
-                for (code,label) in bando_data_access::DISPATCH_FULFILLMENT_METHODS{
-                    if methods.iter().any(|m|m.as_str()==Some(code)){
+                // Current settings only admit the five canonical choices.
+                // The frozen order may still contain either historical code.
+                for code in methods.iter().filter_map(|m|m.as_str()){
+                    if let Some(label)=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(code){
                         crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
                     }
                 }

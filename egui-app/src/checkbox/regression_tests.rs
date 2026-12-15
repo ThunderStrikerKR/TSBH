@@ -185,7 +185,7 @@ mod shared_checkbox_rendered_geometry_tests{
         for width in [380.0,500.0,200.0]{
             let mut baseline:Option<Vec<Rect>>=None;
             for (checked,enabled) in [(false,true),(true,true),(true,false)]{
-                let mut selected=[checked;6];
+                let mut selected=[checked;5];
                 let mut expected=(0,0.0,0.0);
                 let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                     begin_component_geometry();
@@ -199,7 +199,7 @@ mod shared_checkbox_rendered_geometry_tests{
                 });
                 let samples=finish_component_geometry(screen);
                 let hits=samples.iter().filter(|s|s.role=="checkbox").map(|s|s.rect).collect::<Vec<_>>();
-                assert_eq!(hits.len(),6);
+                assert_eq!(hits.len(),5);
                 let ordered=labels.iter().map(|label|{
                     let text=crate::ui_test_support::painted_text_rects(&output,label);
                     *hits.iter().find(|hit|text.iter().any(|(ink,clip)|
@@ -223,14 +223,14 @@ mod shared_checkbox_rendered_geometry_tests{
                     }
                 }
                 // Independent literal baseline: do not compare only two consumers of the same token.
-                assert_eq!(expected.2,if expected.0==2{80.0}else{164.0});
+                assert_eq!(expected.2,if expected.0==2{80.0}else{136.0});
                 let bottom=ordered.iter().map(|r|r.bottom()).fold(f32::NEG_INFINITY,f32::max);
                 assert_geometry_value("compact choice","reserved height",bottom-ordered[0].top(),expected.2,1.0);
                 if let Some(previous)=&baseline{
                     for (old,now) in previous.iter().zip(&ordered){assert_rect_geometry("choice state",*now,*old,0.5);}
                 }
                 baseline=Some(ordered);
-                assert_eq!(selected,[checked;6]);
+                assert_eq!(selected,[checked;5]);
             }
         }
     }
@@ -294,7 +294,7 @@ mod shared_checkbox_rendered_geometry_tests{
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,1000.0));
         for scale in [1.0,1.25,1.5,2.0]{
             let ctx=test_context();
-            let mut selected=[false;6];
+            let mut selected=[false;5];
             let mut threshold=0.0;
             let mut previous_ids=None;
             // Prime font layout on the same DPI and use the actual width
@@ -347,7 +347,7 @@ mod shared_checkbox_rendered_geometry_tests{
                     assert!(before.expand(0.5).contains_rect(sample.rect));
                     assert!(sample.clip.expand(0.5).contains_rect(sample.rect));
                 }
-                assert_eq!(selected,[false;6]);
+                assert_eq!(selected,[false;5]);
             }
         }
     }

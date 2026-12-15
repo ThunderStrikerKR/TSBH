@@ -205,14 +205,14 @@ fn channel_price_choices(row:&Value,settings:&Value)->Vec<(String,String)>{
 #[cfg(test)]
 fn channel_set_fulfillment(row:&mut Value,selected:&str){
     let selected=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|
-        code==selected||selected=="PARCEL_QUICK"&&matches!(code,"PARCEL"|"QUICK"));
+        code==bando_data_access::native_rules::sales_channel_policy::canonical_fulfillment(selected)||selected=="PARCEL_QUICK"&&matches!(code,"PARCEL"|"QUICK"));
     channel_set_fulfillments(row,selected);
 }
-fn channel_fulfillment_selection(row:&Value)->[bool;6]{
+fn channel_fulfillment_selection(row:&Value)->[bool;5]{
     let methods=bando_data_access::native_rules::sales_channel_policy::FulfillmentMethods::parse(&row["policy"]).ok();
-    bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|methods.as_ref().is_some_and(|m|m.has(code)))
+    bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|methods.as_ref().is_some_and(|m|m.has_choice(code)))
 }
-fn channel_set_fulfillments(row:&mut Value,selected:[bool;6]){
+fn channel_set_fulfillments(row:&mut Value,selected:[bool;5]){
     row["policy"].as_object_mut().unwrap().remove("fulfillmentMethod");
     row["policy"]["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
         .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
@@ -293,7 +293,7 @@ fn migration_defaults_are_not_a_general_channel_setting(){
         assert_eq!(modal.row["name"],label);
         assert_eq!(modal.row["legacyIntakeRoute"],key);
         assert_eq!(modal.row["policy"]["transactionType"],if direct{"B2C"}else{"B2B"});
-        if key=="DEALER"{assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));}
+        if key=="DEALER"{assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","DIRECT_HANDOVER"]));}
         else{assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");}
         assert_eq!(modal.row["policy"]["pricing"],if direct{"RETAIL_PRICE"}else{"CLIENT_TIER"});
         assert_eq!(modal.row["policy"]["vat"],if direct{json!({"enabled":true,"rateBps":0})}else{json!({"enabled":false,"rateBps":1000})});
@@ -321,7 +321,7 @@ fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
     let modal=ChannelModal::from_row(row.clone(),false);
     assert_eq!(modal.row["id"],row["id"]);
     assert_eq!(modal.row["policy"]["transactionType"],"B2B");
-    assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","SELF_DELIVERY"]));
+    assert_eq!(modal.row["policy"]["fulfillmentMethods"],json!(["PARCEL","QUICK","DIRECT_HANDOVER"]));
     assert_eq!(modal.row["policy"]["sender"],"REGISTERED_SENDER");
     assert_eq!(modal.row["senderId"],"sender:existing");
     assert!(modal.row.get("businessId").is_none());
@@ -662,7 +662,7 @@ fn dispatch_duplicate(rows:&[Value],row:&Value)->bool{
 fn dispatch_mode_label(row:&Value)->&'static str{
     if row["mode"]=="REQUEST"{"출고 요청"}else{"직접 출고"}
 }
-fn dispatch_fulfillment_selection(row:&Value)->[bool;6]{
+fn dispatch_fulfillment_selection(row:&Value)->[bool;5]{
     bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(code,_)|
         bando_data_access::dispatch_supports_fulfillment(row,code))
 }

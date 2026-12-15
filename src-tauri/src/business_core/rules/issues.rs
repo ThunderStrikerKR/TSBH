@@ -530,10 +530,15 @@ pub(super) fn address_review_editable(order:&Value)->bool{
 /// Preserve all original evidence and the legacy state-free issue oracle.
 pub(super) fn retain_applicable_delivery_issues(state:&Value,order:&Value,issues:&mut Vec<Value>){
     let client=super::workflow::party(state,order).unwrap_or(&Value::Null);
-    if super::sales_channel_decision::current_order_terms(state,order,client)
-        .is_ok_and(|terms|terms.is_some_and(|(_,methods,_)|methods.has("PICKUP")&&
-            rows(field(order,"recipients")).iter().all(|row|methods.actual(row).is_ok_and(|m|m=="PICKUP")))){
-        issues.retain(|issue|!matches!(str_field(issue,"kind"),"ADDRESS"|"ADDRESS_REVIEW"|"CANDIDATE_address"));
+    if let Ok(Some((_,methods,_)))=super::sales_channel_decision::current_order_terms(state,order,client){
+        let recipients=rows(field(order,"recipients"));
+        // Retain the historical all-pickup behavior. In a new mixed order,
+        // only the direct handover recipient is exempt from carrier address review.
+        let all_pickup=methods.has("PICKUP")&&recipients.iter().all(|row|methods.actual(row).is_ok_and(|m|m=="PICKUP"));
+        issues.retain(|issue|!matches!(str_field(issue,"kind"),"ADDRESS"|"ADDRESS_REVIEW"|"CANDIDATE_address")||
+            !(all_pickup||recipients.iter().any(|row|
+                str_field(row,"id")==str_field(issue,"recipientId")&&
+                methods.actual(row).is_ok_and(|m|m=="DIRECT_HANDOVER"))));
     }
 }
 
@@ -1287,6 +1292,10 @@ fn pickup_ignores_only_delivery_address_requirements(){
     assert!(!pickup.iter().any(|i|i["kind"]=="ADDRESS"));
     assert!(pickup.iter().any(|i|i["kind"]=="CONTACT"));
     assert!(pickup.iter().any(|i|i["kind"]=="ITEM"));
+    order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("DIRECT_HANDOVER");
+    let mut handover=before.clone();
+    retain_applicable_delivery_issues(&state,&order,&mut handover);
+    assert_eq!(handover,pickup);
     order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!("CARGO");
     let mut cargo=before.clone();
     retain_applicable_delivery_issues(&state,&order,&mut cargo);

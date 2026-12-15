@@ -435,15 +435,16 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
-                // Pickup has no automatic delivery charge. An explicit
-                // customer charge remains a manual override, never a cost.
-                let pickup=actual==Some("PICKUP");
-                let default=if pickup{Some(0_i64)}else{None};
+                // Direct handover has no carrier charge by default. An
+                // explicit customer charge remains a manual override, never a cost.
+                let no_carrier_charge=actual.is_some_and(super::sales_channel_policy::optional_delivery_address);
+                let default=if no_carrier_charge{Some(0_i64)}else{None};
                 bundles.push(json!({
                     "key":key,"recipientId":field(recipient,"id"),"origin":origin,
                     "items":items,"versions":{},"description":"",
                     "recommendation":default,"baseRecommendation":default,
-                    "reason":if pickup{"방문 수령 기본 운임 없음"}else{"직접 운임 확인 필요"},"source":"MANUAL"
+                    "reason":match actual{Some("PICKUP")=>"방문 수령 기본 운임 없음",
+                        Some("DIRECT_HANDOVER")=>"직접 인계 기본 운임 없음",_=>"직접 운임 확인 필요"},"source":"MANUAL"
                 }));
                 continue;
             }

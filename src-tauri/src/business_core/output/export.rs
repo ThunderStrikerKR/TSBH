@@ -381,7 +381,7 @@ mod sender_review_tests {
         state["workflow"]["shipments"][0]["step"]=json!(2);
         assert!(prepare(&state,&json!(["q"]),"STORE").is_err());
         state["workflow"]["shipments"][0]["step"]=json!(4);
-        for method in ["QUICK","CARGO","SELF_DELIVERY","PICKUP","OTHER"]{
+        for method in ["QUICK","CARGO","SELF_DELIVERY","PICKUP","DIRECT_HANDOVER","OTHER"]{
             state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!(method);
             state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["freight"]=serde_json::Value::Null;
             assert!(prepare(&state,&json!(["q"]),"STORE").unwrap_err().contains("택배 인도 방식"));

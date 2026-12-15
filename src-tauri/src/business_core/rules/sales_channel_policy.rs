@@ -186,15 +186,36 @@ impl SalesChannelPolicy {
 pub const CURRENT_VERSION:u64=2;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TransactionType{B2B,B2C}
-pub const FULFILLMENT_METHODS:[(&str,&str);6]=[
-    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 전달"),
-    ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
+pub const DIRECT_HANDOVER:&str="DIRECT_HANDOVER";
+pub const FULFILLMENT_METHODS:[(&str,&str);5]=[
+    ("PARCEL","택배"),("CARGO","화물"),(DIRECT_HANDOVER,"직접 인계"),
+    ("QUICK","퀵 배송"),("OTHER","기타"),
 ];
+/// Historical codes remain readable with their original evidence and captions.
+const HISTORICAL_HANDOVER:[(&str,&str);2]=[("SELF_DELIVERY","직접 전달"),("PICKUP","방문 수령")];
+pub fn fulfillment_label(method:&str)->Option<&'static str>{
+    FULFILLMENT_METHODS.iter().chain(HISTORICAL_HANDOVER.iter())
+        .find(|(code,_)|*code==method).map(|(_,label)|*label)
+}
+pub fn canonical_fulfillment(method:&str)->&str{
+    if matches!(method,"SELF_DELIVERY"|"PICKUP"){DIRECT_HANDOVER}else{method}
+}
+pub fn is_noncarrier_handover(method:&str)->bool{
+    matches!(method,"CARGO"|"SELF_DELIVERY"|"PICKUP"|"DIRECT_HANDOVER"|"OTHER")
+}
+/// The canonical direct handover requires no carrier address or automatic
+/// customer freight. Historical pickup keeps its previous behavior.
+pub fn optional_delivery_address(method:&str)->bool{matches!(method,"PICKUP"|"DIRECT_HANDOVER")}
+/// Keep distinct historical actual methods distinct unless a new unified
+/// capability participates in the comparison.
+fn same_location_method(a:&str,b:&str)->bool{
+    a==b||(a==DIRECT_HANDOVER||b==DIRECT_HANDOVER)&&canonical_fulfillment(a)==canonical_fulfillment(b)
+}
 /// This is a channel capability, not an actual delivery method or location code.
 pub const PARCEL_QUICK:&str="PARCEL_QUICK";
 pub fn policy_has_parcel(method:&str)->bool{matches!(method,"PARCEL"|PARCEL_QUICK)}
 pub fn valid_policy_fulfillment(method:&str)->bool{
-    method==PARCEL_QUICK||FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)
+    method==PARCEL_QUICK||fulfillment_label(method).is_some()
 }
 pub fn shipment_fulfillment_method(method:&str,quick:bool)->&str{
     if method==PARCEL_QUICK{if quick{"QUICK"}else{"PARCEL"}}else{method}
@@ -208,9 +229,9 @@ pub fn dispatch_supports_channel_fulfillment(row:&Value,method:&str)->bool{
 }
 /// One shared capability predicate for settings and actual fulfillment.
 pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
-    FULFILLMENT_METHODS.iter().any(|(code,_)|*code==method)&&
+    fulfillment_label(method).is_some()&&
         row["fulfillmentMethods"].as_array().is_some_and(|methods|
-            methods.iter().any(|value|value.as_str()==Some(method)))
+            methods.iter().any(|value|value.as_str().is_some_and(|code|same_location_method(code,method))))
 }
 
 /// A policy is a set of allowed methods; a recipient selects one actual method.
@@ -233,7 +254,7 @@ impl FulfillmentMethods{
                     .ok_or("상품 인도 방식을 하나 이상 선택하세요.")?;
                 let mut methods=Vec::new();
                 for entry in entries{
-                    let code=entry.as_str().filter(|code|FULFILLMENT_METHODS.iter().any(|(m,_)|m==code))
+                    let code=entry.as_str().filter(|code|fulfillment_label(code).is_some())
                         .ok_or("상품 인도 방식 선택값을 확인하세요.")?;
                     if methods.iter().any(|m:&String|m==code){
                         return Err("상품 인도 방식 선택값이 중복되었습니다.".into());
@@ -251,9 +272,14 @@ impl FulfillmentMethods{
             Self::Choices(methods)=>methods.iter().any(|m|m==code),
         }
     }
+    /// The settings projection has five choices; historical actual codes
+    /// remain exact in frozen policies.
+    pub fn has_choice(&self,code:&str)->bool{
+        self.has(code)||code==DIRECT_HANDOVER&&(self.has("SELF_DELIVERY")||self.has("PICKUP"))
+    }
     pub fn is_legacy_pair(&self)->bool{matches!(self,Self::Legacy(method) if method==PARCEL_QUICK)}
     pub fn legacy_intake_default(key:&str)->Self{
-        if key=="DEALER"{Self::Choices(vec!["PARCEL".into(),"QUICK".into(),"SELF_DELIVERY".into()])}
+        if key=="DEALER"{Self::Choices(vec!["PARCEL".into(),"QUICK".into(),DIRECT_HANDOVER.into()])}
         else{Self::Legacy(PARCEL_QUICK.into())}
     }
     pub fn actual<'a>(&'a self,row:&Value)->Result<&'a str,String>{
@@ -264,7 +290,8 @@ impl FulfillmentMethods{
             Self::Legacy(method)=>Ok(shipment_fulfillment_method(method,quick)),
             Self::Choices(methods)=>{
                 if let Some(selected)=row.get("fulfillmentMethod").filter(|v|!v.is_null()){
-                    return methods.iter().find(|m|selected.as_str()==Some(m.as_str()))
+                    return methods.iter().find(|m|selected.as_str().is_some_and(|code|
+                        code==m.as_str()||m.as_str()==DIRECT_HANDOVER&&canonical_fulfillment(code)==DIRECT_HANDOVER))
                         .map(String::as_str).ok_or_else(||"배송 건의 상품 인도 방식을 확인하세요.".into());
                 }
                 // Match the old parcel/quick behavior when a prior draft has
@@ -276,7 +303,8 @@ impl FulfillmentMethods{
         }
     }
     pub fn supports_location(&self,row:&Value)->bool{
-        FULFILLMENT_METHODS.iter().any(|(method,_)|self.has(method)&&dispatch_supports_fulfillment(row,method))
+        FULFILLMENT_METHODS.iter().chain(HISTORICAL_HANDOVER.iter())
+            .any(|(method,_)|self.has(method)&&dispatch_supports_fulfillment(row,method))
     }
     pub fn write_to(&self,value:&mut Value){
         match self{
@@ -410,7 +438,7 @@ pub fn compatible_legacy_intake_route<'a>(channel:&'a Value,policy:&CurrentSales
     let methods=&policy.fulfillment_methods;
     let compatible=methods.is_legacy_pair()||
         matches!(methods,FulfillmentMethods::Choices(codes) if methods.has("PARCEL")&&methods.has("QUICK")&&
-            (codes.len()==2||slot==Some("DEALER")&&codes.len()==3&&methods.has("SELF_DELIVERY")));
+            (codes.len()==2||slot==Some("DEALER")&&codes.len()==3&&(methods.has("SELF_DELIVERY")||methods.has(DIRECT_HANDOVER))));
     if !compatible{return Ok(None);}
     Ok(slot.filter(|key|matches!((*key,policy.transaction_type,policy.sender),
         ("AGENCY",TransactionType::B2B,Some(SenderPolicy::RecognizedClient))|
@@ -746,6 +774,13 @@ fn multiple_fulfillment_capabilities_preserve_legacy_and_reject_invalid_choices(
     assert!(methods.actual(&json!({"fulfillmentMethod":"PICKUP"})).is_err());
     assert!(methods.supports_location(&json!({"fulfillmentMethods":["SELF_DELIVERY"]})));
     assert!(!methods.supports_location(&json!({"fulfillmentMethods":["PICKUP"]})));
+    let unified=FulfillmentMethods::legacy_intake_default("DEALER");
+    assert_eq!(unified.actual(&json!({"fulfillmentMethod":"PICKUP"})).unwrap(),DIRECT_HANDOVER);
+    assert_eq!(unified.actual(&json!({"fulfillmentMethod":"SELF_DELIVERY"})).unwrap(),DIRECT_HANDOVER);
+    assert!(unified.supports_location(&json!({"fulfillmentMethods":["PICKUP"]})));
+    assert!(methods.supports_location(&json!({"fulfillmentMethods":[DIRECT_HANDOVER]})));
+    assert!(unified.has_choice(DIRECT_HANDOVER));
+    assert_eq!(FULFILLMENT_METHODS.len(),5);
     for invalid in [json!([]),json!(["PARCEL","PARCEL"]),json!(["PARCEL_QUICK"]),json!(["UNKNOWN"]),json!("PARCEL")]{
         let mut bad=original.clone();bad["fulfillmentMethods"]=invalid;
         assert!(CurrentSalesChannelPolicy::parse(&bad).is_err());
