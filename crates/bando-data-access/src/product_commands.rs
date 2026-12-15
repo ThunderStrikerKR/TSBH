@@ -268,10 +268,9 @@ fn validate_product_sales_channels_with_staged(state:&Value,prior:&Value,product
 /// Identify the two reserved seller-scoped B2B slots, not arbitrary routes
 /// named after the former catalogs.
 pub(crate) fn legacy_scoped_product_route(row:&Value,group:&str)->bool{
-    use crate::rules::sales_channel_policy::legacy_intake_route;
-    matches!(group,"BANDOSTAND"|"BANDOMALL")&&
-        matches!(legacy_intake_route(row),Ok(Some(key @ ("AGENCY"|"DEALER")))
-            if row["id"].as_str()==Some(format!("legacy-intake:{group}:{key}").as_str()))
+    use crate::rules::sales_channel_policy::{legacy_intake_route,legacy_scoped_intake_id};
+    matches!(legacy_intake_route(row),Ok(Some(key))
+        if legacy_scoped_intake_id(group,key).is_some_and(|id|row["id"].as_str()==Some(id.as_str())))
 }
 
 /// First migration, or recovery with its exact verified before-image, may
@@ -281,7 +280,8 @@ pub(crate) fn legacy_scoped_product_route(row:&Value,group:&str)->bool{
 pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Value,
     proof:Option<&Value>)->Result<(),String>{
     use crate::rules::sales_channel_policy::{legacy_intake_route,pending_legacy_intake_route,
-        read_channel_policy,compatible_legacy_intake_route,ChannelPolicy};
+        read_channel_policy,compatible_legacy_intake_route,ChannelPolicy,legacy_scoped_intake_id};
+    use crate::rules::catalog_membership::LEGACY_GROUPS;
     let Some(products)=before.get("products")else{return Ok(());};
     let products=products.as_array().ok_or("상품 목록 오류")?;
     let original=proof.unwrap_or(before);
@@ -289,14 +289,14 @@ pub(crate) fn migrate_legacy_product_sales_channels(before:&Value,next:&mut Valu
     let channels=next["settings"]["salesChannels"].as_array().ok_or("판매 경로 목록 오류")?;
     let profiles=next["settings"]["businessProfiles"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut groups=std::collections::HashMap::<&str,Vec<String>>::new();
-    for group in ["BANDOSTAND","BANDOMALL"]{
+    for (group,_) in LEGACY_GROUPS{
         let mut owners=profiles.iter().filter(|b|b["legacyCatalogKey"]==group&&b["active"]!=false);
         let Some(owner)=owners.next()else{continue;};
         if owners.next().is_some(){continue;}
         let Some(owner_id)=owner["id"].as_str().filter(|id|!id.is_empty())else{continue;};
         let mut ids=Vec::new();
         for slot in ["AGENCY","DEALER"]{
-            let reserved=format!("legacy-intake:{group}:{slot}");
+            let reserved=legacy_scoped_intake_id(group,slot).ok_or("기존 판매 경로 식별 정보 오류")?;
             if previous.iter().any(|row|row["id"]==reserved){continue;}
             if let Some(row)=channels.iter().find(|row|row["id"]==reserved&&
                 row["businessId"].as_str()==Some(owner_id)&&

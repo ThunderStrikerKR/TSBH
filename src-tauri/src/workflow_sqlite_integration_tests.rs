@@ -915,6 +915,11 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
     let mut disabled=saved.clone();
     disabled["settings"]["salesChannels"][0]["active"]=json!(false);
     assert!(bando_data_access::prepare_legacy_sales_routes(&disabled).unwrap().is_none());
+    // An arbitrary configured ID carrying old provenance is not a reserved
+    // recovery identity. It remains independent of the startup repair.
+    let mut unrelated=disabled.clone();
+    unrelated["settings"]["salesChannels"][0]["id"]=json!("custom-agency");
+    assert!(bando_data_access::prepare_legacy_sales_routes(&unrelated).unwrap().is_none());
     let mut no_sender=before.clone();
     no_sender["settings"]["senderAddress"]=json!("");
     let next=bando_data_access::prepare_legacy_sales_routes(&no_sender).unwrap().unwrap();

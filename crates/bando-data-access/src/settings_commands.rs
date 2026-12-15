@@ -5,6 +5,7 @@
 
 use rusqlite::Connection;
 use serde_json::{Map,Value};
+use crate::rules::{catalog_membership::LEGACY_GROUPS,sales_channel_policy::{legacy_intake_id,legacy_scoped_intake_id}};
 
 /// Keep optional official evidence bound to the exact persisted address/postcode.
 /// A manual change must not leave a previous address's postal code or evidence.
@@ -271,7 +272,7 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),
 fn legacy_b2b_account_id<'a>(settings:&'a Value,owner:&Value)->Option<&'a str>{
     if !dispatch_text(owner,"accountId").is_empty(){return None;}
     let key=dispatch_text(owner,"legacyCatalogKey");
-    if !matches!(key,"BANDOSTAND"|"BANDOMALL"){return None;}
+    if !LEGACY_GROUPS.iter().any(|(id,_)|*id==key){return None;}
     let old=dispatch_text(&settings["brandAccounts"],key);
     if settings["brandAccounts"].get(key).is_some_and(|v|!v.is_string()){return None;}
     let id=if old.is_empty()&&key=="BANDOSTAND"{dispatch_text(settings,"defaultAccountId")}else{old};
@@ -409,7 +410,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         Some(rows)=>rows.as_array().ok_or("사업자 목록 형식 오류")?.clone(),
     };
     let mut scoped=false;
-    for (key,label) in [("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")]{
+    for (key,label) in LEGACY_GROUPS{
         let root=crate::category_root_id(key);
         let known=roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()));
         if !known{continue;}
@@ -428,10 +429,10 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     let sender=crate::rules::sender_profile::selectable_legacy_sender_id(&next["settings"]);
     for (key,label) in LEGACY_TEMPLATES{
         if scoped&&matches!(key,"AGENCY"|"DEALER"){
-            for (group,group_label) in [("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")]{
+            for (group,group_label) in LEGACY_GROUPS{
                 let Some(owner)=profiles.iter().find(|r|r["legacyCatalogKey"]==group&&r["active"]!=false)else{continue;};
                 let business_id=dispatch_text(owner,"id");
-                let id=format!("legacy-intake:{group}:{key}");
+                let id=legacy_scoped_intake_id(group,key).ok_or("기존 판매 경로 식별 정보 오류")?;
                 let name=format!("{group_label} {label}");
                 let mut mapped=false;
                 for row in &channels{
@@ -455,7 +456,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
             }
             continue;
         }
-        let id=format!("legacy-intake:{key}");
+        let id=legacy_intake_id(key);
         let mut mapped=false;
         for row in &channels{if legacy_intake_route(row)?==Some(key){mapped=true;break;}}
         if mapped||channels.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==label){continue;}
@@ -469,7 +470,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     }
     // Connect the old account to each explicitly assigned B2B destination.
     // The old group recommendation is not a bank-account ownership rule.
-    for key in ["BANDOSTAND","BANDOMALL"]{
+    for (key,_) in LEGACY_GROUPS{
         let businesses=profiles.iter()
             .filter(|b|b["legacyCatalogKey"]==key&&b["active"]!=false).collect::<Vec<_>>();
         let [owner]=businesses.as_slice()else{continue;};
@@ -513,26 +514,23 @@ fn legacy_price_recovery_candidate(settings:&Value)->bool{
     use crate::rules::sales_channel_policy::legacy_intake_route;
     settings.get("priceTiers").is_none()&&dispatch_list(&settings["salesChannels"]).iter().any(|row|{
         matches!(legacy_intake_route(row),Ok(Some(key))
-            if row["id"].as_str()==Some(format!("legacy-intake:{key}").as_str()))||
-        ["BANDOSTAND","BANDOMALL"].iter().any(|group|crate::product_commands::legacy_scoped_product_route(row,group))
+            if row["id"].as_str()==Some(legacy_intake_id(key).as_str()))||
+        LEGACY_GROUPS.iter().any(|(group,_)|crate::product_commands::legacy_scoped_product_route(row,group))
     })
 }
 
 fn legacy_scoped_membership_candidate(settings:&Value)->bool{
     dispatch_list(&settings["salesChannels"]).iter().any(|row|
-        ["BANDOSTAND","BANDOMALL"].iter().any(|group|crate::product_commands::legacy_scoped_product_route(row,group)))
+        LEGACY_GROUPS.iter().any(|(group,_)|crate::product_commands::legacy_scoped_product_route(row,group)))
 }
 
 /// A reserved identity is necessary, but does not by itself prove that
 /// the operator has not subsequently changed the inactive policy.
 fn configured_legacy_candidate(row:&Value)->Option<&str>{
-    use crate::rules::sales_channel_policy::{pending_legacy_intake_route,CURRENT_VERSION};
+    use crate::rules::sales_channel_policy::{reserved_legacy_intake_slot,CURRENT_VERSION};
     if row["active"]!=false||row["showInReception"]!=true||
         row["policy"]["version"]!=CURRENT_VERSION{return None;}
-    let mut reserved=row.clone();
-    reserved.as_object_mut()?.remove("policy");
-    pending_legacy_intake_route(&reserved)?;
-    row["legacyIntakeRoute"].as_str()
+    reserved_legacy_intake_slot(row)
 }
 fn legacy_route_has_receipts(state:&Value,id:&str)->bool{
     ["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
@@ -550,7 +548,7 @@ fn activate_completed_legacy_routes(before:&Value,next:&mut Value)->Result<(),St
     let original=dispatch_list(&settings["salesChannels"]);
     if !original.iter().any(|row|configured_legacy_candidate(row).is_some()){return Ok(());}
     let roots=crate::catalog_roots(next);
-    let unknown_owner=["BANDOSTAND","BANDOMALL"].iter().any(|group|{
+    let unknown_owner=LEGACY_GROUPS.iter().any(|(group,_)|{
         let root=crate::category_root_id(group);
         roots.iter().any(|r|r["id"].as_str()==Some(root.as_str()))&&
             !dispatch_list(&settings["businessProfiles"]).iter().any(|b|
@@ -722,7 +720,7 @@ fn missing_legacy_product_membership(conn:&Connection,settings:&Value)->Result<b
     let channels=dispatch_list(&settings["salesChannels"]);
     let eligible=|group:&'static str|channels.iter().any(|row|
         crate::product_commands::legacy_scoped_product_route(row,group)).then_some(group);
-    let groups=[eligible("BANDOSTAND"),eligible("BANDOMALL")];
+    let groups=LEGACY_GROUPS.map(|(group,_)|eligible(group));
     if groups.iter().all(Option::is_none){return Ok(false);}
     // NULL placeholders do not match a catalog. One EXISTS scan covers
     // both eligible catalogs, retaining the missing-vs-explicit-null test.

@@ -10,7 +10,7 @@ fn field<'a>(value:&'a Value,key:&str)->&'a str{
     value[key].as_str().unwrap_or("")
 }
 pub const MAX_CATEGORY_DEPTH:usize=4;
-const LEGACY_GROUPS:[(&str,&str);2]=[("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")];
+use crate::rules::catalog_membership::LEGACY_GROUPS;
 
 /// A registered business is the group authority. Legacy keys are explicit,
 /// stable compatibility links, independent of account bindings.

@@ -402,14 +402,25 @@ impl ChannelPolicy{
 /// qualify; it is never an executable channel or a partial v2 policy.
 pub fn pending_legacy_intake_route(channel:&Value)->Option<&str>{
     if channel["active"]!=false||channel.get("policy").is_some(){return None;}
+    reserved_legacy_intake_slot(channel)
+}
+
+/// Exact historic row IDs. A configured route may retain provenance even
+/// after policy edits; callers still own their state/evidence checks.
+pub fn legacy_intake_id(key:&str)->String{format!("legacy-intake:{key}")}
+pub fn legacy_scoped_intake_id(group:&str,key:&str)->Option<String>{
+    (matches!(key,"AGENCY"|"DEALER")&&
+        super::catalog_membership::LEGACY_GROUPS.iter().any(|(id,_)|*id==group))
+        .then(||format!("legacy-intake:{group}:{key}"))
+}
+pub fn reserved_legacy_intake_slot(channel:&Value)->Option<&str>{
     let key=channel["legacyIntakeRoute"].as_str()?;
     if !LEGACY_TEMPLATES.iter().any(|(slot,_)|*slot==key){return None;}
-    let id=format!("legacy-intake:{key}");
-    let scoped=matches!(key,"AGENCY"|"DEALER")&&
-        channel["businessId"].as_str().is_some_and(|id|!id.trim().is_empty())&&
-        ["BANDOSTAND","BANDOMALL"].iter().any(|group|
-            channel["id"].as_str()==Some(format!("legacy-intake:{group}:{key}").as_str()));
-    (channel["id"].as_str()==Some(id.as_str())||scoped).then_some(key)
+    let id=channel["id"].as_str()?;
+    let scoped=channel["businessId"].as_str().is_some_and(|id|!id.trim().is_empty())&&
+        super::catalog_membership::LEGACY_GROUPS.iter().any(|(group,_)|
+            legacy_scoped_intake_id(group,key).as_deref()==Some(id));
+    (id==legacy_intake_id(key)||scoped).then_some(key)
 }
 
 /// Stored migration identity. It is not an editable channel policy.

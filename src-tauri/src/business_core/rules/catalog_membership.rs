@@ -2,6 +2,9 @@
 //! Shared by catalog views, shipping, output and transactional storage.
 use serde_json::Value;
 
+/// Fixed historical catalog identities, not defaults for new businesses.
+pub const LEGACY_GROUPS:[(&str,&str);2]=[("BANDOSTAND","반도스탠드"),("BANDOMALL","반도몰")];
+
 /// Logical retirement is independent of synthetic catalog and sale state.
 pub fn archived_product(p:&Value)->bool{
     !p["deletedAt"].as_str().unwrap_or("").is_empty() ||
