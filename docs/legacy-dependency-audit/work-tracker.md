@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01 주요 호출·저장 경로 확인, 나머지 원인 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01·R-02 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -378,6 +378,55 @@
 
 **R-01 판정:** 두 일반 저장 경로의 구 필드 역투영은 **소스상 확정된 운영 의존성**. 신규 주문의 모든 간접 호출자와 실제 실행 재현은 미완료. 원인 R-01을 단일 수정 단위로 유지하되 이관 안전성·주소 증빙·CAS·과거 원장은 보호. 운영 소스·DB 수정 0건, 테스트 실행 0건.
 
+## 2단계 3차 — R-02 판매경로 시작·접수 버튼·분석·B2B 판정 추적 (기준 `e22ed40`)
+
+**조회 범위:** 최신 `main`의 `egui-app/src/main.rs`, `business_state.rs`, `reception_service.rs`, `reception_jobs.rs`, `crates/bando-data-access/src/settings_commands.rs`, `src-tauri/src/business_core/rules/sales_channel_policy.rs`, `sales_channel_decision.rs`를 직접 조회. LD-02/03/04/06/13/30/34/36의 R-02 호출 경로 확인. 실행 테스트·운영 DB 접근·코드 변경 없음.
+
+### R-02-A — 부팅 시 구 경로 이관과 보존
+
+1. `egui-app/src/main.rs:12123–12138` 운영 DB 바인딩/쓰기 권한 확인 후 `business_state::migrate_bound_legacy_sales_routes` 호출. `business_state.rs:950–964`는 `bando_data_access::migrate_legacy_sales_routes`로 위임.
+2. `settings_commands.rs:793–851`는 `legacySalesRoutesMigrated`, 송하인/출고지 보정 필요성, 백업 원본 증빙, 기존 상품 연결을 판단하고 변경 시 **백업 후 권위 revision CAS**로 이전. 실패 시 `main.rs`는 경고를 띄우고 구 접수 버튼을 유지한다. 과거 원본 보호는 LC 유지 대상.
+3. `settings_commands.rs:360–495`는 실제 사용 흔적을 검사하고 `LEGACY_GROUPS` 사업자별 `AGENCY/DEALER` 및 직접발송 구 슬롯을 생성할 수 있다. 새 행은 `active:false`, `showInReception:true`이며, 송하인·사업자 근거가 부족하면 완성된 v2 정책 없이 남을 수 있다. **이관 행이 존재한다는 사실은 사용 가능한 활성 판매경로의 증거가 아니다.**
+4. `settings_commands.rs:360–385`에서 이관 완료 플래그가 이미 있어도 `legacy_sender_registry_upgrade` 또는 pending 구 경로가 있으면 보정이 다시 실행될 수 있다. 따라서 현행 일반 시작 경로에서 구 이관을 반복 확인하는 구조와 **실제 1회 완료 계약**을 분리해야 한다.
+
+### R-02-B — 접수 버튼 생성에서 구 슬롯 의존
+
+- `egui-app/src/main.rs:216–279` `intake_routes`는 현행 `salesChannels` 중 활성·v2 정책·`compatible_legacy_intake_route`·명시적 `MANUAL` 판정 조건을 만족한 행을 `IntakeRoute{directory:Some((businessId,salesChannelId))}`로 생성.
+- `sales_channel_policy.rs:416–462`의 `legacy_intake_route` 및 `compatible_legacy_intake_route`는 `legacyIntakeRoute` 슬롯, `B2B/B2C`, 송하인 정책, **택배+퀵의 특정 조합**을 확인. 대리점 납품은 직접 인계가 추가된 3개 조합도 허용. 현행 판매경로가 유효하더라도 구 슬롯/인도 조합이 맞지 않으면 고정 버튼 대체 자격을 잃는다.
+- `main.rs:243–279`는 `legacySalesRoutesMigrated`와 `legacyCatalogKey` 등을 확인하고, 구 슬롯이 유효하게 대체되지 않았거나 사업자별로 일부 누락되면 `대리발송`, `대리점 납품`, `직접발송` 고정 버튼을 `directory:None`으로 추가한다. 이름 충돌 시 `(기존)`을 붙인다. **현행 등록 경로와 구 버튼이 공존하는 실제 UI 생성 경로가 확인됨.**
+- `main.rs:13923–14076` 테스트는 `대리발송 (기존)`, `대리점 납품 (기존)` 공존 및 `directory:None`을 기대한다. 현행 경로가 일반 등록됐더라도 `legacyIntakeRoute`가 없으면 구 버튼이 유지되는 시나리오가 명시됨.
+- `main.rs:7998–8018` 화면은 `intake_routes` 반환 버튼을 그대로 표시하며 클릭 시 `start_intake_route`로 전달. **구버전 버튼이 단지 표시만 남은 비활성 UI가 아니라 실행 가능한 진입점**임을 확인.
+
+### R-02-C — 버튼 선택 → 작업 중 접수 → 발주서 분석
+
+1. `main.rs:5002–5045` `start_intake_route`는 버튼을 재검증하고 작업 중 접수를 만든 뒤 `route.directory`가 `Some`이면 `business_id/sales_channel_id`를 함께 저장한다. **`None`인 구 고정 버튼이면 두 ID를 모두 `None`으로 설정**하여 이전 접수의 선택 ID도 물려받지 않는다.
+2. `main.rs:5105–5170` `source_analysis_key`에는 두 ID가 포함되어 재분석 작업 식별에 사용되지만, `start_source_analysis` → `reception_service::analyze_raw_with_sender_review`의 인자에는 ID 자체가 직접 전달되지 않는다. 분석기는 `order_type`, 거래처 선택, `explicit_sales_selection` 등으로 인식 작업을 수행한다.
+3. `reception_service.rs:232–310`은 `gateway.load_reception_catalog` 후 `analyze_reception_order`에 `raw/state/client`를 전달한다. **이 호출 자체는 `salesChannelId` 명시 전달이 없다.** 이후 작업 중 접수·주문 생성 경계에서 `attach_directory`가 명시적 선택을 전달하는지와 정확한 오류 메시지 발생 지점은 추가 조회 필요.
+4. `main.rs:7185–7211` 사용자가 판매경로를 명시적으로 변경하면 `apply_reception_directory_choice`가 `business_id/sales_channel_id`를 갱신하고 저장·가격 재확인을 예약한다.
+5. `sales_channel_decision.rs:138–169`의 `reception_sales_channel_decision`은 명시된 현재 v2 `salesChannelId`가 있으면 해당 행의 활성 상태, 사업자 ID, 플랫폼 식별, 정책 유효성을 확인하고 `MANUAL` 또는 `INVALID_SELECTION`을 반환한다. **명시된 유효한 현행 경로는 구 상품 연결 fallback을 사용하지 않는다.**
+6. 같은 파일 `sales_channel_decision.rs:171–273`에서 **명시된 현재 v2 경로가 없으면** 구 플랫폼·상품 `salesChannelIds` 연결을 사용하는 자동/모호/미등록 판정 경로로 들어간다. 따라서 구 고정 버튼의 `directory:None`은 신규 B2B 접수에서 `NO_CHANNEL`/`UNREGISTERED`/`INCOMPLETE` 등으로 이어질 수 있는 **구조적 원인 후보**. 사용자가 본 'B2B판매 경로 등록 필요' 문구의 정확한 호출 지점·동적 재현은 미확정.
+
+### R-02-D — 업무 유형 및 상품 인도 방식 구분
+
+| 구분 | 확인된 코드상 정책 | 수정 시 요구 |
+|---|---|---|
+| 대리발송 (`AGENCY`) | 구 슬롯 대체 조건: B2B + `RECOGNIZED_CLIENT` + 택배/퀵 호환 조합 | 현행 등록 경로의 `businessId/salesChannelId`를 버튼에 직접 결합. 송하인 인식 정책과 판매경로 선택은 독립 검증 |
+| 대리점 납품 (`DEALER`) | 구 슬롯 대체 조건: B2B + `REGISTERED_SENDER` + 택배/퀵 또는 직접 인계 포함 조합 | 현재 정책이 유효하면 구 슬롯/특정 조합 불일치만으로 `(기존)` 버튼 생성 금지 |
+| 직접발송 (`DIRECT_SHIPMENT_V1`) | 구 슬롯 대체 조건: B2C + `REGISTERED_SENDER` + 택배/퀵 호환 조합 | 현재 판매경로에 직접 연결. 구 직접발송 ID는 과거 접수 복원 전용 |
+| 퀵 배송 | `sales_channel_policy.rs:215–283`의 `PARCEL_QUICK`은 구 표현이며 현행 v2는 `fulfillmentMethods` 배열의 `PARCEL`, `QUICK` 지원 | **퀵은 별도 판매경로/구 버튼으로 고정하지 않고 인도 방식으로 선택**. 택배·퀵·직접 인계는 현재 정책과 출고지 지원 범위에서 검증 |
+
+### R-02-E — 수정 지점·보존·검증 계약 (설계만, 미구현)
+
+1. **`main.rs:216–279`:** 현행 버튼 목록을 `active && showInReception && valid v2 policy && valid businessId` 기반으로 생성하고 선택 ID를 필수화. 구 `legacyIntakeRoute`, `legacyCatalogKey`, `legacySalesRoutesMigrated`는 **정상 UI 버튼 구성에서 제거**. 구 고정 버튼·`(기존)` 경로는 과거 기록 조회 외 운영 진입 금지. 표시 이름 충돌은 등록 경로 ID로 구분.
+2. **`main.rs:5002–5045`:** 신규 접수에서 `directory:None`을 허용하는 구 경로를 제거하고 선택한 `businessId/salesChannelId`를 원자적으로 접수에 연결. 현재 버튼에서 ID를 잃으면 묵시적 구 경로로 진행하지 말고 명시적 현행 경로 오류를 반환.
+3. **`main.rs:5105–5170`, `reception_service.rs:232–310`:** 분석 직전/이후 `salesChannelId`가 유지되는지, 인식과 주문 확정 경계에서 `attach_directory`가 적용되는지 후속 추적. 분석기 입력에 무조건 ID를 추가하기 전에 인식 책임과 판매경로 확정 책임을 구분.
+4. **`settings_commands.rs:360–495,793–851`:** 구 사용자가 입력한 사업자/판매경로/송하인 설정을 **한 번만** 현행 레지스트리로 이관. 이미 완성된 현행 값 우선, 중복 생성·구 ID 재생성 금지. 미완성/충돌 근거는 보존하되 구 접수 버튼을 다시 활성화하지 않음. 원본 백업·revision CAS·과거 주문 참조·실패 시 롤백 보존.
+5. **`sales_channel_policy.rs:416–462`:** 구 슬롯/구 복합 인도 방식 판정은 과거 이관·읽기 전용 호환으로만 제한. 현행 B2B/B2C 정책과 인도 방식은 현재 v2 규칙으로 검증.
+6. **`sales_channel_decision.rs:138–273`:** 신규 접수는 명시적 현행 `salesChannelId` 기준으로 판정. 과거 주문의 고정 `confirmationSnapshot`, 기존 상품·주문·결산·회신·백업 읽기 호환 및 테스트 보존.
+7. **최소 회귀 시나리오(미실행):** 신규 설치에는 구 버튼 0개; 대리발송/대리점 납품/직접발송의 각 버튼은 실제 현재 ID 보유; 택배·퀵 및 납품 직접 인계가 정책대로 선택; 일반 등록 경로가 구 슬롯 없이 표시; 구 경로와 이름이 같아도 `(기존)` 중복 없음; 버튼 클릭→발주서 분석→가격→확정에서 ID 일치; 미등록 경로는 접수 시작 전 차단; 구 DB 이관은 단발·멱등·백업 보존; 확정 주문/Excel/결산의 고정 식별자 불변.
+
+**R-02 판정:** **운영 구 고정 버튼의 `directory:None` → 작업 중 접수의 판매경로 ID 없음**은 호출 관계로 확인된 구조적 결함. 이 상태가 실제 'B2B판매 경로 등록 필요' 메시지의 유일한 원인인지는 아직 미확정. 현행 등록 경로를 구 슬롯 호환 조건으로 대체하는 설계 자체가 정상 운영 의존성. 구 이관의 안전장치는 보존. 운영 소스·DB 수정 0건, 동적 테스트 0건.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -386,4 +435,4 @@
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합 및 핵심 호출부 일부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01·R-02 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
