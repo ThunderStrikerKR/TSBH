@@ -68,6 +68,9 @@ impl GroupRow {
     pub fn is_direct_shipment(&self)->bool{
         self.shipments.first().is_some_and(|ship|ship.recipient["_directShipment"]==true)
     }
+    pub fn external_payment_amount(&self)->Option<i64>{
+        self.shipments.first()?.recipient["_externalPaymentAmount"].as_i64()
+    }
     pub fn message_text(&self,include_links:bool)->Option<&str>{
         if include_links{
             self.automatic_text_with_links.as_deref().or(self.automatic_text.as_deref())
@@ -391,6 +394,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             if native_ship["quickDeliveryEditable"]==true{display_recipient["_quickDeliveryEditable"]=json!(true);}
             if crate::gateway::rules::legacy_direct_payment(state,order){
                 display_recipient["_directShipment"]=json!(true);
+            }
+            if let Some(amount)=native.get("externalPaymentAmount").filter(|v|v.is_i64()){
+                display_recipient["_externalPaymentAmount"]=amount.clone();
             }
             if let Some(row)=rows(field(&shipment_read,"shipments")).iter()
                 .find(|row|text(row,"shipmentId")==text(ship,"id")){

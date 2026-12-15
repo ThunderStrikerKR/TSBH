@@ -378,7 +378,74 @@ fn same_freight_effect(before:Option<Value>,after:Option<Value>)->bool{
 fn stage_issues(state:&Value,group_id:&str,next:i64)->Result<Vec<String>,String>{
     super::workflow_issues::stage_issues(state,group_id,next)
 }
+// The existing confirmation ledger can carry an employee's explicit
+// confirmation of a fully paid consumer order without inventing a bank
+// account or bank receipt. Only the frozen v2 transaction and exact
+// current shipment amounts are eligible; a platform name is not evidence.
+fn frozen_consumer(state:&Value,order:&Value)->bool{
+    has_value(field(order,"confirmedAt"))&&
+        party(state,order).is_some_and(|client|
+            super::sales_channel_decision::current_order_terms(state,order,client)
+                .is_ok_and(|terms|terms.is_some_and(|(transaction,_,_)|
+                    transaction==super::sales_channel_policy::TransactionType::B2C)))
+}
+fn active_confirmation_for(state:&Value,confirmation:&Value,shipment_id:&str)->bool{
+    rows(field(confirmation,"shipmentIds")).iter().any(|id|id.as_str()==Some(shipment_id))&&
+        !rows(field(&state["workflow"],"events")).iter().any(|event|
+            str_field(event,"action")=="입금 승인 재확인 필요"&&
+            field(event,"before")==field(confirmation,"id")&&
+            rows(field(event,"shipmentIds")).iter().any(|id|id.as_str()==Some(shipment_id)))
+}
+pub(super) fn external_payment_for(state:&Value,ship:&Value,order:&Value)->Result<bool,String>{
+    let id=str_field(ship,"id");
+    let group_id=str_field(ship,"groupId");
+    let candidates=rows(field(&state["workflow"],"confirmations")).iter().filter(|c|
+        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id&&
+        field(c,"announcedAccount").is_null()&&str_field(c,"dealerId")==str_field(order,"clientId")&&
+        active_confirmation_for(state,c,id)).collect::<Vec<_>>();
+    if candidates.len()!=1||!frozen_consumer(state,order){return Ok(false);}
+    let c=candidates[0];
+    let total=safe(field(&shipment_totals(state,id)?,"total"));
+    let allocated=rows(field(c,"allocations")).iter().filter(|a|str_field(a,"shipmentId")==id)
+        .collect::<Vec<_>>();
+    Ok(total.is_some_and(|amount|amount>0)&&safe(field(field(c,"amounts"),id))==total&&
+        allocated.len()==1&&safe(field(allocated[0],"amount"))==total)
+}
+pub fn external_payment_covered(state:&Value,group_id:&str)->Result<bool,String>{
+    if !rows(field(&state["workflow"],"confirmations")).iter().any(|c|
+        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id){return Ok(false);}
+    let (_,ships)=group_indices(state,group_id)?;
+    for si in ships{
+        let ship=&state["workflow"]["shipments"][si];
+        let (_,oi,_)=shipment_indices(state,str_field(ship,"id"))?;
+        if !external_payment_for(state,ship,&state["orders"][oi])?{return Ok(false);}
+    }
+    Ok(true)
+}
+/// Offer the existing approval action at step two only for a complete,
+/// frozen B2C group with no bank allocations or still-valid approvals.
+pub(super) fn external_payment_amount(state:&Value,group_id:&str)->Result<Option<i64>,String>{
+    let (gi,ships)=group_indices(state,group_id)?;
+    if !rows(field(&state["workflow"]["groups"][gi],"notices")).is_empty(){return Ok(None);}
+    let mut totals=Vec::new();
+    for si in ships{
+        let ship=&state["workflow"]["shipments"][si];
+        let id=str_field(ship,"id");
+        let (_,oi,_)=shipment_indices(state,id)?;
+        if flag(ship,"transferred")||stages::read(ship)!=[true,true,false,false]||
+            !frozen_consumer(state,&state["orders"][oi])||
+            rows(field(&state["workflow"],"payments")).iter().any(|p|
+                rows(field(p,"allocations")).iter().any(|a|str_field(a,"shipmentId")==id))||
+            rows(field(&state["workflow"],"confirmations")).iter().any(|c|active_confirmation_for(state,c,id)){
+            return Ok(None);
+        }
+        let Some(amount)=safe(field(&shipment_totals(state,id)?,"total")).filter(|v|*v>0)else{return Ok(None);};
+        totals.push(amount);
+    }
+    Ok(checked_sum(totals))
+}
 pub(super) fn payment_due(state:&Value,ship:&Value,order:&Value,client:&Value)->Result<Option<i64>,String>{
+    if external_payment_for(state,ship,order)?{return Ok(Some(0));}
     let t=shipment_totals(state,str_field(ship,"id"))?;
     let total=safe(field(&t,"total"));
     let group_id=str_field(ship,"groupId");
@@ -396,7 +463,7 @@ pub(super) fn payment_due(state:&Value,ship:&Value,order:&Value,client:&Value)->
         .try_fold(0_i64, |sum, value| sum.checked_add(value))
         .ok_or("입금액 / 배분액 오류")?;
     let acknowledged=rows(field(field(state,"workflow"),"confirmations")).iter()
-        .filter(|p|str_field(p,"dealerId")==str_field(order,"clientId") &&
+        .filter(|p|!flag(p,"externalPayment")&&str_field(p,"dealerId")==str_field(order,"clientId") &&
             account.is_some_and(|a|key(field(p,"announcedAccount"))==key(a)))
         .filter(|p| !rows(field(field(state,"workflow"),"events")).iter().any(|event|
             str_field(event,"action")=="입금 승인 재확인 필요" &&
@@ -1057,6 +1124,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let label=match next {1=>"주문 확인 완료",2=>"운임 적용",
                 3=>"계좌 안내 완료",4=>if payment=="POSTPAID" {"후불 출고 승인"}
+                    else if external_payment_covered(&state,id)?{"외부 결제 확인 완료"}
                     else {"입금 확인 완료"}, _=>return Err("잘못된 진행 단계".into())};
             append_event(&mut state,payload,label,&ship_ids,json!(step),json!(next),id)?;
             if next==2 && !direct{compare_returned_order_amount(&mut state,payload,id,&ship_ids)?;}
@@ -1077,6 +1145,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if step==0 {return Err("첫 단계입니다.".into());}
             let ships=ships.into_iter().filter(|i|stages::read(&state["workflow"]["shipments"][*i])
                 [(step-1) as usize]).collect::<Vec<_>>();
+            let external_undo=step==4&&external_payment_covered(&state,id)?;
             if step==4 {
                 // Preserve the original approval as historical evidence.
                 // Existing billing/settlement rules already exclude an
@@ -1093,6 +1162,9 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     let ship=&mut state["workflow"]["shipments"][*si];
                     let mut validity=stages::read(ship);
                     validity[(step-1) as usize]=false;
+                    // Stage three was not a bank notice; undo it together
+                    // with the account-free confirmation.
+                    if external_undo{validity[2]=false;}
                     stages::write(ship,validity)?;
                     if step==4{set(ship,"legacyApproval",json!(false))?;}
                 }
@@ -1102,7 +1174,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             }
             let ship_ids=ships.iter().map(|i|str_field(&state["workflow"]["shipments"][*i],"id").to_string()).collect::<Vec<_>>();
             append_event(&mut state,payload,"이전 단계 취소",&ship_ids,
-                json!(step),json!(step-1),id)?;
+                json!(step),json!(if external_undo{2}else{step-1}),id)?;
             let current=group_step(&state,id)?;
             Ok(json!({"state":state,"step":current}))
         }
@@ -1513,6 +1585,53 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let (gi,ships)=group_indices(&state,group_id)?;
             let first_id=str_field(&state["workflow"]["shipments"][ships[0]],"id");
             let (_si,oi,_ri)=shipment_indices(&state,first_id)?;
+            if payload.get("alreadyPaidAmount").is_some(){
+                let total=external_payment_amount(&state,group_id)?
+                    .ok_or("이미 결제된 소비자 주문의 주문 / 운임 / 결제 기록을 확인하세요.")?;
+                if payload["ack"]!=true||safe(field(payload,"alreadyPaidAmount"))!=Some(total){
+                    return Err("실제 결제 완료 금액을 다시 확인하세요.".into());
+                }
+                let issues=stage_issues(&state,group_id,2)?;
+                if !issues.is_empty(){return Err(issues.join("\n"));}
+                let confirmation_id=required_str(payload,"confirmationId")?;
+                if find_by_id(field(&state["workflow"],"confirmations"),confirmation_id).is_some(){
+                    return Err("입금 확인 기록 중복".into());
+                }
+                let mut amounts=serde_json::Map::new();
+                let mut allocations=Vec::new();
+                let mut ids=Vec::new();
+                for si in &ships{
+                    let ship=&state["workflow"]["shipments"][*si];
+                    let id=str_field(ship,"id").to_owned();
+                    let amount=safe(field(&shipment_totals(&state,&id)?,"total")).ok_or("청구액 미확정")?;
+                    amounts.insert(id.clone(),json!(amount));
+                    allocations.push(json!({"shipmentId":id,"amount":amount}));
+                    ids.push(id);
+                }
+                let confirmation=json!({"id":confirmation_id,"groupId":group_id,
+                    "dealerId":field(&state["workflow"]["groups"][gi],"dealerId"),
+                    "shipmentIds":ids,"amount":total,"amounts":amounts,"allocations":allocations,
+                    "confirmedAt":required_str(payload,"now")?,
+                    "actor":if str_field(payload,"actor").is_empty(){super::terminology::UNASSIGNED_ACTOR}else{str_field(payload,"actor")},
+                    "announcedAccount":Value::Null,"externalPayment":true});
+                state["workflow"]["confirmations"].as_array_mut()
+                    .ok_or("입금 확인 기록 형식 오류")?.push(confirmation);
+                set(&mut state["workflow"]["groups"][gi],"needsNotice",json!(false))?;
+                // Keep the four-stage storage compatibility. Stage 3 is
+                // satisfied by the explicit account-free evidence, NOT a
+                // fabricated notice, message or bank receipt.
+                for si in &ships{
+                    let signature=super::reconciliation::billing(&state,*si)?;
+                    let ship=&mut state["workflow"]["shipments"][*si];
+                    set(ship,"billingSignature",json!(signature))?;
+                    stages::complete(ship,3)?;
+                    set(&mut ship["completedAt"],"3",json!(required_str(payload,"now")?))?;
+                }
+                let mut request=payload.clone();
+                set(&mut request,"action",json!("advance_group"))?;
+                set(&mut request,"state",state)?;
+                return apply(&request);
+            }
             if super::sales_channel_decision::legacy_direct_payment(&state,&state["orders"][oi]){
                 return Err("직접발송에는 입금 확인 단계가 없습니다.".into());
             }
@@ -1629,6 +1748,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let value=safe(field(a,"amount")).ok_or("입금 배분을 확인하세요.")?;
                 let (_s,order_idx,_r)=shipment_indices(&state,shipment_id)?;
                 let target_order=&state["orders"][order_idx];
+                if rows(field(&state["workflow"],"confirmations")).iter().any(|c|
+                    flag(c,"externalPayment")&&active_confirmation_for(&state,c,shipment_id)){
+                    return Err("이미 외부 결제를 확인한 배송 건입니다. 기존 결제 확인을 먼저 취소하세요.".into());
+                }
                 let target_ship=find_by_id(field(&state["workflow"],"shipments"),shipment_id)
                     .ok_or("입금 배분을 확인하세요.")?;
                 let target_group=find_by_id(field(&state["workflow"],"groups"),

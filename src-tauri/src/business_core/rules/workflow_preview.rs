@@ -189,7 +189,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             }
         }
         let group_total = sum_field(&totals, "total");
-        projected.push(json!({
+        let mut projection=json!({
             "groupId": group_id,
             "step": step,
             "stageValidity": stage_validity,
@@ -210,7 +210,11 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             "shipments": shipment_projections,
             "issues": issues,
             "nextStageBlockers": blockers
-        }));
+        });
+        if let Some(amount)=workflow::external_payment_amount(state,group_id)?{
+            projection["externalPaymentAmount"]=json!(amount);
+        }
+        projected.push(projection);
     }
     Ok(json!({ "groups": projected }))
 }

@@ -217,6 +217,27 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                !array_has(field(w,"shipments"),str_field(a,"shipmentId"))) {
             return Err("입금 확인 연결 / 금액 오류".into());
         }
+        // Preserve immutable external confirmation history even after recheck.
+        // New records must match the actual group, exact amounts and action.
+        if flag(c,"externalPayment"){
+            let new_record=before.is_some_and(|old|
+                find_by_id(field(field(old,"workflow"),"confirmations"),str_field(c,"id")).is_none());
+            let ids=rows(field(c,"shipmentIds"));
+            let group_id=str_field(c,"groupId");
+            let amounts=field(c,"amounts").as_object().ok_or("외부 결제 금액 근거 누락")?;
+            if ids.is_empty()||amounts.len()!=ids.len()||rows(field(c,"allocations")).len()!=ids.len()||
+                !field(c,"announcedAccount").is_null()||
+                amounts.values().map(safe).collect::<Option<Vec<_>>>().and_then(checked_sum)!=safe(field(c,"amount"))||
+                (new_record&&(!super::workflow::external_payment_covered(state,group_id)?||
+                !ids.iter().all(|id|id.as_str().and_then(|id|find_by_id(field(w,"shipments"),id))
+                    .is_some_and(|ship|str_field(ship,"groupId")==group_id&&super::workflow_stages::read(ship)[3]))||
+                !rows(field(w,"events")).iter().any(|event|
+                    str_field(event,"action")=="외부 결제 확인 완료"&&str_field(event,"groupId")==group_id&&
+                    field(event,"shipmentIds")==field(c,"shipmentIds")&&field(event,"at")==field(c,"confirmedAt")&&
+                    field(event,"actor")==field(c,"actor")))){
+                return Err("외부 결제 확인 근거가 일치하지 않습니다.".into());
+            }
+        }
     }
     if !unique_id(field(w,"confirmations")) {
         return Err("입금 확인 기록 중복".into());

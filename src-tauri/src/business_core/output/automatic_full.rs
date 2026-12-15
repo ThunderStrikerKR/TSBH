@@ -337,6 +337,7 @@ pub(super) fn payment_notice(payload:&Value)->Result<Value,String>{
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
     let (view,amounts,_)=group_view(state,gid)?;
     if rules::legacy_direct_payment(state,&view){return Err("직접발송 주문은 계좌 안내를 하지 않습니다.".into());}
+    if rules::external_payment_covered(state,gid)?{return Err("이미 결제된 주문은 계좌 안내를 하지 않습니다.".into());}
     let client=resolved_client(state,&view).cloned().unwrap_or_else(||json!({
         "id":"","shippingFeeExcluded":false
     }));
@@ -372,7 +373,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     if gid.is_empty(){return Err("묶음을 선택하세요.".into());}
     let include_links=is_true(payload,"includeLinks");
     let (view,amounts,step)=group_view(state,gid)?;
-    if rules::legacy_direct_payment(state,&view){
+    if rules::legacy_direct_payment(state,&view)||rules::external_payment_covered(state,gid)?{
         if string(payload,"mode")=="payment_copy_status"{return Ok(json!({"copied":false}));}
         let wf=rules::execute("workflow_issues",json!({"state":state,"groupId":gid}))?;
         let request=automatic_request::execute(&json!({

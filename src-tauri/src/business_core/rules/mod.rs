@@ -168,6 +168,7 @@ mod retail_operations;
 mod direct_shipment_policy;
 pub use direct_shipment_policy::enabled as is_direct_shipment;
 pub use sales_channel_decision::legacy_direct_payment;
+pub use workflow::external_payment_covered;
 pub fn direct_shipment_party(state:&serde_json::Value)->serde_json::Value{
     reconciliation::company_client(state)
 }

@@ -331,8 +331,11 @@ pub fn compatible_legacy_intake_route<'a>(channel:&'a Value,policy:&CurrentSales
     if policy.fulfillment_method!=PARCEL_QUICK{return Ok(None);}
     Ok(slot.filter(|key|matches!((*key,policy.transaction_type,policy.sender),
         ("AGENCY",TransactionType::B2B,Some(SenderPolicy::RecognizedClient))|
-        ("DEALER",TransactionType::B2B,Some(SenderPolicy::RegisteredSender))|
-        ("DIRECT_SHIPMENT_V1",TransactionType::B2C,Some(SenderPolicy::RegisteredSender)))))
+        ("DEALER",TransactionType::B2B,Some(SenderPolicy::RegisteredSender)))))
+    // The old direct route has no account notice or payment stage.
+    // A current B2C policy must retain explicit payment evidence. Matching
+    // price, sender and mixed delivery alone does not prove equivalence.
+    // Preserve its migration identity but do not replace the old button.
 }
 
 /// Missing policy is unconfigured; version 1 retains its original meaning.
@@ -604,6 +607,13 @@ fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
     let mut edited=mixed.clone();
     edited["legacyIntakeRoute"]=json!("DIRECT_SHIPMENT_V1");
     assert_eq!(compatible(&edited),None);
+    let mut direct=edited.clone();
+    direct["policy"]["transactionType"]=json!("B2C");
+    direct["policy"]["pricing"]=json!("RETAIL_PRICE");
+    direct["policy"]["sender"]=json!("REGISTERED_SENDER");
+    direct["senderId"]=json!("s");
+    assert_eq!(legacy_intake_route(&direct).unwrap(),Some("DIRECT_SHIPMENT_V1"));
+    assert_eq!(compatible(&direct),None,"B2C payment evidence is not equivalent to old direct shipment");
     edited["legacyIntakeRoute"]=json!("AGENCY");
     edited["policy"]["fulfillmentMethod"]=json!("PARCEL");
     assert_eq!(compatible(&edited),None);

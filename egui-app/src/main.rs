@@ -249,7 +249,13 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
                 if *visible{routes.push(route.clone());}
             }
         }else{
-            routes.push(IntakeRoute{label:label.into(),kind,directory:None});
+            // A migrated direct route is an independent current B2C
+            // receipt until its external payment path is actually connected.
+            // If both labels coincide, distinguish the compatibility entry.
+            let collision=registered.iter().any(|(slot,visible,route)|
+                slot.is_none()&&*visible&&route.label==label);
+            let label=if key=="DIRECT_SHIPMENT_V1"&&collision{format!("{label} (기존)")}else{label.into()};
+            routes.push(IntakeRoute{label,kind,directory:None});
         }
     }
     routes.extend(registered.into_iter().filter_map(|(slot,visible,route)|
@@ -10405,7 +10411,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 // A confirmation closes only on its own committed write.
                 if (action=="delete_group" && matches!(self.workflow_dialog.as_ref(),
                     Some(WorkflowDialog::DeleteGroup(id)) if id==&group_id)) ||
-                    (action=="advance_group" && matches!(self.workflow_dialog.as_ref(),
+                    (matches!(action.as_str(),"advance_group"|"confirm_group_payment") && matches!(self.workflow_dialog.as_ref(),
                     Some(WorkflowDialog::PaymentNotice(id)) if id==&group_id)){
                     self.workflow_dialog=None;
                 }
@@ -10623,6 +10629,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut close=false;
         let mut delete_pending:Option<String>=None;
         let mut select_pending:Option<String>=None;
+        let mut already_paid_amount=None;
         let mut command:Option<(
             String,String,Option<String>,Option<String>,bool
         )>=None;
@@ -10850,18 +10857,31 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 });
             }
             WorkflowDialog::PaymentNotice(id)=>{
-                crate::popup::show_decision_window(ctx,"계좌 안내 완료 확인","egui-workflow-payment-confirm",work_area,|ui|{
+                let external=self.workflow_snapshot.as_ref().and_then(|board|board.groups.iter()
+                    .find(|g|g.id==id)).and_then(|g|g.external_payment_amount());
+                let title=if external.is_some(){"결제 확인"}else{"계좌 안내 완료 확인"};
+                crate::popup::show_decision_window(ctx,title,"egui-workflow-payment-confirm",work_area,|ui|{
                     crate::popup::decision_workspace(ui,|decision|{
-                        close=decision.header("계좌 안내 완료 확인","돌아가기",self.workflow_action.is_none()
+                        close=decision.header(title,"돌아가기",self.workflow_action.is_none()
                         );
                         decision.body(|ui|{
-                            ui.label(
-                                "계좌 안내 메시지를 복사한 기록이 없습니다. 다른 방법으로 안내하셨나요?"
-                            );
+                            if let Some(amount)=external{
+                                ui.label(format!("확정 결제 금액: {}",crate::display_format::display_won(amount)));
+                                ui.label("이미 결제가 완료된 주문은 실제 결제 내역을 확인한 후 결제 완료로 처리하세요.");
+                                ui.label("계좌를 안내했다면 전달 완료로 처리하세요.");
+                            }else{
+                                ui.label("계좌 안내 메시지를 복사한 기록이 없습니다. 다른 방법으로 안내하셨나요?");
+                            }
                         });
                         decision.actions(|buttons|{
+                            if let Some(amount)=external{
+                                if crate::button::action(buttons,"결제 완료 확인",ButtonRole::Primary,writable && !busy).clicked(){
+                                    already_paid_amount=Some(amount);
+                                    command=Some(("confirm_group_payment".into(),id.clone(),None,None,true));
+                                }
+                            }
                             if crate::button::action(
-                                buttons,"전달 완료로 처리",ButtonRole::Primary,
+                                buttons,"전달 완료로 처리",if external.is_some(){ButtonRole::Standard}else{ButtonRole::Primary},
                                 writable && !busy
                             ).clicked(){
                                 command=Some((
@@ -10895,8 +10915,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         if let Some((action,id,shipment,target,ack))=command{
             floating_notice::dispatch_pointer(ctx,"reception.workflow");
-            self.start_workflow_action(
-                &action,&id,shipment.as_deref(),target.as_deref(),ack,ctx
+            self.start_workflow_action_with_args(
+                &action,&id,shipment.as_deref(),target.as_deref(),ack,
+                already_paid_amount.map_or(serde_json::Value::Null,|amount|serde_json::json!({"alreadyPaidAmount":amount})),ctx
             );
             // Keep the approved target and decision on admission/write failure.
             // The matching committed response owns dismissal, not this click.
@@ -13797,13 +13818,22 @@ mod sc08_intake_routes_tests{
         assert_eq!(routes[0].directory,Some(("b".into(),"agency".into())));
         assert!(routes[1..].iter().all(|r|r.directory.is_none()));
         directory["settings"]["salesChannels"].as_array_mut().unwrap().extend([
-            mapped("DEALER","dealer","연결 납품"),mapped("DIRECT_SHIPMENT_V1","direct","연결 직접발송")]);
+            mapped("DEALER","dealer","연결 납품"),mapped("DIRECT_SHIPMENT_V1","direct","직접발송")]);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.iter().map(|r|r.kind).collect::<Vec<_>>(),vec![OrderType::Agency,OrderType::Dealer,OrderType::Retail]);
+        assert_eq!(routes.iter().map(|r|r.kind).collect::<Vec<_>>(),vec![OrderType::Agency,OrderType::Dealer,OrderType::Retail,OrderType::Retail]);
         assert_eq!(routes[1].directory,Some(("b".into(),"dealer".into())));
-        assert_eq!(routes[2].directory,Some(("b".into(),"direct".into())));
+        assert_eq!(routes[2].directory,None);
+        assert_eq!(routes[2].label,"직접발송 (기존)");
+        assert_eq!(routes[3].directory,Some(("b".into(),"direct".into())));
+        assert_eq!(routes[3].label,"직접발송");
+        directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(false);
+        let routes=intake_routes(&directory);
+        assert_eq!(routes.len(),3);
+        assert_eq!(routes[2].label,"직접발송");
+        assert_eq!(routes[2].directory,None);
+        directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(true);
         directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory).len(),2);
+        assert_eq!(intake_routes(&directory).len(),3);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(false);
         assert_eq!(intake_routes(&directory)[0].directory,None);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(true);
@@ -13816,9 +13846,9 @@ mod sc08_intake_routes_tests{
         let routes=intake_routes(&directory);
         assert_eq!(routes[0].directory,Some(("b".into(),"agency".into())));
         assert_eq!(routes[1].directory,Some(("mall".into(),"duplicate".into())));
-        assert_eq!(routes.len(),4);
+        assert_eq!(routes.len(),5);
         directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory).len(),3);
+        assert_eq!(intake_routes(&directory).len(),4);
         let mut edited=mapped("AGENCY","edited","변경한 판매 경로");
         edited["policy"]["fulfillmentMethod"]=serde_json::json!("PICKUP");
         edited["policy"]["sender"]=serde_json::Value::Null;

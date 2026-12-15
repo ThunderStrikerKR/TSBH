@@ -320,7 +320,8 @@ fn payment_renotice_required(state:&Value,group_id:&str)->Result<bool,String>{
 pub(super) fn notice_pending(state:&Value,group_id:&str)->Result<bool,String>{
     let (gi,ships)=active_shipments(state,group_id)?;
     let (order,_)=context(state,ships[0])?;
-    if super::sales_channel_decision::legacy_direct_payment(state,order){return Ok(false);}
+    if super::sales_channel_decision::legacy_direct_payment(state,order)||
+        w::external_payment_covered(state,group_id)?{return Ok(false);}
     let group=&state["workflow"]["groups"][gi];
     if payment_renotice_required(state,group_id)?{return Ok(true);}
     let Some(notice)=rows(field(group,"notices")).last()else{
@@ -517,12 +518,13 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
     }
     let client=w::party(state,order).ok_or(super::terminology::SHIPMENT_LINK_REQUIRED)?;
     let account=w::account_for(state,group,order,client);
-    if account.is_none_or(|a|["bank","number","holder"].iter().any(|key|
+    let external_paid=w::external_payment_covered(state,group_id)?;
+    if !external_paid&&account.is_none_or(|a|["bank","number","holder"].iter().any(|key|
         str_field(a,key).trim().is_empty())){
         issues.push(operational(order,None,group_id,"ACCOUNT",
             "입금 계좌를 등록 / 선택하세요".into(),3,"account"));
     }
-    if payment_copy_changed(state,group_id)?{
+    if !external_paid&&payment_copy_changed(state,group_id)?{
         let mut issue=operational(order,None,group_id,"NOTICE",
             "변경된 금액 / 계좌 재안내 필요".into(),3,"account");
         if let Some(basis)=renotice_approval_basis(state,group_id)?{
