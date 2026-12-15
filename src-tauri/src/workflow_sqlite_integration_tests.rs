@@ -188,6 +188,158 @@ fn native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order() {
 }
 
 #[test]
+fn existing_database_upgrade_registers_inactive_legacy_routes_once_with_backup(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    assert_eq!(initial["settings"]["legacySalesRoutesMigrated"],true);
+    assert!(bando_data_access::prepare_legacy_sales_routes(&initial).unwrap().is_none(),
+        "a newly initialized seed is not a legacy deployment");
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    assert!(bando_data_access::prepare_legacy_sales_routes(&fixture).unwrap().is_none(),
+        "a new DB must remain excluded after data is entered");
+    // Reproduce a deployment that predates this one-time migration.
+    fixture["settings"].as_object_mut().unwrap().remove("legacySalesRoutesMigrated");
+    fixture["settings"]["defaultBusinessId"]=json!("business:synthetic");
+    fixture["settings"]["senderProfiles"]=json!([{
+        "id":"sender:upgrade","name":"합성 기존 송하인","active":true,
+        "legacyDefault":true,"address":"가상로 1","phone":"02-1234-5678"
+    }]);
+    let before=write_snapshot(&mut conn,fixture,0,true).unwrap();
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let saved=get_snapshot(&conn).unwrap();
+    let mut exact=before.clone();
+    exact["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    exact["settings"]["legacySalesRoutesMigrated"]=json!(true);
+    exact["settings"]["salesChannels"].as_array_mut().unwrap().extend([
+        json!({"id":"legacy-intake:AGENCY","name":"대리발송","active":false,"showInReception":true,
+            "legacyIntakeRoute":"AGENCY","businessId":"business:synthetic"}),
+        json!({"id":"legacy-intake:DEALER","name":"대리점 납품","active":false,"showInReception":true,
+            "legacyIntakeRoute":"DEALER","businessId":"business:synthetic","senderId":"sender:upgrade"}),
+        json!({"id":"legacy-intake:DIRECT_SHIPMENT_V1","name":"직접발송","active":false,"showInReception":true,
+            "legacyIntakeRoute":"DIRECT_SHIPMENT_V1","businessId":"business:synthetic","senderId":"sender:upgrade"})
+    ]);
+    assert_eq!(saved,exact);
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+    drop(conn);
+    let mut reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),exact);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut reopened,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&reopened).unwrap(),exact);
+    let expected=json!({"salesChannels":exact["settings"]["salesChannels"]});
+    let mut invalid=expected.clone();
+    invalid["salesChannels"][1]["active"]=json!(true);
+    invalid["salesChannels"][1].as_object_mut().unwrap().remove("legacyIntakeRoute");
+    invalid["salesChannels"][1]["platform"]=json!("B2B 접수");
+    assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&invalid,&expected).is_err());
+    assert_eq!(get_snapshot(&reopened).unwrap(),exact);
+    let mut complete=expected.clone();
+    complete["salesChannels"][1]["platform"]=json!("B2B 접수");
+    complete["salesChannels"][1]["policy"]=json!({"version":2,"transactionType":"B2B",
+        "fulfillmentMethod":"PARCEL_QUICK","pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT",
+        "freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+    let finished=bando_data_access::patch_settings_v2(&mut reopened,true,&complete,&expected).unwrap();
+    assert_eq!(finished["settings"]["salesChannels"][1],complete["salesChannels"][1]);
+    assert_eq!(finished["orders"],before["orders"]);
+    assert_eq!(finished["workflow"],before["workflow"]);
+}
+
+#[test]
+fn upgrade_with_unresolved_or_existing_route_preserves_names_and_never_guesses_owner(){
+    let before=json!({"settings":{"accounts":[{"id":"existing-account"}],
+        "salesChannels":[{"id":"old","name":"대리발송","active":false}]},
+        "orders":[],"clients":[]});
+    let next=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"].as_array().unwrap().len(),3);
+    assert_eq!(next["settings"]["salesChannels"][0],before["settings"]["salesChannels"][0]);
+    for row in &next["settings"]["salesChannels"].as_array().unwrap()[1..]{
+        assert!(row.get("businessId").is_none()&&row.get("senderId").is_none()&&row.get("policy").is_none());
+        assert_eq!(row["active"],false);
+    }
+    assert!(bando_data_access::prepare_legacy_sales_routes(&next).unwrap().is_none());
+    let before=json!({"settings":{"senderName":"합성 기존 송하인","senderAddress":"가상로 1",
+        "senderPostcode":"","senderPhone":"02-1234-5678","senderMobile":""}});
+    let next=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
+    let sender=&next["settings"]["senderProfiles"][0];
+    assert_eq!(sender["legacyDefault"],true);
+    assert_eq!(sender["id"],"legacy-intake:sender");
+    assert_eq!(next["settings"]["salesChannels"][1]["senderId"],sender["id"]);
+    assert_eq!(next["settings"]["salesChannels"][2]["senderId"],sender["id"]);
+    for key in ["senderName","senderAddress","senderPostcode","senderPhone","senderMobile"]{
+        assert_eq!(next["settings"][key],before["settings"][key]);
+    }
+}
+
+#[test]
+fn existing_three_sales_routes_register_through_settings_cas_and_reopen(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    // Keep a real, previously confirmed legacy order and its master links.
+    // Only the test fixture supplies the actual selected references.
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["senderProfiles"]=json!([{
+        "id":"sender:registration","name":"합성 등록 송하인","active":true,
+        "address":"가상로 1","phone":"02-1234-5678"
+    }]);
+    let records=&mut fixture["shipping"]["amountTariffs"];
+    if records.is_null(){*records=json!([]);}
+    let records=records.as_array_mut().unwrap();
+    if !records.iter().any(|r|r["id"]=="legacy-direct-amount"){
+        records.push(json!({"id":"legacy-direct-amount","name":"기본 소매 운임","active":true,
+            "current":{"version":"registration-direct-tariff","at":"2026-11-25",
+                "freeThreshold":80000,"baseFee":3000},"history":[]}));
+    }
+    let before=write_snapshot(&mut conn,fixture,0,true).unwrap();
+    let mut channels=before["settings"]["salesChannels"].as_array().unwrap().clone();
+    for (key,label,consumer,registered_sender) in [
+        ("AGENCY","대리발송",false,false),
+        ("DEALER","대리점 납품",false,true),
+        ("DIRECT_SHIPMENT_V1","직접발송",true,true),
+    ]{
+        let mut row=json!({
+            "id":format!("registration:{key}"),"name":label,
+            "legacyIntakeRoute":key,"active":false,"showInReception":true,
+            "businessId":"business:synthetic",
+            "platform":if consumer{"오프라인"}else{"B2B 접수"},
+            "policy":{"version":2,"transactionType":if consumer{"B2C"}else{"B2B"},
+                "fulfillmentMethod":"PARCEL_QUICK",
+                "pricing":if consumer{"RETAIL_PRICE"}else{"CLIENT_TIER"},
+                "sender":if registered_sender{"REGISTERED_SENDER"}else{"RECOGNIZED_CLIENT"},
+                "freight":if consumer{json!({"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"})}else{json!("DELIVERY_GROUP")},
+                "vat":{"enabled":consumer,"rateBps":if consumer{0}else{1000}}}
+        });
+        if registered_sender{row["senderId"]=json!("sender:registration");}
+        channels.push(row);
+    }
+    let changes=json!({"salesChannels":channels});
+    let expected=json!({"salesChannels":before["settings"]["salesChannels"]});
+    // This is the ordinary production settings mutation, not the active
+    // channel injection used only for the separate lifecycle fixture.
+    let saved=bando_data_access::patch_settings_v2(&mut conn,true,&changes,&expected)
+        .expect("three explicitly mapped inactive sales routes can be registered");
+    let mut exact=before.clone();
+    exact["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    exact["settings"]["salesChannels"]=changes["salesChannels"].clone();
+    assert_eq!(saved,exact);
+    drop(conn);
+    let mut reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&reopened).unwrap(),exact);
+    let expected=json!({"salesChannels":exact["settings"]["salesChannels"]});
+    let mut invalid=expected.clone();
+    invalid["salesChannels"][1]["active"]=json!(true);
+    assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&invalid,&expected).is_err());
+    let mut duplicate=expected.clone();
+    let mut row=duplicate["salesChannels"][1].clone();
+    row["id"]=json!("registration:duplicate");row["name"]=json!("중복 연결 검증");
+    duplicate["salesChannels"].as_array_mut().unwrap().push(row);
+    assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&duplicate,&expected).is_err());
+    let mut unlinked=expected.clone();
+    unlinked["salesChannels"][2]["senderId"]=json!("missing-sender");
+    assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&unlinked,&expected).is_err());
+    assert_eq!(get_snapshot(&reopened).unwrap(),exact,
+        "failed activation, duplicate slot or missing master must not modify stored orders or settings");
+}
+
+#[test]
 fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle(){
     receipt_lifecycle_sqlite(Some("B2B"),"PARCEL",false);
     receipt_lifecycle_sqlite(Some("B2C"),"PARCEL",false);

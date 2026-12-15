@@ -242,7 +242,10 @@ fn initialize_database(path: &Path) -> Result<Connection, String> {
     working_receptions::initialize(&conn)?;
     let exists: Option<i64> = conn.query_row("SELECT 1 FROM app_state WHERE id=1", [], |r| r.get(0)).optional().map_err(err)?;
     if exists.is_none() {
-        let seed: Value = serde_json::from_str(include_str!("../resources/state-seed.json")).map_err(err)?;
+        let mut seed: Value = serde_json::from_str(include_str!("../resources/state-seed.json")).map_err(err)?;
+        // A newly initialized database is not a legacy deployment. Mark it
+        // at creation, so a subsequent ordinary launch cannot migrate it.
+        seed["settings"]["legacySalesRoutesMigrated"]=json!(true);
         valid_state(&seed)?;
         // Independent 360 sale-unit seed. Do not open or migrate the Electron test database.
         conn.execute("INSERT INTO app_state(id,payload) VALUES (1,?1)", [serde_json::to_string(&seed).map_err(err)?]).map_err(err)?;

@@ -945,6 +945,20 @@ pub fn migrate_bound_product_colors() -> Result<usize,String> {
     bando_data_access::product_colors::migrate_v2(&mut conn,&base)
 }
 
+/// Run only on the existing authorized local startup maintenance path.
+pub fn migrate_bound_legacy_sales_routes()->Result<bool,String>{
+    let path=authorized_business_write_path()?;
+    let metadata=load_settings_metadata()?;
+    if metadata["settings"]["legacySalesRoutesMigrated"]==true{return Ok(false);}
+    let mut conn=open_business_connection(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.execute_batch("PRAGMA foreign_keys=ON").map_err(|e|e.to_string())?;
+    // No write or backup for a clean seed or an already migrated snapshot.
+    let state=bando_data_access::read_v2_snapshot(&conn)?;
+    if bando_data_access::prepare_legacy_sales_routes(&state)?.is_none(){return Ok(false);}
+    let base=conn.backup_base(true)?.ok_or("판매 경로 이전 백업 경로를 확인할 수 없습니다.")?;
+    bando_data_access::migrate_legacy_sales_routes(&mut conn,&base)
+}
+
 /// Standard operating and isolated TEST backups retain their historical
 /// directory. Explicit nonstandard DB files get a separate backup workspace.
 /// Never adopt unidentified legacy backups from a shared external parent.

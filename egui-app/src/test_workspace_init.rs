@@ -15,8 +15,9 @@ pub(super) fn initialize_new(path:&Path)->Result<(),String>{
         let mut db=Connection::open_with_flags(&temp,OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|e|e.to_string())?;
         db.execute_batch(include_str!("test_workspace_schema.sql")).map_err(|e|e.to_string())?;
-        let state:Value=serde_json::from_str(include_str!("../../src-tauri/resources/state-seed.json"))
+        let mut state:Value=serde_json::from_str(include_str!("../../src-tauri/resources/state-seed.json"))
             .map_err(|e|e.to_string())?;
+        state["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
         bando_data_access::valid_state(&state)?;
         for key in ["clients","orders","aliases","exports","factoryReplies"]{
             if state[key].as_array().map(Vec::len)!=Some(0){

@@ -163,6 +163,92 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
     }
     Ok(())
 }
+/// One-time upgrade of an already used DB. Register the three old entry
+/// points as inactive, explicitly mapped rows; do not invent a v2 policy
+/// with missing required references. An existing row or name collision is
+/// never replaced or interpreted as an implicit mapping.
+pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
+    use crate::rules::sales_channel_policy::{legacy_intake_route,LEGACY_TEMPLATES};
+    let settings=state.get("settings").filter(|v|v.is_object()).ok_or("설정 데이터 오류")?;
+    if settings["legacySalesRoutesMigrated"]==true{return Ok(None);}
+    let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
+        ["accounts","businessProfiles","senderProfiles","salesChannels"].iter()
+            .any(|key|!dispatch_list(&settings[*key]).is_empty())||
+        ["senderName","senderAddress","senderPhone","senderMobile"].iter()
+            .any(|key|!dispatch_text(settings,key).trim().is_empty());
+    if !used{return Ok(None);}
+    validate_legacy_intake_routes(settings)?;
+    let mut channels=match settings.get("salesChannels"){
+        None=>Vec::new(),
+        Some(rows)=>rows.as_array().ok_or("판매 경로 목록 형식 오류")?.clone(),
+    };
+    // An existing explicit default is safe only when it is the sole active
+    // business. Do not infer an owner from a name, account or platform.
+    let active=dispatch_list(&settings["businessProfiles"]).iter()
+        .filter(|b|b["active"]!=false).collect::<Vec<_>>();
+    let default=dispatch_text(settings,"defaultBusinessId");
+    let business=(active.len()==1&&!default.is_empty()&&dispatch_text(active[0],"id")==default).then_some(default);
+    // Use the existing verified import contract, not a second sender
+    // migration. Only an exact unique match or a complete old scalar sender
+    // can be carried forward. Conflicting/inactive identities stay for review.
+    let mut next=state.clone();
+    use crate::rules::sender_profile::{legacy_sender_row,sender_identity,prepare_legacy_sender_import};
+    let existing=dispatch_list(&settings["senderProfiles"]);
+    if !existing.iter().any(|s|s["legacyDefault"]==true){
+        let legacy=legacy_sender_row(settings);
+        if ["name","address"].iter().all(|k|!dispatch_text(&legacy,k).trim().is_empty())&&
+            ["phone","mobile"].iter().any(|k|!dispatch_text(&legacy,k).trim().is_empty()){
+            let identity=sender_identity(&legacy);
+            let matches=existing.iter().filter(|s|sender_identity(s)==identity).collect::<Vec<_>>();
+            let imported=match matches.as_slice(){
+                []=>prepare_legacy_sender_import(settings,None,"legacy-intake:sender").ok(),
+                [row] if row["active"]!=false=>prepare_legacy_sender_import(settings,
+                    Some(dispatch_text(row,"id")),"legacy-intake:sender").ok(),
+                _=>None,
+            };
+            if let Some(imported)=imported{
+                // Preserve the original scalar settings byte-for-byte; only
+                // carry the verified shared profile and its address proof.
+                next["settings"]["senderProfiles"]=imported["senderProfiles"].clone();
+            }
+        }
+    }
+    // Reuse only an existing or safely imported linked, usable sender.
+    let senders=dispatch_list(&next["settings"]["senderProfiles"]).iter()
+        .filter(|s|s["legacyDefault"]==true).collect::<Vec<_>>();
+    let sender=senders.first().filter(|s|senders.len()==1&&s["active"]!=false&&
+        ["id","name","address"].iter().all(|k|!dispatch_text(s,k).trim().is_empty())&&
+        ["phone","mobile"].iter().any(|k|!dispatch_text(s,k).trim().is_empty()))
+        .map(|s|dispatch_text(s,"id"));
+    for (key,label) in LEGACY_TEMPLATES{
+        let id=format!("legacy-intake:{key}");
+        let mut mapped=false;
+        for row in &channels{if legacy_intake_route(row)?==Some(key){mapped=true;break;}}
+        if mapped||channels.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==label){continue;}
+        let mut row=serde_json::json!({"id":id,"name":label,"active":false,
+            "showInReception":true,"legacyIntakeRoute":key});
+        if let Some(id)=business{row["businessId"]=serde_json::json!(id);}
+        if key!="AGENCY"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
+        channels.push(row);
+    }
+    next["settings"]["salesChannels"]=serde_json::json!(channels);
+    // A deleted or renamed row must not be silently recreated on next launch.
+    next["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
+    validate_business_directory(&next["settings"])?;
+    Ok(Some(next))
+}
+
+pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::Path)->Result<bool,String>{
+    let before=crate::read_v2_snapshot(conn)?;
+    let Some(next)=prepare_legacy_sales_routes(&before)?else{return Ok(false);};
+    let revision=before["revision"].as_u64().ok_or("업무 DB revision 누락")?;
+    // The existing verified backup and authoritative revision CAS writer
+    // preserve the old DB and reject a concurrent update.
+    crate::backup_service::manual_backup(conn,backup_base)?;
+    crate::write_v2_snapshot(conn,next,revision,true)?;
+    Ok(true)
+}
+
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
     validate_legacy_intake_routes(settings)?;
     for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매 경로"),("dispatchLocations","출고지")]{
@@ -1230,6 +1316,13 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
         let parsed=read_channel_policy(row)?;
         let policy_changed=prior.and_then(|r|r.get("policy"))!=row.get("policy");
         let current=matches!(&parsed,Some(ChannelPolicy::Current(_)));
+        use crate::rules::sales_channel_policy::pending_legacy_intake_route;
+        // Only the upgrade writer creates incomplete registrations. Ordinary
+        // edits must finish the policy; unrelated unchanged rows stay valid.
+        if prior!=Some(row)&&(pending_legacy_intake_route(row).is_some()||
+            (prior.is_some_and(|old|pending_legacy_intake_route(old).is_some())&&!current)){
+            return Err("기존 판매 경로의 연결 정보를 먼저 확인하세요.".into());
+        }
         // Do not activate the new contract until its actual execution
         // consumers have been connected. Old active rows retain their path.
         if current&&row["active"]!=false{

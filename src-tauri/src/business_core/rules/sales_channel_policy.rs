@@ -290,12 +290,24 @@ impl ChannelPolicy{
         match self{Self::Legacy(p)=>Some(&p.freight),Self::Current(p)=>p.freight.as_ref()}
     }
 }
+/// An upgrade may register the old button before all policy references are
+/// known. Only its reserved identity, explicit slot and inactive state
+/// qualify; it is never an executable channel or a partial v2 policy.
+pub fn pending_legacy_intake_route(channel:&Value)->Option<&str>{
+    if channel["active"]!=false||channel.get("policy").is_some(){return None;}
+    let key=channel["legacyIntakeRoute"].as_str()?;
+    if !LEGACY_TEMPLATES.iter().any(|(slot,_)|*slot==key){return None;}
+    let id=format!("legacy-intake:{key}");
+    (channel["id"].as_str()==Some(id.as_str())).then_some(key)
+}
+
 /// Optional, explicitly selected compatibility slot. It is not a pricing,
 /// sender or fulfillment policy and never changes historical order identity.
 pub fn legacy_intake_route(channel:&Value)->Result<Option<&str>,String>{
     let Some(value)=channel.get("legacyIntakeRoute")else{return Ok(None);};
     let key=value.as_str().ok_or("기존 접수 버튼 연결 형식 오류")?;
     if key.is_empty(){return Ok(None);}
+    if pending_legacy_intake_route(channel)==Some(key){return Ok(Some(key));}
     let policy=&channel["policy"];
     if policy["version"].as_u64()!=Some(CURRENT_VERSION){
         return Err("신규 판매 경로에 기존 접수 버튼을 연결하세요.".into());

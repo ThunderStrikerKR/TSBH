@@ -91,11 +91,26 @@ fn channel_current_policy(row:&Value)->bool{
 }
 impl ChannelModal{
     fn from_row(row:Value,business_locked:bool)->Self{
+        let pending=bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(&row).map(str::to_owned);
         let platform=bando_data_access::sales_channel_platform_key(&row);
         let other_platform=!matches!(platform.as_str(),""|"b2b"|"offline"|"kakao"|"cafe24"|"smartstore"|"coupang");
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
-        Self{row,other_platform,business_locked,error:None,legacy_template:String::new(),
-            tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false}
+        let mut modal=Self{row,other_platform,business_locked,error:None,legacy_template:String::new(),
+            tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false};
+        if let Some(key)=pending{
+            // Prepare the existing editor draft, not the stored row. Cancel
+            // retains the unconfigured registration and its stable identity.
+            let mut template=Self::new();
+            template.select_legacy_intake_route(&key);
+            modal.row["policy"]=template.row["policy"].clone();
+            modal.vat_rate=template.vat_rate;
+            if key=="AGENCY"{channel_set_transaction(&mut modal.row,"B2B");apply_channel_sender_choice(&mut modal.row,"client");}
+            else if !field(&modal.row,"senderId").is_empty(){
+                let selected=format!("registered:{}",field(&modal.row,"senderId"));
+                apply_channel_sender_choice(&mut modal.row,&selected);
+            }
+        }
+        modal
     }
     fn new()->Self{
         // A new policy is editable but never an executable channel until SC-09.
@@ -239,6 +254,21 @@ fn explicit_legacy_intake_selection_prefills_only_unedited_new_policy(){
     existing.select_legacy_intake_route("DEALER");
     assert_eq!(existing.row["policy"],before["policy"]);
     assert_eq!(existing.row["name"],before["name"]);
+}
+#[cfg(test)]
+#[test]
+fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
+    let row=json!({"id":"legacy-intake:DEALER","name":"대리점 납품","active":false,
+        "legacyIntakeRoute":"DEALER","showInReception":true,"senderId":"sender:existing"});
+    let modal=ChannelModal::from_row(row.clone(),false);
+    assert_eq!(modal.row["id"],row["id"]);
+    assert_eq!(modal.row["policy"]["transactionType"],"B2B");
+    assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");
+    assert_eq!(modal.row["policy"]["sender"],"REGISTERED_SENDER");
+    assert_eq!(modal.row["senderId"],"sender:existing");
+    assert!(modal.row.get("businessId").is_none());
+    assert!(row.get("policy").is_none());
+    assert_eq!(modal.row["active"],false);
 }
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
@@ -1675,7 +1705,9 @@ impl SettingsView{
                     let business=businesses.iter().find(|r|r["id"]==row["businessId"]).map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
                     let origin=locations.as_array().into_iter().flatten().find(|r|r["id"]==row["defaultDispatchLocationId"])
                         .map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
-                    let name=if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
+                    let name=if bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(row).is_some(){
+                        format!("{} (이관 확인 필요)",field(row,"name"))
+                    }else if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
                     let visibility=if row["showInReception"]==true{"표시"}else if row["showInReception"]==false{"숨김"}else{"기존 방식"};
                     let values=[name,field(row,"platform"),business,origin,visibility.to_owned()];
                     for (j,value) in values.iter().enumerate(){
