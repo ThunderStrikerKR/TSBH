@@ -299,7 +299,7 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
 
 pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool,current:bool)->f32{
     let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,
-        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::SPACING}else{0.0},|body_width|{
+        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{
         let (value_width,_,_)=editor_value_widths(ctx,body_width);
         let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());
         let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));

@@ -1324,3 +1324,10 @@
 - 수정: 완료. 37a72596 간소화 적용 후 실제 Native CI 49384663277/layout 151992342844 PASS (120 Rust files, newCandidates0, IHC admission38, shared UI failures0/advisories0). 후속 SC 변경 MAIN 8e173a5a/49385961425/layout 151996951921에서도 동일 0/0 및 신규 레이아웃 위반0 확인. 기존 5 advisory는 실제 전체 정적 CI에서 해소. 37a72596 navigation/양 OS unused/output/performance/terminology PASS, 후속 병행 커밋으로 compile 및 interaction 취소. 검사 조건 추가 완화, 신규 규격/Job 없음.
 - 해당 범위 검증: 기존 f3882be 실제 general_screen_geometry 55 PASS/1 SC FAIL에서 IHC 계좌/접수/송하인/registry 모두 PASS; 이번 간소화는 production Rust 변경 없음. 최신 SC 8e173a5a의 navigation 및 양 OS unused FAIL은 automatic_full.rs:153,263 및 settlement.rs:193,195의 rules::sales_channel_decision 경로 미해결 E0433 네 건, native dependency audit도 FAIL. SC 담당 범위로 유지하며 이번에 수정하지 않음. 최신 전체 native 검증 및 배포 승인 불가. 이전 SHA의 범위 PASS와 현재 전체 실패 구분.
 - 실화면 검수: 미완료. ASR-IHC-01/02의 기존 visual FAIL/OPEN, NOT_APPROVED 유지. 구현 및 과잉설계 정리 업무는 범위 내 종결, 사용자 실화면 확인은 기존 주소/UI 검수 항목으로 남김. IHC 전체 시각 품질 합격 또는 전체 배포 승인 선언 아님. 추가 설계나 중복 검사 확대 없음. OE-05 동등성 미입증 검사 보존, 기존 시각 승인 조건 보존. 이번 기존 원장만 [skip ci], Work/새 브랜치/수동 CI 없음.
+
+
+### 341차 — 모달 상위 탭의 상하 간격 및 우회 방지 (2026-12-15)
+
+- 사용자 승인: 판매 경로 기본 정보/판매 설정/배송 설정의 탭 그룹 위·아래 각각 12pt. 탭 자체 38pt/내부 3pt 유지. 헤더→본문은 기존 ModalEditorWorkspace, 탭→첫 구획은 ModalSectionStack::navigation_tabs가 같은 MODAL_MASTER_WORKSPACE_GAP을 정확히 한 번 적용. 업무 화면에서 개별 add_space, raw navigation primitive, 탭 자체 padding 변경으로 보정하지 않는다. 최대 콘텐츠 높이에는 동일 토큰을 사용하고 탭 전환 시 외곽/푸터 고정을 유지한다.
+- 기존 raw 관리 탭 호출부 확인: popup/mod.rs의 상위 모달 탭 및 ui_layout.rs의 관리 페이지 헤더. management_subtabs는 settings_layout.rs의 계좌/송하인 이전 구획 내부 모드 선택과 automatic_message_manager.rs의 관리 페이지 하위 탭. 이들은 독립적인 구획 내부 또는 관리 페이지 역할로 상위 모달 탭 12pt를 중복 부여하지 않는다. 검색 인덱스 결과에 의존한 호출부 조사이며 미인덱스 전체 경로 및 실제 화면 전수 검증은 미완료.
+- 기존 auditSettingsSectionContracts/maximum form height/navigation strip 검사에 공통 owner의 실제 간격·높이·결과 반환 및 raw primitive 소유권을 강제하고 누락/8pt 회귀/결과 무시/직접 호출·alias 우회를 변조 검사에 추가. 기존 실제 current-channel 3탭 전환 검사에서 header→strip 및 strip→section 실제 Rect 간격을 각각 독립 12pt로 검사한다. 기존 IHC 등록/검사 및 Windows 증거 계약 유지. 새 상위 탭은 공통 역할을 사용하고 필요한 높이 예산 및 실제 geometry 검사를 해당 기존 조합 계약에 연결한다. 신규 검사 엔진/워크플로/브랜치/Work 없음. PATCH 후보, 실행 및 Windows 검증 전 VERIFIED 금지.
