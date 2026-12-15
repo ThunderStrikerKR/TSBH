@@ -402,10 +402,7 @@ pub(super) fn sender_for_transfer(state:&Value,order:&Value,shipment:&Value)->Va
 fn sender_value_present(value:&Value,key:&str)->bool{
     !str_field(value,key).trim().is_empty()
 }
-fn sender_complete(value:&Value)->bool{
-    sender_value_present(value,"name")&&sender_value_present(value,"address")&&
-        (sender_value_present(value,"phone")||sender_value_present(value,"mobile"))
-}
+use super::sender_profile::sender_complete;
 fn compatible_sender_identity(a:&Value,b:&Value)->bool{
     ["id","name"].iter().all(|key|!sender_value_present(a,key)||
         !sender_value_present(b,key)||str_field(a,key).trim()==str_field(b,key).trim())

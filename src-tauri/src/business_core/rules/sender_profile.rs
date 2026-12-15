@@ -7,6 +7,13 @@ fn field(row:&Value,key:&str)->String {
     row[key].as_str().unwrap_or("").to_owned()
 }
 
+/// The existing sender selection and delivery snapshot completeness rule.
+/// Apply it to a registered row before a new parcel policy can use it.
+pub fn sender_complete(row:&Value)->bool{
+    let present=|key:&str|row[key].as_str().is_some_and(|value|!value.trim().is_empty());
+    present("name")&&present("address")&&(present("phone")||present("mobile"))
+}
+
 pub fn sender_identity(row:&Value)->[String;5]{
     ["name","postcode","address","phone","mobile"].map(|key|{
         let value=if key=="address"{sender_address(row)}else{field(row,key)};

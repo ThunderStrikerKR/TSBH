@@ -626,8 +626,12 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     // The approved B2B confirmation contract requires an explicitly linked
     // active channel. Keep the original lifecycle and sender assertions.
     initial["settings"]["businessProfiles"]=json!([{"id":"business:lifecycle","name":"합성 사업자","active":true,"accountId":"account:lifecycle"}]);
-    initial["settings"]["salesChannels"]=json!([{"id":"channel:lifecycle","name":"합성 B2B","platform":"B2B 접수","businessId":"business:lifecycle","active":true}]);
-    initial["products"][0]["salesChannelIds"]=json!(["channel:lifecycle"]);
+    let channel_base=json!({"id":"channel:lifecycle","name":"합성 판매 경로","platform":"B2B 접수",
+        "businessId":"business:lifecycle","active":true});
+    initial["settings"]["salesChannels"]=if current{json!([])}else{json!([channel_base.clone()])};
+    // Explicit current reception must also support products not registered
+    // for the selected channel, as approved. Old AUTO remains linked.
+    initial["products"][0]["salesChannelIds"]=if current{json!([])}else{json!(["channel:lifecycle"])};
     if current{
         initial["settings"]["dispatchLocations"]=json!([
             {"id":"STORE","name":"매장","active":true,"mode":"DIRECT","fulfillmentMethods":["PARCEL"]},
@@ -651,7 +655,9 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     let mut saved=write_snapshot(&mut conn,initial,0,true)
         .expect("synthetic client and price fixture must persist");
     if let Some(transaction)=transaction{
-        let mut channel=saved["settings"]["salesChannels"][0].clone();
+        let mut channel=channel_base;
+        channel["active"]=json!(false);
+        channel["showInReception"]=json!(true);
         channel["policy"]=json!({"version":2,"transactionType":transaction,"fulfillmentMethod":method,
             "pricing":if consumer{json!({"kind":"REGISTERED_TIER","tierId":"retail"})}else{json!("CLIENT_TIER")},
             "sender":if pickup{Value::Null}else if registered_sender{json!("REGISTERED_SENDER")}else{json!("RECOGNIZED_CLIENT")},
@@ -663,12 +669,30 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         // only the historical baseline retains the legacy B2B identity.
         channel["platform"]=json!("발주서 접수");
         channel["defaultDispatchLocationId"]=json!("FACTORY");
-        if registered_sender{channel["senderId"]=json!("sender:lifecycle");}
-        // A temporary fixture is the only place a current active channel
-        // is seeded. Production activation and all real writes stay guarded.
-        conn.execute("UPDATE app_state SET payload=json_set(payload,'$.settings.salesChannels',json(?1)) WHERE id=1",
-            [json!([channel]).to_string()]).unwrap();
+        if registered_sender&&!pickup{channel["senderId"]=json!("sender:lifecycle");}
+        // Register each actual lifecycle policy through the production
+        // settings CAS, not through a synthetic whole-row SQL injection.
+        let prior=saved.clone();
+        let expected=json!({"salesChannels":prior["settings"]["salesChannels"]});
+        let changes=json!({"salesChannels":[channel.clone()]});
+        let staged=bando_data_access::patch_settings_v2(&mut conn,true,&changes,&expected)
+            .expect("current lifecycle settings must be valid at the real registration boundary");
+        assert_eq!(staged["settings"]["salesChannels"],changes["salesChannels"]);
+        assert_eq!(staged["orders"],prior["orders"]);
+        assert_eq!(staged["workflow"],prior["workflow"]);
+        assert_eq!(staged["revision"],prior["revision"].as_u64().unwrap()+1);
+        assert_eq!(get_snapshot(&conn).unwrap(),staged);
+        // Until the release decision, production activation remains blocked.
+        let expected=json!({"salesChannels":staged["settings"]["salesChannels"]});
+        let mut activated=expected.clone();
+        activated["salesChannels"][0]["active"]=json!(true);
+        assert!(bando_data_access::patch_settings_v2(&mut conn,true,&activated,&expected).is_err());
+        assert_eq!(get_snapshot(&conn).unwrap(),staged);
+        // Only the activation bit is injected in this isolated fixture.
+        // Everything else has passed the actual settings writer/readback.
+        conn.execute("UPDATE app_state SET payload=json_set(payload,'$.settings.salesChannels[0].active',json('true')) WHERE id=1",[]).unwrap();
         saved=get_snapshot(&conn).unwrap();
+        assert_eq!(saved["settings"]["salesChannels"],activated["salesChannels"]);
         assert_eq!(saved["settings"]["salesChannels"][0]["policy"]["version"],2);
         assert!(saved["orders"].as_array().unwrap().is_empty());
     }

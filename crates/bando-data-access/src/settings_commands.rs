@@ -111,8 +111,6 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
     let business=dispatch_list(&settings["businessProfiles"]).iter().find(|r|
         !business.is_empty()&&dispatch_text(r,"id")==business&&r["active"]!=false)
         .ok_or("사용 중인 사업자를 선택하세요.")?;
-    let active_sender=|id:&str|!id.is_empty()&&dispatch_list(&settings["senderProfiles"]).iter()
-        .any(|r|dispatch_text(r,"id")==id&&r["active"]!=false);
     let sender=match &policy{
         ChannelPolicy::Legacy(p)=>match p.sender{
             SenderPolicy::RecognizedClient=>None,
@@ -125,7 +123,16 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
         },
     };
     if let Some(id)=sender{
-        if !active_sender(id){return Err("사용 중인 기본 또는 등록 송하인을 선택하세요.".into());}
+        let sender=dispatch_list(&settings["senderProfiles"]).iter()
+            .find(|r|!id.is_empty()&&dispatch_text(r,"id")==id&&r["active"]!=false)
+            .ok_or("사용 중인 기본 또는 등록 송하인을 선택하세요.")?;
+        // The picker already excludes incomplete profiles, but a stored
+        // reference or a direct settings write must obey the same rule.
+        // Legacy reference compatibility is unchanged.
+        if matches!(&policy,ChannelPolicy::Current(_))&&
+            !crate::rules::sender_profile::sender_complete(sender){
+            return Err("등록 송하인의 이름, 주소 및 연락처를 확인하세요.".into());
+        }
         let origin=dispatch_text(row,"defaultDispatchLocationId");
         if let Some(location)=dispatch_rows(settings).iter().find(|r|matches!(&policy,ChannelPolicy::Legacy(_))&&dispatch_text(r,"id")==origin){
             let previous=dispatch_text(location,"senderId");
@@ -205,12 +212,11 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     // migration. Only an exact unique match or a complete old scalar sender
     // can be carried forward. Conflicting/inactive identities stay for review.
     let mut next=state.clone();
-    use crate::rules::sender_profile::{legacy_sender_row,sender_identity,prepare_legacy_sender_import};
+    use crate::rules::sender_profile::{legacy_sender_row,sender_identity,prepare_legacy_sender_import,sender_complete};
     let existing=dispatch_list(&settings["senderProfiles"]);
     if !existing.iter().any(|s|s["legacyDefault"]==true){
         let legacy=legacy_sender_row(settings);
-        if ["name","address"].iter().all(|k|!dispatch_text(&legacy,k).trim().is_empty())&&
-            ["phone","mobile"].iter().any(|k|!dispatch_text(&legacy,k).trim().is_empty()){
+        if sender_complete(&legacy){
             let identity=sender_identity(&legacy);
             let matches=existing.iter().filter(|s|sender_identity(s)==identity).collect::<Vec<_>>();
             let imported=match matches.as_slice(){
@@ -255,8 +261,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     let senders=dispatch_list(&next["settings"]["senderProfiles"]).iter()
         .filter(|s|s["legacyDefault"]==true).collect::<Vec<_>>();
     let sender=senders.first().filter(|s|senders.len()==1&&s["active"]!=false&&
-        ["id","name","address"].iter().all(|k|!dispatch_text(s,k).trim().is_empty())&&
-        ["phone","mobile"].iter().any(|k|!dispatch_text(s,k).trim().is_empty()))
+        !dispatch_text(s,"id").trim().is_empty()&&sender_complete(s))
         .map(|s|dispatch_text(s,"id"));
     let mut registered_direct=false;
     for (key,label) in LEGACY_TEMPLATES{
@@ -1626,6 +1631,22 @@ fn current_channel_policy_stages_and_edits_independent_platform_without_activati
     assert!(validate_sales_channel_transition(&saved,&consumer).is_ok());
     consumer["salesChannels"][0]["platform"]=json!("쿠팡");
     assert!(validate_sales_channel_transition(&saved,&consumer).is_ok());
+    // A registered ID alone is not a complete parcel sender. Apply
+    // the same selection rule at the authoritative settings boundary.
+    let mut parcel=saved["settings"].clone();
+    parcel["salesChannels"][0]["policy"]["fulfillmentMethod"]=json!("PARCEL");
+    parcel["salesChannels"][0]["policy"]["sender"]=json!("REGISTERED_SENDER");
+    parcel["salesChannels"][0]["policy"]["freight"]=json!("DELIVERY_GROUP");
+    parcel["salesChannels"][0]["senderId"]=json!("s");
+    parcel["senderProfiles"]=json!([{"id":"s","name":"합성 송하인","active":true}]);
+    assert!(validate_sales_channel_transition(&saved,&parcel).unwrap_err().contains("주소 및 연락처"));
+    parcel["senderProfiles"][0]["address"]=json!("가상로 1");
+    assert!(validate_sales_channel_transition(&saved,&parcel).is_err());
+    parcel["senderProfiles"][0]["mobile"]=json!("010-0000-0000");
+    assert!(validate_sales_channel_transition(&saved,&parcel).is_ok());
+    parcel["senderProfiles"][0]["active"]=json!(false);
+    assert!(validate_sales_channel_transition(&saved,&parcel).is_err());
+
     let mut busy=saved.clone();busy["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
     assert!(validate_sales_channel_transition(&busy,&next).is_err());
     next["salesChannels"][0]["active"]=json!(true);

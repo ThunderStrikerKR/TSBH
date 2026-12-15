@@ -52,11 +52,7 @@ impl SenderModal{
         row:json!({}),notice:String::new(),location_selection:None,
     }}
 }
-use bando_data_access::native_rules::sender_profile::{sender_identity,sender_address,legacy_sender_row,prepare_legacy_sender_import};
-fn sender_complete(row:&Value)->bool{
-    !field(row,"name").trim().is_empty()&&!field(row,"address").trim().is_empty()&&
-        (!field(row,"phone").trim().is_empty()||!field(row,"mobile").trim().is_empty())
-}
+use bando_data_access::native_rules::sender_profile::{sender_identity,sender_address,legacy_sender_row,prepare_legacy_sender_import,sender_complete};
 fn sender_caption(row:&Value)->String{
     let alias=field(row,"alias");
     let name=field(row,"name");
