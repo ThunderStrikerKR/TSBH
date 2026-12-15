@@ -290,9 +290,31 @@ impl ChannelPolicy{
         match self{Self::Legacy(p)=>Some(&p.freight),Self::Current(p)=>p.freight.as_ref()}
     }
 }
+/// Optional, explicitly selected compatibility slot. It is not a pricing,
+/// sender or fulfillment policy and never changes historical order identity.
+pub fn legacy_intake_route(channel:&Value)->Result<Option<&str>,String>{
+    let Some(value)=channel.get("legacyIntakeRoute")else{return Ok(None);};
+    let key=value.as_str().ok_or("기존 접수 버튼 연결 형식 오류")?;
+    if key.is_empty(){return Ok(None);}
+    let policy=&channel["policy"];
+    if policy["version"].as_u64()!=Some(CURRENT_VERSION){
+        return Err("신규 판매 경로에 기존 접수 버튼을 연결하세요.".into());
+    }
+    let transaction=match key{
+        "AGENCY"|"DEALER"=>"B2B",
+        "DIRECT_SHIPMENT_V1"=>"B2C",
+        _=>return Err("기존 접수 버튼을 선택하세요.".into()),
+    };
+    if policy["transactionType"]!=transaction||policy["fulfillmentMethod"]!=PARCEL_QUICK{
+        return Err("기존 접수 버튼의 거래 유형과 택배 / 퀵 배송을 유지하세요.".into());
+    }
+    Ok(Some(key))
+}
+
 /// Missing policy is unconfigured; version 1 retains its original meaning.
 pub fn read_channel_policy(channel:&Value)->Result<Option<ChannelPolicy>,String>{
     if !channel.is_object(){return Err("판매 경로 형식 오류".into());}
+    legacy_intake_route(channel)?;
     let Some(value)=channel.get("policy")else{return Ok(None);};
     let policy=match value["version"].as_u64(){
         Some(VERSION)=>ChannelPolicy::Legacy(SalesChannelPolicy::parse(value)?),
@@ -547,6 +569,15 @@ fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
     let mut mixed=row.clone();
     mixed["policy"]["fulfillmentMethod"]=json!(PARCEL_QUICK);
     assert_eq!(read_channel_policy(&mixed).unwrap().unwrap().to_value().unwrap(),mixed["policy"]);
+    mixed["legacyIntakeRoute"]=json!("AGENCY");
+    assert_eq!(legacy_intake_route(&mixed).unwrap(),Some("AGENCY"));
+    assert!(read_channel_policy(&mixed).is_ok());
+    let mut invalid=mixed.clone();
+    invalid["legacyIntakeRoute"]=json!("DIRECT_SHIPMENT_V1");
+    assert!(read_channel_policy(&invalid).is_err());
+    invalid["legacyIntakeRoute"]=json!("AGENCY");
+    invalid["policy"]["fulfillmentMethod"]=json!("PARCEL");
+    assert!(read_channel_policy(&invalid).is_err());
     assert_eq!(shipment_fulfillment_method(PARCEL_QUICK,false),"PARCEL");
     assert_eq!(shipment_fulfillment_method(PARCEL_QUICK,true),"QUICK");
     assert!(!dispatch_supports_fulfillment(&json!({"fulfillmentMethods":[PARCEL_QUICK]}),PARCEL_QUICK));

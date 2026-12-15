@@ -154,7 +154,17 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
     }
     Ok(())
 }
+fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
+    let mut slots=std::collections::HashSet::new();
+    for row in dispatch_list(&settings["salesChannels"]){
+        if let Some(key)=crate::rules::sales_channel_policy::legacy_intake_route(row)?{
+            if !slots.insert(key){return Err("기존 접수 버튼은 하나의 판매 경로에만 연결하세요.".into());}
+        }
+    }
+    Ok(())
+}
 pub fn validate_business_directory(settings:&Value)->Result<(),String>{
+    validate_legacy_intake_routes(settings)?;
     for (key,label) in [("businessProfiles","사업자"),("senderProfiles","송하인"),("salesChannels","판매 경로"),("dispatchLocations","출고지")]{
         let Some(value)=settings.get(key) else{continue;};
         let rows=value.as_array().ok_or_else(||format!("{label} 목록 형식 오류"))?;
@@ -1206,6 +1216,7 @@ pub fn validate_sales_channel_transition(state:&Value,settings:&Value)->Result<(
     validate_sales_channel_transition_with_working_refs(state,settings,&[])
 }
 pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings:&Value,working_refs:&[Value])->Result<(),String>{
+    validate_legacy_intake_routes(settings)?;
     let old=dispatch_list(&state["settings"]["salesChannels"]);
     let next=dispatch_list(&settings["salesChannels"]);
     for row in next{
@@ -1366,6 +1377,22 @@ fn current_channel_policy_stages_and_edits_independent_platform_without_activati
     let mut busy=saved.clone();busy["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
     assert!(validate_sales_channel_transition(&busy,&next).is_err());
     next["salesChannels"][0]["active"]=json!(true);
+    assert!(validate_sales_channel_transition(&saved,&next).is_err());
+    assert!(validate_business_directory(&next).is_err());
+
+    // A staged compatibility slot must preserve the existing mixed delivery
+    // capability, and one slot cannot be claimed by two registry rows.
+    next["salesChannels"][0]["active"]=json!(false);
+    next["salesChannels"][0]["policy"]["fulfillmentMethod"]=json!("PARCEL_QUICK");
+    next["salesChannels"][0]["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
+    next["salesChannels"][0]["policy"]["freight"]=json!("DELIVERY_GROUP");
+    next["salesChannels"][0]["legacyIntakeRoute"]=json!("AGENCY");
+    assert!(validate_sales_channel_transition(&saved,&next).is_ok());
+    assert!(validate_business_directory(&next).is_ok());
+    let mut duplicate=next["salesChannels"][0].clone();
+    duplicate["id"]=json!("duplicate");
+    duplicate["name"]=json!("다른 등록 경로");
+    next["salesChannels"].as_array_mut().unwrap().push(duplicate);
     assert!(validate_sales_channel_transition(&saved,&next).is_err());
     assert!(validate_business_directory(&next).is_err());
 }

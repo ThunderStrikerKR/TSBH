@@ -6,10 +6,11 @@
     "egui-app/src/settings_view.rs",
     "egui-app/src/main.rs",
     "egui-app/src/workflow_board.rs",
-    "egui-app/src/manual_workspace.rs"
+    "egui-app/src/manual_workspace.rs",
+    "egui-app/src/settings_layout.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "기존 공통 인도 선택 및 퀵 편집의 활성 조건 연결. 동일 소스 Windows 실화면 및 조작 증거 없음.",
+  "reason": "기존 공통 인도 선택 및 퀵 편집, 접수 버튼 명시 연결 선택 행과 독립 projection. 동일 소스 Windows 실화면 및 조작 증거 없음.",
   "defects": [],
   "releaseDecision": "NOT_APPROVED",
   "nextVerification": {

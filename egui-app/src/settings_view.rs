@@ -1703,6 +1703,16 @@ impl SettingsView{
                                     if settings_layout::form_checkbox_controls(ui,"접수창 표시",&mut visible).changed(){
                                         modal.row["showInReception"]=json!(visible);
                                     }
+                                    use bando_data_access::native_rules::sales_channel_policy::LEGACY_TEMPLATES;
+                                    let mut selected=field(&modal.row,"legacyIntakeRoute");
+                                    let caption=LEGACY_TEMPLATES.iter().find(|(key,_)|*key==selected.as_str())
+                                        .map(|(_,label)|*label).unwrap_or("연결 안 함");
+                                    let choices=std::iter::once((String::new(),"연결 안 함".to_owned())).chain(
+                                        LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
+                                    if settings_layout::form_selection_controls(ui,"기존 접수 버튼",FieldRow::Editor,
+                                        FormSelectionRole::Directory,caption,&mut selected,choices){
+                                        modal.row["legacyIntakeRoute"]=json!(selected);
+                                    }
                                 });
                             }
                             if !current_policy||modal.tab==1{
