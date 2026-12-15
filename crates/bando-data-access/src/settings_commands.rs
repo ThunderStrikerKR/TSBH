@@ -551,10 +551,48 @@ fn repair_proven_first_upgrade(before:&Value,proof:&Value,next:&mut Value)->Resu
     activate_completed_legacy_routes(proof,next)
 }
 
+/// The old STORE/FACTORY execution accepted both parcel and quick for
+/// either origin (pre-capability workflow_issues and workflow_preview).
+/// The missing field is the old representation, not an explicit choice.
+fn legacy_location_needs_capabilities(row:&Value)->bool{
+    matches!(row["id"].as_str(),Some("STORE"|"FACTORY"))&&row.get("fulfillmentMethods").is_none()
+}
+fn legacy_location_upgrade_needed(settings:&Value)->bool{
+    settings.get("dispatchLocations").is_none()||
+        dispatch_list(&settings["dispatchLocations"]).iter().any(legacy_location_needs_capabilities)
+}
+/// Shared cheap startup admission; the migration itself owns authoritative
+/// checks, including the previous backup proof for already configured rows.
+pub fn legacy_directory_upgrade_needed(settings:&Value)->bool{
+    settings["legacySalesRoutesMigrated"]!=true||legacy_location_upgrade_needed(settings)||
+        dispatch_list(&settings["salesChannels"]).iter().any(|row|
+            crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()||
+            configured_legacy_candidate(row).is_some())
+}
+fn repair_legacy_location_capabilities(state:&mut Value)->Result<(),String>{
+    let settings=&mut state["settings"];
+    if !legacy_location_upgrade_needed(settings){return Ok(());}
+    let mut locations=dispatch_rows(settings);
+    for row in &mut locations{
+        if legacy_location_needs_capabilities(row){
+            row["fulfillmentMethods"]=serde_json::json!(["PARCEL","QUICK"]);
+            validate_dispatch_fulfillment(row,true)?;
+        }
+    }
+    // Materialize the exact previously implicit STORE/FACTORY identities;
+    // never recreate a row in an explicitly stored registry or overwrite
+    // an explicit capability list. Custom origins have no legacy proof.
+    settings["dispatchLocations"]=serde_json::json!(locations);
+    Ok(())
+}
+
 pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::Path)->Result<bool,String>{
     let before=crate::read_v2_snapshot(conn)?;
     let revision=before["revision"].as_u64().ok_or("업무 DB revision 누락")?;
-    let mut prepared=prepare_legacy_sales_routes(&before)?;
+    let mut working=before.clone();
+    repair_legacy_location_capabilities(&mut working)?;
+    let mut prepared=prepare_legacy_sales_routes(&working)?;
+    if prepared.is_none()&&working!=before{prepared=Some(working);}
     if before["settings"]["legacySalesRoutesMigrated"]==true&&
         dispatch_list(&before["settings"]["salesChannels"]).iter().any(|r|configured_legacy_candidate(r).is_some()){
         if let Some(proof)=crate::backup_service::recent_first_upgrade_before_image(backup_base,revision){
@@ -563,6 +601,7 @@ pub fn migrate_legacy_sales_routes(conn:&mut Connection,backup_base:&std::path::
         }
     }
     let Some(next)=prepared.filter(|next|next!=&before)else{return Ok(false);};
+    validate_business_directory(&next["settings"])?;
     // The existing verified backup and authoritative revision CAS writer
     // preserve the old DB and reject a concurrent update.
     crate::backup_service::manual_backup(conn,backup_base)?;

@@ -212,6 +212,10 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
     let mut exact=before.clone();
     exact["revision"]=json!(before["revision"].as_u64().unwrap()+1);
     exact["settings"]["legacySalesRoutesMigrated"]=json!(true);
+    exact["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","QUICK"]},
+        {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+    ]);
     exact["settings"]["priceTiers"]=json!([
         {"id":"wholesale","name":"도매","active":true},
         {"id":"retail","name":"소매","active":true},
@@ -300,6 +304,48 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
     drop(reopened);
     let reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),saved);
+}
+
+#[test]
+fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=initial.clone();
+    fixture["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"기존 매장","mode":"DIRECT","active":true,"address":"합성 주소"},
+        {"id":"FACTORY","name":"기존 공장","mode":"REQUEST","active":true},
+        {"id":"custom","name":"별도 창고","mode":"DIRECT","active":true}
+    ]);
+    fixture["settings"]["businessProfiles"]=json!([{"id":"b","name":"합성 사업자","active":true}]);
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    assert_eq!(before["settings"]["legacySalesRoutesMigrated"],true);
+    assert!(bando_data_access::legacy_directory_upgrade_needed(&before["settings"]));
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let saved=get_snapshot(&conn).unwrap();
+    let mut expected=before.clone();
+    expected["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    for i in 0..2{expected["settings"]["dispatchLocations"][i]["fulfillmentMethods"]=json!(["PARCEL","QUICK"]);}
+    assert_eq!(saved,expected);
+    // Same predicate used by the settings dropdown and the save boundary.
+    let policy=json!({"version":2,"transactionType":"B2B","fulfillmentMethods":["PARCEL","QUICK","SELF_DELIVERY"],
+        "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}});
+    for id in ["STORE","FACTORY"]{
+        let channel=json!({"id":"c","name":"합성 경로","businessId":"b","platform":"발주서 접수",
+            "defaultDispatchLocationId":id,"policy":policy});
+        assert!(bando_data_access::validate_channel_policy_refs(&saved["settings"],&channel).is_ok());
+    }
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+    drop(conn);
+    let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&conn).unwrap(),expected);
+    assert!(!bando_data_access::legacy_directory_upgrade_needed(&expected["settings"]));
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    // A later explicit selection on a reserved origin is never overwritten.
+    let mut edited=saved.clone();
+    edited["settings"]["dispatchLocations"][0]["fulfillmentMethods"]=json!(["PICKUP"]);
+    let edited=write_snapshot(&mut conn,edited,saved["revision"].as_u64().unwrap(),true).unwrap();
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&conn).unwrap(),edited);
 }
 
 #[test]
