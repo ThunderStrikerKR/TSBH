@@ -724,6 +724,30 @@ fn first_upgrade_backup_proves_untouched_inactive_dealer_but_not_later_user_edit
 fn upgrade_with_unresolved_or_existing_route_preserves_names_and_never_guesses_owner(){
     let untouched=json!({"settings":{"senderName":"","brandAccounts":{"BANDOSTAND":"","BANDOMALL":""}},"shipping":{}});
     assert!(bando_data_access::prepare_legacy_sales_routes(&untouched).unwrap().is_none());
+    // Historical seed had a populated catalog/mapping and a freight epoch;
+    // these alone must not make a blank directory an operational upgrade.
+    let mut seed_only=untouched.clone();
+    seed_only["products"]=json!([{"id":"seed","catalog":"BANDOSTAND"}]);
+    seed_only["productMappings"]=json!({"old":"seed"});
+    seed_only["shipping"]=json!({"epoch":1,"basisStartedAtByEpoch":{"1":"old"}});
+    assert!(bando_data_access::prepare_legacy_sales_routes(&seed_only).unwrap().is_none());
+    // A saved alias or freight group is independent proof of legacy use.
+    // Both must survive intact; the modern initialization marker still
+    // excludes newly created databases even after activity.
+    for (domain,key,records) in [
+        ("root","aliases",json!([{"id":"alias:old","alias":"합성 별칭","productId":"seed"}])),
+        ("shipping","groups",json!([{"id":"group:old","name":"합성 운임 그룹"}])),
+    ]{
+        let mut used=seed_only.clone();
+        if domain=="root"{used[key]=records.clone();}else{used[domain][key]=records.clone();}
+        let migrated=bando_data_access::prepare_legacy_sales_routes(&used).unwrap().unwrap();
+        assert_eq!(migrated["settings"]["legacySalesRoutesMigrated"],true);
+        if domain=="root"{assert_eq!(migrated[key],records);}else{assert_eq!(migrated[domain][key],records);}
+        assert_eq!(migrated["productMappings"],used["productMappings"]);
+        assert!(bando_data_access::prepare_legacy_sales_routes(&migrated).unwrap().is_none());
+        used["settings"]["legacySalesRoutesMigrated"]=json!(true);
+        assert!(bando_data_access::prepare_legacy_sales_routes(&used).unwrap().is_none());
+    }
     let mut configured=untouched.clone();
     configured["settings"]["excelDirectory"]=json!("synthetic-existing-directory");
     assert!(bando_data_access::prepare_legacy_sales_routes(&configured).unwrap().is_some());

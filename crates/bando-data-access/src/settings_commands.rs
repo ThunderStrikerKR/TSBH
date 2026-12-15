@@ -377,7 +377,19 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         if next!=*state{validate_business_directory(&next["settings"])?;return Ok(Some(next));}
         return Ok(None);
     }
-    let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
+    // These records were empty in the legacy deployment seed. Their
+    // presence is independent evidence of use, even if the operator has
+    // cleared the company/contact settings and has not received an order.
+    // The bundled catalog, product mappings and initial freight epoch are
+    // not evidence: they were already populated before any user activity.
+    let used=["clients","orders","aliases","brands","queue","exports","factoryReplies",
+            "sourceLinks","registrationBatches","deletedProductKeys"].iter()
+            .any(|key|!dispatch_list(&state[*key]).is_empty())||
+        ["groups","combinations"].iter().any(|key|!dispatch_list(&state["shipping"][*key]).is_empty())||
+        ["productRules","productHistory"].iter().any(|key|
+            state["shipping"][*key].as_object().is_some_and(|map|!map.is_empty()))||
+        ["sources","groups","shipments","payments","queue","events","deliveries","changeRequests"].iter()
+            .any(|key|!dispatch_list(&state["workflow"][*key]).is_empty())||
         ["accounts","businessProfiles","senderProfiles","salesChannels"].iter()
             .any(|key|!dispatch_list(&settings[*key]).is_empty())||
         ["senderName","senderAddress","senderPhone","senderMobile","operatorName",
