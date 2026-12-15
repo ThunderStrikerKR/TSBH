@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 
 pub const VERSION: u64 = 1;
 
+/// Persisted legacy intake identity; not an authentication credential.
+pub const LEGACY_DIRECT_ROUTE: &str = "DIRECT_SHIPMENT_V1";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowPolicy { ClientOrder, DirectShipment }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,7 +319,7 @@ pub fn legacy_intake_route(channel:&Value)->Result<Option<&str>,String>{
     if policy["version"].as_u64()!=Some(CURRENT_VERSION){
         return Err("신규 판매 경로에 기존 접수 버튼을 연결하세요.".into());
     }
-    if !matches!(key,"AGENCY"|"DEALER"|"DIRECT_SHIPMENT_V1"){
+    if !matches!(key,"AGENCY"|"DEALER"|LEGACY_DIRECT_ROUTE){
         return Err("이관 판매 경로 식별 정보가 올바르지 않습니다.".into());
     }
     Ok(Some(key))
@@ -426,13 +429,13 @@ pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
 /// Explicit template selection only: never infer an old route from a channel
 /// name, platform, or product. No orders or registry rows are modified here.
 pub const LEGACY_TEMPLATES:[(&str,&str);3]=[
-    ("AGENCY","대리발송"),("DEALER","대리점 납품"),("DIRECT_SHIPMENT_V1","직접발송")
+    ("AGENCY","대리발송"),("DEALER","대리점 납품"),(LEGACY_DIRECT_ROUTE,"직접발송")
 ];
 pub fn legacy_template_policy(key:&str)->Result<SalesChannelPolicy,String>{
     let kind=match key{
         "AGENCY"=>LegacyOrderKind::Agency,
         "DEALER"=>LegacyOrderKind::Dealer,
-        "DIRECT_SHIPMENT_V1"=>LegacyOrderKind::DirectShipmentV1,
+        LEGACY_DIRECT_ROUTE=>LegacyOrderKind::DirectShipmentV1,
         _=>return Err("이전할 기존 업무 경로를 선택하세요.".into()),
     };
     let defaults=migration_defaults(kind).ok_or("이전할 업무 정책이 없습니다.")?;
@@ -474,7 +477,7 @@ fn stage_legacy_channel_is_explicit_non_destructive_and_idempotent(){
     assert!(stage_legacy_channel(&old,"RETAIL").is_err());
     let mut conflict=old.clone();conflict["senderId"]=json!("existing");
     assert!(stage_legacy_channel(&conflict,"DEALER").is_err());
-    let direct=stage_legacy_channel(&old,"DIRECT_SHIPMENT_V1").unwrap();
+    let direct=stage_legacy_channel(&old,LEGACY_DIRECT_ROUTE).unwrap();
     assert_eq!(direct["policy"]["freight"]["tariffId"],super::amount_freight::LEGACY_DIRECT_TARIFF_ID);
 }
 
@@ -605,14 +608,14 @@ fn current_policy_round_trips_without_payment_and_keeps_legacy_meaning(){
     };
     assert_eq!(compatible(&mixed).as_deref(),Some("AGENCY"));
     let mut edited=mixed.clone();
-    edited["legacyIntakeRoute"]=json!("DIRECT_SHIPMENT_V1");
+    edited["legacyIntakeRoute"]=json!(LEGACY_DIRECT_ROUTE);
     assert_eq!(compatible(&edited),None);
     let mut direct=edited.clone();
     direct["policy"]["transactionType"]=json!("B2C");
     direct["policy"]["pricing"]=json!("RETAIL_PRICE");
     direct["policy"]["sender"]=json!("REGISTERED_SENDER");
     direct["senderId"]=json!("s");
-    assert_eq!(legacy_intake_route(&direct).unwrap(),Some("DIRECT_SHIPMENT_V1"));
+    assert_eq!(legacy_intake_route(&direct).unwrap(),Some(LEGACY_DIRECT_ROUTE));
     assert_eq!(compatible(&direct),None,"B2C payment evidence is not equivalent to old direct shipment");
     edited["legacyIntakeRoute"]=json!("AGENCY");
     edited["policy"]["fulfillmentMethod"]=json!("PARCEL");

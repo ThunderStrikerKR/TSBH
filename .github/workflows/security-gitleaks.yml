@@ -106,7 +106,7 @@ jobs:
           set -euo pipefail
           umask 077
           root="$RUNNER_TEMP/secret-audit"
-          # 329: four reviewed historical false positives at immutable source lines.
+          # 329: seven reviewed historical false positives at immutable source lines.
           # Compare digests so this audit does not reproduce the flagged literal.
           verify_reviewed_line() {
             local actual
@@ -117,11 +117,17 @@ jobs:
           verify_reviewed_line '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs' 209 '073d0653904ef6125234ddb582ec6dd4a6ec9ec4a5b120e7628f69d5604ab489'
           verify_reviewed_line 'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml' 111 '7fa589622938799b65a22c36f2227ea28db96e869715ce572304e15239cb1bb3'
           verify_reviewed_line 'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml' 112 '9c1c80025bb4498774a6c06d1231b40a7c1a8b8efa696d4f02670a0391a9a991'
+          verify_reviewed_line '70f3c614ca9ac888640adc34b2bd43f591ade891:crates/bando-data-access/src/settings_commands.rs' 165 'cb3d2feed44b88d3385639ac10f38c1e8257937c7a3693695fb5f318cabcb903'
+          verify_reviewed_line '70f3c614ca9ac888640adc34b2bd43f591ade891:crates/bando-data-access/src/settings_commands.rs' 311 '008d1a7bd2efb02a7a9232dac176ef4693198556e530a4ec5ce72aeab5af69c5'
+          verify_reviewed_line '10313ff946c10156c88dd74823eaa77f22c61f2b:egui-app/src/main.rs' 257 '12d14fde00c7f1845f36f3f2074da28dafd62bf9a47f7a722c1f99a0fba76a12'
           printf '%s\n' \
             '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs:generic-api-key:13718' \
             '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs:generic-api-key:209' \
             'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml:generic-api-key:111' \
-            'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml:generic-api-key:112' > "$root/reviewed.gitleaksignore"
+            'd65bdac8465116fd4bb9ed802aef085291db64d9:.github/workflows/security-gitleaks.yml:generic-api-key:112' \
+            '70f3c614ca9ac888640adc34b2bd43f591ade891:crates/bando-data-access/src/settings_commands.rs:generic-api-key:165' \
+            '70f3c614ca9ac888640adc34b2bd43f591ade891:crates/bando-data-access/src/settings_commands.rs:generic-api-key:311' \
+            '10313ff946c10156c88dd74823eaa77f22c61f2b:egui-app/src/main.rs:generic-api-key:257' > "$root/reviewed.gitleaksignore"
           code=0
           "$root/bin/gitleaks" git --config "$root/strict.toml" --gitleaks-ignore-path "$root/reviewed.gitleaksignore" --ignore-gitleaks-allow --redact=100 --no-banner --exit-code 42 --log-opts="--all --full-history -m" "$root/history.git" >"$root/history.log" 2>&1 || code=$?
           rm -f "$root/history.log"

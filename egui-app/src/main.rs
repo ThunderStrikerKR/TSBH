@@ -242,7 +242,7 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         ("DEALER","대리점 납품",OrderType::Dealer),("DIRECT_SHIPMENT_V1","직접발송",OrderType::Retail)]{
         let matches=registered.iter().filter(|(slot,_,_)|*slot==Some(key)).collect::<Vec<_>>();
         let mut owners=std::collections::HashSet::new();
-        let valid=!matches.is_empty()&&(key!="DIRECT_SHIPMENT_V1"||matches.len()==1)&&
+        let valid=!matches.is_empty()&&(key!=gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE||matches.len()==1)&&
             matches.iter().all(|(_,_,route)|route.directory.as_ref().is_some_and(|(owner,_)|owners.insert(owner.clone())));
         if valid{
             for (_,visible,route) in matches{
@@ -254,7 +254,7 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
             // If both labels coincide, distinguish the compatibility entry.
             let collision=registered.iter().any(|(slot,visible,route)|
                 slot.is_none()&&*visible&&route.label==label);
-            let label=if key=="DIRECT_SHIPMENT_V1"&&collision{format!("{label} (기존)")}else{label.into()};
+            let label=if key==gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE&&collision{format!("{label} (기존)")}else{label.into()};
             routes.push(IntakeRoute{label,kind,directory:None});
         }
     }
@@ -13794,7 +13794,7 @@ mod sc08_intake_routes_tests{
             row["legacyIntakeRoute"]=serde_json::json!(key);
             row["policy"]["fulfillmentMethod"]=serde_json::json!("PARCEL_QUICK");
             row["policy"]["freight"]=serde_json::json!("DELIVERY_GROUP");
-            if key=="DIRECT_SHIPMENT_V1"{
+            if key==gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE{
                 row["policy"]["sender"]=serde_json::json!("REGISTERED_SENDER");
                 row["senderId"]=serde_json::json!("s");
             }else{

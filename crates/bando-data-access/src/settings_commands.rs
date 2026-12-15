@@ -169,7 +169,7 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
             let owners=slots.entry(key).or_default();
             // B2B templates can be reused by different sellers, never twice
             // by the same seller or beside an unassigned compatibility slot.
-            if owners.iter().any(|other|key=="DIRECT_SHIPMENT_V1"||owner.is_empty()||other.is_empty()||*other==owner){
+            if owners.iter().any(|other|key==crate::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE||owner.is_empty()||other.is_empty()||*other==owner){
                 return Err("같은 사업자의 기존 접수 버튼은 하나의 판매 경로에만 연결하세요.".into());
             }
             owners.push(owner);
@@ -313,7 +313,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         if !scoped{if let Some(id)=business{row["businessId"]=serde_json::json!(id);}}
         if key!="AGENCY"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
         channels.push(row);
-        if key=="DIRECT_SHIPMENT_V1"{registered_direct=true;}
+        if key==crate::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE{registered_direct=true;}
     }
     // Connect the old account to each explicitly assigned B2B destination.
     // The old group recommendation is not a bank-account ownership rule.

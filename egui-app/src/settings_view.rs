@@ -210,7 +210,7 @@ fn migration_defaults_are_not_a_general_channel_setting(){
         let row=json!({"id":format!("legacy-intake:{key}"),"name":label,"active":false,
             "showInReception":true,"legacyIntakeRoute":key,"platform":"발주서 접수"});
         let mut modal=ChannelModal::from_row(row.clone(),false);
-        let direct=key=="DIRECT_SHIPMENT_V1";
+        let direct=key==crate::gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE;
         assert_eq!(modal.row["id"],row["id"]);
         assert_eq!(modal.row["name"],label);
         assert_eq!(modal.row["legacyIntakeRoute"],key);
