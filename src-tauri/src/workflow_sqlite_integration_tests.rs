@@ -991,6 +991,44 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         assert_eq!(saved["workflow"]["confirmations"][0]["amount"],amount);
         assert!(business_core::execute("output","render_payment_notice",json!({"state":saved,"groupId":group_id})).is_err());
         assert!(rust("apply_workflow_action",request(&saved,"external:duplicate",amount,true)).is_err());
+
+        // Moving a paid shipment changes only its management group. The
+        // original approval, shipment ID, source and amount remain intact.
+        let original_approval=saved["workflow"]["confirmations"].clone();
+        let original_shipments=saved["workflow"]["shipments"].clone();
+        let detached_id="group:external-detached";
+        let split=action(json!({"state":saved,"action":"detach_shipment",
+            "shipmentId":quick_id,"groupId":group_id,"newGroupId":detached_id,
+            "eventId":"external:detach","now":at,"actor":"검증 담당자"}));
+        saved=persist(&mut reopened,&saved,split["state"].clone());
+        assert_eq!(saved["workflow"]["confirmations"],original_approval);
+        let mut expected=original_shipments.clone();
+        expected.as_array_mut().unwrap().iter_mut().find(|s|s["id"]==quick_id)
+            .unwrap()["groupId"]=json!(detached_id);
+        assert_eq!(saved["workflow"]["shipments"],expected);
+        let board=rust("preview_workflow",json!({"state":saved})).unwrap();
+        assert_eq!(board["groups"].as_array().unwrap().len(),2);
+        for g in board["groups"].as_array().unwrap(){
+            assert_eq!(g["step"],4);
+            assert_eq!(g["needsNotice"],false);
+            assert!(g["externalPaymentAmount"].is_null());
+            assert!(business_core::execute("output","render_payment_notice",
+                json!({"state":saved,"groupId":g["groupId"]})).is_err());
+        }
+        assert!(rust("apply_workflow_action",json!({"state":saved,"action":"regroup_shipment",
+            "shipmentId":quick_id,"targetGroupId":group_id,"eventId":"external:regroup-rejected",
+            "now":at,"actor":"검증 담당자","ack":false})).is_err());
+        let merged=action(json!({"state":saved,"action":"regroup_shipment",
+            "shipmentId":quick_id,"targetGroupId":group_id,"eventId":"external:regroup",
+            "now":at,"actor":"검증 담당자","ack":true}));
+        saved=persist(&mut reopened,&saved,merged["state"].clone());
+        assert_eq!(saved["workflow"]["confirmations"],original_approval);
+        assert_eq!(saved["workflow"]["shipments"],original_shipments);
+        let board=rust("preview_workflow",json!({"state":saved})).unwrap();
+        assert_eq!(board["groups"].as_array().unwrap().len(),1);
+        assert_eq!(board["groups"][0]["step"],4);
+        assert_eq!(board["groups"][0]["needsNotice"],false);
+
         let undone=action(json!({"state":saved,"action":"undo_group","groupId":group_id,
             "eventId":"external:undo","now":at,"actor":"검증 담당자"}));
         assert_eq!(undone["step"],2);

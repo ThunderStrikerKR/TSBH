@@ -253,7 +253,7 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
             // the slot. Distinguish independent routes with a colliding name.
             let collision=registered.iter().any(|(slot,visible,route)|
                 slot.is_none()&&*visible&&route.label==label);
-            let label=if key==gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE&&collision{format!("{label} (기존)")}else{label.into()};
+            let label=if collision{format!("{label} (기존)")}else{label.into()};
             routes.push(IntakeRoute{label,kind,directory:None});
         }
     }
@@ -13979,5 +13979,19 @@ mod sc08_intake_routes_tests{
         assert_eq!(routes.len(),4);
         assert_eq!(routes[0].directory,None);
         assert_eq!(routes[3].kind,OrderType::Dealer);
+        // Independent current channels may use either of the historical
+        // B2B captions. Distinguish the remaining compatibility buttons,
+        // without changing visibility or the chosen channel identity.
+        let mut agency=mapped("AGENCY","independent-agency","대리발송");
+        agency.as_object_mut().unwrap().remove("legacyIntakeRoute");
+        let mut dealer=mapped("DEALER","independent-dealer","대리점 납품");
+        dealer.as_object_mut().unwrap().remove("legacyIntakeRoute");
+        directory["settings"]["salesChannels"]=serde_json::json!([agency,dealer]);
+        let routes=intake_routes(&directory);
+        assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),
+            vec!["대리발송 (기존)","대리점 납품 (기존)","직접발송","대리발송","대리점 납품"]);
+        assert!(routes[..3].iter().all(|route|route.directory.is_none()));
+        assert_eq!(routes[3].directory,Some(("b".into(),"independent-agency".into())));
+        assert_eq!(routes[4].directory,Some(("b".into(),"independent-dealer".into())));
     }
 }

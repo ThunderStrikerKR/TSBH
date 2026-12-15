@@ -396,13 +396,20 @@ fn active_confirmation_for(state:&Value,confirmation:&Value,shipment_id:&str)->b
             field(event,"before")==field(confirmation,"id")&&
             rows(field(event,"shipmentIds")).iter().any(|id|id.as_str()==Some(shipment_id)))
 }
+// The original group is the historical context, not the payment owner.
+// An existing shipment may move only within its immutable source order.
+fn external_confirmation_source_matches(state:&Value,confirmation:&Value,source_id:&str)->bool{
+    !source_id.is_empty()&&find_by_id(field(&state["workflow"],"groups"),
+        str_field(confirmation,"groupId")).is_some_and(|g|str_field(g,"sourceId")==source_id)
+}
 pub(super) fn external_payment_for(state:&Value,ship:&Value,order:&Value)->Result<bool,String>{
     let id=str_field(ship,"id");
-    let group_id=str_field(ship,"groupId");
+    let source_id=str_field(ship,"sourceId");
     let candidates=rows(field(&state["workflow"],"confirmations")).iter().filter(|c|
-        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id&&
+        flag(c,"externalPayment")&&
         field(c,"announcedAccount").is_null()&&str_field(c,"dealerId")==str_field(order,"clientId")&&
-        active_confirmation_for(state,c,id)).collect::<Vec<_>>();
+        active_confirmation_for(state,c,id)&&
+        external_confirmation_source_matches(state,c,source_id)).collect::<Vec<_>>();
     if candidates.len()!=1||!frozen_consumer(state,order){return Ok(false);}
     let c=candidates[0];
     let total=safe(field(&shipment_totals(state,id)?,"total"));
@@ -412,22 +419,17 @@ pub(super) fn external_payment_for(state:&Value,ship:&Value,order:&Value)->Resul
         allocated.len()==1&&safe(field(allocated[0],"amount"))==total)
 }
 pub fn external_payment_covered(state:&Value,group_id:&str)->Result<bool,String>{
-    if !rows(field(&state["workflow"],"confirmations")).iter().any(|c|
-        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id){return Ok(false);}
-    let (_,ships)=group_indices(state,group_id)?;
-    for si in ships{
-        let ship=&state["workflow"]["shipments"][si];
-        let (_,oi,_)=shipment_indices(state,str_field(ship,"id"))?;
-        if !external_payment_for(state,ship,&state["orders"][oi])?{return Ok(false);}
-    }
-    Ok(true)
+    Ok(bank_notice_indices(state,group_id)?.1.is_empty())
 }
 /// Bank notices cover only shipments without valid account-free payment.
 /// Keep the normal bank-only path and the immutable original group intact.
 fn bank_notice_indices(state:&Value,group_id:&str)->Result<(usize,Vec<usize>),String>{
     let (gi,ships)=group_indices(state,group_id)?;
+    // Fast path for bank-only groups; do not resolve every historical
+    // confirmation's original group just to test current membership.
     if !rows(field(&state["workflow"],"confirmations")).iter().any(|c|
-        flag(c,"externalPayment")&&str_field(c,"groupId")==group_id){
+        flag(c,"externalPayment")&&rows(field(c,"shipmentIds")).iter().any(|id|
+            ships.iter().any(|si|id.as_str()==Some(str_field(&state["workflow"]["shipments"][*si],"id"))))){
         return Ok((gi,ships));
     }
     let mut pending=Vec::new();

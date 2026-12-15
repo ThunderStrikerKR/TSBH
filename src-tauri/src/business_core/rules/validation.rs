@@ -345,8 +345,15 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                     return Err("배송 완료 이력은 보존해야 합니다.".into());
                 }
             }
+            let external_groups=rows(field(old_w,"confirmations")).iter()
+                .filter(|c|flag(c,"externalPayment")).map(|c|str_field(c,"groupId"))
+                .collect::<std::collections::HashSet<_>>();
             for old in rows(field(old_w,"groups")) {
                 let current = find_by_id(field(w,"groups"),str_field(old,"id"));
+                if !history_delete&&external_groups.contains(str_field(old,"id"))&&
+                    current.is_none_or(|g|field(g,"sourceId")!=field(old,"sourceId")){
+                    return Err("기존 결제 확인의 최초 발주서 연결은 보존해야 합니다.".into());
+                }
                 for notice in rows(field(old,"notices")) {
                     if current.and_then(|g|find_by_id(field(g,"notices"),str_field(notice,"id")))
                         != Some(notice) {
