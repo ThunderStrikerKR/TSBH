@@ -508,9 +508,13 @@ mod tests{
             &json!({"salesChannels":edited}),&json!({"salesChannels":[]})).is_err());
         assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
         let mut activated=staged.clone();activated[1]["active"]=json!(true);
-        assert!(crate::patch_settings_v2(&mut conn,false,
-            &json!({"salesChannels":activated}),&json!({"salesChannels":staged})).is_err());
-        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),saved);
+        let active=crate::patch_settings_v2(&mut conn,false,
+            &json!({"salesChannels":activated.clone()}),&json!({"salesChannels":staged})).unwrap();
+        assert_eq!(active["revision"],9);
+        assert_eq!(active["settings"]["salesChannels"],activated);
+        assert_eq!(active["orders"],before["orders"]);
+        assert_eq!(active["workflow"],before["workflow"]);
+        assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),active);
     }
     #[test] fn immutable_variant_id_cannot_hide_price_change(){
         let a=json!({"products":[{"id":"p","variants":[{"id":"v","retail":10}]}]});

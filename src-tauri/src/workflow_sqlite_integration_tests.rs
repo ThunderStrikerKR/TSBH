@@ -540,8 +540,7 @@ fn existing_three_sales_routes_register_through_settings_cas_and_reopen(){
     }
     let changes=json!({"salesChannels":channels});
     let expected=json!({"salesChannels":before["settings"]["salesChannels"]});
-    // This is the ordinary production settings mutation, not the active
-    // channel injection used only for the separate lifecycle fixture.
+    // This is the ordinary production settings mutation.
     let saved=bando_data_access::patch_settings_v2(&mut conn,true,&changes,&expected)
         .expect("three explicitly mapped inactive sales routes can be registered");
     let mut exact=before.clone();
@@ -552,9 +551,18 @@ fn existing_three_sales_routes_register_through_settings_cas_and_reopen(){
     let mut reopened=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
     assert_eq!(get_snapshot(&reopened).unwrap(),exact);
     let expected=json!({"salesChannels":exact["settings"]["salesChannels"]});
-    let mut invalid=expected.clone();
-    invalid["salesChannels"][1]["active"]=json!(true);
-    assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&invalid,&expected).is_err());
+    let mut activated=expected.clone();
+    for row in activated["salesChannels"].as_array_mut().unwrap().iter_mut().filter(|r|
+        r["id"].as_str().is_some_and(|id|id.starts_with("registration:"))){
+        row["active"]=json!(true);
+    }
+    let active=bando_data_access::patch_settings_v2(&mut reopened,true,&activated,&expected).unwrap();
+    assert_eq!(active["settings"]["salesChannels"],activated["salesChannels"]);
+    assert_eq!(active["revision"],exact["revision"].as_u64().unwrap()+1);
+    assert_eq!(active["orders"],exact["orders"]);
+    assert_eq!(active["workflow"],exact["workflow"]);
+    assert_eq!(get_snapshot(&reopened).unwrap(),active);
+    let expected=activated;
     let mut duplicate=expected.clone();
     let mut row=duplicate["salesChannels"][1].clone();
     row["id"]=json!("registration:duplicate");row["name"]=json!("중복 연결 검증");
@@ -563,8 +571,8 @@ fn existing_three_sales_routes_register_through_settings_cas_and_reopen(){
     let mut unlinked=expected.clone();
     unlinked["salesChannels"][2]["senderId"]=json!("missing-sender");
     assert!(bando_data_access::patch_settings_v2(&mut reopened,true,&unlinked,&expected).is_err());
-    assert_eq!(get_snapshot(&reopened).unwrap(),exact,
-        "failed activation, duplicate slot or missing master must not modify stored orders or settings");
+    assert_eq!(get_snapshot(&reopened).unwrap(),active,
+        "duplicate slot or missing master must not modify stored orders or settings");
 }
 
 #[test]
@@ -688,16 +696,16 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         assert_eq!(staged["workflow"],prior["workflow"]);
         assert_eq!(staged["revision"],prior["revision"].as_u64().unwrap()+1);
         assert_eq!(get_snapshot(&conn).unwrap(),staged);
-        // Until the release decision, production activation remains blocked.
+        // Exercise the same production settings transaction for activation.
         let expected=json!({"salesChannels":staged["settings"]["salesChannels"]});
         let mut activated=expected.clone();
         activated["salesChannels"][0]["active"]=json!(true);
-        assert!(bando_data_access::patch_settings_v2(&mut conn,true,&activated,&expected).is_err());
-        assert_eq!(get_snapshot(&conn).unwrap(),staged);
-        // Only the activation bit is injected in this isolated fixture.
-        // Everything else has passed the actual settings writer/readback.
-        conn.execute("UPDATE app_state SET payload=json_set(payload,'$.settings.salesChannels[0].active',json('true')) WHERE id=1",[]).unwrap();
-        saved=get_snapshot(&conn).unwrap();
+        saved=bando_data_access::patch_settings_v2(&mut conn,true,&activated,&expected)
+            .expect("registered current policy must activate through settings CAS");
+        assert_eq!(saved["revision"],staged["revision"].as_u64().unwrap()+1);
+        assert_eq!(saved["workflow"],staged["workflow"]);
+        assert_eq!(saved["orders"],staged["orders"]);
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
         assert_eq!(saved["settings"]["salesChannels"],activated["salesChannels"]);
         assert_eq!(saved["settings"]["salesChannels"][0]["policy"]["version"],2);
         assert!(saved["orders"].as_array().unwrap().is_empty());

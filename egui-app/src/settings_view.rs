@@ -110,7 +110,7 @@ impl ChannelModal{
         modal
     }
     fn new()->Self{
-        // A new policy is editable but never an executable channel until SC-09.
+        // New policies are registered inactive before explicit activation.
         // Transaction, price, fulfillment, sender and freight require explicit choices.
         Self::from_row(json!({"active":false,"showInReception":false,
             "policy":{"version":bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION,
@@ -1428,9 +1428,14 @@ impl SettingsView{
         };
         DirectoryDetail{active,used,current,counts,
             delete_reason:used.then(||reason.clone()),
-            toggle_reason:if role==Role::Channel&&channel_current_policy(row)&&!active{
-                Some("신규 판매 경로의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into())
-            }else if active&&current{Some(reason)}else if !active&&!resume{Some("활성 사업자에 연결된 판매 경로만 사용 재개할 수 있습니다.".into())}else{None},
+            toggle_reason:if active&&current{Some(reason)}else if !active&&!resume{
+                Some("활성 사업자에 연결된 판매 경로만 사용 재개할 수 있습니다.".into())
+            }else if role==Role::Channel&&channel_current_policy(row)&&!active{
+                let mut candidate=row.clone();candidate["active"]=json!(true);
+                let rows=self.draft["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                bando_data_access::sales_channel_error(&self.draft,rows,&candidate).map(str::to_owned)
+                    .or_else(||bando_data_access::validate_channel_policy_refs(&self.draft,&candidate).err())
+            }else{None},
             transfer_reason:(role==Role::Sender&&self.sender_management.is_none()).then(||(!counts.iter().any(|n|*n>0)).then_some("이전할 사업자, 판매 경로 및 출고지 연결이 없습니다."))}
     }
     fn apply_directory_detail(&mut self,role:settings_registry::Role,original:&Value,action:settings_layout::DetailAction)->bool{

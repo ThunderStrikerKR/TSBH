@@ -452,10 +452,7 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
             if key=="salesChannels"{
                 // Inactive historical rows retain their policy shape without
                 // forcing retired masters to be reactivated.
-                use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy};
-                if matches!(read_channel_policy(row)?,Some(ChannelPolicy::Current(_)))&&row["active"]!=false{
-                    return Err("신규 판매 경로 정책의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into());
-                }
+                let _=crate::rules::sales_channel_policy::read_channel_policy(row)?;
                 if row["active"]!=false{validate_channel_policy_refs(settings,row)?;}
                 if let Some(greeting)=row.get("greeting"){
                     if greeting.as_str().is_none_or(|text|text.encode_utf16().count()>2000){
@@ -1388,7 +1385,8 @@ pub fn sales_channel_error(settings:&Value,rows:&[Value],row:&Value)->Option<&'s
     // at the Rust save boundary, including custom platform text aliases.
     if row["policy"]["version"].as_u64()==Some(crate::rules::sales_channel_policy::CURRENT_VERSION)&&
         old.is_none_or(|r|r["policy"]["version"]!=row["policy"]["version"]||
-            r["policy"]["transactionType"]!=row["policy"]["transactionType"]||r["platform"]!=row["platform"]){
+            r["policy"]["transactionType"]!=row["policy"]["transactionType"]||r["platform"]!=row["platform"]||
+            (r["active"]==false&&row["active"]!=false)){
         let transaction=dispatch_text(&row["policy"],"transactionType");
         if !matches!(transaction,"B2B"|"B2C"){return Some("거래 유형을 먼저 선택하세요.");}
         if !crate::rules::settings_accounts::platform_allowed_for_transaction(&platform,transaction){
@@ -1469,11 +1467,6 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
             (prior.is_some_and(|old|pending_legacy_intake_route(old).is_some())&&!current)){
             return Err("기존 판매 경로의 연결 정보를 먼저 확인하세요.".into());
         }
-        // Do not activate the new contract until its actual execution
-        // consumers have been connected. Old active rows retain their path.
-        if current&&row["active"]!=false{
-            return Err("신규 판매 경로 정책의 업무 연결이 완료되기 전에는 사용할 수 없습니다.".into());
-        }
         if policy_changed{
             // A confirmed legacy order has no v2 frozen terms. Reusing its
             // channel ID for a v2 policy would make the historical order
@@ -1504,7 +1497,8 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
             }
         }
         if policy_changed||(current&&prior!=Some(row)){
-            if current&&prior.is_some_and(|r|r["active"]!=false){
+            if current&&policy_changed&&prior.is_some_and(|r|r["active"]!=false&&
+                r["policy"]["version"].as_u64()!=Some(crate::rules::sales_channel_policy::CURRENT_VERSION)){
                 return Err("사용 중인 기존 판매 경로를 신규 정책으로 변경하기 전에 업무 연결을 확인하세요.".into());
             }
             validate_channel_policy_refs(settings,row)?;
@@ -1528,8 +1522,8 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
         let after=next.iter().find(|r|dispatch_text(r,"id")==id);
         let removed=after.is_none();
         let changed=after.is_some_and(|r|(r["active"]==false&&row["active"]!=false)||r["businessId"]!=row["businessId"]);
-        // Preserve the old platform constraint while historical execution
-        // consumers still exist. Staged v2 rows have no new runtime use.
+        // Preserve the old platform constraint for historical execution.
+        // Current rows resolve by their explicit policy and frozen terms.
         let b2b_changed=after.is_some_and(|r|
             row["policy"]["version"]!=crate::rules::sales_channel_policy::CURRENT_VERSION&&
             (sales_channel_platform_key(row)=="b2b")!=(sales_channel_platform_key(r)=="b2b"));
@@ -1598,7 +1592,7 @@ mod legacy_channel_migration_tests{
 
 #[cfg(test)]
 #[test]
-fn current_channel_policy_stages_and_edits_independent_platform_without_activation(){
+fn current_channel_policy_stages_activates_and_edits_independent_platform(){
     use serde_json::json;
     let state=json!({"settings":{"businessProfiles":[{"id":"b","name":"사업자","active":true}],
         "salesChannels":[]},"orders":[],"shipping":{}});
@@ -1650,8 +1644,23 @@ fn current_channel_policy_stages_and_edits_independent_platform_without_activati
     let mut busy=saved.clone();busy["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
     assert!(validate_sales_channel_transition(&busy,&next).is_err());
     next["salesChannels"][0]["active"]=json!(true);
-    assert!(validate_sales_channel_transition(&saved,&next).is_err());
-    assert!(validate_business_directory(&next).is_err());
+    assert!(validate_sales_channel_transition(&saved,&next).is_ok());
+    assert!(validate_business_directory(&next).is_ok());
+    let mut live=saved.clone();live["settings"]=next.clone();
+    let mut edited=next.clone();
+    edited["salesChannels"][0]["name"]=json!("수정 경로");
+    edited["salesChannels"][0]["showInReception"]=json!(false);
+    assert!(validate_sales_channel_transition(&live,&edited).is_ok());
+    edited["salesChannels"][0]["policy"]["vat"]["rateBps"]=json!(500);
+    assert!(validate_sales_channel_transition(&live,&edited).is_ok());
+    let mut busy_live=live.clone();busy_live["orders"]=json!([{"id":"o","salesChannelId":"c"}]);
+    assert!(validate_sales_channel_transition(&busy_live,&edited).is_err());
+    let mut stopped=next.clone();stopped["salesChannels"][0]["active"]=json!(false);
+    assert!(validate_sales_channel_transition(&live,&stopped).is_ok());
+    assert!(validate_sales_channel_transition(&busy_live,&stopped).is_err());
+    let mut invalid=historic["settings"].clone();
+    invalid["salesChannels"][0]["active"]=json!(true);
+    assert!(validate_sales_channel_transition(&historic,&invalid).is_err());
 
     // A staged compatibility slot must preserve the existing mixed delivery
     // capability, and one slot cannot be claimed by two registry rows.

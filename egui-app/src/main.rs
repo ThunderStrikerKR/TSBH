@@ -249,9 +249,8 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
                 if *visible{routes.push(route.clone());}
             }
         }else{
-            // A migrated direct route is an independent current B2C
-            // receipt until its external payment path is actually connected.
-            // If both labels coincide, distinguish the compatibility entry.
+            // Keep the old entry when no compatible active migration owns
+            // the slot. Distinguish independent routes with a colliding name.
             let collision=registered.iter().any(|(slot,visible,route)|
                 slot.is_none()&&*visible&&route.label==label);
             let label=if key==gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE&&collision{format!("{label} (기존)")}else{label.into()};
@@ -4974,8 +4973,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 
     fn start_intake_route(&mut self,route:IntakeRoute,ctx:&egui::Context){
         // Revalidate against the latest visible registry before taking
-        // ownership of an empty working receipt; no active v2 is enabled
-        // by this UI change.
+        // ownership of an empty working receipt. Activation belongs to
+        // the settings writer, not the intake button.
         if !intake_routes(&self.business_directory).contains(&route){return;}
         if route.directory.is_some()&&!self.reception_metadata_ready{return;}
         let method=self.intake_method;
@@ -13885,20 +13884,29 @@ mod sc08_intake_routes_tests{
         directory["settings"]["salesChannels"].as_array_mut().unwrap().extend([
             mapped("DEALER","dealer","연결 납품"),mapped("DIRECT_SHIPMENT_V1","direct","직접발송")]);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.iter().map(|r|r.kind).collect::<Vec<_>>(),vec![OrderType::Agency,OrderType::Dealer,OrderType::Retail,OrderType::Retail]);
+        assert_eq!(routes.iter().map(|r|r.kind).collect::<Vec<_>>(),vec![OrderType::Agency,OrderType::Dealer,OrderType::Retail]);
         assert_eq!(routes[1].directory,Some(("b".into(),"dealer".into())));
-        assert_eq!(routes[2].directory,None);
-        assert_eq!(routes[2].label,"직접발송 (기존)");
-        assert_eq!(routes[3].directory,Some(("b".into(),"direct".into())));
-        assert_eq!(routes[3].label,"직접발송");
+        assert_eq!(routes[2].directory,Some(("b".into(),"direct".into())));
+        assert_eq!(routes[2].label,"직접발송");
         directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(false);
+        let routes=intake_routes(&directory);
+        assert_eq!(routes.len(),2,"a hidden active migrated route must not restore the fixed button");
+        directory["settings"]["salesChannels"][2]["active"]=serde_json::json!(false);
         let routes=intake_routes(&directory);
         assert_eq!(routes.len(),3);
         assert_eq!(routes[2].label,"직접발송");
         assert_eq!(routes[2].directory,None);
+        directory["settings"]["salesChannels"][2]["active"]=serde_json::json!(true);
         directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(true);
+        directory["settings"]["salesChannels"][2]["policy"]["fulfillmentMethod"]=serde_json::json!("PARCEL");
+        let routes=intake_routes(&directory);
+        assert_eq!(routes.len(),4);
+        assert_eq!(routes[2].label,"직접발송 (기존)");
+        assert_eq!(routes[2].directory,None);
+        assert_eq!(routes[3].directory,Some(("b".into(),"direct".into())));
+        directory["settings"]["salesChannels"][2]["policy"]["fulfillmentMethod"]=serde_json::json!("PARCEL_QUICK");
         directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory).len(),3);
+        assert_eq!(intake_routes(&directory).len(),2);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(false);
         assert_eq!(intake_routes(&directory)[0].directory,None);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(true);
@@ -13911,9 +13919,9 @@ mod sc08_intake_routes_tests{
         let routes=intake_routes(&directory);
         assert_eq!(routes[0].directory,Some(("b".into(),"agency".into())));
         assert_eq!(routes[1].directory,Some(("mall".into(),"duplicate".into())));
-        assert_eq!(routes.len(),5);
+        assert_eq!(routes.len(),4);
         directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory).len(),4);
+        assert_eq!(intake_routes(&directory).len(),3);
         let mut edited=mapped("AGENCY","edited","변경한 판매 경로");
         edited["policy"]["fulfillmentMethod"]=serde_json::json!("PICKUP");
         edited["policy"]["sender"]=serde_json::Value::Null;

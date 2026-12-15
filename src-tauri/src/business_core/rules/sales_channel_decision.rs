@@ -152,8 +152,8 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
     let explicit_business=if auto{""}else{str_field(order,"businessId")};
     // The current contract is an explicit identity, not a product
     // eligibility rule. Never let a staged or invalid v2 row enter the
-    // old platform/membership fallback. Activation remains blocked by
-    // the authoritative settings transition until SC-09 is connected.
+    // old platform/membership fallback. Activation is owned by the
+    // authoritative settings transition.
     if let Some(channel)=selected_current_channel(state,order){
         let business=str_field(channel,"businessId");
         let valid=!auto&&channel["active"]==true&&!business.is_empty()&&businesses.contains(business)&&
@@ -276,8 +276,8 @@ mod current_channel_tests{
     use super::*;
     #[test]
     fn explicit_current_identity_is_independent_of_platform_and_product_membership(){
-        // Synthetic activation exercises identity only; settings still
-        // disallows actual v2 activation until the execution consumers exist.
+        // This unit test exercises attribution only; the settings writer
+        // and persisted lifecycle are covered by their existing integration tests.
         let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
             "salesChannels":[{"id":"chosen","businessId":"b","platform":"오프라인","active":true,
                 "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PICKUP",
