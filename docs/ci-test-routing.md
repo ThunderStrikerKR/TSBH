@@ -1509,3 +1509,26 @@ AUD-04-B/C PARTIAL 유지(확정 bin 컴파일 실패 flag 및 composite 차단 
 - 기준 MAIN a1214c3032867aa05f84917e162a24ce1e2d42ca: 동일 저장소 ID 1448233472, Public, 기존 자동 Native 49483337447 12 success/1 intentional skip, history 49483337638 success, dependency 49483337354 5 success. 18/18 실행 대상 성공, 실패 0, Native 종료 16:30:07 KST. 이전 E0425는 production native_rules의 bank_notice_shipments 재수출 누락으로 337차에서 수정, Windows/Ubuntu compile 및 XLSX 회귀 실제 성공. 기존 exact-SHA 보안 6 Job 계약과 Packager URL 수정 d202b786 유지. CI 환경 복구 CLOSED, LCI 신규 구축/서비스 HOLD. 로컬 Runner 정지·실제 패키징은 미검증.
 - 공개 데이터 저장소 ID 1495433849의 소유권 이전 확인: ThunderstrikerAsterism/asterism-public-data, main 685ef0049d783b55c313b349920794b26d1f252d. address-data-v1 Release 비초안 및 업로드 자산 25개(전체 ZIP/일별 ZIP/manifest/receipt), data/holidays.json schemaVersion=1/source=KASI/2026·2027 필수 날짜 확인. 공개 데이터 저장소 자체 publisher는 GITHUB_REPOSITORY 사용, 기존 독립 일정 유지. 기존 본계정 Asterism 주소 404, TSBH 및 공개 데이터 이전 주소는 API에서 동일 ID로 redirect. 운영 주소/공휴일 URL 및 구 collector의 명시 publication 대상, 현재 README의 역사 기준 SHA 탐색 링크만 정정. 과거 증거 링크·Packager test fixture·주소/공휴일 파싱/해시/캐시/DB 계약 유지. 구 앱 저장소의 workflow 실행/권한/Secret 설정 변경 없음: 발행은 독립 공개 데이터 저장소 workflow에서만 수행해야 하며 앱 저장소 token으로 cross-repo 쓰기 권한을 부여하지 않음.
 - GitHub 인덱스 다중 검색 및 핵심 실제 소스 조회, archive 다운로드는 네트워크 DNS 차단으로 실패. 전체 blob 오프라인 전수 검색 및 실제 raw/Release bytes 수신·이전 배포본 네트워크 호환성 미검증. ci-test ID 1495423935는 현재 connector 404(삭제 또는 권한 문제 구분 불가). 이전 후 공개 데이터 예약 workflow 신규 성공·Secret 활성 여부 미검증. URL PATCH/STATIC, 기존 18/18은 이전 SHA 근거이며 신규 exact-SHA CI와 Windows 데이터 수신은 별도 PARTIAL. 단일 [ci checkpoint], 수동 CI/Work/새 브랜치/운영 DB/검사 완화 없음.
+
+
+#### 336차 최종 종결 및 후속 인계 (2026-12-15)
+
+- CI 복구 및 주요 운영 URL 수정의 소스/CI 범위 CLOSED. 저장소 ID 1448233472 유지, 현재 canonical 경로 `ThunderstrikerAsterism/7f3c9a82e6d14b50`. 부계정 접근, Public 전환, Packager CI API URL 정정(d202b786), native_rules 재수출 오류 수정(a1214c30, 337차 담당), 주소/공휴일 수신 URL 및 구 collector 발행 대상 정정(e6dbd357) 반영 확인. 기존 exact-SHA 보안/Packager 승인 및 기능 검증 기준 유지.
+
+| 검증 SHA | Native CI | 보안 history | 보안 dependency | 실제 Job 결과 | Native 경과 |
+| --- | --- | --- | --- | --- | --- |
+| a1214c3032867aa05f84917e162a24ce1e2d42ca | [49483337447](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49483337447) SUCCESS | 49483337638 SUCCESS | 49483337354 SUCCESS | 18 success / 0 failure / 1 intentional skip | 34m58s |
+| e6dbd3576a0ac45c21419c776f928d7887694d49 | [49498877355](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49498877355) SUCCESS | [49498877549](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49498877549) SUCCESS | [49498877546](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49498877546) SUCCESS | 18 success / 0 failure / 1 intentional skip | 12m33s |
+
+- e6dbd357은 push/attempt1, Native 종료 2026-12-15 17:48:08 KST. 필수 보안 6 Job 실제 success: history 152383923400, python 152383925123, DA Rust 152383925562, egui Rust 152383925627, packaging Rust 152383925661, xlsx-resource 152383925697. Native compile 152383925196(29 step success/4 skip), Windows 및 Ubuntu unused, navigation, layout, output, recognition, manual, category/design, terminology, performance success. integration-release-build의 기존 intentional skip은 실행 성공으로 계산하지 않음. Native 경과 22m25s(64.1%) 감소 관측은 캐시/Runner/변경 범위가 통제되지 않아 개별 최적화 인과 증거가 아님. 실제 Packager/Windows 실행/배포 승인으로 승계 금지.
+- 데이터 갱신 책임 일원화 CLOSED: 사용자가 앱 저장소의 juso-address-sync.yml(ID 450572733), kasi-holidays.yml(ID 447867516)을 GitHub UI에서 비활성화했고 API에서 각각 disabled_manually 재확인. 공개 데이터 저장소(ID 1495433849)의 juso-address-sync.yml(ID 452630778), kasi-holidays.yml(ID 452630779)은 각각 active 확인. 기존 Workflow 파일/Release/데이터/Secret 삭제 없음. Native/보안 CI 유지. 공개 데이터 저장소의 이전 전 manual run 49198251948(주소: manifest last, UPDATED through 20261213, firstMissing null) 및 49198022999(공휴일: 2026년 22일, 2027년 24일) 실제 성공 로그 보존. 예약 cron은 17 15 * * *(KST 매일 00:17); 이전 후 예약 실행 성공, PUBLIC_DATA_REFRESH_ENABLED 및 인증키의 현재 설정은 미검증. 기존 Raw URL/Release 자산 HTTP 다운로드 및 배포본 호환성은 API redirect/자산 metadata만으로 PASS 금지.
+
+| 후속 관리 항목 | 상태 및 다음 완료 조건 |
+| --- | --- |
+| 전체 파일 하드코딩 URL 전수 감사 | PARTIAL — 코드 인덱스 검색/핵심 원본 확인 완료, 전체 텍스트 blob 검사 미완료. 역사적 증거/테스트 fixture/호환 식별자 보존. |
+| 공식 명칭 별무리/Asterism 반영 | PARTIAL — AGENTS/README 정책 완료, UI·윈도우 제목·배포물·잔여 문서 및 호환성 검증 남음. |
+| 공개 데이터 예약 갱신 및 이전 배포본 호환성 | PARTIAL — 실제 예약 성공 및 구/신 URL Raw/Release 다운로드·Windows 수신 검증 필요. ci-test ID 1495423935는 접근 404로 상태 미확정. |
+| 실제 Packager/배포/Windows 화면 | NOT_VERIFIED — exact-SHA 보안 성공은 실행/배포 승인 아님. |
+| LCI-07/07-SVC/08/09/10 | HOLD — 기존 설치/캐시/기록 보존, 서비스 전환 및 추가 구축 중단. 로컬 Runner 실제 정지 및 변수 false 확인 OPEN. 기존 설치/캐시 폐기 금지. |
+
+- 종결 기록 작성 기준 MAIN db31f4c1c0491677de833fc26f03694956cedb3d: 별도 차수의 변경 포함. 49502624195(history) 및 49502624276(dependency) success, 49502624208(Native) 조회 시 in_progress. 이 기록은 해당 차수 업무 또는 현재 MAIN 배포 승인에 대한 종결 판정이 아니다. 이전 성공 결과를 문서-only HEAD나 다른 SHA의 exact-SHA 성공으로 간주하지 않는다. 336차의 완료 범위 CLOSED, 미완료/보류 항목은 위 상태 유지. 기존 원장에 증거만 추가([skip ci]); 다른 차수의 checkpoint 취소/수동 CI/신규 브랜치/Work/운영 데이터·설정 변경 없음.
