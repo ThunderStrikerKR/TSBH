@@ -1646,6 +1646,17 @@ pub(crate) mod general_screen_geometry_tests {
                 assert_eq!(page.geometry_current_channel_state().0,&original);
                 let viewport=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
                 assert_rect_geometry("channel tab viewport",viewport,initial,0.5);
+                let strips=samples.iter().filter(|s|s.role=="modal navigation tabs").collect::<Vec<_>>();
+                assert_eq!(strips.len(),1,"one shared modal tab strip");
+                let strip=strips[0].rect;
+                let first=samples.iter().find(|s|s.role=="editor section group").expect("first tab section").rect;
+                let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=strip.top()+0.5)
+                    .expect("fixed header").rect;
+                assert!((strip.top()-header.bottom()-12.0).abs()<=0.5,
+                    "modal header-to-tabs gap: {:?}",strip);
+                assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
+                    "modal tabs-to-content gap: {:?} {:?}",strip,first);
+                assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
                 let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인도 방식"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
                 assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
