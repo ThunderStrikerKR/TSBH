@@ -260,6 +260,27 @@ fn legacy_b2b_account_id<'a>(settings:&'a Value,owner:&Value)->Option<&'a str>{
         !["bank","number","holder"].iter().all(|k|!dispatch_text(account,k).trim().is_empty()){return None;}
     Some(id)
 }
+/// Recover an unlinked historical sender independently of the sales-route
+/// marker. Use the existing import/identity/address-proof contract. A
+/// completed link is immutable here; incomplete or conflicting evidence
+/// remains in the original settings for explicit review.
+fn legacy_sender_registry_upgrade(settings:&Value)->Option<Value>{
+    use crate::rules::sender_profile::{legacy_sender_row,sender_identity,prepare_legacy_sender_import,sender_complete};
+    if legacy_sender(settings).is_some(){return None;}
+    let legacy=legacy_sender_row(settings);
+    if !sender_complete(&legacy){return None;}
+    let existing=dispatch_list(&settings["senderProfiles"]);
+    let identity=sender_identity(&legacy);
+    let matches=existing.iter().filter(|s|sender_identity(s)==identity).collect::<Vec<_>>();
+    let imported=match matches.as_slice(){
+        []=>prepare_legacy_sender_import(settings,None,"legacy-intake:sender").ok(),
+        [row] if row["active"]!=false=>prepare_legacy_sender_import(settings,
+            Some(dispatch_text(row,"id")),"legacy-intake:sender").ok(),
+        _=>None,
+    }?;
+    // Keep the original scalar settings unchanged, including address proof.
+    Some(imported["senderProfiles"].clone())
+}
 /// One-time upgrade of an already used DB. Register the approved old B2B
 /// routes per identified seller, plus the old direct route, as inactive
 /// rows; do not invent a v2 policy
@@ -269,14 +290,22 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     use crate::rules::sales_channel_policy::{legacy_intake_route,LEGACY_TEMPLATES};
     let settings=state.get("settings").filter(|v|v.is_object()).ok_or("설정 데이터 오류")?;
     if settings["legacySalesRoutesMigrated"]==true{
-        // New databases and completed/deleted routes remain untouched.
-        // Only existing reserved, incomplete rows can gain proven defaults.
-        if !dispatch_list(&settings["salesChannels"]).iter().any(|row|
-            crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()){return Ok(None);}
+        // Completed/deleted routes remain untouched. Sender recovery has
+        // its own evidence, even if no pending sales-route row remains.
+        let profiles=legacy_sender_registry_upgrade(settings);
+        let pending=dispatch_list(&settings["salesChannels"]).iter().any(|row|
+            crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some());
+        if profiles.is_none()&&!pending{return Ok(None);}
         let mut next=state.clone();
-        repair_pending_legacy_sales_routes(state,&mut next)?;
-        activate_completed_legacy_routes(state,&mut next)?;
-        return Ok((next!=*state).then_some(next));
+        if let Some(profiles)=profiles{
+            next["settings"]["senderProfiles"]=profiles;
+        }
+        if pending{
+            repair_pending_legacy_sales_routes(state,&mut next)?;
+            activate_completed_legacy_routes(state,&mut next)?;
+        }
+        if next!=*state{validate_business_directory(&next["settings"])?;return Ok(Some(next));}
+        return Ok(None);
     }
     let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
         ["accounts","businessProfiles","senderProfiles","salesChannels"].iter()
@@ -300,29 +329,9 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         .filter(|b|b["active"]!=false).collect::<Vec<_>>();
     let default=dispatch_text(settings,"defaultBusinessId");
     let business=(active.len()==1&&!default.is_empty()&&dispatch_text(active[0],"id")==default).then_some(default);
-    // Use the existing verified import contract, not a second sender
-    // migration. Only an exact unique match or a complete old scalar sender
-    // can be carried forward. Conflicting/inactive identities stay for review.
     let mut next=state.clone();
-    use crate::rules::sender_profile::{legacy_sender_row,sender_identity,prepare_legacy_sender_import,sender_complete};
-    let existing=dispatch_list(&settings["senderProfiles"]);
-    if !existing.iter().any(|s|s["legacyDefault"]==true){
-        let legacy=legacy_sender_row(settings);
-        if sender_complete(&legacy){
-            let identity=sender_identity(&legacy);
-            let matches=existing.iter().filter(|s|sender_identity(s)==identity).collect::<Vec<_>>();
-            let imported=match matches.as_slice(){
-                []=>prepare_legacy_sender_import(settings,None,"legacy-intake:sender").ok(),
-                [row] if row["active"]!=false=>prepare_legacy_sender_import(settings,
-                    Some(dispatch_text(row,"id")),"legacy-intake:sender").ok(),
-                _=>None,
-            };
-            if let Some(imported)=imported{
-                // Preserve the original scalar settings byte-for-byte; only
-                // carry the verified shared profile and its address proof.
-                next["settings"]["senderProfiles"]=imported["senderProfiles"].clone();
-            }
-        }
+    if let Some(profiles)=legacy_sender_registry_upgrade(settings){
+        next["settings"]["senderProfiles"]=profiles;
     }
     // The user confirmed both historical catalog groups are independent
     // B2B sellers. Reuse explicit catalog identity, or register only the
@@ -565,6 +574,7 @@ fn legacy_location_upgrade_needed(settings:&Value)->bool{
 /// checks, including the previous backup proof for already configured rows.
 pub fn legacy_directory_upgrade_needed(settings:&Value)->bool{
     settings["legacySalesRoutesMigrated"]!=true||legacy_location_upgrade_needed(settings)||
+        legacy_sender_registry_upgrade(settings).is_some()||
         dispatch_list(&settings["salesChannels"]).iter().any(|row|
             crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()||
             configured_legacy_candidate(row).is_some())

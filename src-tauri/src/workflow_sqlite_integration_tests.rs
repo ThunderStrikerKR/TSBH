@@ -349,6 +349,98 @@ fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
 }
 
 #[test]
+fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker(){
+    for (already_migrated,reuse) in [(false,false),(true,false),(true,true)]{
+        let (isolated,mut conn)=IsolatedDatabase::open();
+        let initial=get_snapshot(&conn).unwrap();
+        let mut fixture=stage_three(&initial,"POSTPAID");
+        if !already_migrated{fixture["settings"].as_object_mut().unwrap().remove("legacySalesRoutesMigrated");}
+        fixture["settings"]["dispatchLocations"]=json!([
+            {"id":"STORE","name":"매장","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL","QUICK"]},
+            {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+        ]);
+        let proof=json!({"postcode":"12345","verifiedAddress":"가상로 1 101호","matchedAddress":"가상로 1",
+            "roadAddress":"가상로 1","detailAddress":"101호","roadAddressManagementNo":"synthetic-road",
+            "verifiedAt":"2026-12-15T00:00:00Z"});
+        let fields=json!({"senderName":"합성 기존 송하인","senderAddress":"가상로 1 101호",
+            "senderPostcode":"12345","senderPhone":"02-1234-5678","senderMobile":"010-1234-5678",
+            "senderOfficialAddress":proof});
+        for (key,value) in fields.as_object().unwrap(){fixture["settings"][key]=value.clone();}
+        let unrelated=json!({"id":"unrelated","name":"별도 송하인","active":true,"address":"가상로 2","phone":"02-1111-2222"});
+        fixture["settings"]["senderProfiles"]=json!([unrelated]);
+        if reuse{
+            fixture["settings"]["senderProfiles"].as_array_mut().unwrap().push(json!({
+                "id":"existing-sender","alias":"기존 별칭","name":"합성 기존 송하인","address":"가상로 1 101호",
+                "postcode":"12345","phone":"02-1234-5678","mobile":"010-1234-5678","active":true
+            }));
+        }
+        let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+        let metadata=bando_data_access::read_v2_settings_snapshot(&conn).unwrap();
+        assert!(bando_data_access::legacy_directory_upgrade_needed(&metadata["settings"]));
+        assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+        let saved=get_snapshot(&conn).unwrap();
+        let mut expected_sender=json!({"id":if reuse{"existing-sender"}else{"legacy-intake:sender"},
+            "name":"합성 기존 송하인","address":"가상로 1 101호","postcode":"12345",
+            "phone":"02-1234-5678","mobile":"010-1234-5678","officialAddress":proof,
+            "legacyDefault":true,"active":true});
+        if reuse{expected_sender["alias"]=json!("기존 별칭");}
+        assert_eq!(saved["settings"]["senderProfiles"],json!([unrelated,expected_sender]));
+        for (key,value) in fields.as_object().unwrap(){assert_eq!(&saved["settings"][key],value);}
+        assert_eq!(saved["orders"],before["orders"]);
+        assert_eq!(saved["workflow"],before["workflow"]);
+        assert_eq!(saved["clients"],before["clients"]);
+        assert_eq!(saved["settings"]["legacySalesRoutesMigrated"],true);
+        if already_migrated{
+            let mut expected=before.clone();
+            expected["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+            expected["settings"]["senderProfiles"]=json!([unrelated,expected_sender]);
+            assert_eq!(saved,expected,"sender-only recovery must not change other settings or data");
+        }
+        assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+        drop(conn);
+        let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+        assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+        // A registered sender edited through the existing settings writer
+        // remains the single identity on the following startup.
+        let expected=json!({"senderProfiles":saved["settings"]["senderProfiles"]});
+        let mut changed=expected.clone();
+        changed["senderProfiles"][1]["phone"]=json!("02-2222-3333");
+        let edited=bando_data_access::patch_settings_v2(&mut conn,true,&changed,&expected).unwrap();
+        assert_eq!(edited["settings"]["senderPhone"],"02-2222-3333");
+        assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+        assert_eq!(get_snapshot(&conn).unwrap(),edited);
+    }
+}
+
+#[test]
+fn legacy_sender_recovery_keeps_incomplete_or_conflicting_values_for_review(){
+    let base=json!({"settings":{"legacySalesRoutesMigrated":true,"senderName":"합성 기존 송하인",
+        "senderAddress":"가상로 1","senderPostcode":"12345","senderPhone":"02-1234-5678",
+        "senderProfiles":[]}});
+    let row=json!({"id":"match","name":"합성 기존 송하인","address":"가상로 1","postcode":"12345",
+        "phone":"02-1234-5678","active":true});
+    let mut inactive=base.clone();
+    inactive["settings"]["senderProfiles"]=json!([row]);
+    inactive["settings"]["senderProfiles"][0]["active"]=json!(false);
+    let mut ambiguous=base.clone();
+    ambiguous["settings"]["senderProfiles"]=json!([row,row]);
+    ambiguous["settings"]["senderProfiles"][1]["id"]=json!("second");
+    let mut partial=base.clone();
+    partial["settings"]["senderPhone"]=json!("");
+    let mut invalid_proof=base.clone();
+    invalid_proof["settings"]["senderOfficialAddress"]=json!({"postcode":"99999"});
+    let mut occupied=base.clone();
+    occupied["settings"]["senderProfiles"]=json!([{"id":"legacy-intake:sender","name":"다른 송하인"}]);
+    let empty=json!({"settings":{"legacySalesRoutesMigrated":true,"senderName":"","senderAddress":"","senderPhone":""}});
+    for state in [inactive,ambiguous,partial,invalid_proof,occupied,empty]{
+        assert!(bando_data_access::prepare_legacy_sales_routes(&state).unwrap().is_none());
+    }
+}
+
+#[test]
 fn first_upgrade_backup_proves_untouched_inactive_dealer_but_not_later_user_edits(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();
