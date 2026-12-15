@@ -196,6 +196,7 @@ fn current_sales_channel_receipts_commit_and_reopen_through_existing_lifecycle()
     receipt_lifecycle_sqlite(Some("B2B"),"PARCEL",true);
     receipt_lifecycle_sqlite(Some("B2B"),"PARCEL_QUICK",false);
     receipt_lifecycle_sqlite(Some("B2B"),"PARCEL_QUICK",true);
+    receipt_lifecycle_sqlite(Some("B2C"),"PARCEL_QUICK",false);
 }
 
 // Reuse the existing full native SQLite lifecycle rather than construct a
@@ -256,6 +257,17 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             "name":if dealer_delivery{json!("합성 등록 송하인")}else{client["name"].clone()},
             "address":client["address"],"phone":client["phone"]}]);
     }
+    if consumer&&mixed{
+        // Use the existing direct-shipment tariff, not a new parcel-group
+        // tariff. The isolated fixture is never a production registration.
+        let records=&mut initial["shipping"]["amountTariffs"];
+        if records.is_null(){*records=json!([]);}
+        let records=records.as_array_mut().unwrap();
+        if !records.iter().any(|r|r["id"]=="legacy-direct-amount"){
+            records.push(json!({"id":"legacy-direct-amount","name":"기본 소매 운임","active":true,
+                "current":{"version":"lifecycle-direct-tariff","at":"2026-11-25","freeThreshold":80000,"baseFee":3000},"history":[]}));
+        }
+    }
     let mut saved=write_snapshot(&mut conn,initial,0,true)
         .expect("synthetic client and price fixture must persist");
     if let Some(transaction)=transaction{
@@ -263,7 +275,11 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
         channel["policy"]=json!({"version":2,"transactionType":transaction,"fulfillmentMethod":method,
             "pricing":if consumer{json!({"kind":"REGISTERED_TIER","tierId":"retail"})}else{json!("CLIENT_TIER")},
             "sender":if pickup{Value::Null}else if registered_sender{json!("REGISTERED_SENDER")}else{json!("RECOGNIZED_CLIENT")},
-            "freight":if pickup{Value::Null}else{json!("DELIVERY_GROUP")},"vat":{"enabled":false,"rateBps":1000}});
+            "freight":if pickup{Value::Null}else if consumer&&mixed{
+                json!({"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"})
+            }else{json!("DELIVERY_GROUP")},
+            "vat":{"enabled":consumer&&mixed,"rateBps":if consumer&&mixed{0}else{1000}}});
+        if consumer&&mixed{channel["platform"]=json!("오프라인");}
         channel["defaultDispatchLocationId"]=json!("FACTORY");
         if registered_sender{channel["senderId"]=json!("sender:lifecycle");}
         // A temporary fixture is the only place a current active channel
@@ -351,6 +367,19 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             quick["shippingCharges"]=json!({"FACTORY":25000});
             draft["recipients"].as_array_mut().unwrap().push(quick);
         }
+        if consumer&&mixed{
+            // Compare the unconfirmed old direct-shipment quote on the same
+            // inputs, with no v2 policy or manual parcel freight override.
+            // No historical or production record is modified.
+            draft["recipients"][0].as_object_mut().unwrap().remove("shippingCharges");
+            let mut legacy_state=saved.clone();
+            legacy_state["settings"]["salesChannels"][0].as_object_mut().unwrap().remove("policy");
+            let old=rust("calculate_reception_quote",json!({"state":legacy_state,"order":draft,"client":buyer}))
+                .expect("legacy direct shipment must retain mixed quote");
+            assert_eq!(old["totals"]["total"],88000);
+            assert_eq!(old["freightLines"][0]["appliedCharge"],3000);
+            assert_eq!(old["freightLines"][1]["appliedCharge"],25000);
+        }
         let quote=rust("calculate_reception_quote",json!({"state":saved,"order":draft,"client":buyer}))
             .expect("selected current route must quote before entering the operational ledger");
         assert_eq!(quote["totals"]["total"],total+if mixed{55000}else{0});
@@ -358,6 +387,10 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
             assert_eq!(quote["freightLines"][0]["fulfillmentMethod"],"PARCEL");
             assert_eq!(quote["freightLines"][1]["fulfillmentMethod"],"QUICK");
             assert_eq!(quote["freightLines"][1]["appliedCharge"],25000);
+            if consumer{
+                assert_eq!(quote["freightLines"][0]["appliedCharge"],3000);
+                assert_eq!(quote["totals"]["vat"],0);
+            }
         }
         draft=quote["order"].clone();
     }
