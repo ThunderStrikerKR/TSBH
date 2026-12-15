@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01·R-02 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01·R-03 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -427,6 +427,47 @@
 
 **R-02 판정:** **운영 구 고정 버튼의 `directory:None` → 작업 중 접수의 판매경로 ID 없음**은 호출 관계로 확인된 구조적 결함. 이 상태가 실제 'B2B판매 경로 등록 필요' 메시지의 유일한 원인인지는 아직 미확정. 현행 등록 경로를 구 슬롯 호환 조건으로 대체하는 설계 자체가 정상 운영 의존성. 구 이관의 안전장치는 보존. 운영 소스·DB 수정 0건, 동적 테스트 0건.
 
+## 2단계 4차 — R-03 가격·OCR 단가·legacyIds 호출/데이터 흐름 (기준 `6f1e8d5`)
+
+**조회:** `egui-app/src/pricing_basis.rs`, `main.rs`, `gateway.rs`, `src-tauri/src/business_core/recognition/mod.rs`, `rules/pricing.rs`, `rules/mod.rs`, `rules/manual_classification.rs`, `crates/bando-data-access/src/product_commands.rs` 원본 직접 조회. R-03은 기존 LD-20/27 및 관련 가격 근거 중복 후보를 하나의 **현행 특수단가의 구 ID 조회 제거 + 인식/견적/캐시 동기화** 작업군으로 통합한다. 실행 검증은 미실시.
+
+### R-03-A — 호출 관계와 구 ID의 가격 개입 조건
+
+| 경로 | 근거 | 확인된 조건·영향 |
+|---|---|---|
+| OCR 품목 선택 | `recognition/mod.rs:5390–5427,6823,8917` | `apply_registered_item`이 상품/단일 판매 변형을 찾으면 `legacy_recognition_price`로 `item.unitPrice`를 기록. 기본 사업자 추천/일반 인식 선택 모두 호출 가능 |
+| OCR 구 단가 함수 | `recognition/mod.rs:5369–5388` | 거래처 `id` 존재 및 `tier=special`일 때 `client.overrides[current variantId]` 우선, 없으면 `variant.legacyIds[]`에 대응하는 override, 없으면 `variant.wholesale`. 그 외 등급은 변형의 해당 가격 필드. 0은 `null` |
+| 현행 단가 함수 | `rules/pricing.rs:47–78` | `resolve_unit_price` 역시 `tier=special`일 때 **현행 variant ID → 구 legacyIds override → wholesale**. `rules/mod.rs:336–352`의 `resolve_unit_price(s)` 업무 연산으로도 직접 노출 |
+| 현행 견적·재가격 | `rules/pricing.rs:299–319,160–241` | `calculate_reception_quote` → `workflow::resolve_reception_sales_channel` → `reception_quote_resolved` → `reprice_order(explicitEdit=true)` → `finish_reception_quote`. `CLIENT_TIER` 또는 현행 정책 부재 시 `resolve_unit_price` 사용. `RETAIL_PRICE`/등록가격단계는 별도 가격 경로 사용 |
+| 견적 캐시 | `rules/pricing.rs:438–462` | 현행 v2 `salesChannelId`가 선택된 경우 수취인별 캐시 최적화 대신 전체 `reception_quote`를 실행. 가격 단일 엔진 경로 보호 |
+| UI 가격 기준 | `egui-app/src/pricing_basis.rs:55–134,178–203`; `main.rs:1890–1940` | `pricing_basis::snapshot`은 `special`이고 해당 변형에 자동가격 품목이 있으면 `legacyIds`와 구 ID별 override를 캐시 변경 감지 입력에 포함. 화면은 저장된 `pricingBasis`와 재계산 스냅샷 비교로 미리보기 재견적 여부 판단 |
+
+**확정된 운영 의존성:** 현행 `special` 거래처의 현행 `variantId` override가 없고 `legacyIds`에 해당하는 override가 있으면 **구 상품 ID 가격이 신규 주문 단가를 결정할 수 있다**. 인식 단계와 현행 Rust 견적 엔진에 **각각 별도의 구 ID 가격 함수**가 존재하며, UI 캐시도 구 ID에 의존한다. 이는 단순 과거 주문 읽기 호환이 아니다.
+
+**주의:** OCR이 기록한 `unitPrice`는 인식 결과의 임시 값이며 최종 확정 가격과 동일하다고 단정할 수 없다. 현행 견적은 미확정 주문을 다시 가격 계산한다. 실제 오류 금액 재현 및 UI 모든 호출자의 실시간 상태는 미검증.
+
+### R-03-B — 정확한 수정 지점 (운영 코드 미수정)
+
+1. **`rules/pricing.rs:47–78`:** 현행 `resolve_unit_price`에서 `legacyIds` override 검색을 제거하고 현행 변형 ID 기반 특수단가/명시적 가격 단계만 사용. 이미 현행 ID로 이전된 override를 우선하며 구 ID를 가격 조회 fallback으로 사용하지 않는다.
+2. **`recognition/mod.rs:5369–5427`:** `legacy_recognition_price`의 독립 가격 계산과 `legacyIds` 참조를 제거. 인식 엔진은 상품·변형 식별 및 원문 근거를 담당하고, 가격은 **동일 Rust 현행 가격 정책/견적 경계**에서 계산하도록 책임 분리. 단순히 `unitPrice=null`로 고정하는 방식은 기존 UI/수동검토 영향 확인 없이 채택하지 않음.
+3. **`egui-app/src/pricing_basis.rs:105–134`:** 특수단가의 구 `legacyIds`·구 override 캐시 키 제거. 현행 `variantId`, 현행 override, 가격 단계, 정책·상품 가격 변화만 무효화 기준으로 사용. 캐시 schema 버전과 기존 미리보기의 안전한 재견적 경로 확인.
+4. **`rules/pricing.rs:160–241,299–319,438–462`:** `CLIENT_TIER`, `RETAIL_PRICE`, `REGISTERED_TIER`, 수동단가의 우선순위 유지. 현재 v2는 전체 authoritative quote를 실행하는 계약 보존. 잘못된 선택 판매경로가 구 기본 가격으로 자동 보완되지 않도록 유지.
+5. **일회성 이관 경계:** 구 거래처 `overrides[legacyId]`를 현행 변형 ID로 옮기는 작업은 이관 시점에만 수행하고 현행 override가 이미 있으면 덮어쓰지 않음. 중복·충돌·변형 매핑 불명확 시 원본 보존 및 명시적 확인. 구 상품 ID는 과거 원장/증빙 조회 전용으로 제한.
+6. **보존 대상:** 확정 주문 `unitPrice`, `manualUnitPrice`, `clientSnapshot`, `confirmationSnapshot`, `pricesLocked`, 과거 상품·거래처 단가 증빙, 결산/회신/Excel 및 백업의 기존 금액을 재가격하지 않음. `rules/pricing.rs:160–165`의 확정/가격 잠금 조기 반환, `rules/pricing.rs:127–140`의 동결 금액 처리 유지.
+
+### R-03-C — 최소 회귀 시나리오 (모두 미실행)
+
+1. `special` 거래처: 현행 ID override만 존재하면 그 금액 사용; 현행/구 ID가 모두 있으면 현행 ID 우선; **구 ID에만 override가 있으면 신규 주문에서 구 값을 조회하지 않음**(이관 완료 후 현행 ID 값만 사용).
+2. 최초 이관: 구 override를 현행 변형 ID에 한 번 복사하고 원본·현재 사용자 수정값 보존. 재실행 멱등, 다중 구 ID가 하나의 변형에 충돌하는 경우 무단 가격 선택 금지.
+3. 인식 단계: OCR/발주서 분석에서 상품·변형 매칭과 가격 정책을 분리. 인식 가격/현행 견적이 서로 다른 출처의 구 override를 선택하지 않음.
+4. 현행 판매경로별 `CLIENT_TIER`, `RETAIL_PRICE`, `REGISTERED_TIER`, 수동단가 0, 누락된 상품/변형 및 가격 단계 비활성 상태를 각각 검증.
+5. UI 캐시: 구 `legacyIds` 값만 바뀌어도 현행 가격 스냅샷은 변하지 않음. 현행 단가/override/판매경로/거래처 등급 변경 시 견적 무효화. 구 캐시 스키마를 가진 미확정 접수는 안전하게 재견적.
+6. 다중 배송·택배/퀵·직접 인계·운임·부가세: 단가 변경이 수취인별 소계/총액에 반영되되 운임·부가세 규칙은 변경하지 않음.
+7. 확정 주문/결산/회신/Excel: `confirmedAt` 또는 `pricesLocked`가 있는 주문은 가격 재계산 금지. 원장/스냅샷과 이전 수출 금액 불변. 백업·CAS·실패 시 롤백 검증 유지.
+8. 기존 `rules/pricing.rs:920–960`의 v2 가격/수동단가/잠금 테스트 및 `ReceptionEditQuoteCache` 대 전체 견적 동치성 검사는 삭제·완화하지 않고 추가 테스트로 강화.
+
+**R-03 판정:** `legacyIds`가 신규 단가에 영향을 주는 실제 소스 호출 경로 **확인**. OCR 독립 가격 계산, 현행 Rust 가격 엔진, UI 캐시의 3곳을 단일 수정 단위로 관리해야 함. **과거 확정 가격 보존은 별도 안전 경계**. 운영 소스 수정 0건, DB 변경 0건, 테스트 실행 0건.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -435,4 +476,4 @@
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01·R-02 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01·R-03 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
