@@ -110,7 +110,16 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'recognition'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
+          "LCI_REFERENCE_TARGET=$(Join-Path $cacheRoot 'recognition-reference')" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment != 'self-hosted'
         with:
           key: test-opt1
           workspaces: tests/rust-migration/recognition -> target
@@ -184,6 +193,9 @@ jobs:
           cp tests/rust-migration/recognition/src/lib.rs .recognition-reference/tests/rust-migration/recognition/src/lib.rs
           capture() {
             local input="$1" output="$2"
+            if [[ "$input" == .recognition-reference/* && -n "${LCI_REFERENCE_TARGET:-}" ]]; then
+              local -x CARGO_TARGET_DIR="$LCI_REFERENCE_TARGET"
+            fi
             cargo test --manifest-path "$input" --lib regressions::recognition_baseline_report -- --exact --nocapture > "$RUNNER_TEMP/recognition-baseline.log" 2>&1 || {
               echo "Recognition measurement failed; raw parser output withheld."
               exit 1
@@ -223,6 +235,9 @@ jobs:
           cp "$testfile" ".recognition-reference/$testfile"
           capture_truth() {
             local input="$1" output="$2"
+            if [[ "$input" == .recognition-reference/* && -n "${LCI_REFERENCE_TARGET:-}" ]]; then
+              local -x CARGO_TARGET_DIR="$LCI_REFERENCE_TARGET"
+            fi
             cargo test --manifest-path "$input" --lib recipient_regressions::operational_field_truth_report -- --exact --nocapture > "$RUNNER_TEMP/recognition-field-truth.log" 2>&1 || {
               echo "Independent field truth test failed; raw output withheld."
               exit 1
@@ -454,8 +469,16 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot ("egui-manual-opt" + $env:CARGO_PROFILE_TEST_OPT_LEVEL + $env:TEST_DEBUG_CACHE_SUFFIX)
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: manual_cache
+        if: runner.environment != 'self-hosted'
         with:
           key: test-opt${{ env.CARGO_PROFILE_TEST_OPT_LEVEL }}-single-root-v2${{ env.TEST_DEBUG_CACHE_SUFFIX }}
           # egui already includes bando-data-access as a path dependency.
@@ -585,7 +608,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify authoritative replay of document review decisions
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.manual_checkout.outcome == 'success' && steps.learning_precision.outcome == 'success' && steps.manual_profile.outcome == 'success' && (steps.manual_toolchain.outcome == 'success' || steps.manual_toolchain_local.outcome == 'success') && steps.manual_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.manual_checkout.outcome == 'success' && steps.learning_precision.outcome == 'success' && steps.manual_profile.outcome == 'success' && (steps.manual_toolchain.outcome == 'success' || steps.manual_toolchain_local.outcome == 'success') && (steps.manual_cache.outcome == 'success' || steps.manual_toolchain_local.outcome == 'success'))) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $raw = @(cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals --message-format=json -- --nocapture)

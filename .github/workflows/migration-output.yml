@@ -63,10 +63,18 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'dispatch'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       # Preserve compiled Rust dependencies in the actual shared Cargo target.
       # The previous registry-only cache still recompiled dependencies each run.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: output_cache
+        if: runner.environment != 'self-hosted'
         with:
           shared-key: bando-rust-core-parity
           workspaces: |
@@ -81,12 +89,12 @@ jobs:
         run: |
           cargo test --manifest-path tests/rust-migration/output/Cargo.toml --lib -- --skip output:: --skip rules:: --skip recognition::
       - name: Execute actual three-domain Rust dispatcher tests
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && (steps.output_cache.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success'))) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: cargo test --manifest-path tests/rust-migration/integration/Cargo.toml --lib -- --nocapture
       - name: Verify production SQLite settings transitions and historical receipt protection
         # The dispatcher crate links bando-data-access as a dependency; its
         # private unit tests are not executed by the dispatcher test binary.
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && (steps.output_cache.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success'))) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: 'cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --lib validation_transitions::tests:: -- --nocapture'
       - name: Verify supplied Hongcheon school order through native recognition
         if: steps.precision.outputs.recognition_owner != 'true'
@@ -118,7 +126,7 @@ jobs:
         if: steps.precision.outputs.recognition_owner != 'true'
         run: cargo test --manifest-path tests/rust-migration/recognition/Cargo.toml regressions::institution_ -- --nocapture
       - name: Verify independent native price, freight, VAT and workflow contracts
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && steps.output_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.output_checkout.outcome == 'success' && steps.precision.outcome == 'success' && (steps.rust_toolchain.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success') && (steps.output_cache.outcome == 'success' || steps.rust_toolchain_local.outcome == 'success'))) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         run: 'cargo test --manifest-path tests/rust-migration/rules/Cargo.toml --lib regression:: -- --nocapture'
       # Pricing (9), shipping (10), factory reply (20) and history (7)
       # are already in the full integrated library suite. The independent

@@ -39,6 +39,13 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'receipt'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       - name: Rust receipt boundary unit tests (no Tauri GUI libraries)
         run: cargo test --manifest-path tests/reception-rust/Cargo.toml
 
@@ -68,7 +75,15 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'da'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment != 'self-hosted'
         with:
           workspaces: crates/bando-data-access -> target
       - name: Run existing isolated native SQLite backup checks
@@ -100,7 +115,15 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'tauri'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment != 'self-hosted'
         with:
           workspaces: src-tauri -> target
           cache-targets: true

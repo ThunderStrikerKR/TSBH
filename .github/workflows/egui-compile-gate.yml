@@ -132,15 +132,25 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'egui'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
+          "LCI_EGUI_TARGET=$(Join-Path $cacheRoot 'egui')" >> $env:GITHUB_ENV
+          "LCI_TAURI_TARGET=$(Join-Path $cacheRoot 'tauri')" >> $env:GITHUB_ENV
+          "LCI_PACKAGER_TARGET=$(Join-Path $cacheRoot 'packager')" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ github.event_name != 'push' }}
+        if: ${{ (github.event_name != 'push') && runner.environment != 'self-hosted' }}
         with:
           workspaces: |
             egui-app -> target
             egui-app/packaging -> target
           key: egui-compile-single-root-v2
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ github.event_name == 'push' }}
+        if: ${{ (github.event_name == 'push') && runner.environment != 'self-hosted' }}
         with:
           # Each manifest graph retains its own cache root. Standalone DA tests reuse egui target.
           workspaces: |
@@ -154,6 +164,8 @@ jobs:
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
       - name: Verify Rust packager candidate contracts (no release or operating DB)
         id: packager_candidate
+        env:
+          CARGO_TARGET_DIR: ${{ env.LCI_PACKAGER_TARGET || format('{0}/egui-app/packaging/target', github.workspace) }}
         if: ${{ !cancelled() && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         shell: pwsh
         run: |
@@ -164,6 +176,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify existing CMD dispatches the Rust packager
         id: packager_cmd
+        env:
+          CARGO_TARGET_DIR: ${{ env.LCI_PACKAGER_TARGET || format('{0}/egui-app/packaging/target', github.workspace) }}
         if: ${{ !cancelled() && steps.packager_candidate.outcome == 'success' }}
         shell: pwsh
         run: |
@@ -274,7 +288,7 @@ jobs:
         shell: pwsh
         run: |
           $filter = 'notification_store::tests::'
-          $raw = @(cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter --message-format=json -- --list)
+          $raw = @(cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter --message-format=json -- --list)
           $code = $LASTEXITCODE
           $listed = @()
           $targetError = $false
@@ -316,14 +330,14 @@ jobs:
           foreach ($name in @('image_journal_persists_retries_and_preserves_factory_notifications','image_journal_reads_do_not_initialize_storage')) {
             if (-not ($listed | Where-Object { $_ -eq "notification_store::tests::$($name): test" })) { throw "Missing image journal regression: $name" }
           }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify targeted image archive projection
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $name = 'metadata_snapshot_cost_tests::image_archive_projection_reads_only_requested_orders_and_shipments'
-          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $name -- --exact --nocapture
+          $output = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $name -- --exact --nocapture
           $code = $LASTEXITCODE
           $output | Write-Output
           if ($code -ne 0 -or -not ($output | Where-Object { $_ -match 'test result: ok\. 1 passed; 0 failed; 0 ignored;' })) { throw "Image archive projection regression not passed" }
@@ -481,70 +495,70 @@ jobs:
         shell: pwsh
         run: |
           $filter = 'validation_transitions::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_transitions::tests::*: test" })) { throw "Missing business transition regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory legacy defect comparison
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'validation_policy::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_policy::tests::*: test" })) { throw "Missing legacy defect comparison regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory validation gate execution contract
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'validation_gate::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_gate::tests::*: test" })) { throw "Missing validation gate regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory validation dependency coverage
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'validation_dependencies::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*validation_dependencies::tests::*: test" })) { throw "Missing validation dependency regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory field-level change analysis
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'change_set::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*change_set::tests::*: test" })) { throw "Missing change set regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory category assignment integrity
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'category_assignment::tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*category_assignment::tests::*: test" })) { throw "Missing category assignment regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory drag write replay safety
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || env.CI_EGUI_BIN_COMPILE_FAILED == 'true'))) }}
         shell: pwsh
         run: |
           $filter = 'product_commands::drag_write_replay_tests::'
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($listed | Where-Object { $_ -like "*product_commands::drag_write_replay_tests::*: test" })) { throw "Missing drag write replay regression" }
-          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+          cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Mandatory native brand deletion safety
         if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_DA_TEST_TARGET_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (steps.compile_source.outcome == 'success' && steps.packager_candidate.outcome == 'success' && steps.packager_cmd.outcome == 'success'))) }}
@@ -556,36 +570,38 @@ jobs:
             'brand_delete_requires_original_entity_and_rejects_stale_edits',
             'brand_delete_rejects_stale_product_editor_relink'
           )
-          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib -- --list
+          $listed = cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib -- --list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           foreach ($filter in $filters) {
             if (-not ($listed | Where-Object { $_ -clike "*${filter}: test" })) { throw "Missing brand deletion regression: $filter" }
-            cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir egui-app/target --lib $filter -- --nocapture
+            cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_EGUI_TARGET || 'egui-app/target' }}" --lib $filter -- --nocapture
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Run existing native workbook boundary checks (MAIN checkpoint)
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         uses: ./.github/actions/native-workbook-checks
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+          CARGO_TARGET_DIR: ${{ env.LCI_EGUI_TARGET || format('{0}/egui-app/target', github.workspace) }}
         with:
           full: 'true'
       - name: Test real app Rust / SQLite persistence on Windows
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         id: native_sqlite
+        env:
+          CARGO_TARGET_DIR: ${{ env.LCI_TAURI_TARGET || format('{0}/src-tauri/target', github.workspace) }}
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --nocapture
       - name: Run existing isolated freight SQLite checks (MAIN checkpoint)
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         uses: ./.github/actions/native-freight-checks
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+          CARGO_TARGET_DIR: ${{ env.LCI_EGUI_TARGET || format('{0}/egui-app/target', github.workspace) }}
       - name: Run existing client-name migration checks (MAIN checkpoint)
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         uses: ./.github/actions/native-client-name-checks
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+          CARGO_TARGET_DIR: ${{ env.LCI_EGUI_TARGET || format('{0}/egui-app/target', github.workspace) }}
       - name: Run existing isolated native SQLite backup checks (MAIN checkpoint)
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.compile_source.outcome == 'success' || steps.compile_source.outcome == 'failure') }}
         uses: ./.github/actions/native-backup-checks
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/egui-app/target
+          CARGO_TARGET_DIR: ${{ env.LCI_EGUI_TARGET || format('{0}/egui-app/target', github.workspace) }}

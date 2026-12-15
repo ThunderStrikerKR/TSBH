@@ -35,7 +35,15 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'egui'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment != 'self-hosted'
         with:
           workspaces: egui-app -> target
           key: egui-geometry
@@ -109,19 +117,30 @@ jobs:
           if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
           if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
+          # Keep Cargo artifacts outside the clean source checkout, in the Runner account only.
+          if (-not $env:LOCALAPPDATA) { throw 'Local application data directory unavailable' }
+          $cacheRoot = Join-Path $env:LOCALAPPDATA 'LocalCI\cargo\Asterism'
+          $target = Join-Path $cacheRoot 'egui'
+          New-Item -ItemType Directory -Path $target -Force -ErrorAction Stop | Out-Null
+          "CARGO_TARGET_DIR=$target" >> $env:GITHUB_ENV
+          Write-Host "Local Cargo target: $target"
+          "LCI_EGUI_TARGET=$(Join-Path $cacheRoot 'egui')" >> $env:GITHUB_ENV
+          "LCI_TAURI_TARGET=$(Join-Path $cacheRoot 'tauri')" >> $env:GITHUB_ENV
+          "LCI_DA_TARGET=$(Join-Path $cacheRoot 'da')" >> $env:GITHUB_ENV
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment != 'self-hosted'
         with:
           workspaces: src-tauri -> target
       - name: Compile standalone egui client-management entrypoint
         run: cargo check --locked --manifest-path egui-app/Cargo.toml
       - name: Verify legacy SQLite backup restore, rollback and revision safety
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib backup_manager::tests -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib backup_manager::tests -- --nocapture
       - name: Verify relational SQLite migration, preserved before-images and ID scoping
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib relational_store::tests -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib relational_store::tests -- --nocapture
       - name: Verify unconfirmed draft becomes a locked order only after first-stage approval
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib workflow_sqlite_integration_tests::native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib workflow_sqlite_integration_tests::native_unconfirmed_draft_first_stage_confirmation_commits_as_one_order -- --nocapture
       - name: Verify durable payment copy evidence and changed-account invalidation
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib payment_copy_evidence_survives_sqlite_reopen_and_rejects_changed_account -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib payment_copy_evidence_survives_sqlite_reopen_and_rejects_changed_account -- --nocapture
       - name: Verify recipient hover uses the production typography context
         run: cargo test --locked --manifest-path egui-app/Cargo.toml recipient_source_reverse_hover_tests -- --nocapture
       - name: Verify pending workflow card uses the production typography context
@@ -132,9 +151,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify persisted product price history across SQLite reopen
         run: |
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_product_price_history_cell_detail_reopen_and_stale_guard -- --nocapture
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_product_price_history_cell_detail_reopen_and_stale_guard -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_product_excel_backup_commit_reopen_and_stale_revision_guard -- --nocapture
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_product_excel_backup_commit_reopen_and_stale_revision_guard -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify product Excel review status filter and message fallback
         run: cargo test --locked --manifest-path egui-app/Cargo.toml product_excel_ui::tests -- --nocapture
@@ -207,7 +226,7 @@ jobs:
       - name: Verify sale status edits persist without changing prices or variant identities
         run: cargo test --locked --manifest-path egui-app/Cargo.toml product_status_edit_persists_without_price_or_variant_loss -- --nocapture
       - name: Verify native Rust catalog editor retains all four sale statuses
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib editor_persists_all_four_sales_states -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib editor_persists_all_four_sales_states -- --nocapture
       - name: Verify management search re-entry places caret after last query character
         run: cargo test --locked --manifest-path egui-app/Cargo.toml management_search_caret_tests -- --nocapture
       - name: Verify shared money input live commas and caret-safe editing
@@ -239,7 +258,7 @@ jobs:
       - name: Verify inline edits persist order-scoped recognition identities and assignment links
         run: cargo test --locked --manifest-path egui-app/Cargo.toml inline_recognition_identity_tests -- --nocapture
       - name: Verify saved manual models scope recipient and item IDs per order
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib manual_model_scopes_rows_and_assignment_targets_per_order -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib manual_model_scopes_rows_and_assignment_targets_per_order -- --nocapture
       - name: Verify reception admission (active cell commit, clipboard OCR, source replacement, draft deletion, workflow and locality)
         run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_workflow_admission_integration_tests -- --nocapture
       - name: Verify saved native quote and recognition survive SQLite restart
@@ -275,15 +294,15 @@ jobs:
       - name: Verify native recipient freight is quoted and collected exactly once
         run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_manual_freight -- --nocapture
       - name: Verify submitted edits replay under authoritative SQLite pricing rules
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml sqlite_replay_keeps_staff_unit_price -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_DA_TARGET || 'crates/bando-data-access/target' }}" sqlite_replay_keeps_staff_unit_price -- --nocapture
       - name: Verify direct manual drafts restore as source-free reception worksheets
         run: cargo test --locked --manifest-path egui-app/Cargo.toml direct_manual_model_restores_reception_view_without_source_analysis -- --nocapture
       - name: Preserve saved direct-entry drafts when creating the next order
         run: cargo test --locked --manifest-path egui-app/Cargo.toml saved_direct_entry_is_not_reused_as_the_next_new_reception -- --nocapture
       - name: Verify direct manual entry commits without source recognition or evidence
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml direct_manual_entry_replays_without_fabricating_source_evidence -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_DA_TARGET || 'crates/bando-data-access/target' }}" direct_manual_entry_replays_without_fabricating_source_evidence -- --nocapture
       - name: Reject source blocks and assignments in direct manual mode
-        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml direct_mode_rejects_fabricated_source_blocks_and_assignments -- --nocapture
+        run: cargo test --locked --manifest-path crates/bando-data-access/Cargo.toml --target-dir "${{ env.LCI_DA_TARGET || 'crates/bando-data-access/target' }}" direct_mode_rejects_fabricated_source_blocks_and_assignments -- --nocapture
       - name: Verify first recognition and revised delivery snapshots persist through draft removal
         run: cargo test --locked --manifest-path egui-app/Cargo.toml reception_edit_audit_tests -- --nocapture
       - name: Verify engine auto-checked islands, review exceptions and base-charge doubling
@@ -356,18 +375,18 @@ jobs:
         run: cargo test --locked --manifest-path egui-app/Cargo.toml alias_manager::tests -- --nocapture
 
       - name: Verify native category rename, transfer consent and cross-catalog move guard
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib category_ -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib category_ -- --nocapture
       - name: Verify native staff model-group validation and representative rules
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib model_groups::tests -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib model_groups::tests -- --nocapture
       - name: Verify model-group actual SQLite backup, reopen and stale-editor CAS
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_model_group_sqlite_roundtrip_and_stale_editor_conflict -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_model_group_sqlite_roundtrip_and_stale_editor_conflict -- --nocapture
       - name: Verify native alias collisions and ID-preserving overwrite
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib aliases::tests -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib aliases::tests -- --nocapture
       - name: Verify alias actual SQLite save, correction and stale-revision refusal
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_alias_sqlite_save_correction_and_stale_editor_rejection -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_alias_sqlite_save_correction_and_stale_editor_rejection -- --nocapture
       - name: Verify native brand normalization, aliases and reference preservation
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib brands::tests -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib brands::tests -- --nocapture
       - name: Verify brand SQLite creation, correction, collisions, CAS and reopened state
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_brand_sqlite_save_correction_collision_and_reopen -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_brand_sqlite_save_correction_collision_and_reopen -- --nocapture
       - name: Verify brand deletion against actual SQLite references and reopened state
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib native_brand_sqlite_delete_checks_links_stale_entity_and_reopen -- --nocapture
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --target-dir "${{ env.LCI_TAURI_TARGET || 'src-tauri/target' }}" --lib native_brand_sqlite_delete_checks_links_stale_entity_and_reopen -- --nocapture
