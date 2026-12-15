@@ -613,7 +613,9 @@ fn pending_frame(
                     );
                     let previewed=displayed==Some(recipient_id)
                         && !recipient_id.is_empty() && !chosen;
-                    let freight=if recipient["freightCode"].as_str()==Some("020"){
+                    let direct=quote_ready&&quote.and_then(|q|crate::quoted_freight_line(q,recipient_id,recipient["dispatchOrigin"].as_str()))
+                        .is_some_and(|line|line["fulfillmentMethod"]=="DIRECT_HANDOVER");
+                    let freight=if !direct&&recipient["freightCode"].as_str()==Some("020"){
                         "착불".to_owned()
                     }else if quote_ready{
                         let values=crate::workflow_board::freight_origins(recipient).into_iter().filter_map(|origin|

@@ -46,24 +46,28 @@ mod reception_cod_selector_tests {
     #[test]
     fn factory_inquiry_visibility_does_not_move_remote_checkbox(){
         for width in [392.0,480.0,560.0,800.0]{
-            let render=|visible|{
+            let render=|visible,collect_visible|{
                 let ctx=test_context();
                 let mut rects=None;
-                let _=ctx.run(egui::RawInput{
+                let output=ctx.run(egui::RawInput{
                     screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width+16.0,600.0))),
                     ..Default::default()
                 },|ctx|{
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(width);
                         let row=reception_freight_row_controls(ui,"운임",
-                            Some(3000),Some(false),Some(false),visible,true,true,true,true,false);
+                            Some(3000),Some(false),Some(false),visible,true,collect_visible,true,true,true,false);
                         rects=Some([("remote",row.remote_rect.unwrap()),
                             ("amount",row.amount_rect.unwrap())]);
                     });
                 });
+                let cod=crate::ui_test_support::painted_text_rects(&output,"선불");
+                assert_eq!(!cod.is_empty(),collect_visible,"hidden COD must not paint a label");
                 rects.unwrap()
             };
-            assert_layout_rects_invariant(&render(true),&render(false));
+            let base=render(true,true);
+            assert_layout_rects_invariant(&base,&render(false,true));
+            assert_layout_rects_invariant(&base,&render(false,false));
         }
     }
 

@@ -229,11 +229,13 @@ fn shipment_entry(
         let contact=display_or(field(recipient,"mobile"),field(recipient,"phone"));
         if !contact.is_empty(){text_kv(card,"연락처",contact);}
         let shipping=display_or(field(recipient,"freightCode"),"");
-        if !shipping.is_empty(){text_kv(card,"운임 구분",freight_label(shipping));}
+        let direct=ship.is_some_and(|s|s["fulfillmentSnapshot"]["method"]=="DIRECT_HANDOVER")||
+            recipient["fulfillmentMethod"]=="DIRECT_HANDOVER";
+        if !direct&&!shipping.is_empty(){text_kv(card,"운임 구분",freight_label(shipping));}
         let sender=ship.and_then(|s|s.get("sender"))
             .filter(|v|v.is_object()).unwrap_or(&order["senderSnapshot"]);
         let sender_name=display_or(field(sender,"displayName"),field(sender,"name"));
-        if !sender_name.is_empty(){text_kv(card,"송하인",sender_name);}
+        if !direct&&!sender_name.is_empty(){text_kv(card,"송하인",sender_name);}
         let request=field(recipient,"note");
         if !request.is_empty(){text_kv(card,"배송 요청사항",request);}
         card.add_space(theme::SPACE_4);

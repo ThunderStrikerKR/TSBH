@@ -649,6 +649,16 @@ pub(crate) fn project_dispatch_rows(rows:&mut Value,order:&Value){
     let Some(rows)=rows.as_array_mut()else{return;};
     for row in rows{
         let Some(resolved)=list(order,"recipients").iter().find(|r|text(r,"id")==text(row,"id"))else{continue;};
+        // The native quote already normalized the actual direct handover
+        // and its non-collect billing code. Project it even for a manual origin.
+        if resolved["fulfillmentMethod"]=="DIRECT_HANDOVER"&&resolved["freightCode"]=="010"{
+            for key in ["fulfillmentMethod","freightCode","quickDelivery","shippingCharges","shippingCharge"]{
+                if let Some(fields)=row.as_object_mut(){
+                    if let Some(value)=resolved.get(key){fields.insert(key.into(),value.clone());}
+                    else{fields.remove(key);}
+                }
+            }
+        }
         if text(resolved,"dispatchOriginSource")!="AUTO"&&text(row,"dispatchOriginSource")!="AUTO"{continue;}
         if let Some(fields)=row.as_object_mut(){
             for key in ["dispatchOrigin","dispatchOriginSource","shippingCharges","shippingCharge","actualFreight"]{
@@ -691,10 +701,12 @@ fn manual_view_quote(
         quote.get("manualViewInput")==Some(&inputs) &&
         quote.get("manualViewBasis")==Some(&basis)
     ){
+        project_dispatch_rows(&mut model["rows"],&previous["order"]);
         return Some(previous.clone());
     }
     let mut quote=gateway.calculate_reception_edit_quote(
         json!({"order":updated,"state":&state,"client":client})).ok()?;
+    project_dispatch_rows(&mut model["rows"],&quote["order"]);
     quote["orderId"]=order["id"].clone();
     quote["manualViewInput"]=inputs;
     quote["manualViewBasis"]=basis;
@@ -2769,7 +2781,9 @@ impl ManualWorkspace {
                                                             }
                                                             });
                                                             crate::ui_layout::reception_items_to_freight_gap(items_ui);
-                                                            let code=if text(row,"freightCode")=="020"{
+                                                            let current_method=crate::indexed_fulfillment_method(quote_index.as_deref(),row);
+                                                            let collect_visible=current_method!=Some("DIRECT_HANDOVER");
+                                                            let code=if collect_visible&&text(row,"freightCode")=="020"{
                                                                 "020"
                                                             }else{"010"};
                                                             let remote_result=remote_for(&self.remote_rows,row)
@@ -2780,15 +2794,14 @@ impl ManualWorkspace {
                                                             let remote=remote_value
                                                                 .and_then(|value|value["checked"].as_bool())
                                                                 .unwrap_or(false);
-                                                            let current_method=crate::indexed_fulfillment_method(quote_index.as_deref(),row);
                                                             let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                             let remote_ready=remote_value.is_some()&&parcel_controls;
                                                             let freight=crate::composite_reception::reception_freight_row_controls(
                                                                 items_ui,"운임",
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
-                                                                Some(code=="020"),
+                                                                collect_visible.then_some(code=="020"),
                                                                 remote_ready.then_some(remote),
-                                                                parcel_controls,can_mutate,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
+                                                                parcel_controls,can_mutate,collect_visible,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
                                                                 (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {
@@ -4006,7 +4019,7 @@ mod manual_workspace_modal_routing_tests {
             "the shared fixed viewport owns the right card scroll and body height");
         assert!(layout.contains("reception_freight_row_controls("),
             "freight controls must use the Reception component in the scroll");
-        assert!(layout.contains("reception_origin_and_quick("),
+        assert!(layout.contains("reception_origin_and_method("),
             "dispatch origin must stay inside the product/freight card");
         assert!(layout.contains("self.selected_field==\"shippingCharge\""),
             "freight direct editing must remain accessible");
@@ -4037,7 +4050,7 @@ mod manual_workspace_modal_routing_tests {
             "reception_item_row(",
             "reception_item_header_action(",
             "reception_freight_row_controls(",
-            "reception_origin_and_quick(",
+            "reception_origin_and_method(",
             "reception_recipient_navigator_with_feedback("
         ] {
             assert!(render.contains(common),"{common} is not reused");

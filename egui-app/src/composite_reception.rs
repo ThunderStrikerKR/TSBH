@@ -445,7 +445,7 @@ impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
 pub fn reception_freight_row_controls(
     ui:&mut Ui,label:&str,amount:Option<i64>,collect:Option<bool>,
     remote:Option<bool>,inquiry_visible:bool,
-    amount_editable:bool,collect_editable:bool,remote_editable:bool,
+    amount_editable:bool,collect_visible:bool,collect_editable:bool,remote_editable:bool,
     remote_visible:bool,state:impl Into<FreightRowState>
 )->ReceptionFreightEdit{
     let FreightRowState{exempt,required,editing,editable_exempt,quick}=state.into();
@@ -513,8 +513,12 @@ pub fn reception_freight_row_controls(
         // A checkbox/VAT edit temporarily disables interactions while Rust
         // saves. Keep the SAME common dropdown instead of flashing "(선불)".
         let review=crate::one_touch::stage(line).freight();
-        let (changed,_)=reception_cod_dropdown(line,collect,(collect_editable,review));
-        collect_clicked=changed;
+        // Keep the fixed geometry, but never expose a carrier payment
+        // selector for a delivery method that cannot use it.
+        line.scope_builder(if collect_visible{egui::UiBuilder::new()}else{egui::UiBuilder::new().invisible()},|slot|{
+            let (changed,_)=reception_cod_dropdown(slot,collect,(collect_visible&&collect_editable,review));
+            collect_clicked=collect_visible&&changed;
+        });
     };
     let mut draw_remote_and_inquiry=|line:&mut Ui|{
         line.spacing_mut().item_spacing.x=theme::SPACE_4;
@@ -587,8 +591,11 @@ pub(crate) fn reception_origin_and_method(
         if let Some((methods,current,enabled))=methods{
             let mut selected=current.to_owned();
             let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
+            if methods.len()<=1{
+                bar.label(typography::caption(caption));
+            }else{
             let width=bar.available_width().min(115.0).max(1.0);
-            crate::dropdown::management_dropdown(bar,caption,width,enabled&&methods.len()>1,|menu|{
+            crate::dropdown::management_dropdown(bar,caption,width,enabled,|menu|{
                 // Current settings only admit the five canonical choices.
                 // The frozen order may still contain either historical code.
                 for code in methods.iter().filter_map(|m|m.as_str()){
@@ -598,6 +605,7 @@ pub(crate) fn reception_origin_and_method(
                 }
             });
             if selected!=current{method_change=Some(selected);}
+            }
         }else if let Some((mut checked,enabled))=quick{
             if checkbox(bar,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
         }
