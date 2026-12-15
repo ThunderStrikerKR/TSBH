@@ -3708,7 +3708,7 @@ function auditNavigationStrip(source,file){
   if(file!=="button/mod.rs"){
     const approved={
       "management_tabs":{"popup/mod.rs":1,"ui_layout.rs":1},
-      "management_subtabs":{"settings_layout.rs":1,"automatic_message_manager.rs":1},
+      "management_subtabs":{"settings_layout.rs":1,"automatic_message_manager.rs":1,"main.rs":1},
       "main_navigation_tabs":{"main.rs":1}
     };
     for(const [symbol,owners] of Object.entries(approved)){
@@ -3718,7 +3718,13 @@ function auditNavigationStrip(source,file){
   }
   if(file==="theme.rs"&&contractCount(code,"pub const MODAL_MASTER_WORKSPACE_GAP: f32 = SPACE_12;")!==1)
     flag("modal workspace gap must remain 12pt");
-  if(file==="main.rs"&&contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
+  if(file==="main.rs"){
+    if(contractCount(code,"crate::button::main_navigation_tabs(bar,&tabs)")!==1)flag("main navigation must consume common strip");
+    const scopes=functionScopes(v,delimiterPairs(v));
+    const intake=code.filter((_,i)=>scopes[i]==="source_section");
+    if(contractCount(intake,"if let Some(index)=crate::button::management_subtabs(intake,&labels){if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}}")!==1)
+      flag("reception intake subtabs must retain their approved source-section role");
+  }
   const pages=new Set(["product_manager.rs","freight_manager.rs","client_manager.rs","excel_manager.rs",
     "settings_view.rs","order_history_manager.rs","daily_settlement_manager.rs"]);
   if(pages.has(file)){
@@ -3745,6 +3751,10 @@ function navigationStripSelfTest(){
   assert.ok(auditNavigationStrip("fn render(){button::action(ui,title,ButtonRole::Navigation,true);}","new_screen.rs").length>0);
   assert.ok(auditNavigationStrip("fn render(){theme::navigation_strip_frame();}","new_screen.rs").length>0);
   assert.ok(auditNavigationStrip("fn main_navigation_tabs(){}","button/mod.rs").length>0);
+  const intake="fn header(){crate::button::main_navigation_tabs(bar,&tabs);} fn source_section(){if let Some(index)=crate::button::management_subtabs(intake,&labels){if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}}}";
+  assert.deepEqual(auditNavigationStrip(intake,"main.rs"),[]);
+  assert.ok(auditNavigationStrip(intake.replace("fn source_section","fn other_modal"),"main.rs").length>0);
+  assert.ok(auditNavigationStrip(intake+" fn other_modal(){crate::button::management_subtabs(ui,labels);}","main.rs").length>0);
 }
 function sectionTitleSelfTest(){
   assert.equal(auditSectionTitle("fn render(){crate::ui_primitives::section_title(ui,title);}","new_screen.rs").length,0);
