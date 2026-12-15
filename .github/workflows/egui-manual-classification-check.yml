@@ -94,6 +94,22 @@ jobs:
           echo "RECOGNITION_CHECK_MODE=$mode" >> "$GITHUB_ENV"
           echo "Recognition validation scope: $mode"
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment != 'self-hosted'
+      - name: Use installed stable Rust on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          $installed = @(rustup toolchain list)
+          if ($LASTEXITCODE -ne 0 -or -not ($installed -match '^stable-x86_64-pc-windows-msvc(\s|$)')) { throw 'Installed stable Windows MSVC Rust toolchain required' }
+          rustc "+$toolchain" --version --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-opt1
@@ -421,6 +437,23 @@ jobs:
           echo "DA_TEST_PROFILE_ARGS=$da_test_profile_args" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         id: manual_toolchain
+        if: runner.environment != 'self-hosted'
+      - name: Use installed stable Rust on local runner
+        id: manual_toolchain_local
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          $installed = @(rustup toolchain list)
+          if ($LASTEXITCODE -ne 0 -or -not ($installed -match '^stable-x86_64-pc-windows-msvc(\s|$)')) { throw 'Installed stable Windows MSVC Rust toolchain required' }
+          rustc "+$toolchain" --version --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         id: manual_cache
         with:
@@ -552,7 +585,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui initial_manual_never_promotes_candidate_or_display_owner_to_source_link -- --nocapture
       - name: Verify authoritative replay of document review decisions
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.manual_checkout.outcome == 'success' && steps.learning_precision.outcome == 'success' && steps.manual_profile.outcome == 'success' && steps.manual_toolchain.outcome == 'success' && steps.manual_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (steps.manual_checkout.outcome == 'success' && steps.learning_precision.outcome == 'success' && steps.manual_profile.outcome == 'success' && (steps.manual_toolchain.outcome == 'success' || steps.manual_toolchain_local.outcome == 'success') && steps.manual_cache.outcome == 'success')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success()))) }}
         shell: pwsh
         run: |
           $raw = @(cargo ${{ env.DA_TEST_PROFILE_ARGS }} test --locked --manifest-path crates/bando-data-access/Cargo.toml document_review_authoritative_replay_preserves_only_current_approvals --message-format=json -- --nocapture)
@@ -623,17 +656,24 @@ jobs:
         run: cargo test --locked --manifest-path egui-app/Cargo.toml --bin bando-hub-egui direct_input_workspace_tests -- --nocapture
       - name: Set up Node for existing CT-04 source contracts
         id: ct04_manual_node
-        if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && success() }}
+        if: ${{ (!cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && success()) && runner.environment != 'self-hosted' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+      - name: Use installed Node for existing CT-04 source contracts
+        id: ct04_manual_node_local
+        if: ${{ (!cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && success()) && runner.environment == 'self-hosted' }}
+        shell: pwsh
+        run: |
+          node -e 'const major = Number(process.versions.node.split(".")[0]); console.log(process.version); if (![22, 24].includes(major)) process.exit(1)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify intake and manual share the current editable worksheet master
-        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || steps.ct04_manual_node.outcome == 'failure'))) }}
+        if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && (env.CI_MANUAL_EGUI_READY == 'true')) || (!(github.event_name == 'push' && github.ref == 'refs/heads/main') && (success() || (steps.ct04_manual_node.outcome == 'failure' || steps.ct04_manual_node_local.outcome == 'failure')))) }}
         shell: pwsh
         run: |
           $sourceCode = 0
           if (-not ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main')) {
-            if ('${{ steps.ct04_manual_node.outcome }}' -ne 'success') {
+            if ('${{ steps.ct04_manual_node.outcome }}' -ne 'success' -and '${{ steps.ct04_manual_node_local.outcome }}' -ne 'success') {
               $sourceCode = 1
               Write-Error 'CT-04 manual source audit unavailable: Node setup not successful' -ErrorAction Continue
             } else {

@@ -22,8 +22,15 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: runner.environment != 'self-hosted'
         with:
           node-version: "22"
+      - name: Use installed Node on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          node -e 'const major = Number(process.versions.node.split(".")[0]); console.log(process.version); if (![22, 24].includes(major)) process.exit(1)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify visual gate rules
         run: node --test tests/ui-visual-verification.test.mjs
       - name: Require version-bound human visual review for changed UI

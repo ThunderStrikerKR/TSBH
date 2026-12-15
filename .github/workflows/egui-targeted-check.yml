@@ -19,6 +19,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: runner.environment != 'self-hosted'
+      - name: Use installed stable Rust on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          $installed = @(rustup toolchain list)
+          if ($LASTEXITCODE -ne 0 -or -not ($installed -match '^stable-x86_64-pc-windows-msvc(\s|$)')) { throw 'Installed stable Windows MSVC Rust toolchain required' }
+          rustc "+$toolchain" --version --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: egui-app -> target
@@ -77,6 +93,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: runner.environment != 'self-hosted'
+      - name: Use installed stable Rust on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          $installed = @(rustup toolchain list)
+          if ($LASTEXITCODE -ne 0 -or -not ($installed -match '^stable-x86_64-pc-windows-msvc(\s|$)')) { throw 'Installed stable Windows MSVC Rust toolchain required' }
+          rustc "+$toolchain" --version --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri -> target
@@ -139,15 +171,23 @@ jobs:
         run: cargo test --locked --manifest-path egui-app/Cargo.toml result_viewport_invariance_tests -- --nocapture
       - name: Set up Node for existing CT-04 source contracts
         id: ct04_targeted_node
+        if: runner.environment != 'self-hosted'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+      - name: Use installed Node for existing CT-04 source contracts
+        id: ct04_targeted_node_local
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          node -e 'const major = Number(process.versions.node.split(".")[0]); console.log(process.version); if (![22, 24].includes(major)) process.exit(1)'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify pending-state actions, errors and edit evidence survive async transitions
-        if: ${{ !cancelled() && (success() || steps.ct04_targeted_node.outcome == 'failure') }}
+        if: ${{ !cancelled() && (success() || (steps.ct04_targeted_node.outcome == 'failure' || steps.ct04_targeted_node_local.outcome == 'failure')) }}
         shell: pwsh
         run: |
           $sourceCode = 0
-          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success') {
+          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success' -and '${{ steps.ct04_targeted_node_local.outcome }}' -ne 'success') {
             $sourceCode = 1
             Write-Error 'CT-04 source audit unavailable: Node setup not successful' -ErrorAction Continue
           } else {
@@ -288,7 +328,7 @@ jobs:
         shell: pwsh
         run: |
           $sourceCode = 0
-          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success') {
+          if ('${{ steps.ct04_targeted_node.outcome }}' -ne 'success' -and '${{ steps.ct04_targeted_node_local.outcome }}' -ne 'success') {
             $sourceCode = 1
             Write-Error 'CT-04 source audit unavailable: Node setup not successful' -ErrorAction Continue
           } else {

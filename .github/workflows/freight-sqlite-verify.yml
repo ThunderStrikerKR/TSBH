@@ -26,6 +26,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        if: runner.environment != 'self-hosted'
+      - name: Use installed stable Rust on local runner
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          $toolchain = 'stable-x86_64-pc-windows-msvc'
+          $installed = @(rustup toolchain list)
+          if ($LASTEXITCODE -ne 0 -or -not ($installed -match '^stable-x86_64-pc-windows-msvc(\s|$)')) { throw 'Installed stable Windows MSVC Rust toolchain required' }
+          rustc "+$toolchain" --version --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo "+$toolchain" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "RUSTUP_TOOLCHAIN=$toolchain" >> $env:GITHUB_ENV
+          if (-not $env:CARGO_HOME) { "CARGO_HOME=$env:USERPROFILE\.cargo" >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_INCREMENTAL)) { 'CARGO_INCREMENTAL=0' >> $env:GITHUB_ENV }
+          if (-not (Test-Path Env:CARGO_TERM_COLOR)) { 'CARGO_TERM_COLOR=always' >> $env:GITHUB_ENV }
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: separate-roots-v2
