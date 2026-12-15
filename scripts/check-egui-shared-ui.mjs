@@ -4377,7 +4377,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',2],
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',6],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",6],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_selection_controls(",7],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_checkbox_controls(",2],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
