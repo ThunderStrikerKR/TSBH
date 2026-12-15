@@ -444,7 +444,7 @@ impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
 }
 pub fn reception_freight_row_controls(
     ui:&mut Ui,label:&str,amount:Option<i64>,collect:Option<bool>,
-    remote:Option<bool>,inquiry_visible:bool,
+    remote:Option<bool>,
     amount_editable:bool,collect_visible:bool,collect_editable:bool,remote_editable:bool,
     remote_visible:bool,state:impl Into<FreightRowState>
 )->ReceptionFreightEdit{
@@ -520,15 +520,10 @@ pub fn reception_freight_row_controls(
             collect_clicked=collect_visible&&changed;
         });
     };
-    let mut draw_remote_and_inquiry=|line:&mut Ui|{
+    let mut draw_remote=|line:&mut Ui|{
         line.spacing_mut().item_spacing.x=theme::SPACE_4;
-        // Right edge matches React: disabled inquiry is the rightmost
-        // action and the 도서/산간 checkbox is immediately to its left.
+        // The locality checkbox owns the right edge; no factory-specific action slot.
         line.with_layout(Layout::right_to_left(Align::Center),|right|{
-            // Hidden actions still own the exact same slot as visible ones.
-            right.scope_builder(if inquiry_visible{egui::UiBuilder::new()}else{egui::UiBuilder::new().invisible()},|slot|{
-                crate::button::action(slot,"공장에 운임 문의",theme::ButtonRole::Standard,false);
-            });
             if remote_visible{
                 let mut checked=remote.unwrap_or(false);
                 let response=checkbox(right,&mut checked,"도서/산간",
@@ -544,12 +539,12 @@ pub fn reception_freight_row_controls(
         ui.vertical(|column|{
             column.spacing_mut().item_spacing.y=theme::SPACE_8;
             column.horizontal(|line|draw_price_and_cod(line));
-            column.horizontal(|line|draw_remote_and_inquiry(line));
+            column.horizontal(|line|draw_remote(line));
         });
     }else{
         ui.horizontal(|line|{
             draw_price_and_cod(line);
-            draw_remote_and_inquiry(line);
+            draw_remote(line);
         });
     }
     if let Some(rect)=amount_rect{

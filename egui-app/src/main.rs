@@ -8826,7 +8826,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     e.origin.as_str()==origin.as_str());
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 contents,label,amount,collect_visible.then_some(ship.collect),remote,
-                                                parcel_controls&&origin.as_str()=="FACTORY",amount_editable,collect_visible,
+                                                amount_editable,collect_visible,
                                                 controls_editable,controls_editable && ship.recipient["quickDelivery"]!=true,remote.is_some(),(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
                                             );
                                             if freight_actions.amount_clicked{
@@ -9274,7 +9274,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     contents,"운임",
                                                     fee,
                                                     collect_visible.then_some(collect),remote,
-                                                    parcel_controls&&origin==Some("FACTORY"),false,collect_visible,false,false,parcel_controls,
+                                                    false,collect_visible,false,false,parcel_controls,
                                                     indexed_freight_exempt(quote_index.as_deref(),row)
                                                 );
                                                 contents.add_space(theme::SPACE_8);
@@ -9779,7 +9779,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // not to the scrollable freight and item content.
                                         let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                             items_ui,"운임",line_fee,cod,remote,
-                                            parcel_controls,editable,collect_visible,editable,parcel_controls && editable && recipient["quickDelivery"]!=true,parcel_controls,
+                                            editable,collect_visible,editable,parcel_controls && editable && recipient["quickDelivery"]!=true,parcel_controls,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                 self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                 self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)

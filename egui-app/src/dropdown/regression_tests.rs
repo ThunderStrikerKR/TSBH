@@ -44,9 +44,9 @@ mod reception_cod_selector_tests {
     }
 
     #[test]
-    fn factory_inquiry_visibility_does_not_move_remote_checkbox(){
+    fn retired_factory_inquiry_is_absent_and_cod_visibility_preserves_freight_geometry(){
         for width in [392.0,480.0,560.0,800.0]{
-            let render=|visible,collect_visible|{
+            let render=|remote_visible:bool,collect_visible:bool|{
                 let ctx=test_context();
                 let mut rects=None;
                 let output=ctx.run(egui::RawInput{
@@ -56,18 +56,26 @@ mod reception_cod_selector_tests {
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(width);
                         let row=reception_freight_row_controls(ui,"운임",
-                            Some(3000),Some(false),Some(false),visible,true,collect_visible,true,true,true,false);
-                        rects=Some([("remote",row.remote_rect.unwrap()),
-                            ("amount",row.amount_rect.unwrap())]);
+                            Some(3000),Some(false),Some(false),true,collect_visible,true,true,remote_visible,false);
+                        assert_eq!(row.remote_rect.is_some(),remote_visible);
+                        rects=Some((row.remote_rect,row.amount_rect.unwrap()));
                     });
                 });
                 let cod=crate::ui_test_support::painted_text_rects(&output,"선불");
                 assert_eq!(!cod.is_empty(),collect_visible,"hidden COD must not paint a label");
+                assert!(crate::ui_test_support::painted_text_rects(&output,"공장에 운임 문의").is_empty(),
+                    "retired inquiry must never be painted");
                 rects.unwrap()
             };
-            let base=render(true,true);
-            assert_layout_rects_invariant(&base,&render(false,true));
-            assert_layout_rects_invariant(&base,&render(false,false));
+            let (remote,amount)=render(true,true);
+            let (without_cod,amount_without_cod)=render(true,false);
+            assert_layout_rects_invariant(&[("remote",remote.unwrap()),("amount",amount)],
+                &[("remote",without_cod.unwrap()),("amount",amount_without_cod)]);
+            assert_layout_rects_invariant(&[("amount",amount)],&[("amount",render(false,true).1)]);
+            assert_layout_rects_invariant(&[("amount",amount)],&[("amount",render(false,false).1)]);
+            let remote=remote.unwrap();
+            assert!(remote.left()>=amount.right() || remote.top()>=amount.bottom(),
+                "locality checkbox must not overlap the amount");
         }
     }
 
