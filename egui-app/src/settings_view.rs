@@ -105,6 +105,35 @@ impl ChannelModal{
                 "transactionType":null,"fulfillmentMethod":null,"pricing":null,
                 "sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}}),false)
     }
+    fn select_legacy_intake_route(&mut self,selected:&str){
+        use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,LEGACY_TEMPLATES,PARCEL_QUICK,WorkflowPolicy};
+        // Only an explicitly selected old button on a new untouched policy
+        // supplies the existing defaults. Never overwrite registered or
+        // already edited policies, or infer the actual master references.
+        let pristine=field(&self.row,"id").is_empty()&&self.row["policy"]==Self::new().row["policy"];
+        if pristine{
+            if let (Some((_,label)),Ok(template))=(LEGACY_TEMPLATES.iter().find(|(key,_)|*key==selected),legacy_template_policy(selected)){
+                let transaction=match template.workflow{
+                    WorkflowPolicy::ClientOrder=>"B2B",WorkflowPolicy::DirectShipment=>"B2C"
+                };
+                if let Ok(defaults)=template.to_value(){
+                    if field(&self.row,"name").trim().is_empty(){self.row["name"]=json!(label);}
+                    channel_set_transaction(&mut self.row,transaction);
+                    channel_set_fulfillment(&mut self.row,PARCEL_QUICK);
+                    self.row["policy"]["pricing"]=defaults["pricing"].clone();
+                    self.row["policy"]["vat"]=defaults["vat"].clone();
+                    self.vat_rate=crate::vat_rate_text(template.vat.rate_bps as i64);
+                    // Delivery-group policy needs no external registry ID.
+                    // The direct tariff, sender, business and platform still
+                    // require explicit selection through the existing form.
+                    if defaults["freight"]=="DELIVERY_GROUP"{
+                        self.row["policy"]["freight"]=defaults["freight"].clone();
+                    }
+                }
+            }
+        }
+        self.row["legacyIntakeRoute"]=json!(selected);
+    }
 }
 fn channel_set_transaction(row:&mut Value,selected:&str){
     row["policy"]["transactionType"]=json!(selected);
@@ -169,6 +198,47 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
     assert!(read_channel_policy(&modal.row).is_ok());
     let legacy=json!({"id":"legacy","active":true,"platform":"offline"});
     assert_eq!(ChannelModal::from_row(legacy.clone(),false).row,legacy);
+}
+#[cfg(test)]
+#[test]
+fn explicit_legacy_intake_selection_prefills_only_unedited_new_policy(){
+    use bando_data_access::native_rules::sales_channel_policy::{read_channel_policy,LEGACY_TEMPLATES};
+    for (key,label) in LEGACY_TEMPLATES{
+        let mut modal=ChannelModal::new();
+        modal.select_legacy_intake_route(key);
+        let direct=key=="DIRECT_SHIPMENT_V1";
+        assert_eq!(modal.row["name"],label);
+        assert_eq!(modal.row["legacyIntakeRoute"],key);
+        assert_eq!(modal.row["policy"]["transactionType"],if direct{"B2C"}else{"B2B"});
+        assert_eq!(modal.row["policy"]["fulfillmentMethod"],"PARCEL_QUICK");
+        assert_eq!(modal.row["policy"]["pricing"],if direct{"RETAIL_PRICE"}else{"CLIENT_TIER"});
+        assert_eq!(modal.row["policy"]["vat"],if direct{json!({"enabled":true,"rateBps":0})}else{json!({"enabled":false,"rateBps":1000})});
+        assert_eq!(modal.row["policy"]["freight"],if direct{Value::Null}else{json!("DELIVERY_GROUP")});
+        assert!(modal.row["policy"]["sender"].is_null());
+        for key in ["businessId","senderId","accountId","defaultDispatchLocationId","platform"]{
+            assert!(modal.row.get(key).is_none());
+        }
+        assert_eq!(modal.row["active"],false);
+        assert_eq!(modal.row["showInReception"],false);
+        assert!(read_channel_policy(&modal.row).is_err());
+        let policy=modal.row["policy"].clone();
+        modal.select_legacy_intake_route("");
+        assert_eq!(modal.row["policy"],policy);
+        assert_eq!(modal.row["name"],label);
+    }
+    let mut modal=ChannelModal::new();
+    modal.row["name"]=json!("사용자 명칭");
+    modal.row["policy"]["vat"]["rateBps"]=json!(300);
+    let before=modal.row.clone();
+    modal.select_legacy_intake_route("AGENCY");
+    assert_eq!(modal.row["policy"],before["policy"]);
+    assert_eq!(modal.row["name"],before["name"]);
+    let mut existing=ChannelModal::from_row(before,false);
+    existing.row["id"]=json!("existing");
+    let before=existing.row.clone();
+    existing.select_legacy_intake_route("DEALER");
+    assert_eq!(existing.row["policy"],before["policy"]);
+    assert_eq!(existing.row["name"],before["name"]);
 }
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
@@ -1711,7 +1781,7 @@ impl SettingsView{
                                         LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
                                     if settings_layout::form_selection_controls(ui,"기존 접수 버튼",FieldRow::Editor,
                                         FormSelectionRole::Directory,caption,&mut selected,choices){
-                                        modal.row["legacyIntakeRoute"]=json!(selected);
+                                        modal.select_legacy_intake_route(&selected);
                                     }
                                 });
                             }
