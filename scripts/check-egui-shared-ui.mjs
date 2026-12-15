@@ -3511,7 +3511,7 @@ function auditMaximumFormHeight(source,file){
 
 function maximumFormHeightSelfTest(root){
   const files=["settings_view.rs","settings_layout.rs","popup/mod.rs","theme.rs","checkbox/mod.rs","freight_manager.rs","ui_layout/geometry.rs"];
-  const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8")]));
+  const sources=new Map(files.map(file=>[file,readFileSync(resolve(root,"egui-app/src",file),"utf8").replace(/\r\n/g,"\n")]));
   for(const [file,source] of sources)assert.deepEqual(auditMaximumFormHeight(source,file),[],file);
   const mutations=[
     ["settings_view.rs","dispatch_editor_body_height(ctx,area,width,original.is_some());","dispatch_editor_body_height(ctx,area,width,original.is_some()).min(460.0);"],
@@ -4157,7 +4157,7 @@ function auditSelectedContracts(root,selection){
   let productionCount=0;
   for(const path of paths){
     const file=relative(src,path).replaceAll("\\","/");
-    const source=readFileSync(path,"utf8");
+    const source=readFileSync(path,"utf8").replace(/\r\n/g,"\n");
     if(source.startsWith("#![cfg(test)]")){
       if(required.has(file))throw Error("Test-only source cannot satisfy "+file);
       continue;
@@ -4906,7 +4906,7 @@ function main(){
   const advise=(file,rule)=>{advisories++;console.warn("ADVISORY: "+file+" "+rule);};
   for(const path of files){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
-    const source=readFileSync(path,"utf8");
+    const source=readFileSync(path,"utf8").replace(/\r\n/g,"\n");
     if(source.startsWith("#![cfg(test)]"))continue;
     for(const hit of auditUiCopy(source,file,baselineCopy(file,source))){
       failures++;console.error(file+":"+hit.line+" "+hit.rule);
