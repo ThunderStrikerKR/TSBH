@@ -2415,7 +2415,7 @@ mod quick_delivery_workflow_tests{
         json!({"id":"o","clientId":"c","orderType":"AGENCY","confirmedAt":"2026-12-14",
             "salesChannelId":"channel","confirmationSnapshot":{"data":{"salesChannelId":"channel"},
                 "salesChannelTerms":{"transactionType":"B2B","fulfillmentMethod":method,
-                    "freight":if super::sales_channel_policy::policy_has_parcel(method){json!("DELIVERY_GROUP")}else{Value::Null}}}})
+                    "freight":if super::super::sales_channel_policy::policy_has_parcel(method){json!("DELIVERY_GROUP")}else{Value::Null}}}})
     }
 
     #[test]
@@ -2440,7 +2440,7 @@ mod quick_delivery_workflow_tests{
             assert!(validate_current_completion(&state,&order,&row,"PARCEL").is_err());
             assert!(validate_current_completion(&state,&order,&row,"QUICK").is_err());
         }
-        let mixed=frozen_fulfillment(super::sales_channel_policy::PARCEL_QUICK);
+        let mixed=frozen_fulfillment(super::super::sales_channel_policy::PARCEL_QUICK);
         assert!(validate_current_transfer(&state,&mixed,&row).is_ok());
         assert!(validate_current_completion(&state,&mixed,&row,"PARCEL").is_ok());
         assert!(validate_current_completion(&state,&mixed,&row,"QUICK").is_err());
