@@ -106,8 +106,15 @@ jobs:
           set -euo pipefail
           umask 077
           root="$RUNNER_TEMP/secret-audit"
+          # 329: two reviewed historical false positives, not credentials.
+          # Check immutable source lines before using commit-specific fingerprints.
+          test "$(git -C "$root/history.git" show '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs' | sed -n '13718p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" = 'if key=="DIRECT_SHIPMENT_V1"{'
+          test "$(git -C "$root/history.git" show '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs' | sed -n '209p' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" = 'let direct=key=="DIRECT_SHIPMENT_V1";'
+          printf '%s\n' \
+            '96ae2d3078c9851a7635be1037d0792c3ede4101:egui-app/src/main.rs:generic-api-key:13718' \
+            '0d3d9eb9358bd724fa73566f2175eb7ea84fee1f:egui-app/src/settings_view.rs:generic-api-key:209' > "$root/reviewed.gitleaksignore"
           code=0
-          "$root/bin/gitleaks" git --config "$root/strict.toml" --gitleaks-ignore-path "$root/empty.gitleaksignore" --ignore-gitleaks-allow --redact=100 --no-banner --exit-code 42 --log-opts="--all --full-history -m" "$root/history.git" >"$root/history.log" 2>&1 || code=$?
+          "$root/bin/gitleaks" git --config "$root/strict.toml" --gitleaks-ignore-path "$root/reviewed.gitleaksignore" --ignore-gitleaks-allow --redact=100 --no-banner --exit-code 42 --log-opts="--all --full-history -m" "$root/history.git" >"$root/history.log" 2>&1 || code=$?
           rm -f "$root/history.log"
           case "$code" in
             0) echo 'PASS: no Gitleaks findings in fetched reachable history.' ;;
