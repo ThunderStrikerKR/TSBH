@@ -331,6 +331,64 @@ fn upgrade_with_unresolved_or_existing_route_preserves_names_and_never_guesses_o
 }
 
 #[test]
+fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
+    let before=json!({"settings":{
+        "legacySalesRoutesMigrated":true,"defaultBusinessId":"b",
+        "businessProfiles":[{"id":"b","name":"가상 사업자","legacyCatalogKey":"BANDOSTAND","active":true}],
+        "accounts":[{"id":"a","bank":"가상 은행","number":"111","holder":"합성"}],
+        "brandAccounts":{"BANDOSTAND":"a"},
+        "senderProfiles":[{"id":"s","name":"합성 송하인","address":"가상로 1","phone":"02-1234-5678","legacyDefault":true,"active":true}],
+        "salesChannels":[
+            {"id":"legacy-intake:AGENCY","name":"수정된 기존 대리발송","active":false,"showInReception":false,"legacyIntakeRoute":"AGENCY","platform":"발주서 접수"},
+            {"id":"legacy-intake:DEALER","name":"기존 납품","active":false,"legacyIntakeRoute":"DEALER","platform":"발주서 접수"},
+            {"id":"legacy-intake:DIRECT_SHIPMENT_V1","name":"기존 직접발송","active":false,"legacyIntakeRoute":"DIRECT_SHIPMENT_V1","platform":"발주서 접수"},
+            {"id":"custom","name":"다른 경로","active":false}
+        ]},
+        "products":[{"id":"p","salesChannelIds":["legacy-intake:AGENCY"]}],
+        "orders":[],"workflow":{"shipments":[]},"shipping":{"amountTariffs":[
+            {"id":"legacy-direct-amount","name":"기본 소매 운임","active":true,"current":{"version":"v","freeThreshold":80000,"baseFee":3000},"history":[]}
+        ]}});
+    let repaired=bando_data_access::prepare_legacy_sales_routes(&before).unwrap().unwrap();
+    let rows=repaired["settings"]["salesChannels"].as_array().unwrap();
+    assert_eq!(rows.len(),4);
+    assert_eq!(rows[0]["policy"],json!({"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+        "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}));
+    assert_eq!(rows[0]["businessId"],"b");
+    assert_eq!(rows[0]["accountId"],"a");
+    assert_eq!(rows[0]["showInReception"],false);
+    assert_eq!(rows[1]["businessId"],"b");
+    assert_eq!(rows[1]["senderId"],"s");
+    assert_eq!(rows[1]["accountId"],"a");
+    assert!(rows[1].get("policy").is_none(),"dealer must not be finished with the old two-method policy");
+    assert_eq!(rows[2]["policy"],json!({"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL_QUICK",
+        "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER","freight":{"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"},
+        "vat":{"enabled":true,"rateBps":0}}));
+    assert_eq!(rows[2]["senderId"],"s");
+    for (old,new) in before["settings"]["salesChannels"].as_array().unwrap().iter().zip(rows){
+        for (key,value) in old.as_object().unwrap(){assert_eq!(&new[key],value);}
+    }
+    assert_eq!(rows[3],before["settings"]["salesChannels"][3]);
+    for key in ["products","orders","workflow","shipping"]{assert_eq!(repaired[key],before[key]);}
+    assert_eq!(repaired["settings"]["legacySalesRoutesMigrated"],true);
+    assert!(bando_data_access::prepare_legacy_sales_routes(&repaired).unwrap().is_none());
+    let mut used=before.clone();
+    used["orders"]=json!([{"id":"old","salesChannelId":"legacy-intake:AGENCY","confirmedAt":"2026-11-01"}]);
+    let next=bando_data_access::prepare_legacy_sales_routes(&used).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"][0],used["settings"]["salesChannels"][0]);
+    let mut edited=before.clone();
+    edited["shipping"]["amountTariffs"][0]["current"]["baseFee"]=json!(4000);
+    let next=bando_data_access::prepare_legacy_sales_routes(&edited).unwrap().unwrap();
+    assert!(next["settings"]["salesChannels"][2].get("policy").is_none());
+    assert_eq!(next["shipping"],edited["shipping"]);
+    let mut ambiguous=before.clone();
+    ambiguous["settings"]["businessProfiles"].as_array_mut().unwrap().push(
+        json!({"id":"other","name":"다른 사업자","active":true}));
+    let next=bando_data_access::prepare_legacy_sales_routes(&ambiguous).unwrap().unwrap();
+    assert!(next["settings"]["salesChannels"][0].get("policy").is_none());
+    assert!(next["settings"]["salesChannels"][2].get("businessId").is_none());
+}
+
+#[test]
 fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
     let before=json!({"settings":{
         "senderName":"반도스탠드","senderAddress":"가상로 1","senderPhone":"02-1234-5678",

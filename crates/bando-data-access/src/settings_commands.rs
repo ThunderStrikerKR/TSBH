@@ -177,6 +177,92 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
     }
     Ok(())
 }
+/// Repair only the reserved incomplete rows left by an earlier upgrade.
+/// Do not reset the one-time marker, recreate deleted routes, change a
+/// configured policy, or reinterpret a receipt that already used a route.
+fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value)->Result<(),String>{
+    use crate::rules::sales_channel_policy::{pending_legacy_intake_route,legacy_template_policy,
+        CurrentSalesChannelPolicy,TransactionType,SenderPolicy,PARCEL_QUICK,LEGACY_DIRECT_ROUTE};
+    use crate::rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
+    let settings=&next["settings"];
+    let mut channels=dispatch_list(&settings["salesChannels"]).to_vec();
+    let active=dispatch_list(&settings["businessProfiles"]).iter().filter(|row|row["active"]!=false).collect::<Vec<_>>();
+    let default=dispatch_text(settings,"defaultBusinessId");
+    let owner=match active.as_slice(){
+        [row] if !default.is_empty()&&dispatch_text(row,"id")==default=>Some(default),
+        _=>None,
+    };
+    let sender=crate::rules::sender_profile::selectable_legacy_sender_id(settings);
+    let mut changed=false;
+    for row in &mut channels{
+        let Some(key)=pending_legacy_intake_route(row)else{continue;};
+        let id=dispatch_text(row,"id");
+        // Product membership is an intentional part of the migration; it
+        // is not evidence that a receipt ever executed this inactive row.
+        if ["orders","queue","exports","workflow","factoryReplies","sourceLinks"].iter()
+            .any(|name|channel_record_reference(&before[*name],id)){continue;}
+        let mut candidate=row.clone();
+        if dispatch_text(&candidate,"businessId").is_empty(){
+            if let Some(owner)=owner{candidate["businessId"]=serde_json::json!(owner);}
+        }
+        if key!="AGENCY"&&dispatch_text(&candidate,"senderId").is_empty(){
+            if let Some(sender)=sender{candidate["senderId"]=serde_json::json!(sender);}
+        }
+        // Use the existing explicit legacy account rule. A general default
+        // is not evidence of a mall account or a direct-sale seller.
+        if matches!(key,"AGENCY"|"DEALER")&&candidate.get("accountId").is_none(){
+            if let Some(business)=active.iter().find(|business|
+                dispatch_text(business,"id")==dispatch_text(&candidate,"businessId")){
+                if let Some(account)=legacy_b2b_account_id(settings,business){
+                    candidate["accountId"]=serde_json::json!(account);
+                }
+            }
+        }
+        // The approved dealer route now also supports direct handover.
+        // Do not finish a pending dealer with the old two-method policy.
+        // Its known references may be carried forward without activation.
+        let business_known=active.iter().any(|business|!dispatch_text(&candidate,"businessId").is_empty()&&
+            dispatch_text(business,"id")==dispatch_text(&candidate,"businessId"));
+        let can_complete=business_known&&(key=="AGENCY"||
+            (key==LEGACY_DIRECT_ROUTE&&!dispatch_text(&candidate,"senderId").is_empty()&&
+                selectable_amount_tariff(&next["shipping"],LEGACY_DIRECT_TARIFF_ID)
+                    .is_ok_and(|tariff|tariff==Some(LEGACY_DIRECT_TARIFF))));
+        if can_complete{
+            let template=legacy_template_policy(key)?;
+            let mut configured=candidate.clone();
+            configured["policy"]=CurrentSalesChannelPolicy{
+                transaction_type:if key=="AGENCY"{TransactionType::B2B}else{TransactionType::B2C},
+                fulfillment_method:PARCEL_QUICK.into(),pricing:template.pricing,
+                sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),
+                freight:Some(template.freight),vat:template.vat
+            }.to_value()?;
+            if validate_channel_policy_refs(settings,&configured).is_ok(){
+                candidate=configured;
+            }
+        }
+        if candidate!=*row{*row=candidate;changed=true;}
+    }
+    if changed{
+        next["settings"]["salesChannels"]=serde_json::json!(channels);
+        validate_business_directory(&next["settings"])?;
+    }
+    Ok(())
+}
+/// Same proven account source for the first upgrade and incomplete-row repair.
+fn legacy_b2b_account_id<'a>(settings:&'a Value,owner:&Value)->Option<&'a str>{
+    if !dispatch_text(owner,"accountId").is_empty(){return None;}
+    let key=dispatch_text(owner,"legacyCatalogKey");
+    if !matches!(key,"BANDOSTAND"|"BANDOMALL"){return None;}
+    let old=dispatch_text(&settings["brandAccounts"],key);
+    if settings["brandAccounts"].get(key).is_some_and(|v|!v.is_string()){return None;}
+    let id=if old.is_empty()&&key=="BANDOSTAND"{dispatch_text(settings,"defaultAccountId")}else{old};
+    if id.is_empty(){return None;}
+    let mut accounts=dispatch_list(&settings["accounts"]).iter().filter(|a|a["id"].as_str()==Some(id));
+    let account=accounts.next()?;
+    if accounts.next().is_some()||account["active"]==false||
+        !["bank","number","holder"].iter().all(|k|!dispatch_text(account,k).trim().is_empty()){return None;}
+    Some(id)
+}
 /// One-time upgrade of an already used DB. Register the approved old B2B
 /// routes per identified seller, plus the old direct route, as inactive
 /// rows; do not invent a v2 policy
@@ -185,7 +271,15 @@ fn validate_legacy_intake_routes(settings:&Value)->Result<(),String>{
 pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
     use crate::rules::sales_channel_policy::{legacy_intake_route,LEGACY_TEMPLATES};
     let settings=state.get("settings").filter(|v|v.is_object()).ok_or("설정 데이터 오류")?;
-    if settings["legacySalesRoutesMigrated"]==true{return Ok(None);}
+    if settings["legacySalesRoutesMigrated"]==true{
+        // New databases and completed/deleted routes remain untouched.
+        // Only existing reserved, incomplete rows can gain proven defaults.
+        if !dispatch_list(&settings["salesChannels"]).iter().any(|row|
+            crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some()){return Ok(None);}
+        let mut next=state.clone();
+        repair_pending_legacy_sales_routes(state,&mut next)?;
+        return Ok((next!=*state).then_some(next));
+    }
     let used=["clients","orders"].iter().any(|key|!dispatch_list(&state[*key]).is_empty())||
         ["accounts","businessProfiles","senderProfiles","salesChannels"].iter()
             .any(|key|!dispatch_list(&settings[*key]).is_empty())||
@@ -322,15 +416,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         let explicit_b2b=|row:&Value|matches!(legacy_intake_route(row),Ok(Some("AGENCY"|"DEALER")))&&
             (row["policy"]["transactionType"]=="B2B"||
                 crate::rules::sales_channel_policy::pending_legacy_intake_route(row).is_some());
-        let old=dispatch_text(&settings["brandAccounts"],key);
-        if settings["brandAccounts"].get(key).is_some_and(|v|!v.is_string()){continue;}
-        // The two historical consumers disagree on an empty mall account.
-        let id=if old.is_empty()&&key=="BANDOSTAND"{dispatch_text(settings,"defaultAccountId")}else{old};
-        if id.is_empty(){continue;}
-        let mut accounts=dispatch_list(&settings["accounts"]).iter().filter(|a|a["id"].as_str()==Some(id));
-        let Some(account)=accounts.next()else{continue;};
-        if accounts.next().is_some()||account["active"]==false||
-            !["bank","number","holder"].iter().all(|k|!dispatch_text(account,k).trim().is_empty()){continue;}
+        let Some(id)=legacy_b2b_account_id(settings,owner)else{continue;};
         for row in &mut channels{
             if row["businessId"].as_str()!=Some(owner_id)||!explicit_b2b(row)||
                 row["active"]!=false||row.get("accountId").is_some_and(|v|v.as_str()!=Some(""))||
@@ -362,6 +448,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         }
     }
     next["settings"]["salesChannels"]=serde_json::json!(channels);
+    repair_pending_legacy_sales_routes(state,&mut next)?;
     // A deleted or renamed row must not be silently recreated on next launch.
     next["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
     validate_business_directory(&next["settings"])?;

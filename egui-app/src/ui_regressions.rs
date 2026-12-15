@@ -2358,7 +2358,7 @@ pub(crate) mod general_screen_geometry_tests {
     fn assert_dispatch_fulfillment_registry_content(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,
             assert_caption_visibility,assert_rect_geometry,ComponentGeometry};
-        const FULL:&str="택배, 화물, 직접 배송, 퀵 배송, 방문 수령, 기타";
+        const FULL:&str="택배, 화물, 직접 전달, 퀵 배송, 방문 수령, 기타";
         fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
             let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
             assert_eq!(cells.len(),12,"three actual dispatch rows with four data columns");

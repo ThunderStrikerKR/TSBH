@@ -187,7 +187,7 @@ pub const CURRENT_VERSION:u64=2;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum TransactionType{B2B,B2C}
 pub const FULFILLMENT_METHODS:[(&str,&str);6]=[
-    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 배송"),
+    ("PARCEL","택배"),("CARGO","화물"),("SELF_DELIVERY","직접 전달"),
     ("QUICK","퀵 배송"),("PICKUP","방문 수령"),("OTHER","기타"),
 ];
 /// This is a channel capability, not an actual delivery method or location code.
