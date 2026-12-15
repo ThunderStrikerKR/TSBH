@@ -37,6 +37,14 @@ pub fn legacy_sender_row(settings:&Value)->Value{
 pub fn legacy_sender(settings:&Value)->Option<&Value>{
     settings["senderProfiles"].as_array()?.iter().find(|row|row["legacyDefault"]==true)
 }
+/// Reuse only the uniquely linked, complete and active historical sender
+/// for preparation of an explicit migrated sales route.
+pub fn selectable_legacy_sender_id(settings:&Value)->Option<&str>{
+    let mut linked=settings["senderProfiles"].as_array()?.iter().filter(|r|r["legacyDefault"]==true);
+    let row=linked.next()?;
+    if linked.next().is_some()||row["active"]==false||!sender_complete(row){return None;}
+    row["id"].as_str().filter(|id|!id.trim().is_empty())
+}
 /// Existing persisted-address binding contract, shared with settings CAS.
 pub fn official_address_bound(info:&Value,address:&str,code:&str)->bool{
     info.is_object()&&!address.is_empty()&&code.len()==5&&code.bytes().all(|b|b.is_ascii_digit())&&

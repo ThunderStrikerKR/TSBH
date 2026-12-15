@@ -258,11 +258,7 @@ pub fn prepare_legacy_sales_routes(state:&Value)->Result<Option<Value>,String>{
         next["settings"]["businessProfiles"]=rows;
     }
     // Reuse only an existing or safely imported linked, usable sender.
-    let senders=dispatch_list(&next["settings"]["senderProfiles"]).iter()
-        .filter(|s|s["legacyDefault"]==true).collect::<Vec<_>>();
-    let sender=senders.first().filter(|s|senders.len()==1&&s["active"]!=false&&
-        !dispatch_text(s,"id").trim().is_empty()&&sender_complete(s))
-        .map(|s|dispatch_text(s,"id"));
+    let sender=crate::rules::sender_profile::selectable_legacy_sender_id(&next["settings"]);
     let mut registered_direct=false;
     for (key,label) in LEGACY_TEMPLATES{
         if scoped&&matches!(key,"AGENCY"|"DEALER"){

@@ -81,7 +81,8 @@ struct DispatchTransfer{
 // The inline status fixture remains for fixed-form geometry coverage; apply failures use floating_notice.
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String,
     tab:usize,vat_rate:String,policy_error:Option<String>,
-    amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool}
+    amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool,
+    pending_direct_tariff:bool}
 fn channel_current_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
 }
@@ -93,7 +94,8 @@ impl ChannelModal{
             !bando_data_access::CURRENT_PLATFORMS.iter().any(|(key,_)|*key==platform.as_str());
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
         let mut modal=Self{row,other_platform,business_locked,error:None,legacy_template:String::new(),
-            tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false};
+            tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false,
+            pending_direct_tariff:pending.as_deref()==Some(bando_data_access::native_rules::sales_channel_policy::LEGACY_DIRECT_ROUTE)};
         if let Some(key)=pending{
             // Prepare the existing editor draft, not the stored row. Cancel
             // retains the unconfigured registration and its stable identity.
@@ -108,6 +110,30 @@ impl ChannelModal{
             }
         }
         modal
+    }
+    fn from_registry_row(mut row:Value,business_locked:bool,settings:&Value)->Self{
+        use bando_data_access::native_rules::sales_channel_policy::{pending_legacy_intake_route,LEGACY_DIRECT_ROUTE};
+        // A sender may have been registered after the first upgrade.
+        // Only an unconfigured migrated company-sender route may reuse it.
+        if matches!(pending_legacy_intake_route(&row),Some("DEALER"|LEGACY_DIRECT_ROUTE))&&
+            row.get("senderId").is_none_or(|v|v.as_str()==Some("")){
+            if let Some(id)=bando_data_access::native_rules::sender_profile::selectable_legacy_sender_id(settings){
+                row["senderId"]=json!(id);
+            }
+        }
+        Self::from_row(row,business_locked)
+    }
+    fn apply_legacy_direct_tariff_default(&mut self,records:&Value){
+        if !std::mem::take(&mut self.pending_direct_tariff){return;}
+        use bando_data_access::native_rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
+        if self.row["policy"]["transactionType"]!="B2C"||!channel_uses_parcel_policy(&self.row)||
+            !self.row["policy"]["freight"].is_null(){return;}
+        // The reserved identity and unchanged old rate are both required.
+        // An edited, missing, inactive or ambiguous rate needs a selection.
+        if selectable_amount_tariff(&json!({"amountTariffs":records}),LEGACY_DIRECT_TARIFF_ID)
+            .is_ok_and(|tariff|tariff==Some(LEGACY_DIRECT_TARIFF)){
+            self.row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":LEGACY_DIRECT_TARIFF_ID});
+        }
     }
     fn new()->Self{
         // New policies are registered inactive before explicit activation.
@@ -248,6 +274,42 @@ fn migrated_legacy_row_opens_existing_current_editor_without_writing(){
     assert!(modal.row.get("businessId").is_none());
     assert!(row.get("policy").is_none());
     assert_eq!(modal.row["active"],false);
+    // An explicitly imported shared sender is reusable after migration.
+    let mut pending=row.clone();pending.as_object_mut().unwrap().remove("senderId");
+    let draft=json!({"senderProfiles":[{"id":"s","legacyDefault":true,"active":true,
+        "name":"합성 송하인","address":"가상로 1","phone":"02-1234-5678"}]});
+    assert_eq!(ChannelModal::from_registry_row(pending.clone(),false,&draft).row["senderId"],"s");
+    assert_eq!(ChannelModal::from_registry_row(row.clone(),false,&draft).row["senderId"],"sender:existing");
+    let mut ambiguous=draft.clone();
+    ambiguous["senderProfiles"].as_array_mut().unwrap().push(json!({"id":"other","legacyDefault":true}));
+    assert!(ChannelModal::from_registry_row(pending.clone(),false,&ambiguous).row["policy"]["sender"].is_null());
+    let mut inactive=draft.clone();inactive["senderProfiles"][0]["active"]=json!(false);
+    assert!(ChannelModal::from_registry_row(pending,false,&inactive).row["policy"]["sender"].is_null());
+
+    let direct=json!({"id":"legacy-intake:DIRECT_SHIPMENT_V1","legacyIntakeRoute":"DIRECT_SHIPMENT_V1","active":false});
+    let mut records=json!([{"id":"legacy-direct-amount","name":"기본 소매 운임","active":true,
+        "current":{"version":"v1","freeThreshold":80000,"baseFee":3000}}]);
+    let mut modal=ChannelModal::from_registry_row(direct.clone(),false,&draft);
+    modal.apply_legacy_direct_tariff_default(&records);
+    assert_eq!(modal.row["policy"]["freight"],json!({"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"}));
+    assert!(modal.row.get("businessId").is_none());
+    assert!(direct.get("policy").is_none());
+    modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");
+    modal.apply_legacy_direct_tariff_default(&records);
+    assert_eq!(modal.row["policy"]["freight"],"DELIVERY_GROUP");
+    let mut ordinary=ChannelModal::new();
+    channel_set_transaction(&mut ordinary.row,"B2C");
+    channel_set_fulfillment(&mut ordinary.row,"PARCEL_QUICK");
+    ordinary.apply_legacy_direct_tariff_default(&records);
+    assert!(ordinary.row["policy"]["freight"].is_null());
+    records[0]["current"]["baseFee"]=json!(4000);
+    let mut changed=ChannelModal::from_row(direct.clone(),false);
+    changed.apply_legacy_direct_tariff_default(&records);
+    assert!(changed.row["policy"]["freight"].is_null());
+    records[0]["current"]["baseFee"]=json!(3000);records[0]["active"]=json!(false);
+    let mut stopped=ChannelModal::from_row(direct,false);
+    stopped.apply_legacy_direct_tariff_default(&records);
+    assert!(stopped.row["policy"]["freight"].is_null());
 }
 fn channel_uses_parcel_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
@@ -1692,7 +1754,9 @@ impl SettingsView{
                     let name=if bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(row).is_some(){
                         format!("{} (이관 확인 필요)",field(row,"name"))
                     }else if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
-                    let visibility=if row["showInReception"]==true{"표시"}else if row["showInReception"]==false{"숨김"}else{"기존 방식"};
+                    let visibility=if row["showInReception"]==true{
+                        if active{"표시"}else{"표시 대기"}
+                    }else if row["showInReception"]==false{"숨김"}else{"기존 방식"};
                     let values=[name,field(row,"platform"),business,origin,visibility.to_owned()];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(ui,cells[j],value,
@@ -1700,7 +1764,7 @@ impl SettingsView{
                     }
                     if clicked{
                         let current=self.directory_detail(settings_registry::Role::Channel,row).current;
-                        open=Some(ChannelModal::from_row(row.clone(),current));
+                        open=Some(ChannelModal::from_registry_row(row.clone(),current,&self.draft));
                     }
                 });
             if let Some(modal)=open{self.channel_modal=Some(modal);}
@@ -1727,6 +1791,11 @@ impl SettingsView{
             return;
         }
         if let Some(manager)=modal.amount_manager.as_mut(){manager.poll_amount_policies(ctx);}
+        if modal.pending_direct_tariff{
+            if let Some(records)=modal.amount_manager.as_ref().and_then(|manager|manager.amount_policy_records()).cloned(){
+                modal.apply_legacy_direct_tariff_default(&records);
+            }
+        }
         // Only one window owns interaction. The parent channel draft remains
         // intact while the shared registry or its existing editor is shown.
         if self.sender_management.is_some(){
@@ -1769,6 +1838,7 @@ impl SettingsView{
                                     let caption=types.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
                                     if settings_layout::form_selection_controls(ui,"거래 유형",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
                                         types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
+                                        modal.pending_direct_tariff=false;
                                         channel_set_transaction(&mut modal.row,&selected);
                                     }
                                 }
@@ -1861,6 +1931,7 @@ impl SettingsView{
                                     let caption=methods.clone().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|label).unwrap_or("선택");
                                     if settings_layout::form_selection_controls(ui,"상품 인도 방식",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
                                         methods.map(|(id,label)|(id.to_string(),label.to_string()))){
+                                        modal.pending_direct_tariff=false;
                                         channel_set_fulfillment(&mut modal.row,&selected);
                                     }
                                     directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);
@@ -1888,6 +1959,7 @@ impl SettingsView{
                                     let previous=selected.clone();
                                     let manage=settings_layout::managed_directory_controls(ui,"운임 기준",&caption,&mut selected,choices);
                                     if selected!=previous{
+                                        modal.pending_direct_tariff=false;
                                         if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
                                         else if let Some(id)=selected.strip_prefix("tariff:"){modal.row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":id});}
                                     }
