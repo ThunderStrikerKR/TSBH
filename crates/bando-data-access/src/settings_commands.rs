@@ -302,6 +302,56 @@ fn legacy_sender_registry_upgrade(settings:&Value)->Option<Value>{
     // Keep the original scalar settings unchanged, including address proof.
     Some(imported["senderProfiles"].clone())
 }
+const LEGACY_SENDER_FIELDS:[&str;6]=["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"];
+
+/// The ordinary sender editor may correct incomplete historical fields.
+/// Project the edited address with the existing proof contract, and validate
+/// the intended import before changing the settings draft. If the identity
+/// was corrected, keep its scalar edit explicit for the authoritative CAS;
+/// an unchanged identity can use the existing exact-import contract.
+pub fn prepare_legacy_sender_correction(settings:&Value,row:&Value)->Result<Value,String>{
+    use crate::rules::sender_profile::sender_complete;
+    if legacy_sender(settings).is_some()||!sender_complete(row){
+        return Err("기존 송하인 이름, 주소 및 연락처를 확인하세요.".into());
+    }
+    let mut projected=serde_json::json!({"senderProfiles":[row]});
+    projected["senderProfiles"][0]["legacyDefault"]=serde_json::json!(true);
+    project_legacy_sender(&mut projected)?;
+    let mut next=settings.clone();
+    let corrected=LEGACY_SENDER_FIELDS.iter().any(|key|{
+        if *key=="senderOfficialAddress"{settings[*key]!=projected[*key]}
+        else{settings[*key].as_str().unwrap_or("")!=projected[*key].as_str().unwrap_or("")}
+    });
+    for key in LEGACY_SENDER_FIELDS{next[key]=projected[key].clone();}
+    let profiles=legacy_sender_registry_upgrade(&next)
+        .ok_or("기존 송하인의 중복, 사용 상태 및 공식 주소 정보를 확인하세요.")?;
+    if !corrected{
+        next["senderProfiles"]=profiles;
+        project_legacy_sender(&mut next)?;
+        validate_business_directory(&next)?;
+    }else{
+        let mut check=next.clone();
+        check["senderProfiles"]=profiles;
+        validate_business_directory(&check)?;
+    }
+    Ok(next)
+}
+
+/// Complete an explicitly corrected legacy identity inside the same normal
+/// settings transaction, after all original fields and registry CAS checks
+/// and address validation. The original exact-link validator is unchanged.
+pub fn complete_edited_legacy_sender(settings:&mut Value,changes:&Map<String,Value>)->Result<(),String>{
+    if legacy_sender(settings).is_some()||!changes.contains_key("senderProfiles")||
+        !LEGACY_SENDER_FIELDS.iter().all(|key|changes.contains_key(*key))||
+        !crate::rules::sender_profile::sender_complete(&crate::rules::sender_profile::legacy_sender_row(settings)){
+        return Ok(());
+    }
+    let profiles=legacy_sender_registry_upgrade(settings)
+        .ok_or("기존 송하인의 중복, 사용 상태 및 공식 주소 정보를 확인하세요.")?;
+    settings["senderProfiles"]=profiles;
+    validate_business_directory(settings)
+}
+
 /// One-time upgrade of an already used DB. Register the approved old B2B
 /// routes per identified seller, plus the old direct route, as inactive
 /// rows; do not invent a v2 policy
@@ -829,6 +879,7 @@ fn apply_settings_changes_with_working_refs(
         crate::rules::sender_profile::preserve_legacy_sender_import(before,&mut state["settings"])?;
     }
     reconcile_sender_address_metadata(&mut state["settings"],changes,&prior_address)?;
+    complete_edited_legacy_sender(&mut state["settings"],changes)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         validate_sender_transition(before,&state["settings"],&state["orders"])?;
     }

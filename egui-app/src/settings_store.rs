@@ -206,6 +206,7 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
         bando_data_access::native_rules::sender_profile::preserve_legacy_sender_import(before,&mut settings)?;
     }
     bando_data_access::reconcile_sender_address_metadata(&mut settings,changes,&prior_address)?;
+    bando_data_access::complete_edited_legacy_sender(&mut settings,changes)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         bando_data_access::validate_sender_transition(before,&settings,&json!([]))?;
     }

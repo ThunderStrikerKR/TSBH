@@ -4105,7 +4105,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     const registry=source("settings_registry.rs");
     required(registry,["card_header(form,role.title(),Some(count),Some((role.add_label(),editable)))","save.is_some_and(|enabled|super::settings_layout::card_save_footer(card,enabled))","VISIBLE_ROWS:usize=10","VISIBLE_ROWS,count","VISIBLE_ROWS,count,reveal,|_|table::RowTone::Alternating","let save=render_body(card);","if !editable{row.disable();}","|_|if enabled{table::RowTone::SelectedIf(false)}else{table::RowTone::Alternating}"]);
     required(layout,["PageRole::Registry=>theme::SETTINGS_REGISTRY_MAX_WIDTH","PageRole::Form=>theme::SETTINGS_FORM_MAX_WIDTH","ui.apply_shared_width(CardWidthPolicy::Bounded,width);","if self.started{self.ui.add_space(theme::SETTINGS_CARD_STACK_GAP);}","pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option<(&str,bool)>)->bool"]);
-    required(settings,["settings_registry::show(ui,settings_registry::Role::Account,editable,count,","settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),","settings_layout::card_header(ui,title,None,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(stack.next(),editable);","self.show_legacy_sender_review(&mut stack,editable);","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
+    required(settings,["settings_registry::show(ui,settings_registry::Role::Account,editable,count,","settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Business,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Channel,editable,rows.len(),","settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),","settings_layout::card_header(ui,title,None,None);","self.show_work_settings(&mut stack,editable,gateway);","self.show_price_tiers(stack.next(),","self.show_sender_registry(scroll,editable)","stack.next().push_id(*key,|ui|","card(stack.next(),\"주소 데이터 관리\""]);
     const reservedRegistry=contractRange(source("table/mod.rs"),"fn registry_table_reserved_rows<","fn registry_table_inner<");
     required(reservedRegistry,["let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;","registry_table_inner(ui,id,labels,columns,height,true,true,count,count,reveal,tone,draw)"]);
     forbidden(reservedRegistry,["count.clamp(","count.min(","count.max("]);
@@ -4123,7 +4123,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     forbidden(tableSource,["frame_owns_bottom","RowPresentation"]);
     required(page,["settings_layout::page_width(scroll,self.tab.page_role(),|scroll|"]);
     required(basic,["settings_layout::page_width(body,SettingsTab::Basic.page_role(),|body|"]);
-    required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","(!self.has_legacy_sender_review()).then(||self.save_enabled())"]);
+    required(settings,["if index+1==sections.len(){clicked=settings_layout::card_save_footer(area,self.save_enabled());}","Some(self.save_enabled())"]);
     forbidden(source("ui_layout.rs"),["fn management_save_page(","fn management_save_reserve("]);
     const messages=source("automatic_message_manager.rs");
     required(messages,["if !self.loaded{","crate::card::measured_management_section_card(ui,|card|{","crate::button::management_subtabs(body,","self.start_save(","pub fn show_confirmation("]);
@@ -4404,13 +4404,16 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   for(const fn of ["client_reference_picker","client_tier_edit","client_payment_edit"]){
     check("client_manager.rs",fn,[["settings_layout::form_selection_controls(",1],["crate::dropdown::management_dropdown(",0]]);
   }
+  check("settings_view.rs","show_sender_registry",[
+    ["self.sender_registry_view_rows()",1],["self.sender_registry_rows(",1],["Some(self.save_enabled())",1]
+  ]);
   check("settings_view.rs","show_channel_modal",[
-    ['settings_layout::readonly_row(ui,"기존 업무 경로","등록 완료")',1],
+    ['settings_layout::readonly_row(ui,"업무 정책","기존 방식 유지")',1],
     ['crate::floating_notice::clicked(ctx,"settings.channel.apply",&action)',1],
-    ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',2],
-    ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',6],
+    ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',1],
+    ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',5],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",5],["settings_layout::fulfillment_choices(ui,&mut selected)",1],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_selection_controls(",4],["settings_layout::fulfillment_choices(ui,&mut selected)",1],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_checkbox_controls(",2],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);

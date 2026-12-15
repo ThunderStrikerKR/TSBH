@@ -434,6 +434,45 @@ fn existing_pending_direct_route_recovers_missing_tariff_with_backup(){
 }
 
 #[test]
+fn corrected_legacy_sender_is_registered_by_normal_settings_save(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["senderName"]=json!("합성 기존 송하인");
+    fixture["settings"]["senderAddress"]=json!("가상로 1");
+    fixture["settings"]["senderPostcode"]=json!("12345");
+    fixture["settings"]["senderPhone"]=json!("");
+    fixture["settings"]["senderMobile"]=json!("");
+    fixture["settings"]["senderProfiles"]=json!([]);
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    let mut row=bando_data_access::native_rules::sender_profile::legacy_sender_row(&before["settings"]);
+    row["phone"]=json!("02-1234-5678");
+    let draft=bando_data_access::prepare_legacy_sender_correction(&before["settings"],&row).unwrap();
+    assert_eq!(draft["senderProfiles"],before["settings"]["senderProfiles"]);
+    let mut changes=json!({});let mut expected=json!({});
+    for key in ["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress","senderProfiles"]{
+        changes[key]=draft[key].clone();expected[key]=before["settings"][key].clone();
+    }
+    let mut stale=expected.clone();stale["senderAddress"]=json!("다른 주소");
+    // Force an actual address edit in the stale request; CAS may accept an
+    // already-applied identical field, but never a third differing value.
+    let mut stale_changes=changes.clone();stale_changes["senderAddress"]=json!("새 주소");
+    assert!(bando_data_access::patch_settings_v2(&mut conn,true,&stale_changes,&stale).is_err());
+    assert_eq!(get_snapshot(&conn).unwrap(),before);
+    let saved=bando_data_access::patch_settings_v2(&mut conn,true,&changes,&expected).unwrap();
+    assert_eq!(saved["settings"]["senderProfiles"].as_array().unwrap().len(),1);
+    assert_eq!(saved["settings"]["senderProfiles"][0]["legacyDefault"],true);
+    assert_eq!(saved["settings"]["senderProfiles"][0]["phone"],"02-1234-5678");
+    assert_eq!(saved["settings"]["senderPhone"],"02-1234-5678");
+    assert_eq!(saved["orders"],before["orders"]);
+    assert_eq!(saved["workflow"],before["workflow"]);
+    assert_eq!(saved["shipping"],before["shipping"]);
+    drop(conn);
+    let conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&conn).unwrap(),saved);
+}
+
+#[test]
 fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker(){
     for (already_migrated,reuse,stored_name) in [
         (false,false,Some("합성 기존 송하인")),(true,false,Some("합성 기존 송하인")),

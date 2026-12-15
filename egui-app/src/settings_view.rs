@@ -40,19 +40,20 @@ enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
 use crate::address_search_popup::{AddressSearchPopup,Choice};
 
-enum SenderModalKind{Edit,Transfer{source:String,counts:[usize;3],selected:[bool;3],new_mode:bool,choice:String}}
+enum SenderModalKind{Edit,LegacyEdit,Transfer{source:String,counts:[usize;3],selected:[bool;3],new_mode:bool,choice:String}}
 struct SenderModal{
     kind:SenderModalKind,row:Value,notice:String,
     location_selection:Option<std::collections::BTreeSet<String>>,
 }
 impl SenderModal{
     fn edit(row:Value)->Self{Self{kind:SenderModalKind::Edit,row,notice:String::new(),location_selection:None}}
+    fn legacy_edit(row:Value)->Self{Self{kind:SenderModalKind::LegacyEdit,row,notice:String::new(),location_selection:None}}
     fn transfer(source:String,counts:[usize;3])->Self{Self{
         kind:SenderModalKind::Transfer{source,counts,selected:counts.map(|n|n>0),new_mode:false,choice:String::new()},
         row:json!({}),notice:String::new(),location_selection:None,
     }}
 }
-use bando_data_access::native_rules::sender_profile::{sender_identity,sender_address,legacy_sender_row,prepare_legacy_sender_import,sender_complete};
+use bando_data_access::native_rules::sender_profile::{sender_identity,sender_address,legacy_sender_row,sender_complete};
 fn sender_caption(row:&Value)->String{
     let alias=field(row,"alias");
     let name=field(row,"name");
@@ -79,7 +80,7 @@ struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
 // The inline status fixture remains for fixed-form geometry coverage; apply failures use floating_notice.
-struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,legacy_template:String,
+struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,
     tab:usize,vat_rate:String,policy_error:Option<String>,
     amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool,
     pending_direct_tariff:bool}
@@ -93,7 +94,7 @@ impl ChannelModal{
         let other_platform=!platform.is_empty()&&!matches!(platform.as_str(),"b2b"|"kakao")&&
             !bando_data_access::CURRENT_PLATFORMS.iter().any(|(key,_)|*key==platform.as_str());
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
-        let mut modal=Self{row,other_platform,business_locked,error:None,legacy_template:String::new(),
+        let mut modal=Self{row,other_platform,business_locked,error:None,
             tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false,
             pending_direct_tariff:pending.as_deref()==Some(bando_data_access::native_rules::sales_channel_policy::LEGACY_DIRECT_ROUTE)};
         if let Some(key)=pending{
@@ -121,7 +122,9 @@ impl ChannelModal{
                 row["senderId"]=json!(id);
             }
         }
-        Self::from_row(row,business_locked)
+        let mut modal=Self::from_row(row,business_locked);
+        modal.prepare_current_policy_draft();
+        modal
     }
     fn apply_legacy_direct_tariff_default(&mut self,records:&Value){
         if !std::mem::take(&mut self.pending_direct_tariff){return;}
@@ -153,7 +156,6 @@ impl ChannelModal{
         let template=Self::new();
         self.row["policy"]=template.row["policy"].clone();
         self.vat_rate=template.vat_rate;
-        self.legacy_template.clear();
         self.tab=0;
     }
     // Only an existing migration record supplies these defaults.
@@ -264,10 +266,11 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
     assert_eq!(locked.row,existing);
     let mut draft=ChannelModal::from_row(existing.clone(),false);
     assert!(draft.can_prepare_current_policy_draft());
-    draft.legacy_template="DEALER".into();
     draft.prepare_current_policy_draft();
     assert!(channel_current_policy(&draft.row));
-    assert!(draft.legacy_template.is_empty());
+    let reopened=ChannelModal::from_registry_row(existing.clone(),false,&json!({}));
+    assert_eq!(reopened.row,draft.row);
+    assert_eq!(ChannelModal::from_registry_row(existing.clone(),true,&json!({})).row,existing);
     assert_eq!(draft.vat_rate,ChannelModal::new().vat_rate);
     assert!(read_channel_policy(&draft.row).is_err());
     assert!(draft.row.get("legacyIntakeRoute").is_none());
@@ -784,8 +787,13 @@ fn diff(saved:&Value,edited:&Value,only_scale:bool)->(Value,Value){
         changes.insert(key.to_owned(),after);
         expected.insert(key.to_owned(),saved.get(key).cloned().unwrap_or(Value::Null));
     }
-    if changes.contains_key("senderProfiles")&&bando_data_access::legacy_sender(saved).is_none()&&bando_data_access::legacy_sender(edited).is_some(){
-        for key in ["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]{
+    let legacy_fields=["senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"];
+    if bando_data_access::legacy_sender(saved).is_none()&&
+        ((changes.contains_key("senderProfiles")&&bando_data_access::legacy_sender(edited).is_some())||
+         (bando_data_access::legacy_sender(edited).is_none()&&legacy_fields.iter().any(|key|changes.contains_key(*key)))){
+        // Explicit correction checks the complete original scalar identity
+        // and the registry together, even when only one field was edited.
+        for key in legacy_fields.into_iter().chain(std::iter::once("senderProfiles")){
             changes.insert(key.into(),canonical(key,edited.get(key)));
             expected.insert(key.into(),saved.get(key).cloned().unwrap_or(Value::Null));
         }
@@ -1173,10 +1181,7 @@ impl SettingsView{
                         SettingsTab::Business=>self.show_business_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Accounts=>self.show_accounts(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Senders=>{
-                            let mut stack=settings_layout::CardStack::new(scroll);
-                            let registry=self.show_sender_registry(stack.next(),editable);
-                            let legacy=self.show_legacy_sender_review(&mut stack,editable);
-                            registry||legacy
+                            self.show_sender_registry(scroll,editable)
                         },
                         SettingsTab::Channels=>self.show_channel_registry(scroll,editable,Arc::clone(&gateway)),
                         SettingsTab::Files=>self.show_files(scroll,editable),
@@ -1954,23 +1959,7 @@ impl SettingsView{
                                 if field(&modal.row,"accountId")!=account{modal.row["accountId"]=json!(account);}
                                 if !current_policy{
                                 directory_picker(ui,&mut modal.row,"defaultDispatchLocationId","기본 출고지",&locations,false,FieldRow::Editor);
-                                use bando_data_access::native_rules::sales_channel_policy::LEGACY_TEMPLATES;
-                                if modal.row.get("policy").is_some(){
-                                    settings_layout::readonly_row(ui,"기존 업무 경로","등록 완료");
-                                }else{
-                                    let before=modal.legacy_template.clone();
-                                    let caption=LEGACY_TEMPLATES.iter().find(|(key,_)|*key==modal.legacy_template.as_str())
-                                        .map(|(_,label)|*label).unwrap_or("미지정");
-                                    let can_current=modal.can_prepare_current_policy_draft();
-                                    let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
-                                        std::iter::once(("CURRENT".to_owned(),"현행 업무 정책 설정".to_owned())).filter(|_|can_current)).chain(
-                                        LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
-                                    settings_layout::form_selection_controls(ui,"기존 업무 경로",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut modal.legacy_template,choices);
-                                    if before!=modal.legacy_template{
-                                        if modal.legacy_template=="CURRENT"{modal.prepare_current_policy_draft();ctx.request_repaint();}
-                                        modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");
-                                    }
-                                }
+                                settings_layout::readonly_row(ui,"업무 정책","기존 방식 유지");
                                 }
                             });
                             }
@@ -2061,12 +2050,6 @@ impl SettingsView{
         if apply{
             let mut row=modal.row.clone();let mut id=field(&row,"id");
             row["name"]=json!(field(&row,"name").trim());
-            if !modal.legacy_template.is_empty(){
-                match bando_data_access::native_rules::sales_channel_policy::stage_legacy_channel(&row,&modal.legacy_template){
-                    Ok(staged)=>{row=staged;if id.is_empty(){row["active"]=json!(false);}}
-                    Err(error)=>{crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error);self.channel_modal=Some(modal);return;}
-                }
-            }
             if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
             let mut next=rows;
             if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
@@ -2093,8 +2076,20 @@ impl SettingsView{
             });
         });
     }
+    fn sender_registry_view_rows(&self)->Vec<Value>{
+        let mut rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        if bando_data_access::legacy_sender(&self.draft).is_none(){
+            let legacy=legacy_sender_row(&self.draft);
+            if ["address","postcode","phone","mobile"].iter().any(|key|!field(&legacy,key).trim().is_empty())
+                ||(!field(&legacy,"name").trim().is_empty()&&field(&legacy,"name")!="반도스탠드")
+                ||legacy["officialAddress"].is_object(){
+                rows.push(legacy);
+            }
+        }
+        rows
+    }
     fn show_sender_registry(&mut self,ui:&mut Ui,editable:bool)->bool{
-        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let rows=self.sender_registry_view_rows();
         let mut open=None;
         settings_registry::show(ui,settings_registry::Role::Sender,editable,rows.len(),|form,added|{
                 if added{
@@ -2102,7 +2097,7 @@ impl SettingsView{
                 }
             self.sender_registry_rows(form,&rows,editable,&mut open,None);
             if let Some(modal)=open{self.sender_modal=Some(modal);}
-            (!self.has_legacy_sender_review()).then(||self.save_enabled())
+            Some(self.save_enabled())
         })
     }
     fn sender_registry_rows(&self,ui:&mut Ui,rows:&[Value],editable:bool,open:&mut Option<SenderModal>,body_budget:Option<f32>){
@@ -2113,16 +2108,19 @@ impl SettingsView{
                     let sender=&rows[i];let id=field(sender,"id");
                     let active=sender["active"]!=false;
                     let contact=[field(sender,"phone"),field(sender,"mobile")].into_iter().filter(|s|!s.is_empty()).collect::<Vec<_>>().join(" / ");
-                    let values=[sender_caption(sender),sender_address(sender),contact,if active{"사용 중".into()}else{"사용 중지".into()}];
+                    let legacy=id.is_empty();
+                    let name=sender_caption(sender);
+                    let values=[if legacy&&name.trim().is_empty(){"송하인 정보 확인 필요".into()}else{name},
+                        sender_address(sender),contact,if legacy{"정보 확인 필요".into()}else if active{"사용 중".into()}else{"사용 중지".into()}];
                     for (j,value) in values.iter().enumerate(){
                         crate::table::registry_cell(row,cells[j],value,
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},j==3,(&id,j));
                     }
-                    if clicked{*open=Some(SenderModal::edit(sender.clone()));}
+                    if clicked{*open=Some(if legacy{SenderModal::legacy_edit(sender.clone())}else{SenderModal::edit(sender.clone())});}
                 });
     }
     fn show_sender_registry_dialog(&mut self,ctx:&Context,area:egui::Rect){
-        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
+        let rows=self.sender_registry_view_rows();
         let editable=!self.read_only()&&!self.busy();
         let mut open=None;
         let mut close=false;
@@ -2139,55 +2137,11 @@ impl SettingsView{
         });
         if close{self.sender_management=None;}else if let Some(modal)=open{self.sender_modal=Some(modal);}
     }
-    fn has_legacy_sender_review(&self)->bool{
-        if bando_data_access::legacy_sender(&self.draft).is_some(){return false;}
-        let legacy=legacy_sender_row(&self.draft);
-        !field(&legacy,"name").trim().is_empty()&&["address","postcode","phone","mobile"].iter()
-            .any(|key|!field(&legacy,key).trim().is_empty())
-    }
-    fn show_legacy_sender_review(&mut self,stack:&mut settings_layout::CardStack<'_>,editable:bool)->bool{
-        if !self.has_legacy_sender_review(){return false;}
-        let legacy=legacy_sender_row(&self.draft);
-        let rows=self.draft["senderProfiles"].as_array().cloned().unwrap_or_default();
-        let mut choice=None;
-        let mut clicked=false;
-        card(stack.next(),"기존 기본 송하인 정리",|form|{
-            let exact:Vec<&Value>=rows.iter().filter(|r|r["active"]!=false&&sender_identity(r)==sender_identity(&legacy)).collect();
-            form.label(typography::body("기존 기본 송하인을 등록 목록에 연결합니다. 정리 후 저장하면 이 영역은 표시되지 않습니다."));
-            form.label(typography::body(&format!("{}  {}",sender_caption(&legacy),sender_address(&legacy))));
-            if exact.is_empty(){
-                if crate::button::action(form,"기존 송하인 가져오기",ButtonRole::Standard,editable).clicked(){
-                    choice=Some(None);
-                }
-            }else{
-                for row in exact{
-                    if crate::button::action(form,&format!("등록된 송하인 연결: {}",sender_caption(row)),ButtonRole::Standard,editable).clicked(){
-                        choice=Some(Some(field(row,"id")));
-                    }
-                }
-            }
-            if let Some(selected)=choice{
-                let new_id=if selected.is_none(){settings_store::new_account_id()}else{String::new()};
-                match prepare_legacy_sender_import(&self.draft,selected.as_deref(),&new_id)
-                    .and_then(|next|{bando_data_access::validate_business_directory(&next)?;Ok(next)}){
-                    Ok(next)=>{self.draft=next;self.notice=Some("기존 송하인 연결을 확인하고 저장하세요.".into());self.error=None;}
-                    Err(error)=>self.error=Some(error),
-                }
-            }
-            // A successful import makes this the last rendered card for this frame.
-            if bando_data_access::legacy_sender(&self.draft).is_some(){
-                clicked=settings_layout::card_save_footer(form,self.save_enabled());
-            }
-        });
-        // Keep the old input/lookup available only until the user explicitly
-        // reviews the import. Nothing is migrated during load.
-        if bando_data_access::legacy_sender(&self.draft).is_none(){return self.show_sender_settings(stack.next(),editable);}
-        clicked
-    }
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
-    fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value){
+    fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value,legacy:bool){
         sections.section("기본 정보",|ui|{
             for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
+                if legacy&&key=="alias"{continue;}
                 edit_input_width(ui,row,key,label,FormTextRole::Full,FieldRow::Editor);
             }
         });
@@ -2210,6 +2164,7 @@ impl SettingsView{
         let busy=self.address_popup.is_some();
         let title=match &modal.kind{
             SenderModalKind::Edit=>if field(&modal.row,"id").is_empty(){"송하인 추가"}else{"송하인 수정"},
+            SenderModalKind::LegacyEdit=>"송하인 수정",
             SenderModalKind::Transfer{..}=>"송하인 이전",
         };
         let locations=(self.sender_management.is_none()&&matches!(&modal.kind,SenderModalKind::Edit)).then(||
@@ -2263,7 +2218,7 @@ impl SettingsView{
                     // New sender fields continue on the same outer section stack.
                     let target=if *new_mode{
                         let old=modal.row.clone();
-                        self.sender_fields(form,&mut modal.row);
+                        self.sender_fields(form,&mut modal.row,false);
                         if old!=modal.row{modal.notice.clear();}
                         let identity=sender_identity(&modal.row);
                         let id=field(&modal.row,"id");
@@ -2298,7 +2253,8 @@ impl SettingsView{
             let close=crate::popup::fixed_form_editor_window(ctx,title,"sender-editor",area,width,height,!busy,|workspace|{
                         settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
                                         let old=modal.row.clone();
-                                        self.sender_fields(sections,&mut modal.row);
+                                        let legacy=matches!(&modal.kind,SenderModalKind::LegacyEdit);
+                                        self.sender_fields(sections,&mut modal.row,legacy);
                                         if old!=modal.row{modal.notice.clear();}
                                         let id=field(&modal.row,"id");
                                         if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
@@ -2345,12 +2301,16 @@ impl SettingsView{
                                         let complete=sender_complete(&modal.row);
                                         let (status,ink)=if !complete{
                                             (Some("송하인 이름, 주소 및 연락처를 입력하세요."),theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
-                                        }else if !duplicates.is_empty(){
+                                        }else if !duplicates.is_empty()&&!(legacy&&duplicates.len()==1&&duplicates[0]["active"]!=false){
                                             (Some("동일한 송하인이 이미 등록되어 있습니다. 기존 송하인을 사용하세요."),theme::message_ink(theme::MessageInkRole::Danger))
+                                        }else if legacy&&!modal.notice.is_empty()&&self.error.as_deref()==Some(modal.notice.as_str()){
+                                            (Some(modal.notice.as_str()),theme::message_ink(theme::MessageInkRole::Danger))
+                                        }else if legacy&&duplicates.len()==1{
+                                            (Some("동일한 등록 송하인을 사용합니다."),theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))
                                         }else{
                                             ((!modal.notice.is_empty()).then_some(modal.notice.as_str()),theme::message_ink(theme::MessageInkRole::Success))
                                         };
-                                        apply=complete&&duplicates.is_empty();
+                                        apply=complete&&(duplicates.is_empty()||(legacy&&duplicates.len()==1&&duplicates[0]["active"]!=false));
                                         (status,ink)
                         });
                         workspace.footer(|left|{
@@ -2373,9 +2333,17 @@ impl SettingsView{
             }
         }
         if apply&&!busy{
+            if matches!(&modal.kind,SenderModalKind::LegacyEdit){
+                match bando_data_access::prepare_legacy_sender_correction(&self.draft,&modal.row){
+                    Ok(next)=>{self.draft=next;self.error=None;self.notice=Some("송하인 변경 내용을 확인하고 저장하세요.".into());}
+                    Err(error)=>{self.error=Some(error.clone());modal.notice=error;self.sender_modal=Some(modal);}
+                }
+                return;
+            }
             let mut next=self.draft.clone();
             let mut registry=rows;
             match modal.kind{
+                SenderModalKind::LegacyEdit=>unreachable!(),
                 SenderModalKind::Edit=>{
                     let mut row=modal.row.clone();
                     let mut id=field(&row,"id");
@@ -2423,27 +2391,6 @@ impl SettingsView{
             return;
         }
         self.sender_modal=Some(modal);
-    }
-    fn show_sender_settings(&mut self,ui:&mut Ui,editable:bool)->bool{
-        settings_layout::card_surface(ui,|card|{
-            card.add_enabled_ui(editable,|form|{
-                card_section(form,"기존 기본 송하인",|content|{
-                    crate::popup::modal_form_row_spacing(content);
-                    for (key,label,role) in [
-                        ("senderName","상호명",FormTextRole::SenderName),
-                        ("senderAddress","주소",FormTextRole::Full),
-                        ("senderPhone","전화번호",FormTextRole::ContactPhone),
-                        ("senderMobile","휴대폰 번호",FormTextRole::ContactPhone),
-                    ]{
-                        edit_input_width(content,&mut self.draft,key,label,role,FieldRow::CompactPage);
-                        if key=="senderName"&&postcode_search_field(content,&mut self.draft,"senderPostcode",FieldRow::CompactPage){
-                            self.address_popup=Some(AddressSearchPopup::new(&field(&self.draft,"senderAddress"),None,&self.draft["senderOfficialAddress"]));
-                        }
-                    }
-                });
-            });
-            settings_layout::card_save_footer(card,self.save_enabled())
-        })
     }
     pub fn has_address_popup(&self)->bool{self.address_popup.is_some()}
     pub fn show_legacy_address_popup(&mut self,ctx:&Context,area:egui::Rect){
