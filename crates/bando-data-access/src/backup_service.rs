@@ -154,9 +154,26 @@ pub fn list_backups(base: &Path) -> Result<Vec<String>, String> {
 /// integrity check only for the exact immediately preceding migration image.
 /// Missing or ambiguous evidence must not authorize a settings overwrite.
 pub(crate) fn recent_first_upgrade_before_image(base:&Path,current_revision:u64)->Option<serde_json::Value>{
-    let path=list_backups(base).ok()?.into_iter().find(|name|
+    let backups=list_backups(base).ok()?;
+    let path=backups.iter().find(|name|
         Path::new(name).file_name().and_then(|name|name.to_str()).is_some_and(|name|name.starts_with("manual-")))?;
-    let path=Path::new(&path);
+    // Restore raises the business revision even when it restores a different
+    // marker-true image. An older manual backup and that revision alone
+    // cannot prove a first upgrade. The existing pre-restore safety file is
+    // the boundary; do not use evidence created before that restore.
+    let created_ns=|path:&str,prefix:&str|->Option<u128>{
+        let name=Path::new(path).file_name()?.to_str()?.strip_prefix(prefix)?.strip_suffix(".sqlite")?;
+        let (_,tail)=name.split_once('-')?;
+        let (ns,_)=tail.rsplit_once('-')?;
+        ns.parse().ok()
+    };
+    let manual_ns=created_ns(path,"manual-")?;
+    if backups.iter().filter(|name|Path::new(name).file_name().and_then(|n|n.to_str())
+        .is_some_and(|n|n.starts_with("pre-restore-"))).any(|name|
+        created_ns(name,"pre-restore-").is_none_or(|ns|ns>=manual_ns)){
+        return None;
+    }
+    let path=Path::new(path);
     plain_entry(path,false).ok()?;
     let conn=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
     let metadata=crate::read_metadata_fields(&conn,&["revision","settings"]).ok()?;
@@ -720,6 +737,20 @@ mod operational_backup_tests {
             assert!(path.is_file(),"preserve {}",path.display());
             assert!(read_backup(path).is_ok());
         }
+    }
+
+    #[test]
+    fn first_upgrade_proof_cannot_cross_a_pre_restore_safety_boundary(){
+        let temp=Temp::new();
+        let conn=fixture(&temp.0);
+        manual_backup(&conn,&temp.0).unwrap();
+        assert_eq!(recent_first_upgrade_before_image(&temp.0,8).unwrap()["revision"],7);
+        write_backup(&conn,&temp.0,"pre-restore",Local::now().date_naive()).unwrap();
+        assert!(recent_first_upgrade_before_image(&temp.0,8).is_none(),
+            "a restore can also advance the revision from 7 to 8");
+        manual_backup(&conn,&temp.0).unwrap();
+        assert_eq!(recent_first_upgrade_before_image(&temp.0,8).unwrap()["revision"],7,
+            "a new verified manual backup after the restore remains eligible");
     }
 
     #[test]

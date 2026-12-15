@@ -45,6 +45,53 @@ pub fn write_v2_snapshot(conn: &mut Connection, mut state: Value, expected_revis
     Ok(written)
 }
 
+/// A backed-up directory upgrade changes only its prepared settings/freight
+/// and explicit product memberships. Do not run incidental color maintenance
+/// or allow a draft saved outside the business revision to invalidate the
+/// preparation. Use the same relational validator and CAS transaction.
+pub(crate) fn write_legacy_directory_upgrade(conn:&mut Connection,before:&Value,state:Value,
+    revision:u64,auxiliary_refs:&std::collections::HashSet<String>)->Result<(),String>{
+    crate::valid_state(&state)?;
+    let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+    let current=read_current(&tx,revision)?;
+    if &current!=before||&crate::settings_commands::legacy_auxiliary_channel_refs(&tx)?!=auxiliary_refs{
+        return Err(STALE_REVISION.into());
+    }
+    // Enforce the narrow migration contract at the storage boundary, not
+    // only in its preparation. Existing explicit membership (even null)
+    // and all non-membership product fields must remain exactly equal
+    // as JSON values. No order/export/job cancellation delta is allowed.
+    let unchanged_except=|a:&Value,b:&Value,allowed:&[&str]|{
+        if a==b{return true;}
+        let (Some(a),Some(b))=(a.as_object(),b.as_object())else{return false;};
+        a.iter().filter(|(key,_)|!allowed.contains(&key.as_str())).eq(
+            b.iter().filter(|(key,_)|!allowed.contains(&key.as_str())))
+    };
+    if !unchanged_except(&current,&state,&["settings","shipping","products"])||
+        !unchanged_except(&current["settings"],&state["settings"],
+            &["senderProfiles","businessProfiles","salesChannels","priceTiers",
+              "legacySalesRoutesMigrated","dispatchLocations"])||
+        !unchanged_except(&current["shipping"],&state["shipping"],&["amountTariffs"]){
+        return Err("자동이관 대상 외 업무 데이터는 변경할 수 없습니다.".into());
+    }
+    let products=current["products"].as_array().ok_or("기존 상품 목록 누락")?;
+    let updated=state["products"].as_array().ok_or("상품 목록 누락")?;
+    if products.len()!=updated.len()||products.iter().zip(updated).any(|(old,new)|
+        old!=new&&(old.get("salesChannelIds").is_some()||
+            !new["salesChannelIds"].is_array()||!unchanged_except(old,new,&["salesChannelIds"]))){
+        return Err("자동이관으로 기존 상품 정보 또는 판매 경로 연결을 변경할 수 없습니다.".into());
+    }
+    let tariffs=|v:&Value|v["shipping"]["amountTariffs"].as_array().cloned().unwrap_or_default();
+    if !tariffs(&state).starts_with(&tariffs(&current)){
+        return Err("자동이관으로 기존 운임 기준을 변경할 수 없습니다.".into());
+    }
+    let (written,_)=write_validated(&tx,&current,state,revision,true,false)?;
+    if crate::read_v2_snapshot(&tx)?!=written{
+        return Err("자동이관 저장 결과가 준비된 데이터와 일치하지 않습니다.".into());
+    }
+    tx.commit().map_err(err)
+}
+
 /// Export-specific transaction: business history and derived work reservation commit together.
 pub fn write_v2_export_with_aggregate(conn:&mut Connection,mut state:Value,expected_revision:u64,date:&str,origin:&str,target:&str)->Result<Value,String>{
     crate::product_colors::normalize_products(&mut state)?;

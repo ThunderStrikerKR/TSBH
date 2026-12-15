@@ -434,6 +434,69 @@ fn existing_pending_direct_route_recovers_missing_tariff_with_backup(){
 }
 
 #[test]
+fn legacy_directory_upgrade_preserves_auxiliary_receptions_and_unrelated_product_fields(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["defaultBusinessId"]=json!("business:synthetic");
+    fixture["settings"]["dispatchLocations"]=json!([
+        {"id":"STORE","name":"매장","mode":"DIRECT","active":true},
+        {"id":"FACTORY","name":"공장","mode":"REQUEST","active":true,"fulfillmentMethods":["PARCEL","QUICK"]}
+    ]);
+    fixture["settings"]["senderProfiles"]=json!([{
+        "id":"sender:upgrade","name":"합성 기존 송하인","active":true,
+        "legacyDefault":true,"address":"가상로 1","phone":"02-1234-5678"
+    }]);
+    for (key,name) in [("AGENCY","기존 대리발송"),("DEALER","기존 대리점 납품"),
+        ("DIRECT_SHIPMENT_V1","기존 직접발송")]{
+        fixture["settings"]["salesChannels"].as_array_mut().unwrap().push(json!({
+            "id":format!("legacy-intake:{key}"),"name":name,"active":false,
+            "showInReception":true,"legacyIntakeRoute":key,"platform":"발주서 접수"
+        }));
+    }
+    let persisted=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    // Reproduce a raw older deployment color, bypassing the current generic
+    // writer's maintenance. Directory migration must not clear this value.
+    let product_id=persisted["products"][0]["id"].as_str().unwrap();
+    for table in ["core_products","product_index"]{
+        conn.execute(&format!("UPDATE {table} SET payload=json_set(payload,'$.defaultColor','색상 미표기') WHERE id=?1"),
+            [product_id]).unwrap();
+    }
+    let before=get_snapshot(&conn).unwrap();
+    let mut draft=before["orders"][0].clone();
+    draft["id"]=json!("auxiliary-draft");
+    draft["salesChannelId"]=json!("legacy-intake:AGENCY");
+    draft["confirmedAt"]=Value::Null;
+    let draft_raw=draft.to_string();
+    conn.execute("INSERT INTO reception_working_orders(id,changed_at,payload) VALUES (?1,?2,?3)",
+        rusqlite::params!["auxiliary-draft","2026-12-15",draft_raw]).unwrap();
+    let base=before["orders"][0].to_string();
+    let mut edit=before["orders"][0].clone();
+    edit["salesChannelId"]=json!("legacy-intake:DEALER");
+    let edit_raw=edit.to_string();
+    conn.execute("INSERT INTO reception_confirmed_edits(id,changed_at,base_payload,payload) VALUES (?1,?2,?3,?4)",
+        rusqlite::params!["order:synthetic","2026-12-15",base,edit_raw]).unwrap();
+    let archive=json!({"snapshot":{"salesChannelIds":["legacy-intake:DIRECT_SHIPMENT_V1"]}}).to_string();
+    conn.execute("INSERT INTO receipt_archive(id,order_id,record) VALUES (?1,?2,?3)",
+        rusqlite::params!["audit:auxiliary-legacy","order:synthetic",archive]).unwrap();
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let mut expected=before.clone();
+    expected["revision"]=json!(before["revision"].as_u64().unwrap()+1);
+    expected["settings"]["dispatchLocations"][0]["fulfillmentMethods"]=json!(["PARCEL","QUICK"]);
+    assert_eq!(get_snapshot(&conn).unwrap(),expected);
+    // Preserve all auxiliary payloads, including the edit baseline, exactly.
+    let actual_draft:String=conn.query_row("SELECT payload FROM reception_working_orders WHERE id='auxiliary-draft'",[],|r|r.get(0)).unwrap();
+    let actual_edit:(String,String)=conn.query_row("SELECT base_payload,payload FROM reception_confirmed_edits WHERE id='order:synthetic'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let actual_archive:String=conn.query_row("SELECT record FROM receipt_archive WHERE id='audit:auxiliary-legacy'",[],|r|r.get(0)).unwrap();
+    assert_eq!(actual_draft,draft_raw);
+    assert_eq!(actual_edit,(base,edit_raw));
+    assert_eq!(actual_archive,archive);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    assert_eq!(get_snapshot(&conn).unwrap(),expected);
+    assert_eq!(bando_data_access::backup_service::list_backups(&isolated.root).unwrap().len(),1);
+}
+
+#[test]
 fn blocked_legacy_route_startup_does_not_hydrate_unrelated_tables(){
     let (isolated,mut conn)=IsolatedDatabase::open();
     let initial=get_snapshot(&conn).unwrap();
@@ -850,6 +913,13 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     let next=bando_data_access::prepare_legacy_sales_routes(&explicit_account).unwrap().unwrap();
     assert_eq!(next["settings"]["salesChannels"][0]["accountId"],"other-account");
     assert_eq!(next["settings"]["salesChannels"][1]["accountId"],"a");
+    // Invalid explicitly persisted values are not missing strings that the
+    // automatic repair can overwrite. Leave them for the existing validator.
+    for (index,field) in [(0,"businessId"),(1,"senderId")]{
+        let mut malformed=before.clone();
+        malformed["settings"]["salesChannels"][index][field]=Value::Null;
+        assert!(bando_data_access::prepare_legacy_sales_routes(&malformed).is_err());
+    }
     let mut used=before.clone();
     used["orders"]=json!([{"id":"old","salesChannelId":"legacy-intake:AGENCY","confirmedAt":"2026-11-01"}]);
     let next=bando_data_access::prepare_legacy_sales_routes(&used).unwrap().unwrap();
@@ -935,6 +1005,14 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
         assert_eq!(saved["settings"][key],before["settings"][key]);
     }
     assert!(bando_data_access::prepare_legacy_sales_routes(&saved).unwrap().is_none());
+    // A missing reserved ID already carried by a historical receipt must
+    // not be recreated with a different meaning in the initial upgrade.
+    let mut orphan=before.clone();
+    orphan["orders"]=json!([{"id":"historical","confirmationSnapshot":{"data":{"salesChannelId":"legacy-intake:BANDOSTAND:AGENCY"}}}]);
+    let next=bando_data_access::prepare_legacy_sales_routes(&orphan).unwrap().unwrap();
+    assert!(!next["settings"]["salesChannels"].as_array().unwrap().iter()
+        .any(|r|r["id"]=="legacy-intake:BANDOSTAND:AGENCY"));
+    assert_eq!(next["orders"],orphan["orders"]);
     // An intentionally disabled configured route must never be reactivated on reopen.
     let mut disabled=saved.clone();
     disabled["settings"]["salesChannels"][0]["active"]=json!(false);
@@ -1073,6 +1151,10 @@ fn upgrade_reuses_only_explicit_unique_b2b_accounts_and_preserves_registered_mas
     let next=bando_data_access::prepare_legacy_sales_routes(&explicit).unwrap().unwrap();
     assert_eq!(next["settings"]["salesChannels"][0]["accountId"],"a");
     assert_eq!(next["settings"]["salesChannels"][2]["accountId"],"a");
+    let mut explicitly_empty=explicit.clone();
+    explicitly_empty["settings"]["salesChannels"][0]["accountId"]=json!("");
+    let next=bando_data_access::prepare_legacy_sales_routes(&explicitly_empty).unwrap().unwrap();
+    assert_eq!(next["settings"]["salesChannels"][0],explicitly_empty["settings"]["salesChannels"][0]);
     let mut history=explicit.clone();
     history["orders"]=json!([{"confirmationSnapshot":{"data":{"salesChannelId":"s1"}}}]);
     let next=bando_data_access::prepare_legacy_sales_routes(&history).unwrap().unwrap();
