@@ -155,13 +155,7 @@ pub(crate) fn validate_product_fields(state:&Value,product:&Value,is_new:bool)->
     // identity must be the actual group key, not its display name or the
     // historical missing-catalog fallback. Pre-directory compatibility and
     // existing/synthetic records remain independent of new registration.
-    if is_new && state["settings"].get("businessProfiles").is_some()
-        && bando_data_access::registered_product(product)
-        && !bando_data_access::registered_catalog_groups(state).iter()
-            .any(|(key,_)|key==field(product,"catalog"))
-    {
-        return Err("등록된 사용 중인 상품군을 확인하세요.".into());
-    }
+    if is_new {bando_data_access::validate_product_catalog_identity(state,product,None)?;}
     // Preserve the original TS semantics: duplicate detection only applies
     // to a *new* product; editing an existing product is not blocked here.
     let existing = items(state, "products");

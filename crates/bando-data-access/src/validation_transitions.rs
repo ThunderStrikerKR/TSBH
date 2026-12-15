@@ -34,16 +34,10 @@ fn changed_product_rows<'a>(before:&Value,next:&'a Value)->impl Iterator<Item=&'
 }
 pub(super) fn product(before:&Value,next:&Value)->CheckResult{
     changed_ids(&before["products"],&next["products"])?;
-    for p in changed_product_rows(before,next).filter(|p|!archived(p)){
+    for p in changed_product_rows(before,next){
         let prior=find(&before["products"],text(p,"id"));
-        // The ordinary writer must not bypass the editor/Excel identity
-        // contract. In the directory model preserve even missing legacy
-        // catalog fields; their repair requires separate migration evidence.
-        if next["settings"].get("businessProfiles").is_some()
-            && prior.is_some_and(|old|old.get("catalog")!=p.get("catalog")){
-            return Err("기존 상품군은 변경할 수 없습니다.".into());
-        }
-        catalog::validate_product_fields(next,p,prior.is_none())?;
+        if prior.is_some(){crate::validate_product_catalog_identity(next,p,prior)?;}
+        if !archived(p){catalog::validate_product_fields(next,p,prior.is_none())?;}
     }
     Ok(())
 }

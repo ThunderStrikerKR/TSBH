@@ -102,8 +102,21 @@ pub fn resolve_catalog_group(state:&Value,raw:&str)->Result<String,String>{
     Err("등록된 사용 중인 상품군을 확인하세요.".into())
 }
 
-fn archived(p:&Value)->bool{
-    !field(p,"deletedAt").is_empty()||!field(p,"supersededBy").is_empty()
+use crate::rules::catalog_membership::archived_product as archived;
+
+/// The registered directory owns new identities; an existing raw catalog
+/// (including missing legacy fields) may only be repaired by migration.
+pub fn validate_product_catalog_identity(state:&Value,product:&Value,prior:Option<&Value>)->Result<(),String>{
+    if state["settings"].get("businessProfiles").is_none(){return Ok(());}
+    if let Some(old)=prior{
+        if old.get("catalog")!=product.get("catalog"){
+            return Err("기존 상품군은 변경할 수 없습니다.".into());
+        }
+    }else if crate::registered_product(product)&&
+        !registered_catalog_groups(state).iter().any(|(key,_)|key==field(product,"catalog")){
+        return Err("등록된 사용 중인 상품군을 확인하세요.".into());
+    }
+    Ok(())
 }
 struct CategoryGraph<'a>{
     by_id:HashMap<&'a str,&'a Value>,
@@ -156,6 +169,18 @@ impl<'a> CategoryGraph<'a>{
         let path=self.path_inner(id,false)?;
         Ok(path.len().saturating_sub(usize::from(path.last().is_some_and(|r|self.roots.contains(r)))))
     }
+    // Keep the specific assigned ID and root in the finding so a retained
+    // historical mismatch cannot authorize moving it to another business.
+    fn group_issues(&self,product:&Value)->BTreeSet<String>{
+        if archived(product){return BTreeSet::new();}
+        rows(product,"categories").iter().filter_map(|v|{
+            let id=v.as_str()?;
+            let path=self.path(id).ok()?;
+            let root=path.last().filter(|root|self.roots.contains(*root))?;
+            let key=root.strip_prefix("catalog-root:")?;
+            (key!=product_catalog_key(product)).then(||format!("상품군과 카테고리가 일치하지 않습니다: {id} ({root})"))
+        }).collect()
+    }
     fn issues(&self,product:&Value)->BTreeSet<String>{
         let mut issues=BTreeSet::new();
         if archived(product){return issues;}
@@ -206,7 +231,10 @@ pub fn validate_product_assignment(state:&Value,product:&Value)->Result<(),Strin
     if original.is_some_and(|p|p.get("categories")==product.get("categories")&&archived(p)==archived(product)){
         return Ok(());
     }
-    reject(product,&CategoryGraph::new(state).issues(product))
+    let graph=CategoryGraph::new(state);
+    reject(product,&graph.issues(product))?;
+    let old=original.map(|p|graph.group_issues(p)).unwrap_or_default();
+    reject(product,&graph.group_issues(product).difference(&old).cloned().collect())
 }
 
 /// Authoritative pre-commit guard. New/changed assignments must be valid;
@@ -231,9 +259,14 @@ pub fn validate_category_transition(before:&Value,next:&Value)->Result<(),String
     }
     let originals:HashMap<_,_>=rows(before,"products").iter().map(|p|(field(p,"id"),p)).collect();
     for p in rows(next,"products"){
-        if archived(p){continue;}
         let original=originals.get(field(p,"id")).copied();
+        if original!=Some(p){validate_product_catalog_identity(next,p,original)?;}
+        if archived(p){continue;}
         let changed=original.is_none_or(|old|old.get("categories")!=p.get("categories")||archived(old));
+        if changed||topology_changed{
+            let old=original.map(|p|old_graph.group_issues(p)).unwrap_or_default();
+            reject(p,&new_graph.group_issues(p).difference(&old).cloned().collect())?;
+        }
         if changed{
             reject(p,&new_graph.issues(p))?;
         }else if topology_changed{
@@ -296,5 +329,47 @@ mod tests{
         assert!(validate_category_transition(&old,&next).is_ok());
         next["products"][0]["categories"]=json!(["leaf"]);
         assert!(validate_category_transition(&old,&next).is_ok());
+    }
+
+    #[test]
+    fn directory_catalog_and_cross_business_assignments_are_guarded_at_transition(){
+        let mut before=json!({"settings":{"businessProfiles":[
+            {"id":"a","name":"업체 A","active":true},{"id":"b","name":"업체 B","active":true},
+            {"id":"inactive","name":"중지 업체","active":false}]},
+            "categories":[{"id":"a-leaf","parentId":"catalog-root:a"},
+                          {"id":"b-leaf","parentId":"catalog-root:b"}],
+            "products":[{"id":"p","catalog":"a","categories":["a-leaf"]}]});
+        let mut next=before.clone();
+        next["products"][0]["categories"]=json!(["b-leaf"]);
+        assert!(validate_product_assignment(&before,&next["products"][0]).is_err());
+        assert!(validate_category_transition(&before,&next).is_err());
+        next=before.clone();
+        next["categories"][0]["parentId"]=json!("catalog-root:b");
+        assert!(validate_category_transition(&before,&next).is_err());
+        next=before.clone();
+        next["products"][0]["catalog"]=json!("b");
+        assert!(validate_category_transition(&before,&next).is_err());
+        next["products"][0]["deletedAt"]=json!("now");
+        assert!(validate_category_transition(&before,&next).is_err());
+        next=before.clone();
+        next["products"][0]["deletedAt"]=json!("now");
+        assert!(validate_category_transition(&before,&next).is_ok());
+        for catalog in [Value::Null,json!("inactive"),json!("업체 A"),json!("BANDOSTAND"),json!("a")]{
+            let mut next=before.clone();
+            let valid=catalog==json!("a");
+            next["products"].as_array_mut().unwrap().push(json!({"id":"new","catalog":catalog,"categories":[]}));
+            assert_eq!(validate_category_transition(&before,&next).is_ok(),valid);
+        }
+        // Retained historic cross-group links do not block unrelated edits,
+        // and their explicit repair is allowed.
+        before["products"][0]["categories"]=json!(["b-leaf"]);
+        next=before.clone();
+        next["products"][0]["name"]=json!("수정");
+        assert!(validate_category_transition(&before,&next).is_ok());
+        next["products"][0]["categories"]=json!(["b-leaf","a-leaf"]);
+        assert!(validate_product_assignment(&before,&next["products"][0]).is_ok());
+        assert!(validate_category_transition(&before,&next).is_ok());
+        next["products"][0]["categories"]=json!(["a-leaf"]);
+        assert!(validate_category_transition(&before,&next).is_ok());
     }
 }
