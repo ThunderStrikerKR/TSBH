@@ -27,11 +27,27 @@ pub fn sender_address(row:&Value)->String{
     format!("{} {}",field(row,"address"),field(row,"detailAddress")).trim().to_owned()
 }
 
+/// The historical company-sender display name, not a business attribution.
+pub(super) fn legacy_company_sender_name(settings:&Value)->&str{
+    let name=settings["senderName"].as_str().unwrap_or("").trim();
+    if name.is_empty(){"반도스탠드"}else{name}
+}
+
 pub fn legacy_sender_row(settings:&Value)->Value{
-    json!({"name":field(settings,"senderName"),"address":field(settings,"senderAddress"),
+    let name=field(settings,"senderName");
+    let mut row=json!({"name":name,"address":field(settings,"senderAddress"),
         "postcode":field(settings,"senderPostcode"),"phone":field(settings,"senderPhone"),
         "mobile":field(settings,"senderMobile"),"officialAddress":settings["senderOfficialAddress"],
-        "active":true})
+        "active":true});
+    // A blank stored name did not mean an unnamed sender in the old app.
+    // Recover its effective default only when the saved address and at least
+    // one contact make a complete sender. Empty/partial settings stay empty
+    // or partial, and an explicitly saved name is never replaced.
+    if name.trim().is_empty(){
+        row["name"]=json!(legacy_company_sender_name(settings));
+        if !sender_complete(&row){row["name"]=json!(name);}
+    }
+    row
 }
 
 pub fn legacy_sender(settings:&Value)->Option<&Value>{

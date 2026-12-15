@@ -121,8 +121,7 @@ fn party<'a>(state:&'a Value,order:&'a Value)->Option<&'a Value> {
 }
 pub(super) fn company_client(state:&Value)->Value{
     let settings=field(state,"settings");
-    let name=if str_field(settings,"senderName").trim().is_empty() {"반도스탠드"}
-        else{str_field(settings,"senderName").trim()};
+    let name=super::sender_profile::legacy_company_sender_name(settings);
     json!({"postcode":str_field(settings,"senderPostcode"),"id":"",
         "name":name,
         "address":str_field(settings,"senderAddress"),

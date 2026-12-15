@@ -2544,3 +2544,8 @@
 - 최신 Native 49510491098 조회: layout/navigation/output/performance/양쪽 unused/design/category/terminology 9 success, compile 진행 중, recognition/manual cancelled, release skipped. 전체 PASS 아님. 이번은 감사 문서 갱신만, 기존 소스/검사/운영 DB/Work/새 브랜치/수동 CI/추가 빌드 변경 없음. SC PARTIAL/배포 BLOCKED 유지.
 
 - 병행 main 갱신 fb250bcc99b9a4474ef12d457499cd8f096dfc2b의 sender 독립 복구 변경을 보존하고 문서만 병합. 감사 시점의 소스 기준은 위에 명시한 SHA이며 병행 변경의 실제 검증은 별도 차수 증거를 따른다.
+
+#### 340차 후속 Q1 — 기존 송하인 상호명 공란의 기본값 호환 (2026-12-15 KST)
+- 기준 MAIN bc2ae5b9a81e24ad86321f3f85a773188ef04f46. 구 배포 비교 41fdf1853590188d171d151492307074180be3a9의 reconciliation.rs company_client는 senderName 공란/공백 시 반도스탠드를 사용. 기존 SettingsPanel.tsx(869de27b) 기본값 및 대리발송 예외도 확인. 340차 독립 송하인 이관은 실제 저장된 이름만 검사하여 주소/연락처가 있는 공란 상호명 자료를 누락했음.
+- 기존 sender_profile의 legacy_sender_row에서 공란/미저장/공백 이름은 기존 주소 및 전화 또는 휴대폰이 모두 갖춰진 경우에만 반도스탠드 기본값으로 복원. 기존 company_client와 동일한 이름 결정 함수 공유; 기존 명시 상호명, 원본 scalar/주소 proof, 이미 연결된 송하인, 신규 빈 DB, 불완전 자료, 충돌/비활성 검증 유지. 자동 이관 및 수동 import/CAS의 동일 row projection 사용. 판매경로의 기존 senderId 연결 및 대리발송 거래처 기준 유지. 사업자 귀속 추정·신규 정책·데이터 삭제 없음.
+- 기존 SQLite 통합 fixture에 최초 marker 미완료 빈 문자열, 완료 marker 이후 키 누락, 공백+기존 일치 행 재사용 추가. 주소/연락처 없는 공란 no-op 및 기존 pending 대리점 납품/직접발송의 동일 senderId/정책 완성·대리발송 불변 assertion 추가. 구 배포 및 현재 운영 경로의 정적 대조만 확보, 실제 최신 Rust/SQLite/Windows 실행 미확보. 이전 fb250bcc history 49511632383/dependency 49511632317 success, Native 49511632496 조회 시 9 success/3 in_progress/1 skipped. 최신 증거 승계 금지. PATCH/PARTIAL, 배포 BLOCKED. Work/새 브랜치/수동 CI/추가 빌드/운영 DB 변경 없음.

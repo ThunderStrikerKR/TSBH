@@ -350,7 +350,12 @@ fn existing_dispatch_capabilities_upgrade_even_after_sales_route_marker(){
 
 #[test]
 fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker(){
-    for (already_migrated,reuse) in [(false,false),(true,false),(true,true)]{
+    for (already_migrated,reuse,stored_name) in [
+        (false,false,Some("합성 기존 송하인")),(true,false,Some("합성 기존 송하인")),
+        (true,true,Some("합성 기존 송하인")),(false,false,Some("")),
+        (true,false,None),(true,true,Some("   "))
+    ]{
+        let effective_name=stored_name.filter(|name|!name.trim().is_empty()).unwrap_or("반도스탠드");
         let (isolated,mut conn)=IsolatedDatabase::open();
         let initial=get_snapshot(&conn).unwrap();
         let mut fixture=stage_three(&initial,"POSTPAID");
@@ -362,15 +367,17 @@ fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker()
         let proof=json!({"postcode":"12345","verifiedAddress":"가상로 1 101호","matchedAddress":"가상로 1",
             "roadAddress":"가상로 1","detailAddress":"101호","roadAddressManagementNo":"synthetic-road",
             "verifiedAt":"2026-12-15T00:00:00Z"});
-        let fields=json!({"senderName":"합성 기존 송하인","senderAddress":"가상로 1 101호",
+        let fields=json!({"senderAddress":"가상로 1 101호",
             "senderPostcode":"12345","senderPhone":"02-1234-5678","senderMobile":"010-1234-5678",
             "senderOfficialAddress":proof});
         for (key,value) in fields.as_object().unwrap(){fixture["settings"][key]=value.clone();}
+        if let Some(name)=stored_name{fixture["settings"]["senderName"]=json!(name);}
+        else{fixture["settings"].as_object_mut().unwrap().remove("senderName");}
         let unrelated=json!({"id":"unrelated","name":"별도 송하인","active":true,"address":"가상로 2","phone":"02-1111-2222"});
         fixture["settings"]["senderProfiles"]=json!([unrelated]);
         if reuse{
             fixture["settings"]["senderProfiles"].as_array_mut().unwrap().push(json!({
-                "id":"existing-sender","alias":"기존 별칭","name":"합성 기존 송하인","address":"가상로 1 101호",
+                "id":"existing-sender","alias":"기존 별칭","name":effective_name,"address":"가상로 1 101호",
                 "postcode":"12345","phone":"02-1234-5678","mobile":"010-1234-5678","active":true
             }));
         }
@@ -380,12 +387,13 @@ fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker()
         assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
         let saved=get_snapshot(&conn).unwrap();
         let mut expected_sender=json!({"id":if reuse{"existing-sender"}else{"legacy-intake:sender"},
-            "name":"합성 기존 송하인","address":"가상로 1 101호","postcode":"12345",
+            "name":effective_name,"address":"가상로 1 101호","postcode":"12345",
             "phone":"02-1234-5678","mobile":"010-1234-5678","officialAddress":proof,
             "legacyDefault":true,"active":true});
         if reuse{expected_sender["alias"]=json!("기존 별칭");}
         assert_eq!(saved["settings"]["senderProfiles"],json!([unrelated,expected_sender]));
         for (key,value) in fields.as_object().unwrap(){assert_eq!(&saved["settings"][key],value);}
+        assert_eq!(saved["settings"].get("senderName"),before["settings"].get("senderName"));
         assert_eq!(saved["orders"],before["orders"]);
         assert_eq!(saved["workflow"],before["workflow"]);
         assert_eq!(saved["clients"],before["clients"]);
@@ -435,7 +443,12 @@ fn legacy_sender_recovery_keeps_incomplete_or_conflicting_values_for_review(){
     let mut occupied=base.clone();
     occupied["settings"]["senderProfiles"]=json!([{"id":"legacy-intake:sender","name":"다른 송하인"}]);
     let empty=json!({"settings":{"legacySalesRoutesMigrated":true,"senderName":"","senderAddress":"","senderPhone":""}});
-    for state in [inactive,ambiguous,partial,invalid_proof,occupied,empty]{
+    let mut blank_without_contact=partial.clone();
+    blank_without_contact["settings"]["senderName"]=json!("");
+    let mut blank_without_address=base.clone();
+    blank_without_address["settings"]["senderName"]=json!("");
+    blank_without_address["settings"]["senderAddress"]=json!("");
+    for state in [inactive,ambiguous,partial,invalid_proof,occupied,empty,blank_without_contact,blank_without_address]{
         assert!(bando_data_access::prepare_legacy_sales_routes(&state).unwrap().is_none());
     }
 }
@@ -564,6 +577,21 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     for key in ["products","orders","workflow","shipping"]{assert_eq!(repaired[key],before[key]);}
     assert_eq!(repaired["settings"]["legacySalesRoutesMigrated"],true);
     assert!(bando_data_access::prepare_legacy_sales_routes(&repaired).unwrap().is_none());
+    // Recover the old effective default and link the existing matching
+    // registration before completing either company-sender route.
+    let mut blank_name=before.clone();
+    blank_name["settings"]["senderName"]=json!("");
+    blank_name["settings"]["senderAddress"]=json!("가상로 1");
+    blank_name["settings"]["senderPhone"]=json!("02-1234-5678");
+    blank_name["settings"]["senderProfiles"][0]["name"]=json!("반도스탠드");
+    blank_name["settings"]["senderProfiles"][0].as_object_mut().unwrap().remove("legacyDefault");
+    let recovered=bando_data_access::prepare_legacy_sales_routes(&blank_name).unwrap().unwrap();
+    assert_eq!(recovered["settings"]["senderProfiles"].as_array().unwrap().len(),1);
+    assert_eq!(recovered["settings"]["senderProfiles"][0]["name"],"반도스탠드");
+    assert_eq!(recovered["settings"]["senderProfiles"][0]["legacyDefault"],true);
+    assert_eq!(recovered["settings"]["senderName"],"");
+    assert_eq!(recovered["settings"]["salesChannels"],repaired["settings"]["salesChannels"]);
+    assert!(bando_data_access::prepare_legacy_sales_routes(&recovered).unwrap().is_none());
     // Earlier settings saves may represent an unfilled account as an
     // explicit empty string. Repair it using the same rule as first upgrade.
     let mut blank_account=before.clone();
