@@ -33,9 +33,10 @@
 | 13 | 193–208 | 16 | **208** | 구 소매 운임 상수·등록 및 현행 계산 fallback; 구 카탈로그 식별자; 과거 이력·공장 회신 호환 |
 | 14 | 209–224 | 16 | **224** | 주소 승인 구버전 예외; 명령 디스패처에 과거 workflow 이관 노출; 현행 단가의 `legacyIds` fallback; 혼합 인도 정책 구 분기 |
 | 15 | 225–240 | 16 | **240** | 송하인 구 설정 역투영·검증, 판매경로 구 정책 연결, 결제 단계/이관 경계, 과거 운임 보존 |
-| 16–17 | 241–260 | 20 | — | **미조사** (16파일 + 마지막 4파일) |
+| 16 | 241–256 | 16 | **256** | 현행 workflow 미리보기 구 정책 분기; DB 초기화/스키마 이관과 상품 이름 정비; 과거 기록 호환 |
+| 17 | 257–260 | 4 | — | **미조사** (마지막 4파일) |
 
-**진행률: 240/260 = 92.3%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
+**진행률: 256/260 = 98.5%.** 이것은 파일 **조회율**이며 결함 해결률·완료율이 아니다. 검색 키워드: `legacy`, `migrat`, `compatib`, `senderName`, `senderAddress`, `legacyCatalogKey`, `fallback`, `deprecated`, `retired`. 초기 차수는 일부 확장 키워드가 빠져 있어 최종 단계에서 전체 파일 재검색과 호출자 확인이 필요하다.
 
 ## 우선 조사 항목 (미종결)
 
@@ -80,6 +81,9 @@
 | LD-31 | `src-tauri/src/business_core/rules/workflow.rs:515,971,1210,1229–1252,1298,1402,1462,1693,1988`, `workflow_issues.rs:326,628` | 처리·입금 안내·실제 운임 입력에서 구 직접결제/승인/구 입력 형식 분기. 일부 구 필드 재기록 | **처리 흐름 혼합 후보 / OPEN** | LD-17~19/28과 통합, 현재 주문은 현행 결제/인도/운임 정책만 따르는지 확인. 과거 확정 배송·결제 기록 보존 |
 | LD-32 | `src-tauri/src/business_core/rules/shipping.rs:397–403,692,799,1291–1293` | 배송 계산의 현재 정책 부재 시 기존 초기 운임 fallback, 구 직접결제 참조 및 구 소매 운임 등록 명령 | **운임 경계 후보 / OPEN** | LD-23과 중복 원인 확인, 현행 판매경로 미등록/운임 정책 누락 시 자동 기본값 대체 여부 확인 |
 
+| LD-33 | `src-tauri/src/business_core/rules/workflow_preview.rs:105,124,168,178` | 현재 처리 미리보기에서 구 혼합 인도 `is_legacy_pair()`, 구 직접결제에 따른 운임 면제 표시·단계 점프, 구 도서산간 표식 출력 | **현행 미리보기 정책 후보 / OPEN** | LD-17/19/30/31과 통합해 신규 주문의 `current_order_terms` 경로와 과거 확정 주문 분리, 단계·운임 표시/실제 검증 일치 확인 |
+| LD-34 | `src-tauri/src/lib.rs:248`, `src-tauri/src/business_core/rules/workflow_preview.rs:105` | 신규 DB 시 `legacySalesRoutesMigrated=true` 초기화; 현재 미리보기는 구 방식 혼합 인도 여부로 UI 편집 가능 여부 판단 | **현행 초기 상태·UI 경계 후보 / OPEN** | 구 이관 완료 플래그가 신규 설치 설정에 남아야 하는지, 현재 판매경로 생성·표시 정책이 독립적인지 확인; LD-33과 중복 원인 분리 |
+
 ## 보존/검증 후보 (삭제 대상으로 확정하지 않음)
 
 | ID | 위치 | 이유/잔여 |
@@ -104,6 +108,9 @@
 | LC-19 | `src-tauri/src/business_core/rules/raw_corrections.rs:58–64`, `order_save.rs:215` | 원본 접수 영수증이 없는 과거 주문의 읽기용 `receipt` 투영, 현행 저장에 구 결제 플래그 금지 테스트 |
 | LC-20 | `src-tauri/src/business_core/rules/remote_delivery.rs:172–181,302–314`, `reconciliation.rs:514–531,929–948` | 과거 확정 운임을 소급 두 배로 변경하지 않으며 기존 송하인 서명과 과거 증빙 보존 |
 | LC-21 | `src-tauri/src/business_core/rules/reply_rules.rs:59`, `workflow.rs:647,733,780,849`, `validation.rs:55,139,186,193–202`, `workflow_issues.rs:228–250` | 과거 보관 배송 제외·구 대기열 정리·기존 청구 총액 보존. 현재 흐름과 분리 검증 |
+| LC-22 | `src-tauri/src/relational_store.rs:18–38,208–270`, `sale_unit_migration.rs:17–46`, `lib.rs:211,295–303` | 검증된 원본 DB 백업·SQLite 스키마/상품 단위 변환·과거 receipt 보존. 과거 기록 무결성을 위한 보호된 일회성 이관 |
+| LC-23 | `src-tauri/src/product_name_enrichment.rs:283–310,412–537`, `lib.rs:298–303` | 상품명·중복 판매 단위 정리와 원본 ID/확정 주문 보존, 멱등성 테스트. 이관 후 운영 참조와 분리 검토 |
+| LC-24 | `src-tauri/src/business_core/rules/workflow_stages.rs:54–75`, `reception.rs:106`, `lib.rs:623–763` | 과거 단계 승인 복구 방지 테스트·보관 배송 제외·기존 상품가격표 출력 형식. 과거 자료 호환과 일반 운영 구분 |
 | LC-09 | `egui-app/src/theme.rs:263,799`, `typography.rs`, `user_error.rs` | UI 색상 기준 및 글꼴/오류 대체 처리. 업무 구버전 의존성과 무관 |
 
 ## 사용자 증상과 연결할 회귀 시나리오 (미실행)
@@ -254,9 +261,32 @@
 
 **15차 결론:** LD-29~32 신규 등록. 송하인 구 필드 역투영은 소스상 실제 쓰기 경로이며, 현행 업무 검증도 구 필드를 직접 참조한다. 구 직접결제 함수 자체는 현행 주문을 제외하므로 함수명만으로 결함 확정 금지. 기존 운임·결산·송하인 서명·출고 기록은 보존. 운영 소스·DB 변경, 빌드·CI·실사용 테스트 없음.
 
+## 16차 파일별 분류 (241–256, 기준 `0e18429`)
+
+| 순번 | 파일 | 정적 분류 |
+|---:|---|---|
+| 241 | `src-tauri/src/business_core/rules/workflow_preview.rs` | LD-33~34; 현행 미리보기의 구 인도·결제 단계 분기, `legacyArchived`는 과거 보관 배송 제외 |
+| 242 | `src-tauri/src/business_core/rules/workflow_stages.rs` | LC-24; 과거 승인 단계 회귀테스트 |
+| 243 | `src-tauri/src/egui_shipping_bridge.rs` | 검색 기준 해당 없음 |
+| 244 | `src-tauri/src/export_file.rs` | 검색 기준 해당 없음 |
+| 245 | `src-tauri/src/factory_conflict.rs` | 검색 기준 해당 없음 |
+| 246 | `src-tauri/src/factory_reply_watch.rs` | 검색 기준 해당 없음 |
+| 247 | `src-tauri/src/kakao_dock.rs` | 레이아웃 테스트의 `legacy vertical split` 설명 문자열뿐; 업무 의존성 아님 |
+| 248 | `src-tauri/src/lib.rs` | LD-34, LC-22~24; 신규 DB 구 이관 플래그 초기화, 기존 DB 보호 이관·상품가격표 레거시 출력 |
+| 249 | `src-tauri/src/main.rs` | 검색 기준 해당 없음 |
+| 250 | `src-tauri/src/notification_store.rs` | 검색 기준 해당 없음 |
+| 251 | `src-tauri/src/ocr.rs` | 검색 기준 해당 없음 |
+| 252 | `src-tauri/src/order_image_inbox.rs` | 검색 기준 해당 없음 |
+| 253 | `src-tauri/src/product_name_enrichment.rs` | LC-23; 기존 상품명 정규화·중복 상품 퇴역 및 과거 ID 보존 |
+| 254 | `src-tauri/src/reception.rs` | LC-24; 보관 배송 제외 및 상품 퇴역 상태 검증 테스트 |
+| 255 | `src-tauri/src/relational_store.rs` | LC-22; 스키마 이전 전 원본 백업·receipt 복원·상품 인덱스 재구축 |
+| 256 | `src-tauri/src/sale_unit_migration.rs` | LC-22; 구 상품 단위를 현행 단위로 전환, 가격·별칭·확정 주문 불변 테스트 |
+
+**16차 결론:** LD-33~34 신규 조사 후보 등록. `workflow_preview`의 구 정책 분기는 현재 미리보기 경로에 있지만, 현행 주문 진입과 실제 결함은 추가 확인 필요. `relational_store`/`sale_unit_migration`은 백업·일회성 구조 이관 및 과거 주문 보존을 위한 별도 범주로 분리. 소스·운영 DB 변경, 빌드·CI·실사용 테스트 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
-1. 16차부터 **241–260번** 나머지 20개 파일을 같은 main 경로 정렬 기준으로 조사한다.
+1. 17차에서 **257–260번** 마지막 4개 파일을 같은 main 경로 정렬 기준으로 조사한다.
 2. 1~9차에 포함된 고위험 파일은 주변 문맥·호출자·실제 진입점을 재조회한다. 초기 차수 검색 누락 식별자도 전체 재검색한다.
 3. 각 LD 항목에 원인, 현행 대상 필드/함수, 수정 범위, 영향을 받는 호출자, 보존 대상, 최소 회귀 시나리오를 채운다. 중복 원인은 단일 수정 단위로 통합한다.
 4. **260/260 조사와 모든 후보 분류** 이후에만 1단계 조사 완료를 선언한다. 결함 수정 완료와는 구분한다.
