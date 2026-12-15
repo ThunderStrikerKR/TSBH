@@ -257,6 +257,12 @@ fn reception_channel<'a>(state:&'a Value,order:&Value)->Option<&'a Value>{
     if id.is_empty(){return None;}
     find_by_id(field(field(state,"settings"),"salesChannels"),id)
 }
+/// Resolve a new item from the registered product, then its channel default.
+pub(super) fn reception_catalog_dispatch_origin<'a>(state:&'a Value,channel:&'a Value,product_id:&str)->Option<&'a str>{
+    let assigned=find_by_id(field(state,"products"),product_id).map(|p|str_field(p,"origin")).unwrap_or("");
+    let candidate=if assigned.is_empty(){str_field(channel,"defaultDispatchLocationId")}else{assigned};
+    (!candidate.is_empty()&&active_dispatch_location(state,candidate)).then_some(candidate)
+}
 pub fn reception_dispatch_basis(state:&Value,order:&Value)->Value{
     let id=str_field(order,"salesChannelId");
     if id.is_empty(){return Value::Null;}
@@ -303,13 +309,11 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
                     let pid=str_field(item,"productId");
                     // An unused worksheet slot is not a competing shipment.
                     if pid.is_empty()&&str_field(item,"name").trim().is_empty(){continue;}
-                    let assigned=find_by_id(field(state,"products"),pid).map(|p|str_field(p,"origin")).unwrap_or("");
-                    let candidate=if assigned.is_empty(){default}else{assigned};
-                    if candidate.is_empty()||!active_dispatch_location(state,candidate){
+                    let Some(candidate)=reception_catalog_dispatch_origin(state,channel,pid)else{
                         missing=true;
                         super::set(item,"origin",json!(""))?;
                         continue;
-                    }
+                    };
                     conflict|=chosen.as_deref().is_some_and(|previous|previous!=candidate);
                     if chosen.is_none(){chosen=Some(candidate.to_owned());}
                     super::set(item,"origin",json!(candidate))?;

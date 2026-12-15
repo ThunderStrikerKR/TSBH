@@ -5,23 +5,16 @@
 use serde_json::{json,Value};
 use super::{field,flag,has_value,req,required_str,rows,set,str_field};
 
-fn company_party(settings:&Value)->Value {
-    // Exactly order-types.ts::companyParty, including empty company client ID.
-    json!({
-        "postcode":field(settings,"senderPostcode").as_str().unwrap_or(""),
-        "id":"","name":"반도스탠드",
-        "address":field(settings,"senderAddress").as_str().unwrap_or(""),
-        "phone":field(settings,"senderPhone").as_str().unwrap_or(""),
-        "mobile":field(settings,"senderMobile").as_str().unwrap_or(""),
-        "contact":"","tier":"retail","payment":"POSTPAID",
-        "shippingFeeExcluded":false,"active":true,
-        "identifiers":"","overrides":{}
-    })
-}
-pub(super) fn client(order:&Value,state:&Value)->Value {
+ pub(super) fn client(order:&Value,state:&Value)->Value {
     if str_field(order,"orderType")=="RETAIL" {
+        // A confirmed snapshot is evidence; an unlocked scoped draft can
+        // resolve its selected business through the existing directory.
+        if !has_value(field(order,"confirmedAt"))&&!flag(order,"pricesLocked")&&
+            (!str_field(order,"businessId").is_empty()||!str_field(order,"salesChannelId").is_empty()){
+            if let Some(party)=super::reconciliation::directory_company_party(state,order){return party;}
+        }
         return order.get("clientSnapshot").filter(|v|!v.is_null())
-            .cloned().unwrap_or_else(||company_party(field(state,"settings")));
+            .cloned().unwrap_or_else(||super::validation::company_party(state));
     }
     if (has_value(field(order,"confirmedAt")) || flag(order,"pricesLocked")) &&
        has_value(field(order,"clientSnapshot")) {
@@ -34,6 +27,7 @@ pub(super) fn client(order:&Value,state:&Value)->Value {
         .unwrap_or(Value::Null)
 }
 fn live_client(order:&Value,state:&Value)->Value{
+    if str_field(order,"orderType")=="RETAIL"{return client(order,state);}
     rows(field(state,"clients")).iter()
         .find(|c|str_field(c,"id")==str_field(order,"clientId") &&
             !has_value(field(c,"deletedAt")))
@@ -328,6 +322,40 @@ fn change_confirmed_dispatch_origin(payload:&Value)->Result<Value,String>{
 /// Operational edits use only the persisted before-image and a typed field
 /// intent. Draft creation, source reanalysis and UI-calculated prices are
 /// deliberately excluded. Keep the original order, shipment and receipt IDs.
+fn confirmed_item_dispatch_origin(state:&Value,order:&Value,row:&Value,replacement:Option<&Value>,product_id:&str)->Result<String,String>{
+    let scoped=!str_field(order,"salesChannelId").is_empty()||order.pointer("/confirmationSnapshot/salesChannelTerms").is_some();
+    if scoped{
+        let old=str_field(row,"dispatchOrigin");
+        let origin=if !old.is_empty()&&str_field(row,"dispatchOriginSource")!="AUTO"{
+            if !super::shipping::registered_dispatch_location(state,old){return Err("등록된 출고지를 확인하세요.".into());}
+            old
+        }else{
+            let channel=super::find_by_id(field(field(state,"settings"),"salesChannels"),str_field(order,"salesChannelId"))
+                .ok_or("판매 경로의 출고지를 확인하세요.")?;
+            super::shipping::reception_catalog_dispatch_origin(state,channel,product_id)
+                .ok_or("상품 또는 판매 경로의 사용 중인 출고지를 확인하세요.")?
+        };
+        // The common reception contract requires one selected origin per
+        // recipient. Never rewrite another confirmed item's origin.
+        if rows(field(row,"items")).iter().any(|item|
+            replacement.is_none_or(|previous|str_field(previous,"id")!=str_field(item,"id")) &&
+            str_field(item,"origin")!=origin){
+            return Err("상품별 출고지가 다릅니다. 배송 건을 나누거나 출고지를 선택하세요.".into());
+        }
+        if !super::reconciliation::has_frozen_delivery_sender(order,row,origin){
+            return Err("최초 확정 송하인이 없는 출고지로는 변경할 수 없습니다.".into());
+        }
+        return Ok(origin.to_owned());
+    }
+    // Exact legacy selection order remains available for old receipts.
+    Ok(replacement.map(|i|str_field(i,"origin"))
+        .filter(|o|super::shipping::registered_dispatch_location(state,o))
+        .or_else(||row.get("dispatchOrigin").and_then(Value::as_str)
+            .filter(|o|super::shipping::registered_dispatch_location(state,o)))
+        .or_else(||rows(field(row,"items")).first().map(|i|str_field(i,"origin"))
+            .filter(|o|super::shipping::registered_dispatch_location(state,o)))
+        .unwrap_or("FACTORY").to_owned())
+}
 fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
     let before=req(payload,"state")?;
     let sid=required_str(payload,"shipmentId")?;
@@ -498,14 +526,16 @@ fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
                 "product":product,"client":selected,"newItemId":id,"variantId":vid,
                 "color":field(&variants[0],"color"),"quantity":quantity
             }))?["item"].clone();
-            let origin=replacement.map(|i|str_field(i,"origin"))
-                .filter(|o|super::shipping::registered_dispatch_location(before,o))
-                .or_else(||old.get("dispatchOrigin").and_then(Value::as_str)
-                    .filter(|o|super::shipping::registered_dispatch_location(before,o)))
-                .or_else(||rows(field(old,"items")).first().map(|i|str_field(i,"origin"))
-                    .filter(|o|super::shipping::registered_dispatch_location(before,o)))
-                .unwrap_or("FACTORY");
-            set(&mut item,"origin",json!(origin))?;
+            let origin=confirmed_item_dispatch_origin(before,order,old,replacement,pid)?;
+            set(&mut item,"origin",json!(&origin))?;
+            if (!str_field(order,"salesChannelId").is_empty()||order.pointer("/confirmationSnapshot/salesChannelTerms").is_some())&&
+                str_field(old,"dispatchOrigin")!=origin{
+                let row=&mut model["rows"][0];
+                set(row,"dispatchOrigin",json!(&origin))?;
+                if let Some(map)=row.as_object_mut(){
+                    map.remove("shippingCharge");map.remove("actualFreight");
+                }
+            }
             set(&mut item,"quantityConfirmed",json!(replacement.is_none_or(|i|flag(i,"quantityConfirmed"))))?;
             if let Some(previous)=replacement{
                 for key in ["raw","sources","quantityApproval"]{
@@ -641,6 +671,25 @@ mod tests{
         let value=execute(&json!({"action":"resolve_order_clients","order":o,"state":state})).unwrap();
         assert_eq!(value["liveClient"]["tier"],"wholesale");
     }
+    #[test]
+    fn scoped_confirmed_item_origin_reuses_catalog_and_channel_without_rewriting_history(){
+        let state=json!({"settings":{"dispatchLocations":[
+            {"id":"warehouse:a","mode":"DIRECT"},{"id":"warehouse:b","mode":"REQUEST"},
+            {"id":"warehouse:off","mode":"DIRECT","active":false}],
+            "salesChannels":[{"id":"c","defaultDispatchLocationId":"warehouse:a"}]},
+            "products":[{"id":"p","origin":"warehouse:b"},{"id":"default","origin":""},{"id":"off","origin":"warehouse:off"}]});
+        let order=json!({"salesChannelId":"c"});
+        let row=json!({"id":"r","dispatchOrigin":"warehouse:a","dispatchOriginSource":"AUTO",
+            "items":[{"id":"i","origin":"warehouse:a"}]});
+        assert_eq!(confirmed_item_dispatch_origin(&state,&order,&row,None,"default").unwrap(),"warehouse:a");
+        assert!(confirmed_item_dispatch_origin(&state,&order,&row,None,"p").is_err());
+        assert_eq!(confirmed_item_dispatch_origin(&state,&order,&row,Some(&row["items"][0]),"p").unwrap(),"warehouse:b");
+        assert!(confirmed_item_dispatch_origin(&state,&order,&row,None,"off").is_err());
+        let mut manual=row.clone();manual["dispatchOriginSource"]=Value::Null;
+        assert_eq!(confirmed_item_dispatch_origin(&state,&order,&manual,None,"p").unwrap(),"warehouse:a");
+        let frozen=json!({"salesChannelId":"c","senderSnapshotsByRecipient":{"r":{"warehouse:a":{}}}});
+        assert!(confirmed_item_dispatch_origin(&state,&frozen,&row,Some(&row["items"][0]),"p").is_err());
+    }
     #[test]fn retail_client_projection_keeps_company_identity(){
         let mut o=draft();
         o["orderType"]=json!("RETAIL");
@@ -649,6 +698,23 @@ mod tests{
         let value=execute(&json!({"action":"resolve_order_clients","order":o,"state":setup()})).unwrap();
         assert_eq!(value["client"]["name"],"반도스탠드");
         assert_eq!(value["liveClient"]["name"],"반도스탠드");
+        let mut state=setup();
+        state["settings"]=json!({"senderName":"별도 송하인","businessProfiles":[
+            {"id":"b","name":"등록 사업자","address":"사업자 주소"}],
+            "salesChannels":[{"id":"c","businessId":"b"}]});
+        let mut order=draft();
+        order["orderType"]=json!("RETAIL");
+        order["clientId"]=json!("");
+        order["pricesLocked"]=json!(false);
+        order["businessId"]=json!("b");
+        order["salesChannelId"]=json!("c");
+        order["clientSnapshot"]=json!({"name":"과거 주문처"});
+        let value=execute(&json!({"action":"resolve_order_clients","order":&order,"state":&state})).unwrap();
+        assert_eq!(value["client"]["name"],"등록 사업자");
+        assert_eq!(value["liveClient"]["address"],"사업자 주소");
+        order["confirmedAt"]=json!("2026-12-15");
+        let value=execute(&json!({"action":"resolve_order_clients","order":&order,"state":&state})).unwrap();
+        assert_eq!(value["client"]["name"],"과거 주문처");
     }
     #[test]
     fn dealer_change_preserves_manual_amounts_and_refreshes_automatic_prices(){
