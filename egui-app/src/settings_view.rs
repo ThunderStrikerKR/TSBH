@@ -143,6 +143,19 @@ impl ChannelModal{
                 "transactionType":null,"fulfillmentMethod":null,"pricing":null,
                 "sender":null,"freight":null,"vat":{"enabled":false,"rateBps":1000}}}),false)
     }
+    // Explicit draft only; preserve the stored identity and the existing CAS.
+    fn can_prepare_current_policy_draft(&self)->bool{
+        !self.business_locked&&self.row["active"]==false&&
+            !field(&self.row,"id").trim().is_empty()&&self.row.get("policy").is_none()
+    }
+    fn prepare_current_policy_draft(&mut self){
+        if !self.can_prepare_current_policy_draft(){return;}
+        let template=Self::new();
+        self.row["policy"]=template.row["policy"].clone();
+        self.vat_rate=template.vat_rate;
+        self.legacy_template.clear();
+        self.tab=0;
+    }
     // Only an existing migration record supplies these defaults.
     fn prepare_legacy_intake_draft(&mut self,key:&str){
         use bando_data_access::native_rules::sales_channel_policy::{legacy_template_policy,PARCEL_QUICK,WorkflowPolicy};
@@ -226,6 +239,30 @@ fn new_channel_editor_requires_explicit_policy_and_keeps_legacy_unchanged(){
     assert!(read_channel_policy(&modal.row).is_ok());
     let legacy=json!({"id":"legacy","active":true,"platform":"offline"});
     assert_eq!(ChannelModal::from_row(legacy.clone(),false).row,legacy);
+    let mut active=ChannelModal::from_row(legacy.clone(),false);
+    active.prepare_current_policy_draft();
+    assert_eq!(active.row,legacy);
+    let existing=json!({"id":"legacy","name":"기존 판매","active":false,"platform":"B2B 접수",
+        "businessId":"b","accountId":"a","defaultDispatchLocationId":"origin","senderId":"s","showInReception":true});
+    let mut locked=ChannelModal::from_row(existing.clone(),true);
+    locked.prepare_current_policy_draft();
+    assert_eq!(locked.row,existing);
+    let mut draft=ChannelModal::from_row(existing.clone(),false);
+    assert!(draft.can_prepare_current_policy_draft());
+    draft.legacy_template="DEALER".into();
+    draft.prepare_current_policy_draft();
+    assert!(channel_current_policy(&draft.row));
+    assert!(draft.legacy_template.is_empty());
+    assert_eq!(draft.vat_rate,ChannelModal::new().vat_rate);
+    assert!(read_channel_policy(&draft.row).is_err());
+    assert!(draft.row.get("legacyIntakeRoute").is_none());
+    for (key,value) in existing.as_object().unwrap(){assert_eq!(&draft.row[key],value);}
+    let mut configured=ChannelModal::from_row(
+        bando_data_access::native_rules::sales_channel_policy::stage_legacy_channel(
+            &json!({"id":"legacy","active":false,"platform":"B2B 접수"}),"AGENCY").unwrap(),false);
+    let configured_before=configured.row.clone();
+    configured.prepare_current_policy_draft();
+    assert_eq!(configured.row,configured_before);
 }
 #[cfg(test)]
 #[test]
@@ -1908,10 +1945,15 @@ impl SettingsView{
                                     let before=modal.legacy_template.clone();
                                     let caption=LEGACY_TEMPLATES.iter().find(|(key,_)|*key==modal.legacy_template.as_str())
                                         .map(|(_,label)|*label).unwrap_or("미지정");
+                                    let can_current=modal.can_prepare_current_policy_draft();
                                     let choices=std::iter::once((String::new(),"미지정".to_owned())).chain(
+                                        std::iter::once(("CURRENT".to_owned(),"현행 업무 정책 설정".to_owned())).filter(|_|can_current)).chain(
                                         LEGACY_TEMPLATES.iter().map(|(key,label)|(key.to_string(),label.to_string())));
                                     settings_layout::form_selection_controls(ui,"기존 업무 경로",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut modal.legacy_template,choices);
-                                    if before!=modal.legacy_template{modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
+                                    if before!=modal.legacy_template{
+                                        if modal.legacy_template=="CURRENT"{modal.prepare_current_policy_draft();ctx.request_repaint();}
+                                        modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");
+                                    }
                                 }
                                 }
                             });
@@ -1979,7 +2021,7 @@ impl SettingsView{
                             }
                             }
                             if before!=modal.row{modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
-                            modal.policy_error=if current_policy{bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row).err()}else{None};
+                            modal.policy_error=if channel_current_policy(&modal.row){bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row).err()}else{None};
                             let validation=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row);
                             let status=validation.or(modal.policy_error.as_deref()).or(modal.error.as_deref());
                             (status,theme::message_ink(theme::MessageInkRole::Danger))
