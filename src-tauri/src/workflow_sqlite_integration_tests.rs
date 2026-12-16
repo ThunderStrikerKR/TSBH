@@ -1043,14 +1043,37 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
             if row["id"]=="legacy-intake:BANDOMALL:DEALER"{row.as_object_mut().unwrap().remove("senderId");}
         }
     }
+    fn dealer<'a>(state:&'a serde_json::Value,id:&str)->&'a serde_json::Value{
+        let mut rows=state["settings"]["salesChannels"].as_array().unwrap().iter()
+            .filter(|row|row["id"]==id);
+        let row=rows.next().unwrap();
+        assert!(rows.next().is_none());
+        row
+    }
+    let stand="legacy-intake:BANDOSTAND:DEALER";
+    let mall="legacy-intake:BANDOMALL:DEALER";
+    // A unique exact match restores the default and both pending routes in one pass.
+    let automatic=bando_data_access::prepare_legacy_sales_routes(&partial).unwrap().unwrap();
+    assert_eq!(automatic["settings"]["senderProfiles"],saved["settings"]["senderProfiles"]);
+    for id in [stand,mall]{
+        assert_eq!(dealer(&automatic,id),dealer(&saved,id));
+    }
+    assert!(bando_data_access::prepare_legacy_sales_routes(&automatic).unwrap().is_none());
+
+    // Incomplete historical data cannot supply a missing sender ID.
+    partial["settings"]["senderAddress"]=json!("");
     let mut first=bando_data_access::prepare_legacy_sales_routes(&partial).unwrap().unwrap();
-    assert_eq!(first["settings"]["salesChannels"][2]["active"],true);
-    assert_eq!(first["settings"]["salesChannels"][3]["active"],false);
-    assert!(first["settings"]["salesChannels"][3].get("policy").is_none());
-    first["settings"]["senderProfiles"][0]["legacyDefault"]=json!(true);
+    assert_eq!(first["settings"]["senderProfiles"],partial["settings"]["senderProfiles"]);
+    assert_eq!(dealer(&first,stand),dealer(&saved,stand));
+    assert_eq!(dealer(&first,mall)["active"],false);
+    assert!(dealer(&first,mall).get("policy").is_none());
+    assert!(dealer(&first,mall).get("senderId").is_none());
+    assert!(bando_data_access::prepare_legacy_sales_routes(&first).unwrap().is_none());
+    first["settings"]["senderAddress"]=saved["settings"]["senderAddress"].clone();
     let second=bando_data_access::prepare_legacy_sales_routes(&first).unwrap().unwrap();
-    assert_eq!(second["settings"]["salesChannels"][2],first["settings"]["salesChannels"][2]);
-    assert_eq!(second["settings"]["salesChannels"][3]["active"],true);
+    assert_eq!(dealer(&second,stand),dealer(&first,stand));
+    assert_eq!(dealer(&second,mall),dealer(&saved,mall));
+    assert_eq!(second["settings"]["senderProfiles"],saved["settings"]["senderProfiles"]);
     assert!(bando_data_access::prepare_legacy_sales_routes(&second).unwrap().is_none());
     let mut conflict=before.clone();
     conflict["settings"]["businessProfiles"]=json!([{"id":"unverified","name":"반도스탠드","active":true}]);

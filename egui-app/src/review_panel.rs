@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(workflow_review_text(&issue,"입금 계좌를 등록 / 선택하세요",&json!({})),"입금 계좌 확인 필요");
         assert_eq!(issue["title"],"입금 계좌를 등록 / 선택하세요");
         let origin=json!({"kind":"ORIGIN","severity":"ACTION","title":"발송지를 확인하세요"});
-        assert_eq!(workflow_review_text(&origin,"가상 수취인 / 발송지를 확인하세요",&json!({})),"가상 수취인 / 발송지 미확정");
+        assert_eq!(workflow_review_text(&origin,"가상 수취인 / 발송지를 확인하세요",&json!({})),"가상 수취인 / 출고지 미확정");
         let approved=json!({"kind":"NOTICE","severity":"INFO","resolution":"USER_APPROVED"});
         assert!(issue_instruction(&approved).is_none());
         assert_eq!(workflow_review_text(&approved,"변경된 금액 / 계좌 재안내 사용자 승인",&json!({})),"변경된 금액 / 계좌 재안내 사용자 승인");
