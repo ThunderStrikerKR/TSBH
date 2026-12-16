@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01~R-04 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01~R-05 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -516,6 +516,49 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 
 **판정:** 구 상수의 신규 접수 개입 조건 소스상 확인. 현행 등록 데이터와 구 상수는 별개. 운영 코드/DB 변경 0건, 테스트 미실행.
 
+## 2단계 6차 — R-05 카탈로그·분류 구 고정 루트 (기준 `bf5292b`)
+
+범위: LD-08/15/16/21/24. 최신 main의 category_assignment, category_manager, product_manager, product_commands, catalog_clients/categories/model_groups, recognition/category_evidence/model/mod, gateway, business_state, reception_service를 직접 조회. 운영 코드 변경 없음.
+
+### R-05-A — 현행 카탈로그의 구 식별자 의존 (확인)
+
+- category_assignment.rs:13–29 business_catalog_key는 businessProfiles 행의 legacyCatalogKey가 BANDOSTAND/BANDOMALL이면 현행 id 대신 반환. product_catalog_key는 catalog 누락 시 DEMO 변형 외에는 BANDOSTAND 반환. 즉 현행 사업자 등록 여부와 별개로 구 키가 카탈로그 식별에 사용됨.
+- 같은 파일 31–96 catalog_roots → catalog_categories: 기존 상품/분류가 참조하는 구 루트를 합성하고 사업자별 루트를 같은 키로 덮어씀. registered_catalog_groups도 business_catalog_key를 사용. resolve_catalog_group의 구 이름 fallback은 businessProfiles 필드 자체가 없는 입력에 한정. 신규 빈 DB에 무조건 두 루트를 생성하는 것은 아님.
+- egui-app/src/category_manager.rs:166–175 및 product_manager.rs:141은 catalog_categories를 표시/선택에 사용. product_manager.rs:1161 신규 상품 catalog=선택 group. category_assignment.rs:107–123 신규 상품은 등록 그룹 검증, 기존 상품 catalog 변경 금지. 따라서 구 키가 붙은 현행 사업자의 신규 상품도 구 키를 사용할 수 있음.
+- product_commands.rs:670–727 change_category/delete_category → catalog_categories(before) → catalog_clients::execute → candidate → 사용 루트 보존. 기존 BANDOSTAND/BANDOMALL 루트의 별도 보존 조건도 존재. category_assignment.rs:130 이후 CategoryGraph는 등록 활성 그룹과 루트 유효성 검증. category_manager.rs:947–954,1129–1133의 상위 분류 확인은 미연결 분류의 진단 UI로, 그 자체를 결함으로 보지 않음.
+
+### R-05-B — 구 변경 명령과 모델군 (판정 구분)
+
+- catalog_clients.rs:307–308 → categories.rs:340–349에서 legacy_add_category/legacy_rename_category 실행 가능. legacy_add(292–309)는 한글 이름/중복 검사 및 validate; legacy_rename(310–333)은 루트 이름 변경 금지 후 상품 category 문자열 치환, 해당 함수 내부에 최종 validate 호출 없음.
+- 현행 category_manager.rs:503–550은 change_category/delete_category 요청 생성, 권위 product_commands.rs:670–727도 이 두 명령을 처리. 조사한 egui main/gateway 및 해당 UI에서 구 명령 직접 호출 확인되지 않음. **노출된 별도 변경 명령 후보**이지 신규 UI가 실제 호출한다는 증거는 없음. 전체 외부/공유 dispatcher 호출자 확인 전 삭제 금지.
+- model_groups.rs:7–29,110–120 신규 validate_model_group_products는 최소 두 개의 유효 단일 변형 상품 및 명시 대표 상품 ID 요구. diagnostics:55–90은 대표 ID가 없는 그룹을 별도 분기하며 representativeColor가 있으면 대표 ID 누락 자체를 오류로 만들지 않음. 신규와 구 그룹을 생성 시점으로 구분하지 않는 진단 분기. gateway.rs:745 → catalog_query_bridge.rs:45–52 → validate_model_groups 및 product_commands.rs:13–16 공유 진단 경로 확인. 실제 신규 저장이 구 형태를 허용하는지는 추가 확인 필요. 대표 선택 요구 자체는 정상 유효성 검사이며 임의 대표 자동 선택 금지.
+
+### R-05-C — OCR 구 문자열 분류 경계
+
+- reception_service.rs:241 → gateway.rs:700–707 → business_state.rs:1098–1100 ReadScope::ReceptionCatalog → gateway.rs:367–397 management/reception_catalog_projection. categories를 full.get 그대로 전달하므로 배열이면 현행 ID 기반, 누락/null이면 구 모드가 가능. 실제 운영 SQLite reader가 항상 배열을 보장하는지는 미검증.
+- recognition/model.rs:961–977 Catalog::with_membership → CategoryEvidence::with_membership → terms/model index. category_evidence.rs:20–53 categories가 배열이 아닐 때만 상품 category 문자열을 >로 분리해 가상 노드 생성. 71–84 product_ids도 동일 조건에서 문자열 사용. 빈 배열은 구 모드가 아님.
+- model.rs:573,800,902,1608 및 recognition/mod.rs:954의 is_legacy 분기는 구 어휘/후보 판단에 관여. 따라서 신규 분석 입력의 배열 누락이 구 인식 경로를 열 수 있지만 정상 운영 데이터에서 발생했다는 증거는 없음.
+- category_evidence.rs:45–48은 구 루트 ID 존재 시 고정 브랜드명을 추가하며 model.rs:907은 별도의 반도 브랜드 어휘를 사용. 실제 상품 별칭/브랜드 인식은 필요한 도메인 데이터일 수 있으므로 단순 문자열 일괄 제거 금지. 구 조직 ID 의존과 등록 브랜드 어휘를 분리.
+
+### R-05-D — 수정 지점 및 보존 계약 (미구현)
+
+1. category_assignment.rs:13–96,107–140: 현행 사업자 id 기반 카탈로그 식별 및 루트/상품 참조 일원화. 구 키→현행 id 매핑은 일회성 이관에서만 수행. 기존 상품 catalog 변경 금지 규칙은 일반 편집에서 유지하고 이관 전용 원자적 참조 변환만 허용. 기존 상품/변형 ID, 분류 ID, 이름, 부모 연결, 주문 참조 보존. 구 키를 현행 저장 식별자로 계속 사용하는 방식 제거. 충돌/다중 사업자 매핑 불명확 시 원본 보존, 임의 연결 금지.
+2. product_commands.rs:670–727 및 category_manager.rs:166,503–550: 현행 루트 합성/검증 및 분류 변경을 단일 경로로 유지. 구 루트 특례는 이관 완료 및 참조 검증 이후 제거 검토. 미분류/미연결 진단, 분류 깊이, 중복, 순환, 타 카탈로그 이동 제한, 기존 CAS 보존.
+3. catalog_clients.rs:307–308, categories.rs:292–349: 구 변경 명령의 모든 호출자 확인 후 현행 change_category로 통합. 과거 자료 조회는 변경 명령을 필요로 하지 않음. 현행 검증 우회 경로 금지.
+4. model_groups.rs:55–90: 현행 대표 ID 및 유효 멤버 검증을 단일화하고 기존 representativeColor만 있는 그룹은 이관 검토 대상으로 분리. 기존 명확한 대표 매핑만 자동 이전; 불명확한 경우 원본 유지 및 명시 확인. 신규 그룹의 실제 권위 저장 경로 추가 확인.
+5. gateway.rs:367–397, category_evidence.rs:20–84, model.rs:573/800/902/1608, recognition/mod.rs:954: 현행 분석 입력의 구조화 categories 계약을 명시적으로 검증. 누락/형식 오류를 구 문자열로 자동 보완하지 않음. 과거 학습 재현/평가용 입력의 구 파서는 명시적 호환 경계로 격리. 기존 학습 digest 및 원문, 과거 주문/결산/상품명 스냅샷 불변.
+
+### R-05-E — 회귀 시나리오 (미실행)
+
+- 신규 빈 DB에 구 루트 자동 생성 없음; 신규 사업자 두 곳의 카탈로그/분류/상품은 각 현행 ID로 독립.
+- 기존 두 구 카탈로그의 명확한 사업자 매핑 이관 1회, 재실행 멱등, 현행 사용자 편집 보존. 상품/변형 ID 및 분류 연결 유지, 누락 catalog를 신규 업무에서 BANDOSTAND로 추정 금지.
+- 분류 추가/이름 변경/이동/삭제는 현행 명령으로만 처리; 중복/순환/깊이/타 사업자 이동/상품 연결 보호 유지. 구 명령 호출자 전수 확인 후 차단 테스트.
+- 대표 상품 ID가 있는 정상 모델군, 대표 누락, 구 대표색만 존재, 중복/비활성/다중 변형 멤버, 다중 그룹 소속 검증. 대표 임의 선택 금지.
+- OCR categories 정상 배열/빈 배열/누락/null/잘못된 형식 비교. 신규 입력은 구 문자열 분류 추론 금지; 등록 분류명·브랜드·별칭 기반 매칭 유지. 과거 학습 재현은 명시 호환 경로에서 동일 결과.
+- 기존 확정 주문, 결산, 회신, Excel, 학습 digest, 백업/CAS 보존. 운영 SQLite projection 배열 보장 및 전체 dispatcher 호출자 추가 검증.
+
+**판정:** LD-08/24 현행 카탈로그 구 키 의존 소스상 확인. LD-15 구 변경 명령 노출 확인, 실제 운영 호출 미확정. LD-16 진단 분기 확인, 신규 저장 우회 미확정. LD-21 배열 누락 조건의 구 인식 경로 확인, 운영 입력에서 발생 여부 미확정. 운영 코드/DB 변경 0건, 테스트 미실행.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -524,4 +567,4 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01~R-04 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01~R-05 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
