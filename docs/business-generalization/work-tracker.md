@@ -2719,3 +2719,9 @@
 #### 347차 줄바꿈 실측 보정
 - 2c78ed04f44928e9b3c5d754afa93e026e5d3fe6 / 49701329347 출력 및 성능 검사 통과. 40d923a / 49700277948 Windows egui Rect 검사에서 세로 4pt 실측. horizontal_wrapped 단일 행 경계 밖에서 버튼 scope 시작점이 간격 중앙으로 이동함.
 - PATCH — wrapped_actions에서 가로 가용 폭과 기존 clip을 유지하고 세로 성장 가능한 행을 사용. 폴더 paired_actions 배치 소유권을 ui_layout으로 이동. 간격과 높이는 기존 토큰 사용. 동일 8pt 좌표 검사를 유지. STATIC 배치 109개 위반 0. ACTION 및 Windows 실화면 확인 전.
+
+#### 347차 검증 회수 — PARTIAL
+- 소스 41f6455b9f12a8d2f9d3c7a146447d13d432ba57. Native CI 49702541362 성공 10, 실패 2, 건너뜀 1. 보안 검사 49702541329 및 49702541320 성공.
+- 153103144248 독립 출력과 통합 dispatcher 통과(통합 631 통과, 기존 ignored 3). 혼합 명칭, 두 형식 합계 파싱, 복사 이력, 선불/착불 4개 신규 검사 통과. 153103145296 Windows wrapped_actions_keep_both_gaps_independent_of_parent 최초 세로 4pt에서 8pt 기준 통과. 부모 간격 0/13pt, 버튼 1/3/4개 및 비활성 포함.
+- 실패 153103144478 review_panel.rs:1046 기존 출고지 미확정 출력과 발송지 미확정 기대값 불일치. 153103145296 workflow_sqlite_integration_tests.rs:1048 기존 이관 경로 salesChannels[3].active 실제 true / 기대 false. 두 영역은 업무 변경 범위 밖으로 보존. 검사 완화 없음.
+- 대기 라벨 전용 테스트는 실행 로그 미확인. Windows 실사용 대기→확정, 수정 및 재진입, 카드 정렬, 판매경로 이름 및 너비 변경과 클릭, 탭 전환은 NOT_VERIFIED.
