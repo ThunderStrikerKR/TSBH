@@ -154,6 +154,18 @@ fn validate_factory_product(state: &Value, item: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+fn recipient_postcode(recipient:&Value,factory:bool)->String{
+    let official=&recipient["officialAddress"];
+    let code=text(official,"postcode");
+    let current=text(recipient,"postcode");
+    if factory && code.len()==5 && code.bytes().all(|b|b.is_ascii_digit())
+        && (current.is_empty() || current==code)
+        && !text(recipient,"address").trim().is_empty()
+        && official["verifiedAddress"]==recipient["address"] {
+        code.to_owned()
+    }else{String::new()}
+}
+
 fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, String> {
     let mode=super::super::rules::queue_dispatch_mode(entry)
         .ok_or("확정된 출고 방식이 없습니다.")?;
@@ -269,9 +281,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
         trimmed(sender, "displayName")
     };
     let values = vec![
-        // B remains blank in the approved Logen export; recognition may
-        // retain a postcode internally but must not fill reserved cells.
-        text(recipient, "name").to_owned(), String::new(), trimmed(recipient, "address"),
+        text(recipient, "name").to_owned(), recipient_postcode(recipient,factory), trimmed(recipient, "address"),
         trimmed(recipient, "phone"), trimmed(recipient, "mobile"),
         String::new(), String::new(), code.to_owned(),
         goods, String::new(), trimmed(recipient, "note"), sender_name,
@@ -344,6 +354,16 @@ mod sender_review_tests {
                     "freightCode":"010","recipient":{"name":"가상 수취인","address":"가상 주소","phone":"02-234-5678",
                         "items":[{"origin":"STORE","name":"709","productId":"p","variantId":"v","quantity":1}]}}}]}
         });
+        let receiver=&mut state["workflow"]["queue"][0]["snapshot"]["recipient"];
+        receiver["postcode"]=json!("01234");
+        receiver["officialAddress"]=json!({"verifiedAddress":"가상 주소","postcode":"01234"});
+        assert_eq!(super::recipient_postcode(receiver,true),"01234");
+        let mut stale=receiver.clone();
+        stale["address"]=json!("변경 주소");
+        assert_eq!(super::recipient_postcode(&stale,true),"");
+        stale=receiver.clone();
+        stale["postcode"]=json!("12345");
+        assert_eq!(super::recipient_postcode(&stale,true),"");
         for origin in ["STORE","FACTORY"]{
             state["workflow"]["queue"][0]["origin"]=json!(origin);
             state["workflow"]["queue"][0]["snapshot"]["recipient"]["items"][0]["origin"]=json!(origin);
@@ -351,6 +371,7 @@ mod sender_review_tests {
                 "대리발송 송하인의 상호, 주소, 연락처가 누락되었습니다.");
             state["workflow"]["queue"][0]["snapshot"]["sender"]["phone"]=json!("031-234-5678");
             let output=prepare(&state,&json!(["q"]),origin).unwrap();
+            assert_eq!(output["rows"][0]["values"][1],if origin=="FACTORY"{"01234"}else{""});
             assert_eq!(output["rows"][0]["values"][11],"별도 상호");
             assert_eq!(output["rows"][0]["values"][13],"별도 주소");
             assert_eq!(output["rows"][0]["values"][14],"031-234-5678");
