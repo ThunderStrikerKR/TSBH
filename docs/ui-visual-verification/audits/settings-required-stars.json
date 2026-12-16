@@ -5,6 +5,7 @@
   "files": [
     "egui-app/src/account_fields.rs",
     "egui-app/src/popup/mod.rs",
+    "egui-app/src/popup/regression_tests.rs",
     "egui-app/src/settings_layout.rs",
     "egui-app/src/settings_view.rs",
     "egui-app/src/theme.rs",

@@ -1646,7 +1646,11 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
                     if row["active"]!=true{continue;}
                     form.push_id(("price-tier",index),|line|{
                         let label=if index<3{"기본 단계"}else{"추가 단계"};
-                        crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                        let name=field(row,"name");
+                        let normalized=name.trim();
+                        let missing=normalized.is_empty()||normalized.chars().count()>10||
+                            normalized=="특수"||normalized.eq_ignore_ascii_case("special");
+                        crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                             let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
                                 (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
                             let mut name=field(row,"name");
@@ -1670,7 +1674,7 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
         ("fn show_price_tiers(","fn other_price_tiers("),
         ("if index>=3&&crate::button::action_with_min_width(line,\"삭제\"","if index>=0&&crate::button::action_with_min_width(line,\"삭제\""),
         ("ButtonRole::Danger,true,delete_width).clicked()","ButtonRole::Danger,true,1.0).clicked()"),
-        ("crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{","other_row(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{"),
+        ("crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{","other_row(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{"),
     ]{
         let changed=settings.replace(from,to);
         assert_ne!(changed,settings,"missing SET-04 negative fixture: {from}");
