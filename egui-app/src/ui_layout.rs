@@ -32,12 +32,11 @@ mod logical_alignment_tests{
                     let mut group=root.new_child(UiBuilder::new().id_salt(index)
                         .aligned_max_rect(bounds).layout(Layout::top_down(Align::Min)));
                     group.spacing_mut().item_spacing=Vec2::splat(parent);
-                    let rects=group.horizontal_wrapped(|row|{
-                        apply_spacing_role(row,SpacingRole::WrappedActions);
+                    let rects=wrapped_actions(&mut group,|row|{
                         (0..count).map(|i|crate::button::action_with_min_width(
                             row,["A","B","C","D"][i],theme::ButtonRole::Emphasized,i!=1,80.0
                         ).rect).collect::<Vec<_>>()
-                    }).inner;
+                    });
                     assert_eq!(group.spacing().item_spacing,Vec2::splat(parent));
                     for rect in &rects{
                         assert!(rect.right()<=bounds.right()+0.5);
@@ -211,6 +210,37 @@ pub(crate) enum SpacingRole{
     AccountFields,ReportMetrics,ReportMetricPair,SplitWorkspace,
     ExplicitVertical,ExplicitHorizontal,DocumentBody,WorkflowDetail,TagChips,KakaoIconMode,
 }
+// horizontal_wrapped bounds its child to a single interaction row. After
+// end_row, a scoped button beyond that bound can start halfway across the
+// gap. Let the cursor grow downwards, retaining the parent's clip and width.
+// scope_builder advances the parent by the rows actually used.
+pub(crate) fn wrapped_actions<R>(ui:&mut Ui,draw:impl FnOnce(&mut Ui)->R)->R{
+    let mut bounds=ui.available_rect_before_wrap();
+    bounds.max.y=f32::INFINITY;
+    let layout=Layout::left_to_right(Align::Min).with_main_wrap(true);
+    ui.scope_builder(UiBuilder::new().aligned_max_rect(bounds).layout(layout),|row|{
+        apply_spacing_role(row,SpacingRole::WrappedActions);
+        row.set_row_height(theme::ACTION_STANDARD_HEIGHT);
+        draw(row)
+    }).inner
+}
+
+/// Keep paired reception actions at their content widths. Available pane
+/// space stays empty rather than stretching two buttons to the pane edges.
+/// The row wraps only if Korean labels cannot fit without clipping.
+pub(crate) fn paired_actions(
+    ui: &mut Ui,
+    left: (&str, theme::ButtonRole, bool),
+    right: (&str, theme::ButtonRole, bool),
+) -> (egui::Response, egui::Response) {
+    wrapped_actions(ui,|ui| {
+        (
+            crate::button::action(ui, left.0, left.1, left.2),
+            crate::button::action(ui, right.0, right.1, right.2),
+        )
+    })
+}
+
 pub(crate) fn apply_spacing_role(ui:&mut Ui,role:SpacingRole){
     if matches!(role,SpacingRole::ExplicitVertical|SpacingRole::DocumentBody){
         crate::ui_primitives::apply_explicit_vertical_spacing(ui);

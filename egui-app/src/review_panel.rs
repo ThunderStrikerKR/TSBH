@@ -720,8 +720,7 @@ fn issue_card(
                 crate::card::review_detail_line(cell,tone,"추천 상품을 조회할 수 없습니다.");
             }
             // Keep all actions in one wrapping row, regardless of issue tone.
-            cell.horizontal_wrapped(|buttons|{
-                crate::ui_layout::apply_spacing_role(buttons,crate::ui_layout::SpacingRole::WrappedActions);
+            crate::ui_layout::wrapped_actions(cell,|buttons|{
                 if kind=="SALES_DIRECTORY"{
                     for choice in issue["directoryChoices"].as_array().into_iter().flatten(){
                         let id=text(choice,"businessId");

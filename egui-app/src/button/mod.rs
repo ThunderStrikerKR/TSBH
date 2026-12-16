@@ -755,22 +755,6 @@ pub(crate) fn kakao_menu_icon(ui:&mut Ui) -> Response {
     response
 }
 
-/// Keep paired reception actions at their content widths. Available pane
-/// space stays empty rather than stretching two buttons to the pane edges.
-/// The row wraps only if Korean labels cannot fit without clipping.
-pub(crate) fn paired_actions(
-    ui: &mut Ui,
-    left: (&str, theme::ButtonRole, bool),
-    right: (&str, theme::ButtonRole, bool),
-) -> (Response, Response) {
-    ui.horizontal_wrapped(|ui| {
-        (
-            action(ui, left.0, left.1, left.2),
-            action(ui, right.0, right.1, right.2),
-        )
-    }).inner
-}
-
 /// Conservative row budget for three standard actions of up to five
 /// full-width glyphs each. Keep the shared font and horizontal padding
 /// owned by the button module, not by the calling screen.

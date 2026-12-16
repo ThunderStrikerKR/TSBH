@@ -8008,8 +8008,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         if routes.is_empty()&&self.reception_metadata_ready{
                             crate::composite_reception::intake_description(intake,"설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.");
                         }
-                        intake.horizontal_wrapped(|row|{
-                            crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::WrappedActions);
+                        crate::ui_layout::wrapped_actions(intake,|row|{
                             for route in routes{
                                 if crate::button::action(row,&route.label,ButtonRole::Emphasized,
                                     enabled&&self.reception_metadata_ready).clicked(){
@@ -8070,7 +8069,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     )
                                 }).inner
                             }else{
-                                let (copy,open)=crate::button::paired_actions(
+                                let (copy,open)=crate::ui_layout::paired_actions(
                                     buttons,
                                     ("경로 복사",ButtonRole::Standard,configured),
                                     ("폴더 열기",ButtonRole::Standard,configured),

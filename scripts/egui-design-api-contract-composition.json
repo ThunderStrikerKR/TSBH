@@ -82,6 +82,8 @@
     "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum ToolbarRole { Client , Category , FilePath }",
     "module | pub ( crate ) const RECEPTION_STACKED_CARD_GAP : f32 =",
     "module | pub ( crate ) fn apply_manual_workspace_spacing ( ui : & mut Ui , direct_input : bool ) {",
+    "module | pub ( crate ) fn paired_actions ( ui : & mut Ui , left : ( & str , theme :: ButtonRole , bool ) , right : ( & str , theme :: ButtonRole , bool ) , ) -> ( egui :: Response , egui :: Response ) {",
+    "module | pub ( crate ) fn wrapped_actions < R > ( ui : & mut Ui , draw : impl FnOnce ( & mut Ui ) -> R ) -> R {",
     "module | pub ( crate ) fn apply_spacing_role ( ui : & mut Ui , role : SpacingRole ) {",
     "module | pub ( crate ) fn fixed_result_viewport < R > ( ui : & mut Ui , id : & str , height : f32 , render : impl FnOnce ( & mut Ui ) -> R ) -> ( Rect , R ) {",
     "module | pub ( crate ) fn fixed_result_viewport_with_stable_rail < R > ( ui : & mut Ui , id : & str , height : f32 , render : impl FnOnce ( & mut Ui , f32 ) -> R ) -> ( Rect , R ) {",

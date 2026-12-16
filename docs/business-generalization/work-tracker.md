@@ -2715,3 +2715,7 @@
 #### 347차 출력 회귀검사 연결
 - 40d923a91833d5afdd2744a39825f76842588c1a / Native CI 49700277948. 통합 Rust dispatcher 631 통과, 3 ignored. payment_preserves_totals_and_uses_standard_labels, copied_signature_accepts_only_the_mixed_total_label_change, copied_totals_preserve_both_mixed_vat_spellings 통과. 상태 레이아웃, 디자인 소유권, Windows 소스 컴파일 통과.
 - 독립 출력 및 성능 검사에서 테스트 크레이트의 dispatch_location_label 미노출로 E0425 발생. tests/rust-migration/output/src/lib.rs에서 기존 shipping 함수를 재노출하고 기본 실행 필터에 포함되는 render_messages 선불/착불과 VAT 3상태 검사 추가. 운영 코드 및 검사 필터 변경 없음. 후속 CI와 실화면 확인 전 PARTIAL.
+
+#### 347차 줄바꿈 실측 보정
+- 2c78ed04f44928e9b3c5d754afa93e026e5d3fe6 / 49701329347 출력 및 성능 검사 통과. 40d923a / 49700277948 Windows egui Rect 검사에서 세로 4pt 실측. horizontal_wrapped 단일 행 경계 밖에서 버튼 scope 시작점이 간격 중앙으로 이동함.
+- PATCH — wrapped_actions에서 가로 가용 폭과 기존 clip을 유지하고 세로 성장 가능한 행을 사용. 폴더 paired_actions 배치 소유권을 ui_layout으로 이동. 간격과 높이는 기존 토큰 사용. 동일 8pt 좌표 검사를 유지. STATIC 배치 109개 위반 0. ACTION 및 Windows 실화면 확인 전.

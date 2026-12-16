@@ -8,8 +8,9 @@
     "egui-app/src/main.rs",
     "egui-app/src/product_excel_ui.rs",
     "egui-app/src/review_panel.rs",
-    "egui-app/src/product_manager.rs"
+    "egui-app/src/product_manager.rs",
+    "egui-app/src/button/mod.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Windows 실화면에서 주문 전환, 재진입, 창 폭 변경과 클릭, 금액 및 버튼 위치 확인 전"
+  "reason": "Windows 실화면에서 주문 전환, 재진입, 창 폭 변경과 클릭, 금액 및 버튼 위치 확인 전. 첫 좌표 검사에서 4pt 관측 후 공통 그룹의 배치 경계를 수정함."
 }
