@@ -3,6 +3,7 @@ extern crate self as bando_data_access;
 #[path = "../../../../src-tauri/src/business_core/catalog_clients/product_url.rs"]
 mod product_url;
 pub use product_url::product_url_ok;
+pub use rules::shipping::dispatch_location_label;
 
 #[path = "../../../../src-tauri/src/business_core/output/mod.rs"]
 pub mod output;
@@ -193,6 +194,26 @@ mod tests {
         }));
         assert!(bad.is_err());
     }
+    #[test]
+    fn payment_dispatcher_keeps_vat_suffix_and_freight_separate() {
+        for (a,b,label) in [
+            (true,true,"부가세 포함"),(false,true,"부가세 일부 포함"),(false,false,"부가세 별도")
+        ]{
+            let result=output::execute("render_messages",json!({
+                "mode":"payment","settings":{},"total":22345,
+                "recipients":[
+                    {"applyVat":a,"vat":100,"freightCode":"010","shipping":2500},
+                    {"applyVat":b,"vat":200,"freightCode":"020"}
+                ]
+            })).unwrap();
+            let message=result["payment"].as_str().unwrap();
+            assert!(message.contains(&format!("합계 : 22,345원 입니다. ({label})")));
+            assert!(message.contains("운임 : 2,500원"));
+            assert!(message.contains("운임 : 착불"));
+            assert_eq!(result["mixedVat"],a!=b);
+        }
+    }
+
     #[test]
     fn payment_places_optional_guidance_after_amount_and_before_official_link() {
         let result = output::execute("render_messages",json!({

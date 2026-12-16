@@ -2711,3 +2711,7 @@
 - STATIC — Rust 287개 및 mjs 107개 조사. VAT Node 1/1, layout placement 109개 위반 0, shared-ui 자체검사 통과. 기준 소스와 대조한 state-layout 공식 advisory에서 content sizing 신규 위반 0, source_section 고정 뷰포트 내부 변경 후보 1. shared-ui 전체 검사는 과거 Git 기준 객체 부재로 미확인.
 - UNIT/DIFF — 출력 금액과 운임, 신규/과거 합계 감지 및 서명, 대기 카드, 부모 간격과 버튼 Rect 검사 추가. Rust 도구 미설치로 실행 전. 계산 및 저장 코드 변경 없음.
 - ACTION / WINDOWS / VISUAL — NOT_VERIFIED. 대기에서 확정, 편집 및 재진입, 금액과 버튼 정렬, 명칭 변경과 창 크기, 클릭과 탭 전환 실화면 검증 필요. CI — 체크포인트 push 결과 별도 확인.
+
+#### 347차 출력 회귀검사 연결
+- 40d923a91833d5afdd2744a39825f76842588c1a / Native CI 49700277948. 통합 Rust dispatcher 631 통과, 3 ignored. payment_preserves_totals_and_uses_standard_labels, copied_signature_accepts_only_the_mixed_total_label_change, copied_totals_preserve_both_mixed_vat_spellings 통과. 상태 레이아웃, 디자인 소유권, Windows 소스 컴파일 통과.
+- 독립 출력 및 성능 검사에서 테스트 크레이트의 dispatch_location_label 미노출로 E0425 발생. tests/rust-migration/output/src/lib.rs에서 기존 shipping 함수를 재노출하고 기본 실행 필터에 포함되는 render_messages 선불/착불과 VAT 3상태 검사 추가. 운영 코드 및 검사 필터 변경 없음. 후속 CI와 실화면 확인 전 PARTIAL.
