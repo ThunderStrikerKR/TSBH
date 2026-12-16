@@ -3057,7 +3057,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"modal_editor_body_max_height(",0);
     expect(code,'let (field,button)=input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,"",required));');
     expect(code,'let (field,button)=input_action_controls(ui,"우편번호",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,""));');
-    expect(code,'address_search_controls(ui,"주소",FieldRow::WidePage,value,false)');
+    expect(code,'address_search_controls(ui,"기본주소",FieldRow::WidePage,value,false)');
     expect(code,"let stacked=input_action_is_stacked(line.available_width(),button_width);");
     expect(code,"line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner");
     expect(code,"body.add_enabled_ui(enabled,|form|{let minimum=editor_control_min(form);crate::popup::modal_section_stack(form,Some(minimum),draw)}).inner");
@@ -3460,10 +3460,10 @@ function auditMaximumFormHeight(source,file){
     exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
     exact("detail_rows","{field_rows(if editing{count}else{0})}");
     exact("input_action_extra_height","{ if input_action_is_stacked ( value_width , button_width ) { theme :: ACTION_STANDARD_HEIGHT . max ( theme :: INPUT_HEIGHT ) + theme :: SPACING } else { 0.0 } }");
-    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let checkbox_height = fulfillment_choice_height ( ctx , value_width ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 4 , 2.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let checkbox_height = fulfillment_choice_height ( ctx , value_width ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 5 , 3.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
     exact("fulfillment_choice_height","{let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2.max(theme::INPUT_HEIGHT)}");
     exact("fulfillment_choices","{\n    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);\n    crate::popup::modal_grid_row(ui,\"상품 인도 방식\",|line|{\n        crate::checkbox::compact_choice_group(line,\"dispatch-fulfillment\",selected,&labels,true);\n    });\n}");
-    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 6 , 6.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
+    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 7 , 7.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
     exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=editor_value_widths(ctx,body_width);\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
     exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
@@ -3529,7 +3529,7 @@ function maximumFormHeightSelfTest(root){
     ["settings_view.rs",'workspace,"business-editor-body",height,!busy','workspace,"business-editor-body",height-8.0,!busy'],
     ["settings_layout.rs","let height=transfer_body_height(ctx,area,width,role);","let height=transfer_body_height(ctx,area,width,role).min(670.0);"],
     ["settings_layout.rs","workspace.fixed_form_region(body,height,render)","workspace.fixed_form_region(body,height+16.0,render)"],
-    ["settings_layout.rs","(6,6.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
+    ["settings_layout.rs","(7,7.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
     ["settings_layout.rs","field_rows(2), // account and potentially visible legacy catalog","field_rows(1), // account and potentially visible legacy catalog"],
     ["settings_layout.rs","0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)]","0=>[field_rows(4),field_rows(1),detail_rows(editing,2),(0,0.0)]"],
     ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
@@ -4443,7 +4443,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_layout.rs","address_search_controls",[["input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,\"\",required))",1]]);
   check("settings_layout.rs","postcode_search_controls",[["input_action_controls(ui,\"우편번호\",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,\"\"))",1]]);
   check("settings_layout.rs","business_lookup_controls",[["line.add_enabled_ui(editable,|line|crate::input::fixed_hyphen_field(line,number,width,crate::input::FixedHyphenPattern::BusinessNumber,required)).inner",1]]);
-  check("settings_layout.rs","client_address_search_controls",[["address_search_controls(ui,\"주소\",FieldRow::WidePage,value,false)",1]]);
+  check("settings_layout.rs","client_address_search_controls",[["address_search_controls(ui,\"기본주소\",FieldRow::WidePage,value,false)",1]]);
   check("client_manager.rs","editor_fields",[["crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address)",1],["crate::input::flexible_text_field(",0],["crate::button::action_with_min_width(",0]]);
   check("input/mod.rs","reception_text_editor_at_click",[
     ["crate::highlight_native::fixed_text_edit_geometry(&mut placed,|placed|edit.show(placed))",1],
@@ -4625,22 +4625,22 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_detail_header",
-    "{ search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: ACTION_STANDARD_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { slot . add ( truncated_label ( typography :: address_detail_metadata ( postcode ) ) ) ; let status = checking . then_some ( \"선택 주소 확인 중…\" ) ; fixed_status_slot ( slot , slot . available_width ( ) , theme :: ACTION_STANDARD_HEIGHT , status , status , theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) ) ; } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"다시 검색\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) } ) }"
+    "{ search_action_row ( ui , theme :: ACTION_STANDARD_HEIGHT , button_width , | row , leading , width | { fixed_row ( row , Vec2 :: new ( leading , theme :: ACTION_STANDARD_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | slot | { slot . add ( truncated_label ( typography :: address_detail_metadata ( postcode ) ) ) ; let status = if checking { Some ( \"선택 주소 확인 중…\" ) } else { error } ; fixed_status_slot ( slot , slot . available_width ( ) , theme :: ACTION_STANDARD_HEIGHT , status , status , if error . is_some ( ) { theme :: message_ink ( theme :: MessageInkRole :: Danger ) } else { theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) } ) ; } ) ; row . add_space ( theme :: SPACE_8 ) ; crate :: button :: action_with_min_width ( row , \"다시 검색\" , theme :: ButtonRole :: Standard , enabled , width ) . clicked ( ) } ) }"
   ],
   [
     "ui_layout.rs",
     "search_detail_field",
-    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ; let base_galley = typography :: address_detail_primary_galley ( ui , base , width ) ; let base_width = base_galley . size ( ) . x . ceil ( ) ; let response = if base_galley . rows . len ( ) == 1 && base_width + theme :: SPACE_8 + SEARCH_DETAIL_INPUT_MIN_WIDTH <= width { fixed_row ( ui , Vec2 :: new ( width , theme :: INPUT_HEIGHT ) , Layout :: left_to_right ( Align :: Center ) , | row | { row . spacing_mut ( ) . item_spacing . x = theme :: SPACE_8 ; let ( rect , _ ) = row . shared_allocate_exact_size ( Vec2 :: new ( base_width , theme :: INPUT_HEIGHT ) , Sense :: hover ( ) ) ; let margin = typography :: form_input_text_margin ( ) ; let y = rect . center ( ) . y - base_galley . size ( ) . y * 0.5 + f32 :: from ( margin . top - margin . bottom ) * 0.5 ; row . painter ( ) . galley ( egui :: pos2 ( rect . left ( ) , y ) , base_galley , ink ) ; let input_width = ( width - base_width - theme :: SPACE_8 ) . clamp ( 1.0 , SEARCH_DETAIL_INPUT_MAX_WIDTH ) ; input ( row , input_width ) } ) . 1 } else { let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , base_galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min , base_galley , ink ) ; ui . add_space ( theme :: SPACE_8 ) ; input ( ui , width . min ( SEARCH_DETAIL_INPUT_MAX_WIDTH ) ) } ; if ! building . is_empty ( ) { ui . add_space ( theme :: SPACE_4 ) ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( building ) ) . wrap ( ) ) ; } response }"
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let ink = theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ; let base_galley = typography :: address_detail_primary_galley ( ui , base , width ) ; let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , base_galley . size ( ) . y ) , Sense :: hover ( ) ) ; ui . painter ( ) . galley ( rect . min , base_galley , ink ) ; if ! building . is_empty ( ) { ui . add_space ( theme :: SPACE_4 ) ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( building ) ) . wrap ( ) ) ; } ui . add_space ( theme :: SPACE_8 ) ; let label = if required { \"상세주소 (필수)\" } else { \"상세주소\" } ; ui . add ( egui :: Label :: new ( typography :: address_detail_metadata ( label ) ) . wrap ( ) ) ; ui . add_space ( theme :: SPACE_4 ) ; input ( ui , width ) }"
   ],
   [
     "ui_layout.rs",
     "search_detail_form",
-    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , ! editable , editable && ! ime_guard , button_width ) ; let response = search_detail_field ( form , base , building , | row , width | { row . add_enabled_ui ( editable , | row | crate :: input :: suggestion_text_field_with_hint ( row , detail , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , required ) ) . inner } ) ; ( back , response ) } ) . inner }"
+    "{ ui . scope ( | form | { form . spacing_mut ( ) . item_spacing . y = 0.0 ; let back = search_detail_header ( form , postcode , ! editable , error , editable && ! ime_guard , button_width ) ; let missing = required && detail . trim ( ) . is_empty ( ) ; let response = search_detail_field ( form , base , building , required , | row , width | { row . add_enabled_ui ( editable , | row | crate :: input :: suggestion_text_field_with_hint ( row , detail , width , detail_id , ime_guard , \"상세주소를 입력하세요.\" , missing ) ) . inner } ) ; ( back , response ) } ) . inner }"
   ],
   [
     "ui_layout.rs",
     "search_detail_geometry",
-    "{ let button_width = search_action_width ( ctx , & ctx . style ( ) ) ; let content_width = crate :: scrollbar :: fixed_form_content_width ( ( modal_width - 2.0 * theme :: MODAL_MASTER_CONTENT_INSET ) . max ( 1.0 ) ) ; let stacked = search_action_stacked ( content_width , button_width ) ; let ( primary_line , secondary_line ) = typography :: address_detail_line_heights ( ) ; let height = search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) + theme :: SPACE_8 + 3.0 * primary_line + theme :: SPACE_8 + theme :: INPUT_HEIGHT + theme :: SPACE_4 + 2.0 * secondary_line ; ( height , button_width ) }"
+    "{ let button_width = search_action_width ( ctx , & ctx . style ( ) ) ; let content_width = crate :: scrollbar :: fixed_form_content_width ( ( modal_width - 2.0 * theme :: MODAL_MASTER_CONTENT_INSET ) . max ( 1.0 ) ) ; let stacked = search_action_stacked ( content_width , button_width ) ; let ( primary_line , secondary_line ) = typography :: address_detail_line_heights ( ) ; let height = search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) + theme :: SPACE_8 + 2.0 * primary_line + theme :: SPACE_8 + theme :: INPUT_HEIGHT + 2.0 * theme :: SPACE_4 + 2.0 * secondary_line ; ( height , button_width ) }"
   ],
   [
     "ui_layout.rs",
@@ -4650,7 +4650,7 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_result_row",
-    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let pad = theme :: SPACE_8 ; let postcode_width = if postcode . is_some ( ) { SEARCH_POSTCODE_WIDTH . min ( ( width / 3.0 ) . max ( 1.0 ) ) } else { 0.0 } ; let address_width = ( width - 2.0 * pad - if postcode . is_some ( ) { pad + postcode_width } else { 0.0 } ) . max ( 1.0 ) ; let selection = crate :: highlight :: palette ( crate :: highlight :: Role :: Selected ) ; let main_ink = if selected { selection . ink . unwrap_or_else ( || theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ) } else { theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) } ; let sub_ink = if selected { main_ink } else { theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) } ; let address = ui . painter ( ) . layout ( address . to_owned ( ) , typography :: body_font ( ) , main_ink , address_width ) ; let postal = postcode . map ( | text | ui . painter ( ) . layout ( text . to_owned ( ) , typography :: metadata_font ( ) , sub_ink , postcode_width ) ) ; let content_height = address . size ( ) . y . max ( postal . as_ref ( ) . map_or ( 0.0 , | g | g . size ( ) . y ) ) ; let height = ( 2.0 * pad + content_height ) . max ( theme :: INPUT_HEIGHT ) ; let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , height ) , Sense :: hover ( ) ) ; let response = ui . interact ( rect , id , if enabled { Sense :: click ( ) } else { Sense :: hover ( ) } ) ; crate :: table :: paint_management_table_row_rule ( ui . painter ( ) , rect ) ; if selected { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Selected ) ; } else if enabled && response . has_focus ( ) { crate :: highlight :: paint_outline ( ui . painter ( ) , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Focus ) ; } else if enabled && response . hovered ( ) { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: RowHover ) ; } let painter = ui . painter ( ) ; let y = rect . center ( ) . y - content_height * 0.5 ; painter . galley ( egui :: pos2 ( rect . left ( ) + pad , y ) , address , main_ink ) ; if let Some ( postal ) = postal { let postal_y = rect . center ( ) . y - postal . size ( ) . y * 0.5 ; painter . galley ( egui :: pos2 ( rect . right ( ) - pad - postal . size ( ) . x , postal_y ) , postal , sub_ink ) ; } response }"
+    "{ let width = ui . available_width ( ) . max ( 1.0 ) ; let pad = theme :: SPACE_8 ; if postcode . is_some ( ) { ui . add_space ( theme :: SPACE_8 ) ; } let postcode_width = if postcode . is_some ( ) { SEARCH_POSTCODE_WIDTH . min ( ( width / 3.0 ) . max ( 1.0 ) ) } else { 0.0 } ; let address_width = ( width - 2.0 * pad - if postcode . is_some ( ) { pad + postcode_width } else { 0.0 } ) . max ( 1.0 ) ; let selection = crate :: highlight :: palette ( crate :: highlight :: Role :: Selected ) ; let main_ink = if selected { selection . ink . unwrap_or_else ( || theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) ) } else { theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) } ; let sub_ink = if selected { main_ink } else { theme :: text_ink ( theme :: TextRole :: Metadata , theme :: TextState :: Normal ) } ; let address = ui . painter ( ) . layout ( address . to_owned ( ) , typography :: body_font ( ) , main_ink , address_width ) ; let postal = postcode . map ( | text | ui . painter ( ) . layout ( text . to_owned ( ) , typography :: metadata_font ( ) , sub_ink , postcode_width ) ) ; let content_height = address . size ( ) . y . max ( postal . as_ref ( ) . map_or ( 0.0 , | g | g . size ( ) . y ) ) ; let height = ( 2.0 * pad + content_height ) . max ( theme :: INPUT_HEIGHT ) ; let ( rect , _ ) = ui . shared_allocate_exact_size ( Vec2 :: new ( width , height ) , Sense :: hover ( ) ) ; let response = ui . interact ( rect , id , if enabled { Sense :: click ( ) } else { Sense :: hover ( ) } ) ; crate :: table :: paint_management_table_row_rule ( ui . painter ( ) , rect ) ; if selected { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Selected ) ; } else if enabled && response . has_focus ( ) { crate :: highlight :: paint_outline ( ui . painter ( ) , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: Focus ) ; } else if enabled && response . hovered ( ) { crate :: highlight :: paint ( ui , rect , crate :: highlight :: Geometry :: TableRow , crate :: highlight :: Role :: RowHover ) ; } let painter = ui . painter ( ) ; let y = rect . center ( ) . y - content_height * 0.5 ; painter . galley ( egui :: pos2 ( rect . left ( ) + pad , y ) , address , main_ink ) ; if let Some ( postal ) = postal { let postal_y = rect . center ( ) . y - postal . size ( ) . y * 0.5 ; painter . galley ( egui :: pos2 ( rect . right ( ) - pad - postal . size ( ) . x , postal_y ) , postal , sub_ink ) ; } response }"
   ],
   [
     "ui_layout.rs",
@@ -4660,7 +4660,7 @@ const addressDetailOwners=[
   [
     "address_search_popup.rs",
     "detail_controls",
-    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending && self . detail_address . trim ( ) . is_empty ( ) ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , & mut self . detail_address , detail_id , editable , ime_guard , required , button_width ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
+    "{ let Some ( ( _ , item ) ) = self . selected . and_then ( | i | self . items . get ( i ) ) else { return false } ; let Some ( base ) = self . form . address ( item ) else { return false } ; let editable = ! self . selection_locked ( ) ; let required = self . detail_pending ; let postcode = if item . postcode . is_empty ( ) { \"미등록\" } else { item . postcode . as_str ( ) } ; let ( back , response ) = ui_layout :: search_detail_form ( ui , postcode , base , item . building . as_str ( ) , self . verify_error . as_deref ( ) , & mut self . detail_address , detail_id , editable , ime_guard , required , button_width ) ; if editable && self . focus_detail { response . request_focus ( ) ; response . scroll_to_me ( None ) ; self . focus_detail = false ; } back }"
   ],
   [
     "typography.rs",
@@ -4708,11 +4708,11 @@ const addressDetailConstants=[
   ],
   [
     "ui_layout.rs",
-    "const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;"
+    "input(ui,width)"
   ],
   [
     "ui_layout.rs",
-    "const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;"
+    "let label=if required{\"상세주소 (필수)\"}else{\"상세주소\"};"
   ]
 ];
 const addressDetailPrelude="let detail_stage=self.detail_open;\n        let width=if detail_stage{\n            popup::modal_bounded_content_width(work_area.width(),theme::ADDRESS_DETAIL_MODAL_WIDTH)\n        }else{popup::modal_wide_content_width(work_area.width())};\n        let (body_height,detail_button_width)=if detail_stage{\n            let (preferred,button_width)=ui_layout::search_detail_geometry(ctx,width);\n            (preferred.min(popup::modal_editor_body_max_height(work_area.height())),button_width)\n        }else{(popup::modal_editor_body_max_height(work_area.height().min(PREFERRED_HEIGHT)),0.0)};\n        let height=body_height+theme::MODAL_HEADER_HEIGHT+\n            theme::MODAL_MASTER_WORKSPACE_GAP+popup::modal_workspace_footer_reserve();\n        ";
@@ -4738,17 +4738,17 @@ const addressDetailMutations=[
   ["address_search_popup.rs","show","self.error.is_some(),more,button_width","false,more,button_width"],
   ["ui_layout.rs","search_detail_form","row.add_enabled_ui(editable,|row|","row.add_enabled_ui(true,|row|"],
   ["ui_layout.rs","search_detail_form","detail,width,detail_id,ime_guard,","detail,width+500.0,detail_id,ime_guard,"],
-  ["ui_layout.rs","search_detail_form","!editable,editable&&!ime_guard,button_width","!editable,true,button_width"],
+  ["ui_layout.rs","search_detail_form","!editable,error,editable&&!ime_guard,button_width","!editable,error,true,button_width"],
   ["address_search_popup.rs","detail_controls","&mut self.detail_address,detail_id,editable,ime_guard,required,button_width","&mut self.detail_address,detail_id,editable,ime_guard,false,button_width"],
   [
     "ui_layout.rs","search_detail_field",
-    "input(row,input_width)",
-    "input(row,input_width.max(500.0))"
+    "input(ui,width)",
+    "input(ui,width.min(260.0))"
   ],
   [
     "ui_layout.rs","search_detail_field",
-    "input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))",
-    "{let _=input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH));unreachable!()}"
+    "input(ui,width)",
+    "{let _=input(ui,width);unreachable!()}"
   ],
   [
     "typography.rs","",
@@ -4767,8 +4767,8 @@ const addressDetailMutations=[
   ],
   [
     "ui_layout.rs","search_detail_field",
-    "let response=if base_galley.rows.len()==1",
-    "let response=if false&&base_galley.rows.len()==1"
+    "let label=if required",
+    "let label=if false&&required"
   ],
   [
     "address_search_popup.rs","show",
@@ -4787,8 +4787,8 @@ const addressDetailMutations=[
   ],
   [
     "ui_layout.rs","search_detail_geometry",
-    "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +3.0*primary_line",
-    "0.0+theme::SPACE_8\n        +3.0*primary_line"
+    "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +2.0*primary_line",
+    "0.0+theme::SPACE_8\n        +2.0*primary_line"
   ],
   [
     "ui_layout.rs","search_detail_form",

@@ -357,6 +357,20 @@ pub fn patch(mut changes:Value,expected:Value)->Result<Value,String>{
     }
     validate(changes.as_object().ok_or("설정 변경 객체 오류")?,
         expected.as_object().ok_or("설정 기준값 객체 오류")?)?;
+    // Combined address forms store the full verified value, unlike sender profiles.
+    // Recheck only newly selected or edited proofs; unrelated legacy records stay untouched.
+    for key in ["dispatchLocations","businessProfiles"]{
+        if let Some(rows)=changes.get_mut(key).and_then(Value::as_array_mut){
+            let previous=expected[key].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            for row in rows{
+                if !row["officialAddress"].is_object(){continue;}
+                let old=previous.iter().find(|r|r["id"]==row["id"]).unwrap_or(&Value::Null);
+                if old["officialAddress"]!=row["officialAddress"]{
+                    crate::address_service::verify_master_address(old,row)?;
+                }
+            }
+        }
+    }
     let notice=verify_sender_changes(&mut changes,&expected)?;
     let mut result=if using_business(){
         let archive_changed=changes.get("excelDirectory").is_some();

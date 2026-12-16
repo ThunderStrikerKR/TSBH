@@ -50,7 +50,7 @@ impl FieldKind {
 /// Shared construction for single-line text and numeric editors. Wrappers
 /// retain their semantic font, allocation, focus and business behavior.
 pub(crate) fn singleline_editor<'a>(
-    value:&'a mut String,font:impl Into<egui::FontSelection>,width:f32,
+    value:&'a mut dyn egui::TextBuffer,font:impl Into<egui::FontSelection>,width:f32,
     align:Align,margin:egui::Margin
 )->egui::TextEdit<'a>{
     egui::TextEdit::singleline(value).font(font)
@@ -702,7 +702,7 @@ pub(crate) fn money_field_with_unit(
 /// Shared single-line free-text editor for inline manual cells and search.
 /// Uses the same font, internal margin and height as the standard field role.
 pub(crate) fn flexible_text_field(
-    ui:&mut Ui, value:&mut String, width:f32, placeholder:&str
+    ui:&mut Ui, value:&mut dyn egui::TextBuffer, width:f32, placeholder:&str
 )->Response {
     flexible_text_field_with_required(ui,value,width,placeholder,false)
 }
@@ -711,7 +711,7 @@ pub(crate) fn flexible_text_field(
 /// selected text. Required inputs replace the native frame at its original
 /// background paint position, without changing native editing or geometry.
 pub(crate) fn flexible_text_field_with_required(
-    ui:&mut Ui,value:&mut String,width:f32,placeholder:&str,required:bool
+    ui:&mut Ui,value:&mut dyn egui::TextBuffer,width:f32,placeholder:&str,required:bool
 )->Response{
     let width=form_field_width(ui,width);
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,

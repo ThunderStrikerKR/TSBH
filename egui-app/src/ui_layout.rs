@@ -315,8 +315,6 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
 
 const SEARCH_ACTION_WIDTH:f32=96.0;
 const SEARCH_POSTCODE_WIDTH:f32=76.0;
-const SEARCH_DETAIL_INPUT_MIN_WIDTH:f32=220.0;
-const SEARCH_DETAIL_INPUT_MAX_WIDTH:f32=260.0;
 
 // The two search toolbars share one measured caption budget per render.
 fn search_action_width(ctx:&egui::Context,style:&egui::Style)->f32{
@@ -392,69 +390,57 @@ pub(crate) fn search_status_row(ui:&mut Ui,status:&str,has_error:bool,more:Optio
 }
 
 /// Selected-address header separates postal metadata from transient status.
-fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,enabled:bool,button_width:f32)->bool{
+fn search_detail_header(ui:&mut Ui,postcode:&str,checking:bool,error:Option<&str>,enabled:bool,button_width:f32)->bool{
     search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
         fixed_row(row,Vec2::new(leading,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|slot|{
             slot.add(truncated_label(typography::address_detail_metadata(postcode)));
-            let status=checking.then_some("선택 주소 확인 중…");
+            let status=if checking{Some("선택 주소 확인 중…")}else{error};
             fixed_status_slot(slot,slot.available_width(),theme::ACTION_STANDARD_HEIGHT,status,status,
-                theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal));
+                if error.is_some(){theme::message_ink(theme::MessageInkRole::Danger)}else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)});
         });
         row.add_space(theme::SPACE_8);
         crate::button::action_with_min_width(row,"다시 검색",theme::ButtonRole::Standard,enabled,width).clicked()
     })
 }
 
-/// Keep the full base address readable; only pair it with the detail editor
-/// when the minimum input width fits. Metadata is not an interaction target.
-fn search_detail_field(ui:&mut Ui,base:&str,building:&str,
+/// A selected address is one block. Editing always starts below that block.
+fn search_detail_field(ui:&mut Ui,base:&str,building:&str,required:bool,
     input:impl FnOnce(&mut Ui,f32)->egui::Response)->egui::Response{
     let width=ui.available_width().max(1.0);
     let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
     let base_galley=typography::address_detail_primary_galley(ui,base,width);
-    let base_width=base_galley.size().x.ceil();
-    let response=if base_galley.rows.len()==1&&base_width+theme::SPACE_8+SEARCH_DETAIL_INPUT_MIN_WIDTH<=width{
-        fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),Layout::left_to_right(Align::Center),|row|{
-            row.spacing_mut().item_spacing.x=theme::SPACE_8;
-            let (rect,_)=row.shared_allocate_exact_size(Vec2::new(base_width,theme::INPUT_HEIGHT),Sense::hover());
-            let margin=typography::form_input_text_margin();
-            let y=rect.center().y-base_galley.size().y*0.5+
-                f32::from(margin.top-margin.bottom)*0.5;
-            row.painter().galley(egui::pos2(rect.left(),y),base_galley,ink);
-            let input_width=(width-base_width-theme::SPACE_8).clamp(1.0,SEARCH_DETAIL_INPUT_MAX_WIDTH);
-            input(row,input_width)
-        }).1
-    }else{
-        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
-        ui.painter().galley(rect.min,base_galley,ink);
-        ui.add_space(theme::SPACE_8);
-        input(ui,width.min(SEARCH_DETAIL_INPUT_MAX_WIDTH))
-    };
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,base_galley.size().y),Sense::hover());
+    ui.painter().galley(rect.min,base_galley,ink);
     if !building.is_empty(){
         ui.add_space(theme::SPACE_4);
         ui.add(egui::Label::new(typography::address_detail_metadata(building)).wrap());
     }
-    response
+    ui.add_space(theme::SPACE_8);
+    let label=if required{"상세주소 (필수)"}else{"상세주소"};
+    ui.add(egui::Label::new(typography::address_detail_metadata(label)).wrap());
+    ui.add_space(theme::SPACE_4);
+    input(ui,width)
 }
 
 /// The confirmation role owns native input, semantic text and space budget.
 /// Callers provide data, focus identity, interaction state and measured action budget.
-pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&str,
+pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&str,error:Option<&str>,
     detail:&mut String,detail_id:egui::Id,editable:bool,ime_guard:bool,required:bool,
     button_width:f32)->(bool,egui::Response){
     ui.scope(|form|{
         form.spacing_mut().item_spacing.y=0.0;
-        let back=search_detail_header(form,postcode,!editable,editable&&!ime_guard,button_width);
-        let response=search_detail_field(form,base,building,|row,width|{
+        let back=search_detail_header(form,postcode,!editable,error,editable&&!ime_guard,button_width);
+        let missing=required&&detail.trim().is_empty();
+        let response=search_detail_field(form,base,building,required,|row,width|{
             row.add_enabled_ui(editable,|row|
                 crate::input::suggestion_text_field_with_hint(row,detail,width,detail_id,ime_guard,
-                    "상세주소를 입력하세요.",required)).inner
+                    "상세주소를 입력하세요.",missing)).inner
         });
         (back,response)
     }).inner
 }
 
-/// Reserve the maximum supported presentation capacity at this modal width,
+/// Reserve two address lines, one building line and a persistent label,
 /// not the currently selected string length. The flow master owns two insets;
 /// the fixed form owner reserves the native rail and clearance.
 pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f32){
@@ -464,7 +450,7 @@ pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f
     let stacked=search_action_stacked(content_width,button_width);
     let (primary_line,secondary_line)=typography::address_detail_line_heights();
     let height=search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8
-        +3.0*primary_line+theme::SPACE_8+theme::INPUT_HEIGHT+theme::SPACE_4+2.0*secondary_line;
+        +2.0*primary_line+theme::SPACE_8+theme::INPUT_HEIGHT+2.0*theme::SPACE_4+2.0*secondary_line;
     (height,button_width)
 }
 
@@ -483,6 +469,7 @@ pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,postcode:Opt
     selected:bool,enabled:bool)->egui::Response{
     let width=ui.available_width().max(1.0);
     let pad=theme::SPACE_8;
+    if postcode.is_some(){ui.add_space(theme::SPACE_8);}
     let postcode_width=if postcode.is_some(){SEARCH_POSTCODE_WIDTH.min((width/3.0).max(1.0))}else{0.0};
     let address_width=(width-2.0*pad-if postcode.is_some(){pad+postcode_width}else{0.0}).max(1.0);
     let selection=crate::highlight::palette(crate::highlight::Role::Selected);
@@ -998,7 +985,7 @@ mod address_detail_hierarchy_tests{
                                 let (_,measured)=crate::popup::modal_flow_workspace_measured(ui,|master|{
                                     master.header("주소 검색","닫기",true);
                                     master.fixed_form_region("address detail regression",budget,|form|{
-                                        let (_,response)=search_detail_form(form,"11652",base,building,&mut value,
+                                        let (_,response)=search_detail_form(form,"11652",base,building,None,&mut value,
                                             egui::Id::new("address detail regression"),!checking,false,false,button_width);
                                         editor=response.rect;
                                     });
@@ -1016,20 +1003,18 @@ mod address_detail_hierarchy_tests{
                     let postal=painted_text_rects(&output,"11652")[0].0;
                     let main=painted_text_rects(&output,base)[0].0;
                     assert_eq!(typography::address_detail_primary_font().size,16.0);
-                    assert!(editor.width()<=261.0&&editor.width()>0.0,"{width}/{scale}: {editor:?}");
+                    assert!(editor.width()<=body.width()+1.0&&editor.width()>0.0,"{width}/{scale}: {editor:?}");
                     assert!(postal.bottom()<=main.top()+1.0);
                     assert!(editor.bottom()<=footer.top()+1.0);
                     if !building.is_empty(){
                         let secondary=painted_text_rects(&output,building)[0].0;
-                        assert!(secondary.top()>=editor.bottom()-1.0);
+                        assert!(secondary.top()>=main.bottom()-1.0 && secondary.bottom()<=editor.top()+1.0);
                         assert!((main.left()-secondary.left()).abs()<=1.0);
                     }
-                    if width==660.0&&!checking{
-                        assert!(editor.left()>=main.right());
-                        assert!((editor.width()-260.0).abs()<=1.0);
-                    }else if width==200.0{
-                        assert!(editor.top()>=main.bottom()-1.0);
-                    }
+                    let label=painted_text_rects(&output,"상세주소")[0].0;
+                    assert!(label.top()>=main.bottom()-1.0 && editor.top()>=label.bottom()-1.0);
+                    assert!((editor.left()-main.left()).abs()<=1.0);
+                    if width==660.0{assert!(editor.width()>500.0);}
                 }
             }
         }

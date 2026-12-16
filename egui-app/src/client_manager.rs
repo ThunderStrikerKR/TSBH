@@ -125,6 +125,7 @@ pub struct ClientManager {
     error:Option<String>,
     changed:bool,
     draft:Option<Value>,
+    address_parts:Option<crate::address_search_popup::AddressParts>,
     address_popup:Option<crate::address_search_popup::AddressSearchPopup>,
     original:Option<Value>,
     expected_client:Value,
@@ -156,7 +157,7 @@ impl ClientManager {
             state:Value::Null,list_cache:Default::default(),ready:false,loading,saving:None,
             search_job:Default::default(),matches:Vec::new(),matches_query:String::new(),search:String::new(),
             sort:None,error:None,changed:false,
-            draft:None,address_popup:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
+            draft:None,address_parts:None,address_popup:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
             exception_id:String::new(),exception_price:String::new(),
             tag_input:String::new(),tag_notice:None,
             show_messages:false,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),messages:None,excel:crate::product_excel_ui::ProductExcelUi::for_clients(),
@@ -234,6 +235,7 @@ impl ClientManager {
         self.expected_client=self.clients().iter()
             .find(|row|field(row,"id")==field(&client,"id"))
             .cloned().unwrap_or(Value::Null);
+        self.address_parts=crate::address_search_popup::AddressParts::restore(&client);
         self.original=Some(client.clone());
         self.draft=Some(client);
         self.error=None;
@@ -594,14 +596,13 @@ impl ClientManager {
         self.search_tag_editor(ui,draft);
         crate::ui_primitives::section_divider(ui);
         crate::ui_primitives::section_title(ui,"주소 / 전화번호");
-        let mut address=field(draft,"address").to_owned();
-        let (changed,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address);
-        if changed{
-            draft["address"]=json!(address);
-            if let Some(o)=draft.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}
-        }
-        if open{self.address_popup=Some(crate::address_search_popup::AddressSearchPopup::new(
-            field(draft,"address"),None,&draft["officialAddress"]));}
+        use crate::settings_view::settings_layout::{address_detail,address_value,FieldRow};
+        use crate::address_search_popup::AddressParts;
+        address_value(ui,"우편번호",FieldRow::WidePage,field(draft,"postcode"));
+        let mut address=self.address_parts.as_ref().map(|p|p.base.as_str()).unwrap_or_else(||field(draft,"address"));
+        let (_,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address);
+        address_detail(ui,FieldRow::WidePage,draft,self.address_parts.as_mut());
+        if open{self.address_popup=Some(AddressParts::chooser(self.address_parts.as_ref(),draft));}
         client_form_pair(ui,draft,
             |left,draft|label_edit(left,draft,"phone","전화번호"),
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
@@ -835,9 +836,7 @@ impl ClientManager {
             if let Some(choice)=self.address_popup.as_mut().and_then(|p|p.show(ctx,work_area,true)){
                 self.address_popup=None;
                 if let crate::address_search_popup::Choice::Selected(result)=choice{
-                    draft["address"]=result["normalizedAddress"].clone();
-                    draft["postcode"]=result["postcode"].clone();
-                    draft["officialAddress"]=result["officialAddress"].clone();
+                    self.address_parts=Some(crate::address_search_popup::AddressParts::selected(&mut draft,&result));
                 }
             }
             self.draft=Some(draft);return;

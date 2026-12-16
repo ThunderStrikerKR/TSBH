@@ -207,23 +207,41 @@ pub(super) fn managed_directory_controls(ui:&mut Ui,label:&str,caption:&str,sele
     }).1.clicked()
 }
 pub(super) fn address_search_controls(
-    ui:&mut Ui,label:&str,row:FieldRow,value:&mut String,required:bool,
+    ui:&mut Ui,label:&str,row:FieldRow,value:&mut dyn egui::TextBuffer,required:bool,
 )->(bool,bool){
     let (field,button)=input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,
         |slot,width|crate::input::flexible_text_field_with_required(slot,value,width,"",required));
     (field.changed(),button.clicked())
 }
 
+pub(crate) fn address_detail(ui:&mut Ui,row:FieldRow,data:&mut serde_json::Value,parts:Option<&mut crate::address_search_popup::AddressParts>){
+    let mut empty=String::new();
+    let enabled=parts.is_some();
+    let mut parts=parts;
+    let value=parts.as_deref_mut().map(|p|&mut p.detail).unwrap_or(&mut empty);
+    let changed=ui.add_enabled_ui(enabled,|ui|
+        form_text_controls(ui,"상세주소",row,FormTextRole::Full,value,false)).inner.changed();
+    if changed{if let Some(p)=parts{p.apply_detail(data);}}
+}
+
+/// An immutable TextBuffer still allows selection and copying.
+pub(crate) fn address_value(ui:&mut Ui,label:&str,row:FieldRow,mut value:&str){
+    row.render(ui,label,60.0,|line|{
+        let width=line.available_width();
+        crate::input::flexible_text_field(line,&mut value,width,"")
+    });
+}
+
 /// Postal-code search owns its shorter input budget; it is not a full address.
-pub(super) fn postcode_search_controls(ui:&mut Ui,row:FieldRow,value:&mut String)->(bool,bool){
+pub(super) fn postcode_search_controls(ui:&mut Ui,row:FieldRow,value:&mut dyn egui::TextBuffer)->(bool,bool){
     let (field,button)=input_action_controls(ui,"우편번호",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,
         InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,""));
     (field.changed(),button.clicked())
 }
 
 /// The client editor shares the address role, while retaining its wide label family.
-pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut String)->(bool,bool){
-    address_search_controls(ui,"주소",FieldRow::WidePage,value,false)
+pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut dyn egui::TextBuffer)->(bool,bool){
+    address_search_controls(ui,"기본주소",FieldRow::WidePage,value,false)
 }
 
 pub(super) fn business_lookup_controls(
@@ -263,7 +281,7 @@ pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
         let checkbox_height=fulfillment_choice_height(ctx,value_width);
         let address_height=theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width);
         [
-            (4,2.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
+            (5,3.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
             if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},
         ]
     })
@@ -291,7 +309,7 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
             (9,9.0*theme::INPUT_HEIGHT+lookup_extra),
             // Email, subsidiary number, optional heading, address, industry,
             // category; reserve the fully expanded branch plus its lookup.
-            (6,6.0*theme::INPUT_HEIGHT+address_extra),
+            (7,7.0*theme::INPUT_HEIGHT+address_extra),
             field_rows(2), // account and potentially visible legacy catalog
             detail_rows(editing,2),
         ]

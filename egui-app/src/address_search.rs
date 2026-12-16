@@ -1211,9 +1211,13 @@ fn related_matches(tx:&Transaction<'_>,c:&Candidate,lot:&str)->Result<bool,Strin
         rusqlite::params![c.id.0,c.id.1,c.id.2,c.id.3,c.id.4,lot],|r|r.get(0)).map_err(db_error)
 }
 
+pub(crate) fn combined_address(base:&str,detail:&str)->String{
+    if detail.trim().is_empty(){base.to_owned()}else{format!("{base} {}",detail.trim())}
+}
+
 fn selection_result(c:&Candidate,base:&str,detail:&str,date:&str)->Result<Value,String>{
     if base.is_empty(){return Err("선택한 기본주소가 없습니다.".into())}
-    let combined=if detail.trim().is_empty(){base.to_owned()}else{format!("{base} {}",detail.trim())};
+    let combined=combined_address(base,detail);
     let code=if c.postcode.len()==5&&digits(&c.postcode){c.postcode.clone()}else{String::new()};
     let official=if code.is_empty(){Value::Null}else{json!({
         "roadAddressManagementNo":c.id.0,"roadAddress":c.road,"jibunAddress":c.jibun,

@@ -64,6 +64,7 @@ pub(crate) struct AddressSearchPopup{
     archive_chain:String,
     detail_address:String,
     refine:bool,
+    verify_error:Option<String>,
     error:Option<String>,
     focus_search:bool,
     composing:bool,
@@ -72,6 +73,51 @@ pub(crate) struct AddressSearchPopup{
 }
 fn field<'a>(value:&'a Value,key:&str)->&'a str{value[key].as_str().unwrap_or("")}
 fn result_id(epoch:u64,target:ResultTarget)->Id{Id::new((WINDOW,"result",epoch,target))}
+/// Editor-only split. Never infer a boundary in an unverified legacy string.
+#[derive(Default)]
+pub(crate) struct AddressParts{
+    pub(crate) base:String,
+    pub(crate) detail:String,
+}
+pub(crate) fn bound_address(row:&Value)->bool{
+    let proof=&row["officialAddress"];
+    let code=field(row,"postcode");
+    !field(row,"address").is_empty() && field(proof,"verifiedAddress")==field(row,"address")
+        && code.len()==5 && code.bytes().all(|b|b.is_ascii_digit()) && field(proof,"postcode")==code
+}
+impl AddressParts{
+    pub(crate) fn restore(row:&Value)->Option<Self>{
+        if !bound_address(row){return None;}
+        let proof=&row["officialAddress"];
+        let base=field(proof,"matchedAddress");
+        let detail=field(proof,"detailAddress");
+        if base.is_empty()||address_search::combined_address(base,detail)!=field(row,"address"){return None;}
+        Some(Self{base:base.to_owned(),detail:detail.to_owned()})
+    }
+    pub(crate) fn selected(row:&mut Value,result:&Value)->Self{
+        for (key,source) in [("address","normalizedAddress"),("postcode","postcode"),("officialAddress","officialAddress")]{
+            row[key]=result[source].clone();
+        }
+        Self{base:field(result,"baseAddress").to_owned(),detail:field(result,"detailAddress").to_owned()}
+    }
+    pub(crate) fn apply_detail(&self,row:&mut Value){
+        if self.base.is_empty(){return;}
+        let combined=address_search::combined_address(&self.base,&self.detail);
+        if field(row,"address")==combined{return;}
+        if bound_address(row)&&field(&row["officialAddress"],"matchedAddress")==self.base{
+            // This draft is rechecked against the official identity by verify_master_address.
+            row["officialAddress"]["verifiedAddress"]=Value::String(combined.clone());
+            row["officialAddress"]["detailAddress"]=Value::String(self.detail.trim().to_owned());
+        }
+        row["address"]=Value::String(combined);
+    }
+    pub(crate) fn chooser(parts:Option<&Self>,row:&Value)->AddressSearchPopup{
+        match parts{
+            Some(p)=>AddressSearchPopup::new(&p.base,Some(&p.detail),&row["officialAddress"]),
+            None=>AddressSearchPopup::new(field(row,"address"),None,&row["officialAddress"]),
+        }
+    }
+}
 impl AddressSearchPopup{
     /// For split forms, detail is Some (including an empty detail).
     /// For a combined address, only bound evidence may identify old detail.
@@ -87,14 +133,14 @@ impl AddressSearchPopup{
             job:LatestJob::default(),request:None,
             due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
             visible_count:0,selected:None,data_date:String::new(),archive_chain:String::new(),
-            detail_address:String::new(),refine:false,error:None,
+            detail_address:String::new(),refine:false,verify_error:None,error:None,
             focus_search:true,composing:false,scroll_selected:false,list_epoch:0}
     }
     fn reset_results(&mut self){
         self.job.invalidate();
         self.request=None;self.due=None;self.items=Vec::new();self.visible_count=0;self.selected=None;
         self.data_date.clear();self.archive_chain.clear();self.query_detail.clear();self.detail_address.clear();
-        self.refine=false;self.detail_pending=false;self.error=None;self.scroll_selected=false;
+        self.verify_error=None;self.refine=false;self.detail_pending=false;self.error=None;self.scroll_selected=false;
         self.form=AddressForm::Road;self.cursor=None;self.detail_open=false;self.focus_detail=false;self.verified=None;
         self.list_epoch=self.list_epoch.wrapping_add(1);
     }
@@ -125,7 +171,15 @@ impl AddressSearchPopup{
     fn poll(&mut self){
         let Some(answer)=self.job.poll()else{return};
         let Some(request)=self.request.take()else{return};
+        self.finish_request(request,answer);
+    }
+    fn finish_request(&mut self,request:Request,answer:Result<Answer,String>){
         match (request,answer){
+            (Request::Verify,Err(error))=>{
+                // Keep only this draft. Retry always revalidates the original snapshot.
+                self.verify_error=Some(error);
+                self.focus_detail=true;
+            }
             (_,Err(error))=>{
                 self.reset_results();self.error=Some(error);self.focus_search=true;
             }
@@ -165,16 +219,16 @@ impl AddressSearchPopup{
                 else{"주소 검색 중…".into()}
         }
         if self.due.is_some(){return "주소 검색 중…".into()}
-        if self.data_date.is_empty(){return "도로명, 지번, 건물명 또는 우편번호를 입력하세요.".into()}
+        if self.data_date.is_empty(){return "도로명·지번·건물명·우편번호 검색".into()}
         if self.detail_pending{
             return if self.items.is_empty(){"기본주소와 상세주소를 확인하고 다시 검색하세요.".into()}
                 else if self.detail_address.trim().is_empty(){
-                    format!("{}건 표시 / 상세주소 직접 입력 또는 검색어 수정",self.visible_count)
+                    format!("{}건 표시 / 상세주소 입력 필요",self.visible_count)
                 }else{format!("{}건 표시 / 입력한 상세주소 확인",self.visible_count)}
         }
         if self.refine{
             return if self.items.is_empty(){"지역명이나 건물번호를 추가해 주세요.".into()}
-                else{format!("{}건 표시 / 검색 범위를 좁히면 더 정확하게 찾을 수 있습니다.",self.visible_count)}
+                else{format!("{}건 표시 / 지역명 추가 권장",self.visible_count)}
         }
         if self.items.is_empty(){return "검색 결과가 없습니다.".into()}
         format!("{}건 표시",self.visible_count)
@@ -218,6 +272,7 @@ impl AddressSearchPopup{
         let candidate=item.json(*score);
         let detail=self.detail_address.clone();
         let date=self.data_date.clone();let chain=self.archive_chain.clone();let form=self.form.code();
+        self.verify_error=None;
         self.request=Some(Request::Verify);
         self.job.submit(ctx.clone(),move||address_search::verify_selection(&candidate,&date,&chain,form,&detail).map(Answer::Verified));
     }
@@ -231,6 +286,7 @@ impl AddressSearchPopup{
         let Some((_,item))=self.items.get(index)else{return};
         if form.address(item).is_none(){return}
         if self.selected!=Some(index){
+            self.verify_error=None;
             self.detail_address=if self.selected.is_none(){self.initial_detail(item)}else{String::new()};
         }
         self.form=form;
@@ -239,8 +295,9 @@ impl AddressSearchPopup{
         self.detail_open=true;self.focus_detail=true;self.focus_search=false;
         self.scroll_selected=false;
     }
-    fn back_to_search(&mut self){
+    fn back_to_search(&mut self,ctx:&Context){
         if self.selection_locked(){return}
+        if self.verify_error.is_some(){self.search_now(ctx);self.focus_search=true;return;}
         // Keep query, candidates, epoch, selected draft and native scroll ID.
         self.detail_open=false;self.focus_detail=false;self.focus_search=true;
         self.scroll_selected=false;
@@ -249,9 +306,9 @@ impl AddressSearchPopup{
         let Some((_,item))=self.selected.and_then(|i|self.items.get(i))else{return false};
         let Some(base)=self.form.address(item)else{return false};
         let editable=!self.selection_locked();
-        let required=self.detail_pending&&self.detail_address.trim().is_empty();
+        let required=self.detail_pending;
         let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
-        let (back,response)=ui_layout::search_detail_form(ui,postcode,base,item.building.as_str(),
+        let (back,response)=ui_layout::search_detail_form(ui,postcode,base,item.building.as_str(),self.verify_error.as_deref(),
             &mut self.detail_address,detail_id,editable,ime_guard,required,button_width);
         if editable&&self.focus_detail{
             response.request_focus();
@@ -281,8 +338,7 @@ impl AddressSearchPopup{
     /// no extra full-screen Foreground Area is introduced.
     pub(crate) fn show(&mut self,ctx:&Context,work_area:Rect,nested:bool)->Option<Choice>{
         if !nested{popup::modal_backdrop(ctx,"shared-address-search-backdrop",false);}
-        // Poll verification while the search UI is not rendered. Errors
-        // reopen the search state through the existing invalidation path.
+        // A failed verification stays on the same editable draft.
         if self.detail_open{self.poll();}
         let detail_stage=self.detail_open;
         let width=if detail_stage{
@@ -300,12 +356,13 @@ impl AddressSearchPopup{
         let mut apply=false;
         let mut ime_guard=false;
         let mut back=false;
-        let mut window=if nested{popup::nested_modal_window(ctx,"주소 검색",WINDOW,work_area)}
-            else{popup::modal_window(ctx,"주소 검색",WINDOW,work_area)};
+        let title=if detail_stage{"주소 확인"}else{"주소 검색"};
+        let mut window=if nested{popup::nested_modal_window(ctx,title,WINDOW,work_area)}
+            else{popup::modal_window(ctx,title,WINDOW,work_area)};
         window=window.fixed_size(Vec2::new(width,height));
         window.show(ctx,|ui|{
             popup::modal_flow_workspace(ui,|master|{
-                cancel|=master.header("주소 검색","닫기",true);
+                cancel|=master.header(title,"닫기",true);
                 let focused=!detail_stage&&(self.focus_search||ctx.memory(|m|m.has_focus(editor_id)));
                 let detail_focused=detail_stage&&ctx.memory(|m|m.has_focus(detail_id));
                 let (composing,guard)=input::suggestion_ime_state(ctx,focused||detail_focused,self.composing);
@@ -439,7 +496,7 @@ impl AddressSearchPopup{
         if !ime_guard&&overlay::take_modal_escape(ctx){cancel=true;}
         if cancel{return Some(self.cancel())}
         if let Some(result)=self.verified.take(){self.reset_results();return Some(Choice::Selected(result))}
-        if back{self.back_to_search();ctx.request_repaint();}
+        if back{self.back_to_search(ctx);ctx.request_repaint();}
         else if detail_stage&&apply&&!ime_guard{self.choose(ctx);}
         None
     }
@@ -449,6 +506,24 @@ impl AddressSearchPopup{
 mod address_popup_interaction_tests{
     use super::*;
     use crate::ui_test_support::{test_context,painted_text_rects};
+
+    #[test]
+    fn failed_verification_retains_only_the_selected_draft(){
+        let mut chooser=AddressSearchPopup::new("",None,&Value::Null);
+        chooser.data_date="test".into();
+        chooser.items=vec![(0,Candidate::ui_test_fixture()),(0,Candidate::ui_test_fixture())];
+        chooser.visible_count=2;
+        chooser.due=None;
+        chooser.select((0,AddressForm::Road));
+        chooser.detail_address="301호".into();
+        chooser.finish_request(Request::Verify,Err("검증 실패".into()));
+        assert!(chooser.detail_open && chooser.focus_detail && chooser.verified.is_none());
+        assert_eq!(chooser.detail_address,"301호");
+        assert_eq!(chooser.verify_error.as_deref(),Some("검증 실패"));
+        chooser.select((1,AddressForm::Road));
+        assert!(chooser.detail_address.is_empty());
+        assert!(chooser.verify_error.is_none());
+    }
 
     #[test]
     fn actual_popup_select_edit_ime_and_return_keep_draft(){
@@ -498,6 +573,9 @@ mod address_popup_interaction_tests{
         let postcode=visible_rect(&detail,"11652");
         let address=visible_rect(&detail,base);
         let building=visible_rect(&detail,"재훈빌라");
+        let label=visible_rect(&detail,"상세주소");
+        assert!(building.bottom()<=label.top()+1.0);
+        assert!(painted_text_rects(&detail,"주소 검색").is_empty());
         assert!(postcode.bottom()<=address.top()+1.0);
         assert!(address.bottom()<=building.top()+1.0);
         assert!((address.left()-building.left()).abs()<=1.0);
@@ -523,5 +601,60 @@ mod address_popup_interaction_tests{
         assert!(chooser.detail_open);
         assert_eq!(chooser.detail_address,"101호");
         assert!(chooser.request.is_none());
+    }
+
+    use serde_json::json;
+
+    fn fixture()->Value{
+        json!({"baseAddress":"세종대로 175","detailAddress":"3층",
+          "normalizedAddress":"세종대로 175 3층","postcode":"03172",
+          "officialAddress":{"matchedAddress":"세종대로 175","verifiedAddress":"세종대로 175 3층",
+            "detailAddress":"3층","postcode":"03172","roadAddressManagementNo":"fixture-id"}})
+    }
+
+    #[test]
+    fn detail_change_roundtrip_keeps_identity_and_clears_suffix(){
+        let mut row=json!({"name":"합성"});
+        let mut parts=AddressParts::selected(&mut row,&fixture());
+        for (detail,expected) in [(" 5층  ","세종대로 175 5층"),("","세종대로 175")]{
+            parts.detail=detail.to_owned();
+            parts.apply_detail(&mut row);
+            assert_eq!(row["address"],expected);
+            assert_eq!(row["officialAddress"]["verifiedAddress"],expected);
+            assert_eq!(row["officialAddress"]["roadAddressManagementNo"],"fixture-id");
+            assert_eq!(row["postcode"],"03172");
+            let saved=row.clone();
+            parts=AddressParts::restore(&row).unwrap();
+            assert_eq!(parts.detail,detail.trim());
+            parts.apply_detail(&mut row);
+            assert_eq!(row,saved);
+        }
+    }
+
+    #[test]
+    fn unverified_and_conflicting_rows_are_never_split(){
+        let mut row=json!({"address":"원문 (본관)  102호"});
+        assert!(AddressParts::restore(&row).is_none());
+        AddressParts::selected(&mut row,&fixture());
+        row["postcode"]=json!("01234");
+        assert!(AddressParts::restore(&row).is_none());
+        row["postcode"]=json!("03172");
+        row["officialAddress"]["matchedAddress"]=json!("세종대로");
+        assert!(AddressParts::restore(&row).is_none());
+    }
+
+    #[test]
+    fn selection_without_postcode_does_not_inherit_evidence(){
+        let mut row=json!({});
+        AddressParts::selected(&mut row,&fixture());
+        let mut result=fixture();
+        result["postcode"]=json!("");
+        result["officialAddress"]=Value::Null;
+        let mut parts=AddressParts::selected(&mut row,&result);
+        parts.detail="본관".into();
+        parts.apply_detail(&mut row);
+        assert_eq!(row["address"],"세종대로 175 본관");
+        assert!(row["officialAddress"].is_null());
+        assert_eq!(row["postcode"],"");
     }
 }

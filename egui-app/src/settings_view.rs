@@ -38,7 +38,7 @@ impl SettingsTab{
 #[derive(Clone,Copy,Eq,PartialEq)]
 enum SaveKind{Regular,Scale}
 type Pending=Receiver<Result<Value,String>>;
-use crate::address_search_popup::{AddressSearchPopup,Choice};
+use crate::address_search_popup::{AddressParts,AddressSearchPopup,Choice};
 
 enum SenderModalKind{Edit,LegacyEdit,Transfer{source:String,counts:[usize;3],selected:[bool;3],new_mode:bool,choice:String}}
 struct SenderModal{
@@ -430,6 +430,7 @@ impl BusinessConfirmation{
     }
 }
 struct BusinessModal{
+    address_parts:Option<AddressParts>,
     row:Value,number_locked:bool,
     job:crate::latest_job::LatestJob<Value>,
     lookup:Option<crate::business_registration_service::Lookup>,
@@ -464,7 +465,7 @@ impl BusinessModal{
         let suggest_type=field(&row,"businessType").is_empty();
         let mut confirmation=BusinessConfirmation::from_row(&row);
         if had_verification&&confirmation==BusinessConfirmation::Unchecked{confirmation=BusinessConfirmation::Stale;}
-        Self{row,number_locked,job:Default::default(),lookup:None,lookup_error,
+        Self{address_parts:None,row,number_locked,job:Default::default(),lookup:None,lookup_error,
             notice_origin:None,mismatch_fields:Vec::new(),input_error_field:None,
             optional_open_override:Some(false),cancelled:None,
             confirmation,number_key,classification,suggest_type}
@@ -642,6 +643,7 @@ impl Drop for BusinessModal{
     }
 }
 struct DispatchModal{
+    address_parts:Option<AddressParts>,
     row:Value,mode_locked:bool,transfer:Option<DispatchTransfer>,pending:Option<Receiver<Result<Value,String>>>,error:Option<String>,
 }
 fn dispatch_name_key(row:&Value)->String{
@@ -693,28 +695,17 @@ pub struct SettingsView{
     address_install_job:crate::latest_job::LatestJob<String>,
 }
 
-fn address_search_field(ui:&mut Ui,row:&mut Value,label:&str)->bool{
-    address_search_field_with_required(ui,row,label,false)
-}
-fn address_search_field_with_required(ui:&mut Ui,row:&mut Value,label:&str,required:bool)->bool{
-    let mut address=field(row,"address");
-    let (changed,open)=settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required);
-    if changed{row["address"]=json!(address);if let Some(o)=row.as_object_mut(){o.remove("postcode");o.remove("officialAddress");}}
+fn address_search_field_with_required(ui:&mut Ui,row:&mut Value,parts:&mut Option<AddressParts>,label:&str,required:bool)->bool{
+    if parts.is_none(){*parts=AddressParts::restore(row);}
+    let mut address=parts.as_ref().map(|p|p.base.as_str()).unwrap_or_else(||row["address"].as_str().unwrap_or(""));
+    let (_,open)=settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required);
+    settings_layout::address_detail(ui,FieldRow::Editor,row,parts.as_mut());
     open
 }
 fn postcode_search_field(ui:&mut Ui,row:&mut Value,key:&str,row_role:FieldRow)->bool{
-    let mut code=field(row,key);
-    let (changed,open)=settings_layout::postcode_search_controls(ui,row_role,&mut code);
-    if changed{
-        row[key]=json!(code);
-        if let Some(o)=row.as_object_mut(){o.remove(if key=="senderPostcode"{"senderOfficialAddress"}else{"officialAddress"});}
-    }
+    let mut code=row[key].as_str().unwrap_or("");
+    let (_,open)=settings_layout::postcode_search_controls(ui,row_role,&mut code);
     open
-}
-fn apply_combined_selection(row:&mut Value,result:&Value){
-    row["address"]=result["normalizedAddress"].clone();
-    if row.get("postcode").is_some(){row["postcode"]=result["postcode"].clone();}
-    if row.get("officialAddress").is_some(){row["officialAddress"]=result["officialAddress"].clone();}
 }
 fn apply_sender_selection(row:&mut Value,result:&Value){
     row["address"]=result["baseAddress"].clone();
@@ -1253,7 +1244,7 @@ impl SettingsView{
         let mut open=None;
         settings_registry::show(ui,settings_registry::Role::Dispatch,editable,rows.len(),|form,added|{
             if added{
-                open=Some(DispatchModal{row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
+                open=Some(DispatchModal{address_parts:None,row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
             }
             settings_registry::detail_rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,4).left_text_headings(),
@@ -1269,7 +1260,7 @@ impl SettingsView{
                             if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted},false,(&id,j));
                     }
                     if clicked{
-                        open=Some(DispatchModal{row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
+                        open=Some(DispatchModal{address_parts:None,row:location.clone(),mode_locked:false,transfer:None,pending:None,error:None});
                     }
                 });
             if let Some(modal)=open{self.dispatch_modal=Some(modal);}
@@ -1348,8 +1339,8 @@ impl SettingsView{
                                             crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                                         });
                                         if response.changed(){modal.row["name"]=json!(name);modal.error=None;}
-                                        if address_search_field(ui,&mut modal.row,"주소"){
-                                            self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
+                                        if address_search_field_with_required(ui,&mut modal.row,&mut modal.address_parts,"기본주소",false){
+                                            self.address_popup=Some(AddressParts::chooser(modal.address_parts.as_ref(),&modal.row));
                                         }
                                         let mut mode=field(&modal.row,"mode");
                                         crate::popup::modal_grid_row(ui,"출고 처리 방식",|line|{
@@ -1437,7 +1428,7 @@ impl SettingsView{
                     cancel|=close;
         }
         if self.address_popup.is_some(){
-            if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){apply_combined_selection(&mut modal.row,&result);modal.error=None;}
+            if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){modal.address_parts=Some(AddressParts::selected(&mut modal.row,&result));modal.error=None;}
             self.dispatch_modal=Some(modal);return;
         }
         if cancel&&!busy&&modal.pending.is_none(){return;}
@@ -1674,10 +1665,10 @@ impl SettingsView{
                                         crate::popup::modal_form_row_spacing(ui);
                                         let before=modal.row.get("address").cloned();
                                         let required=modal.needs_attention("address");
-                                        let open=ui.add_enabled_ui(!modal.job.pending(),|ui|address_search_field_with_required(ui,&mut modal.row,"사업장 주소",required)).inner;
+                                        let open=ui.add_enabled_ui(!modal.job.pending(),|ui|address_search_field_with_required(ui,&mut modal.row,&mut modal.address_parts,"사업장 주소",required)).inner;
                                         if modal.row.get("address")!=before.as_ref(){modal.identity_changed(ctx,false);}
                                         if open{
-                                            self.address_popup=Some(AddressSearchPopup::new(&field(&modal.row,"address"),None,&modal.row["officialAddress"]));
+                                            self.address_popup=Some(AddressParts::chooser(modal.address_parts.as_ref(),&modal.row));
                                         }
                                         for (key,label) in [("industry","업태"),("category","종목")]{
                                             modal.edit_identity(ui,key,label,FormTextRole::Full);
@@ -1722,7 +1713,7 @@ impl SettingsView{
         if self.address_popup.is_some(){
             if let Some(Choice::Selected(result))=self.take_address_choice(ctx,area,true){
                 let before=modal.row.get("address").cloned();
-                apply_combined_selection(&mut modal.row,&result);
+                modal.address_parts=Some(AddressParts::selected(&mut modal.row,&result));
                 if modal.row.get("address")!=before.as_ref(){modal.identity_changed(ctx,false);}
             }
             self.business_modal=Some(modal);return;
@@ -2139,7 +2130,7 @@ impl SettingsView{
             if postcode_search_field(ui,row,"postcode",FieldRow::Editor){
                 self.address_popup=Some(AddressSearchPopup::new(&field(row,"address"),Some(&field(row,"detailAddress")),&row["officialAddress"]));
             }
-            edit_input_width(ui,row,"address","주소",FormTextRole::Full,FieldRow::Editor);
+            settings_layout::address_value(ui,"기본주소",FieldRow::Editor,&field(row,"address"));
             edit_input_width(ui,row,"detailAddress","상세주소",FormTextRole::Full,FieldRow::Editor);
         });
         sections.section("연락처 정보",|ui|{
@@ -2978,7 +2969,7 @@ impl SettingsView {
 
     pub(crate) fn geometry_open_dispatch_detail(&mut self,index:usize){
         let row=self.draft["dispatchLocations"][index].clone();
-        self.dispatch_modal=Some(DispatchModal{row,mode_locked:false,transfer:None,pending:None,error:None});
+        self.dispatch_modal=Some(DispatchModal{address_parts:None,row,mode_locked:false,transfer:None,pending:None,error:None});
     }
 
     pub(crate) fn geometry_dispatch_detail_state(&self)->(&Value,Option<&Value>,bool){
@@ -3039,12 +3030,12 @@ impl SettingsView {
                 if kind==0{modal.optional_open_override=Some(true);}
                 self.business_modal=Some(modal);
             },
-            1=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
+            1=>self.dispatch_modal=Some(DispatchModal{address_parts:None,row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,transfer:None,pending:None,error:None}),
             2=>self.sender_modal=Some(SenderModal::edit(self.draft["senderProfiles"][0].clone())),
             3=>self.channel_modal=Some(ChannelModal::from_row(self.draft["salesChannels"][0].clone(),false)),
             4=>self.account_transfer=Some(AccountTransfer{source:"account-0".into(),revision:1,counts:Some([2,1,1]),
                 selected:[true;3],new_mode:true,input:json!({}),choice:String::new(),error:None,pending:None}),
-            5=>self.dispatch_modal=Some(DispatchModal{row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,
+            5=>self.dispatch_modal=Some(DispatchModal{address_parts:None,row:self.draft["dispatchLocations"][0].clone(),mode_locked:false,
                 transfer:Some(DispatchTransfer{source:"location-0".into(),revision:1,counts:[1,2,1,1,1,0],
                     selected:[true;5],choice:String::new()}),pending:None,error:None}),
             6=>self.sender_modal=Some(SenderModal{kind:SenderModalKind::Transfer{source:"sender-0".into(),

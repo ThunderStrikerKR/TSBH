@@ -1350,3 +1350,12 @@
 
 - 341차 자동 CI 증거 회수(2026-12-16 KST): 657823e5의 세 workflow는 취소, 후속 846b5c22046abd7156f009c64544ca055f653a2a Native CI 49520025167/layout 152456764219에서 최대 폼 변조 검사 94개, SHD 161개, composite 54개 및 신규 content-sizing 위반 0 확인. 전체 정적 감사 120파일/실패1/advisory0은 342차 승인 운임 용어 변경 후 기존 일일 결산 시점 안내 caption의 정확 문구 등록이 누락된 별도 사유다. 고정 UI copy 기준 SHA 03473e1a의 동일 파일·함수·caption에 기존 공장 운임 문구가 실제 존재함을 확인. 승인된 발생 운임 치환만 기존 approvedUiCopy에 정확 경로/역할/문구/횟수 1로 연결하고 이전 기준점·새 문구 거부·기존 발생 운임 정책은 유지. 운영 UI/업무 계산/검사 완화 없음.
 - 후속 MAIN b7201cf6d6c0bb7c8a3ea54c5108397957e2a484는 846b5c22의 341차 설정 레이아웃/회귀 소스/검사 변경을 그대로 포함(비교 diff에 해당 파일 없음). Native CI 49527183157/Windows compile job 152481704136: Mandatory popup geometry 및 Mandatory shared design ownership and rendered control contracts step 성공; general_screen_geometry_tests 실제 56 passed/0 failed, actual_current_channel_tabs_preserve_draft_and_close_only_on_valid_apply 및 actual_settings_maximum_forms_keep_chrome_and_hide_unneeded_outer_rail_channel 개별 ok. 420pt 포함 3개 조건, 신규/수정 택배 전환 및 양측 12pt/외곽 비교는 해당 테스트에서 실행됨. 실제 Windows 제품 캡처와는 별개. 전체 job은 production compile의 output/export.rs 규칙 모듈 연결 E0433 3건 및 별도 OCR/workbook/SQLite 실패로 실패; 다른 차수의 업무 코드와 로직은 변경하지 않는다. layout 152481702542에서도 위 caption 1건이 유일한 SHD 실패. security history 성공, dependency workflow의 xlsx-resource 실패는 production compile 사유와 동일. 최신 통합 CI 및 실제 제품 화면 NOT_VERIFIED; 이번 정확 문구 등록 checkpoint의 자동 검증은 대기. 신규 브랜치/Work/수동 CI/추가 빌드 없음.
+
+### 2026-12-16 별무리 2차 AS-01~19 주소 확인 및 등록
+
+[주소 업무추적표](address-ui-audit/work-tracker.md) 기준. 311·314차의 인라인 분기, 220/260pt 편집 폭, 건물명 후행 규격을 아래 순서로 갱신한다.
+
+- 검색과 확인은 동일 팝업 ID를 사용한다. 후보별 첫 주소에 간격을 두고 확인 화면에는 우편번호·다시 검색, 기본주소, 건물명, 상시 상세주소 라벨, 독립 입력, 적용 순서로 표시한다. 필수 조건과 빈 값 강조를 구분한다.
+- 입력 폭은 폼의 가용 폭이다. 기본주소 두 줄과 건물명 한 줄, 라벨 및 입력을 예약한다. 장문은 공통 고정 폼 스크롤로 읽는다. 검증 실패 시 현재 후보와 입력을 유지하고 재적용 시 재검증한다.
+- 거래처·입출고지·사업장·송하인 기본주소는 선택과 복사가 가능한 불변 버퍼로 표시한다. 교체는 검색으로 한다. 거래처 등 결합형은 편집 시에만 분리하고 송하인 분리형 저장 규약을 유지한다. 근거가 불명확한 결합 문자열을 임의로 자르지 않는다.
+- 회귀 검사에는 기존 3폭 × 4배율과 한글 조합·재선택, 검증 실패 및 주소 근거 왕복을 포함한다. Windows 제품 화면 합격은 별도 판정한다.

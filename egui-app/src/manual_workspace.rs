@@ -1692,6 +1692,13 @@ impl ManualWorkspace {
             self.error=Some("입력 중인 내용을 먼저 반영하세요.".into());
             return;
         }
+        if field=="address" && item.is_none() && self.model.as_ref()
+            .and_then(|m|list(m,"rows").get(row)).is_some_and(crate::address_search_popup::bound_address){
+            self.focus_editor=false;
+            self.active_editor_id=None;
+            self.error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
+            return;
+        }
         self.selected_recipient=row;
         self.selected_item=item;
         self.selected_field=field.to_owned();
@@ -1970,6 +1977,13 @@ impl ManualWorkspace {
         if self.busy(){return;}
         self.assignment_gesture.clear();
         let Some(model)=self.model.clone() else{return};
+        if selection.is_none() && extra["cell"]["field"]=="address"
+            && matches!(action,"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block")
+            && list(&model,"rows").iter().any(|row|row["id"]==extra["cell"]["recipientId"]
+                && crate::address_search_popup::bound_address(row)){
+            self.error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
+            return;
+        }
         let order=self.base_order.clone().unwrap_or(Value::Null);
         let keys=self.assignment_order.clone();
         let service=Arc::clone(&self.gateway);

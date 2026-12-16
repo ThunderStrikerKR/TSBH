@@ -4219,6 +4219,14 @@ impl BandoEgui {
             );
             return;
         }
+        if target.field=="address" && self.analysis.as_ref().is_some_and(|analysis|
+            reception_service::recipients(analysis).iter().any(|row|
+                reception_service::text(row,"id")==target.recipient_id.as_str()
+                && address_search_popup::bound_address(row))){
+            self.inline_editor=None;
+            self.source_save_error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
+            return;
+        }
         // Compare the same display representation before/after editing,
         // so adding separators alone never creates a native write.
         let original=if matches!(target.field,"unitPrice"|"shippingCharge"){
