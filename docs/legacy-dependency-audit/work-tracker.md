@@ -690,6 +690,20 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 - 추가 대상: Tauri 외부/React 구 명령 실제 호출 및 저장 경계, `state_save` 경유 형식 변경 승인, 관계형 envelope의 `categories` 초기화/검증 보장, 대표색상-only 기존 행의 수정 재저장 조건. 후속 16개 파일 단위에서 LD-04/09/11/12/22/25 등의 미확정 소비자·도달성 확인.
 - 기존 P-01~06 소유권 및 LD-01~36 집계 **그대로 유지**. 별도 수정 단위/업무 엔진/이관 시스템 신설 없음. 운영 소스·운영 데이터·테스트 변경 **0건**, 실행·Windows·CI 검증 **미실시**. 정적 근거만 업데이트하며 실제 결함 해결이나 PASS를 선언하지 않음.
 
+## 3단계 3차 — 접수·설정 소비자 및 과거 기록 경계 (기준 `1a504eb`)
+
+16개 운영 Rust 파일 본문 조회: egui gateway/settings_store/settings_view/main/preview_store/source_autosave/reception_service/daily_settlement_manager, data-access reception_commands/validation, rules reconciliation/sender_profile/history/issues/retail_operations, output settlement. 관련 범위 재조회 포함. 기존 260개 전수 조회 분모와 별개이며 실행 검증 없음.
+
+- **LD-04 (P-03/P-02): 실제 운영 의존 확인.** gateway.rs:153–170 directory_metadata는 legacyIntakeRoute, legacyCatalogKey, legacySalesRoutesMigrated를 전달한다. main.rs:217–267은 현행 policy와 ID를 검증한 등록 버튼을 구성하지만 구 provenance로 historical/uncovered를 판정해 고정 접수 버튼을 유지하는 분기를 연다. 단순 과거 조회 projection이 아니다. R-02와 동일 원인으로 통합; 현행 정책이 없는 실제 DB의 버튼 재현은 미실시.
+- **LD-09 (P-02): 실제 UI 소비 확인.** settings_store.rs:467–483 dispatch_location_usage는 구 루트에서 legacyCatalogs를 생성. settings_view.rs:1614–1618,1688–1695 사업자 등록/수정 모달에서 이미 타 사업자에 연결된 항목을 제외하고 기존 상품군 선택을 제공하며 기존 연결은 잠근다. 명확한 기존 참조의 단발 이전과 정상 사업자 등록을 분리할 대상. 참조 보호 및 기존 값 보존 유지. 별도 UI/이관 엔진 불필요.
+- **LD-11 (P-06): 이전 판정 보정.** preview_store.rs:830–880의 구 단일 원문 복원은 실제 startup main.rs:12166,12226–12227에서 drafts/active_id로 사용된다. gateway.rs:1321–1331은 PreviewStore 로컬 저장을 호출한다. 반면 gateway.rs:1310–1319의 운영 작업본 commit은 cfg(test) 및 false/오류로 명시 차단되고 main.rs:2693–2712도 허용 여부를 확인한다. reception_commands.rs:95의 구 ID 허용만으로 현행 egui 운영 DB 쓰기를 주장할 수 없다. 구 원문 보존 및 로컬 작업본 호환 유지; 별도 운영 작업본 기능 부활 금지. 정상 접수 확정 시 ID 소비와 다른 호스트 호출은 후속 확인.
+- **LD-12 (P-01): 조건부 운영 fallback 확인.** reconciliation.rs:122–145 company_client는 구 송하인 필드를 읽는다. directory_company_party는 사업자 정보로 연락처 필드를 덮어쓴다. 353–393 resolve_sender는 current_draft_sender 우선, DEALER/RETAIL에서 directory_company_sender가 None이면 company_client로 fallback한다. sender_for_confirmation과 sender_for가 이를 호출한다. 명시 현행 senderId/사업자 연결 및 동결 senderSnapshot 보호와 구 설정 fallback을 구분. 정상 현행 정책에서 None 도달 여부와 실제 확정/출력 호출은 추가 확인. 과거 동결 송하인 재작성 금지.
+- **LD-22 (P-06): 실제 결산 읽기 호출 확인.** daily_settlement_manager.rs:151–174는 동일 권위 snapshot으로 ListOrderHistory → PrepareSettlement를 호출하고 revision을 검증한다. gateway.rs:1370–1403은 각각 rules/output으로 전달한다. history.rs:146–177은 삭제 및 receptionVersion=1 미확정 제외, 그 외 확정일 없으면 작성일 사용. settlement.rs:187–255는 현행 정책 없는 RETAIL을 구 소매로 분류하고 미수금 미확인 처리. 과거 확정 기록 읽기 보존; 버전 없는 신규 미확정 행이 권위 원장에 실제 유입되는지는 미확정. 입금/승인 중복 방지 유지.
+- **LD-25 (P-06): 조건부 주소 검증 경계 유지.** issues.rs:636–637은 receptionVersion!=1이면 구 주소 확인 허용. retail_operations.rs:12는 신규 소매에 false 명시, reception_commands.rs:277은 저장 결과 version=1 강제. 위 LD-11의 비활성 운영 작업본 경로를 신규 우회 증거로 사용하지 않음. 정상 확정 진입 전 버전 부여 및 실제 검증 호출을 추가 확인.
+- **LD-21 보강:** validation.rs:8–18 validate_shape는 products/orders/clients/aliases/queue/exports 배열과 settings 객체를 요구하지만 categories 배열을 직접 요구하지 않는다. 전체 전이 검증과 초기화까지 누락을 허용한다는 뜻은 아니므로 조건부 판정 유지.
+
+**결론:** LD-04/09 실제 소비 확인, LD-11 로컬 복원과 비활성 운영 작업본 저장 분리, LD-12/22/25 조건부 경계 유지. P-01~06 및 LD-01~36 집계 유지. 다음은 현행 접수 확정 진입점의 ID/version/송하인 검증, 권위 저장 전이 및 LD-14/17/18/19/27/28/31/33의 결제·인도·출력 호출 확인. 운영 소스/데이터/테스트 변경 0건, 실행 미실시. 별도 감사 프로그램 및 신규 브랜치 없음.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
