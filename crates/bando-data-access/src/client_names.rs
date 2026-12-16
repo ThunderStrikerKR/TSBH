@@ -66,6 +66,11 @@ pub fn seed_dispatch_sender(client:&mut Value)->bool{
     for key in ["name","address","phone","mobile","postcode"]{
         sender[key]=json!(client[key].as_str().unwrap_or(""));
     }
+    let proof=&client["officialAddress"];
+    if crate::rules::sender_profile::official_address_bound(proof,
+        sender["address"].as_str().unwrap_or(""),sender["postcode"].as_str().unwrap_or("")){
+        sender["officialAddress"]=proof.clone();
+    }
     client["dispatchSenders"]=json!([sender]);
     true
 }
@@ -263,6 +268,8 @@ mod tests{
         ).unwrap();
         let restored:Value=serde_json::from_str(&restored).unwrap();
         assert_eq!(restored["name"],"테스트상사");
+        assert_eq!(restored["dispatchSenders"],client["dispatchSenders"]);
+        assert_eq!(restored["dispatchSenders"][0]["address"],"서울");
         assert_eq!(restored["shortNames"],"기존태그, 내부상호");
         assert!(restored.get("displayName").is_none());
         let order_after:String=conn.query_row(

@@ -6,7 +6,7 @@
 
 ## 감사 범위와 판정
 
-- egui-app/src/main.rs의 외부 모듈 선언 98개를 따라 원문을 조회했다. 주소·우편번호·address·postcode·detailAddress·AddressSearchPopup 검색과 하위 조합, 서비스 및 출력 코드를 교차 확인했다. 검색 색인에서 빠진 main.rs도 직접 검사했다. 운영 생성부는 6곳이다. 공용 팝업 자체 테스트는 제외했다.
+- egui-app/src/main.rs의 외부 모듈 선언 98개를 따라 원문을 조회했다. 주소·우편번호·address·postcode·detailAddress·AddressSearchPopup 검색과 하위 조합, 서비스 및 출력 코드를 교차 확인했다. 검색 색인에서 빠진 main.rs도 직접 검사했다. 최초 조사 당시 운영 생성부는 6곳이다. 대리발송 송하인 추가 이후 거래처 진입점을 목록의 각 행에서도 공유한다. 공용 팝업 자체 테스트는 제외했다.
 - 아래 줄 번호는 조사 당시 기준이다. 정적 확인은 실행 통과를 의미하지 않는다. 제보 화면은 상세 확인 단계의 위계 개선 근거이며 실행 파일의 커밋은 미확인이다. Windows 실화면, 외부 주소 DB, 실제 주문, 인쇄, 다른 클라이언트의 화면은 실행하지 않았다.
 - [공통 UI 규약](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/blob/85ed943/docs/egui-ui-design-contract.md) IHC-01~08 및 [사용자 행동 계약](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/blob/85ed943/docs/rust-migration/user-action-e2e-contract.md) 적용. [기존 검증표](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/blob/85ed943/docs/rust-migration/verification-ledger.json)의 미종결 상태와 [1차 R-06](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/blob/85ed943/docs/legacy-dependency-audit/work-tracker.md)의 이관·과거 원장 판정을 유지한다. 2차 AS 번호는 여기서만 관리한다.
 
@@ -28,7 +28,7 @@
 | 구 송하인 결과 분기 | main.rs 11759–11760, settings_view.rs 2385–2394, settings_store.rs 192–208 | 별도 소비 분기 존재. 전용 생성 호출은 확인되지 않음. 독립 운영 화면으로 집계하거나 삭제하지 않는다. AS-16,17 |
 | 거래처 목록·선택·주문 이력·안내 문구 | composite_client.rs 105, client_chooser.rs 66, order_history_detail.rs 228, automatic_message_manager.rs 30–36 | 조회·템플릿 경로. 입력 잠금 대상에서 제외하고 합성 주소 표시와 과거 스냅샷 검사. AS-19 |
 | 거래처 주소 정리·엑셀 | client_master.rs 73–74,135–140, native_workbooks.rs 14,315, src-tauri/src/business_core/catalog_clients/client_preview.rs 124–127 | 주소 정리와 외부 파일 변경은 별도 유입 경로. 변경된 쌍에 이전 근거를 복사하지 않는다. AS-15,16,19 |
-| 송장·공장 정정 | src-tauri/src/business_core/output/export.rs 219–278, corrections.rs 57 | 수취인 주소와 송하인 주소를 각각 출력. 수취인 우편번호 예약칸 공란 유지. 정정 전후 비교 보존. AS-19 |
+| 송장·공장 정정 | src-tauri/src/business_core/output/export.rs 219–278, corrections.rs 57 | 수취인 주소와 송하인 주소를 각각 출력. 최초 조사 시 B열 공란. bf1b5b4 이후 매장 출고는 공란, 공장 요청은 주소가 일치하는 공식 5자리 우편번호만 문자열로 출력. 정정 전후 비교 보존. AS-19 |
 
 ## 저장 계약과 구현 순서
 
@@ -123,3 +123,12 @@
 - 후속 main 9edfef5의 폭별 기본주소 2/3/4행 예약 및 설정 검사 수정과 a15a4a8의 공통 정적 검사 갱신을 확인했다. [Native CI 49747003245](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49747003245) 전체 성공. Windows 로그에서 위 3건 및 주소 상호작용 5건 통과를 각각 확인했다. 변경된 폭별 규격이 앞선 2행 고정 설명에 우선한다.
 - 후속 main 6b432c5의 [Native CI 49753177689](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49753177689)는 UI 컴파일·회귀 성공, 별도 접수 경계 테스트에서 validate_first_confirmation_senders 미노출로 E0425. 독립 테스트의 native_rules에 실제 운영 검증 함수를 테스트 의존성으로 연결하고, 동일 송하인 주소 허용 및 층수 변경 거부 사례 추가. 운영 로직 변경 없음.
 - VISUAL WINDOWS [검수 기록](../ui-visual-verification/audits/address-ui-as01-19.json)은 NOT_VERIFIED. 최초 UI 커밋에 빠진 별도 주소 검수표를 후속으로 추가했다. 제품 실행본과 실제 주소 자료, 엑셀·송장 왕복은 자동 테스트와 구별한다.
+
+### AS-11·13~19 후속 범위 — 거래처별 대리발송 송하인
+
+- [aa2e185 자동 검사](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49762383264)에서 접수 경계 27건 통과, 송하인 주소 변경 거부 포함. 병행 push로 일부 작업이 취소되어 전체 성공으로 집계하지 않는다.
+- bf1b5b4와 5fdb7eb의 출고 방식별 B열 출력·회귀 기준을 적용한다. 공장 요청의 현재 코드가 비어 있거나 근거와 일치하고 주소도 같은 경우만 공식 5자리 값을 사용한다. 매장 출고는 공란이다.
+- a9d0ae1 이후 대리발송 송하인 목록이 별도 입력 경로로 추가됐다. 5fdb7eb 기준 거래처와 같은 공통 주소 입력을 행별로 사용한다. 선택은 고유 ID에만 반영하며 행이 사라지거나 ID가 중복되면 거래처로 잘못 적용하지 않는다. 삭제 시 해당 초안 정리, 편집 시작 시 캐시 초기화. 신규 복사·기존 거래처의 최초 송하인 생성에서 일치하는 근거만 전달하고 저장 시 변경 근거를 재확인한다. 이미 저장한 송하인 목록과 과거 확정 주문은 재작성하지 않는다.
+- Windows 실화면, 업무 DB 저장·재열기 및 실제 파일 출력은 OPEN. 일치하는 근거가 없는 기존 결합 주소는 원문을 보존하고 재검색 후 분리한다.
+
+- 5fdb7eb의 합성 백업 검사 3건이 기존 거래처 자동 이관으로 리비전이 한 번 더 증가해 실패했다. 일반 복원 표본에 별도 출고지와 선행 0 우편번호가 있는 현행 송하인을 넣고, 구버전 복원에서는 최초 송하인과 전체 목록 일치를 추가 검사한다. 기존 리비전 단언과 과거 주문 불변 검사는 유지한다. 백업 운영 함수 변경 없음.

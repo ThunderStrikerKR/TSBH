@@ -126,6 +126,8 @@ pub struct ClientManager {
     changed:bool,
     draft:Option<Value>,
     address_parts:Option<crate::address_search_popup::AddressParts>,
+    sender_addresses:std::collections::HashMap<String,Option<crate::address_search_popup::AddressParts>>,
+    address_sender_id:Option<String>,
     address_popup:Option<crate::address_search_popup::AddressSearchPopup>,
     original:Option<Value>,
     expected_client:Value,
@@ -157,7 +159,7 @@ impl ClientManager {
             state:Value::Null,list_cache:Default::default(),ready:false,loading,saving:None,
             search_job:Default::default(),matches:Vec::new(),matches_query:String::new(),search:String::new(),
             sort:None,error:None,changed:false,
-            draft:None,address_parts:None,address_popup:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
+            draft:None,address_parts:None,sender_addresses:Default::default(),address_sender_id:None,address_popup:None,original:None,expected_client:Value::Null,confirm_delete:false,confirm_discard:false,
             exception_id:String::new(),exception_price:String::new(),
             tag_input:String::new(),tag_notice:None,
             show_messages:false,tab_snapshots:crate::view_state::NavigationSnapshots::new(0),messages:None,excel:crate::product_excel_ui::ProductExcelUi::for_clients(),
@@ -235,6 +237,8 @@ impl ClientManager {
         self.expected_client=self.clients().iter()
             .find(|row|field(row,"id")==field(&client,"id"))
             .cloned().unwrap_or(Value::Null);
+        self.sender_addresses.clear();
+        self.address_sender_id=None;
         self.address_parts=crate::address_search_popup::AddressParts::restore(&client);
         bando_data_access::client_names::seed_dispatch_sender(&mut client);
         self.original=Some(client.clone());
@@ -591,6 +595,19 @@ impl ClientManager {
             });
         });
     }
+    fn accept_address(&mut self,draft:&mut Value,result:&Value){
+        use crate::address_search_popup::AddressParts;
+        if let Some(id)=self.address_sender_id.take(){
+            let Some(rows)=draft.get_mut("dispatchSenders").and_then(Value::as_array_mut) else{return};
+            if id.is_empty()||rows.iter().filter(|r|field(r,"id")==id).count()!=1{return;}
+            if let Some(sender)=rows.iter_mut().find(|r|field(r,"id")==id){
+                self.sender_addresses.insert(id,Some(AddressParts::selected(sender,result)));
+            }
+        }else{
+            self.address_parts=Some(AddressParts::selected(draft,result));
+        }
+    }
+
     fn editor_fields(&mut self,ui:&mut Ui,draft:&mut Value) {
         crate::popup::modal_form_row_spacing(ui);
         crate::ui_primitives::section_title(ui,"거래처 식별");
@@ -600,11 +617,17 @@ impl ClientManager {
         crate::ui_primitives::section_title(ui,"거래처 주소 / 전화번호");
         use crate::settings_view::settings_layout::{address_detail,address_value,FieldRow};
         use crate::address_search_popup::AddressParts;
-        address_value(ui,"우편번호",FieldRow::WidePage,field(draft,"postcode"));
-        let mut address=self.address_parts.as_ref().map(|p|p.base.as_str()).unwrap_or_else(||field(draft,"address"));
-        let (_,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address);
-        address_detail(ui,FieldRow::WidePage,draft,self.address_parts.as_mut());
-        if open{self.address_popup=Some(AddressParts::chooser(self.address_parts.as_ref(),draft));}
+        let address_fields=|ui:&mut Ui,row:&mut Value,parts:&mut Option<AddressParts>|{
+            address_value(ui,"우편번호",FieldRow::WidePage,field(row,"postcode"));
+            let mut address=parts.as_ref().map(|p|p.base.as_str()).unwrap_or_else(||field(row,"address"));
+            let (_,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address);
+            address_detail(ui,FieldRow::WidePage,row,parts.as_mut());
+            open.then(||AddressParts::chooser(parts.as_ref(),row))
+        };
+        if let Some(popup)=address_fields(ui,draft,&mut self.address_parts){
+            self.address_sender_id=None;
+            self.address_popup=Some(popup);
+        }
         client_form_pair(ui,draft,
             |left,draft|label_edit(left,draft,"phone","전화번호"),
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
@@ -622,6 +645,14 @@ impl ClientManager {
                 for key in ["name","postcode","address","phone","mobile"]{
                     entry[key]=json!(field(draft,key));
                 }
+                if crate::address_search_popup::bound_address(draft){
+                    entry["officialAddress"]=draft["officialAddress"].clone();
+                }
+                if let Some(parts)=self.address_parts.as_ref(){
+                    self.sender_addresses.insert(field(&entry,"id").to_owned(),Some(AddressParts{
+                        base:parts.base.clone(),detail:parts.detail.clone(),
+                    }));
+                }
             }
             if draft.get("dispatchSenders").is_none(){draft["dispatchSenders"]=json!([]);}
             if let Some(list)=draft["dispatchSenders"].as_array_mut(){list.push(entry);}
@@ -637,16 +668,21 @@ impl ClientManager {
                         }
                     });
                     label_edit(ui,sender,"name","송하인명");
-                    let before=field(sender,"address").to_owned();
-                    label_edit(ui,sender,"address","송하인 주소");
-                    if field(sender,"address")!=before{sender["postcode"]=json!("");}
-                    label_edit(ui,sender,"postcode","우편번호");
+                    let id=field(sender,"id").to_owned();
+                    let parts=self.sender_addresses.entry(id.clone()).or_insert_with(||AddressParts::restore(sender));
+                    if let Some(popup)=address_fields(ui,sender,parts){
+                        self.address_sender_id=Some(id);
+                        self.address_popup=Some(popup);
+                    }
                     client_form_pair(ui,sender,
                         |left,value|label_edit(left,value,"phone","전화번호"),
                         |right,value|label_edit(right,value,"mobile","휴대폰번호"));
                 });
             }
-            if let Some(index)=remove{list.remove(index);}
+            if let Some(index)=remove{
+                let deleted=list.remove(index);
+                self.sender_addresses.remove(field(&deleted,"id"));
+            }
         }
         crate::ui_primitives::section_divider(ui);
         crate::ui_primitives::section_title(ui,"거래 조건");
@@ -878,8 +914,9 @@ impl ClientManager {
             if let Some(choice)=self.address_popup.as_mut().and_then(|p|p.show(ctx,work_area,true)){
                 self.address_popup=None;
                 if let crate::address_search_popup::Choice::Selected(result)=choice{
-                    self.address_parts=Some(crate::address_search_popup::AddressParts::selected(&mut draft,&result));
+                    self.accept_address(&mut draft,&result);
                 }
+                self.address_sender_id=None;
             }
             self.draft=Some(draft);return;
         }
@@ -1081,6 +1118,27 @@ impl ClientManager {
 #[cfg(test)]
 mod client_inline_form_tests{
     use super::*;
+    #[test]
+    fn address_selection_follows_sender_identity_and_never_falls_back_to_client(){
+        use crate::ui_test_support::{test_context,PopupGeometryGateway};
+        let mut page=ClientManager::new(Arc::new(PopupGeometryGateway{writable:true}),test_context());
+        let mut draft=json!({"address":"본점","dispatchSenders":[
+            {"id":"a","address":"매장"},{"id":"b","address":"공장"}]});
+        let result=json!({"normalizedAddress":"합성로 10 2층","baseAddress":"합성로 10",
+            "detailAddress":"2층","postcode":"01234","officialAddress":{
+                "matchedAddress":"합성로 10","detailAddress":"2층","postcode":"01234","verifiedAddress":"합성로 10 2층"}});
+        page.address_sender_id=Some("b".into());
+        draft["dispatchSenders"].as_array_mut().unwrap().reverse();
+        page.accept_address(&mut draft,&result);
+        assert_eq!(draft["address"],"본점");
+        assert_eq!(draft["dispatchSenders"][0]["address"],"합성로 10 2층");
+        assert_eq!(draft["dispatchSenders"][1]["address"],"매장");
+        let original=draft.clone();
+        page.address_sender_id=Some("missing".into());
+        page.accept_address(&mut draft,&result);
+        assert_eq!(draft,original);
+    }
+
     #[test]
     fn actual_client_editor_keeps_rects_during_permission_changes(){
         use crate::ui_test_support::{test_context,assert_popup_transition_geometry,PopupGeometryGateway};

@@ -71,7 +71,18 @@ pub fn mutate(expected:Value,action:&str,mut client:Value)->Result<Value,String>
         return Err("거래처 저장 권한이 없거나 운영 DB가 연결되지 않았습니다.".into());
     }
     let address_notice=if action=="upsert_client"{
-        crate::address_service::verify_master_address(&expected,&mut client)?
+        let notice=crate::address_service::verify_master_address(&expected,&mut client)?;
+        let prior=expected["dispatchSenders"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        if let Some(senders)=client.get_mut("dispatchSenders").and_then(Value::as_array_mut){
+            for sender in senders{
+                if !sender["officialAddress"].is_object(){continue;}
+                let old=prior.iter().find(|old|old["id"]==sender["id"]).unwrap_or(&Value::Null);
+                if old["officialAddress"]!=sender["officialAddress"]{
+                    crate::address_service::verify_master_address(old,sender)?;
+                }
+            }
+        }
+        notice
     }else{None};
     let mut conn=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     conn.execute_batch("PRAGMA foreign_keys=ON;")

@@ -400,7 +400,9 @@ mod operational_backup_tests {
             "products":[{"id":"p","code":"709","name":"합성 상품","defaultColor":default_color,
                 "variants":[{"id":"v","color":variant_color,"wholesale":10000,"semi":12000,"retail":15000}]}],
             "clients":[{"id":"c","name":"합성 거래처","tier":"special","address":"합성 주소",
-                "phone":"010-0000-0000","overrides":{"v":9000}}],
+                "phone":"010-0000-0000","overrides":{"v":9000},
+                "dispatchSenders":[{"id":"branch","name":"합성 송하인","address":"별도 출고지 2층",
+                    "postcode":"01234","phone":"02-000-0000"}]}],
             "orders":[{"id":"o","clientId":"c","raw":"합성 주문 원문","status":"STATEMENT",
                 "createdAt":"2026-11-13T09:00:00Z",
                 "recipients":[{"id":"r","name":"합성 수취인","items":[{
