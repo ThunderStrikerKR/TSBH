@@ -597,7 +597,7 @@ impl ClientManager {
         label_edit(ui,draft,"name","거래처명");
         self.search_tag_editor(ui,draft);
         crate::ui_primitives::section_divider(ui);
-        crate::ui_primitives::section_title(ui,"실제 주소 / 전화번호");
+        crate::ui_primitives::section_title(ui,"거래처 주소 / 전화번호");
         use crate::settings_view::settings_layout::{address_detail,address_value,FieldRow};
         use crate::address_search_popup::AddressParts;
         address_value(ui,"우편번호",FieldRow::WidePage,field(draft,"postcode"));
@@ -637,10 +637,10 @@ impl ClientManager {
                         }
                     });
                     label_edit(ui,sender,"name","송하인명");
-                    label_edit(ui,sender,"postcode","우편번호");
                     let before=field(sender,"address").to_owned();
                     label_edit(ui,sender,"address","송하인 주소");
                     if field(sender,"address")!=before{sender["postcode"]=json!("");}
+                    label_edit(ui,sender,"postcode","우편번호");
                     client_form_pair(ui,sender,
                         |left,value|label_edit(left,value,"phone","전화번호"),
                         |right,value|label_edit(right,value,"mobile","휴대폰번호"));

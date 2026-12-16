@@ -105,6 +105,17 @@ mod tests {
         assert_eq!(values[12],"04500");
     }
     #[test]
+    fn only_factory_uses_verified_recipient_postcode(){
+        for (origin,operation) in [("FACTORY","prepare_factory_export"),("STORE","prepare_store_export")]{
+            let mut s=state(origin);
+            let recipient=&mut s["workflow"]["queue"][0]["snapshot"]["recipient"];
+            recipient["postcode"]=json!("01234");
+            recipient["officialAddress"]=json!({"postcode":"01234","verifiedAddress":recipient["address"]});
+            let preview=output::execute(operation,json!({"state":s,"ids":["queue-1"]})).unwrap();
+            assert_eq!(preview["rows"][0]["values"][1],if origin=="FACTORY"{"01234"}else{""});
+        }
+    }
+    #[test]
     fn approved_logen_layout_keeps_reserved_cells_blank_even_when_postcode_is_known(){
         for (origin,operation) in [("FACTORY","prepare_factory_export"),("STORE","prepare_store_export")]{
             let mut s=state(origin);

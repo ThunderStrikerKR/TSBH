@@ -652,6 +652,8 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
 }
 /// Shared by the editor and the independent SQLite admission check.
 pub fn validate_first_confirmation_senders(state:&Value,order:&Value,draft:&Value)->Result<(),String>{
+    let party=super::workflow::party(state,draft).unwrap_or(&Value::Null);
+    super::reconciliation::validate_client_sender(state,draft,party)?;
     let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,draft);
     if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
         return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());

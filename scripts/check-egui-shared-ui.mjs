@@ -1850,7 +1850,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ['crate::card::record_heading(card,text("title"),text("at"));card.horizontal(|row|{row.with_layout(',1]
     ],
     "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",14],["typography::review_title(",0],["typography::review_detail(",0]],
-    "review_panel.rs:show_with_client_actions":[["card::review_message(",2],["card::review_detail_line(",3],["typography::review_title(",1],["typography::review_detail(",0]]
+    "review_panel.rs:show_with_client_actions":[["card::review_message(",3],["card::review_detail_line(",4],["typography::review_title(",1],["typography::review_detail(",0]]
   };
   for(const [scope,patterns] of Object.entries(recordPatterns)){
     if(!scope.startsWith(file+":"))continue;

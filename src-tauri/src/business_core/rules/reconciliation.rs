@@ -1575,6 +1575,20 @@ mod current_channel_sender_tests{
         state["settings"]["salesChannels"][0]["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
         state["settings"]["salesChannels"][0]["policy"]["freight"]=json!("DELIVERY_GROUP");
         assert!(delivery_sender_snapshots(&state,&order).is_some());
+        let mut agency=order.clone();
+        agency["clientId"]=json!("dealer");
+        let selected=json!({"id":"branch","name":"지점","phone":"010-0000-0002","address":"지점 주소","postcode":"01234"});
+        state["clients"]=json!([{"id":"dealer","name":"거래처","address":"본사 주소","dispatchSenders":[
+            {"id":"hq","name":"본사","address":"본사 주소","phone":"010-0000-0001"},selected]}]);
+        let dealer=&state["clients"][0];
+        assert!(validate_client_sender(&state,&agency,dealer).is_err());
+        agency["dispatchSenderChoice"]=selected;
+        validate_client_sender(&state,&agency,dealer).unwrap();
+        let snapshot=delivery_sender_snapshots(&state,&agency).unwrap();
+        assert_eq!(snapshot["r"]["STORE"]["name"],"지점");
+        assert_eq!(snapshot["r"]["STORE"]["postcode"],"01234");
+        assert_eq!(sender_for_confirmation(&state,&agency),snapshot["r"]["STORE"]);
+        assert_eq!(sender_for_export(&state,&agency,&snapshot["r"]["STORE"])["address"],"지점 주소");
         let frozen=json!({"name":"다른 송하인"});
         let current=json!({"orderType":"DEALER","businessId":"b","salesChannelId":"c",
             "confirmedAt":"2026-12-14","senderSnapshot":frozen,
