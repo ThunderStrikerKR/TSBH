@@ -9,8 +9,9 @@
     "egui-app/src/main.rs",
     "egui-app/src/manual_workspace.rs",
     "egui-app/src/preview_store.rs",
-    "egui-app/src/client_manager.rs"
+    "egui-app/src/client_manager.rs",
+    "egui-app/src/ui_regressions.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "설정의 주소와 하단 버튼 간격을 복구하고 거래처에만 태그 영역을 고정함. Windows 실화면에서 태그 추가와 삭제, 스크롤 검수 필요."
+  "reason": "공통 태그 스크롤과 좁은 주소 확인창의 줄바꿈 공간 수정. Windows 실화면 검수 필요."
 }

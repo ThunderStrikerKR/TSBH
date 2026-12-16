@@ -440,7 +440,7 @@ pub(crate) fn search_detail_form(ui:&mut Ui,postcode:&str,base:&str,building:&st
     }).inner
 }
 
-/// Reserve two address lines, one building line and a persistent label,
+/// Reserve extra wrapped address lines on narrow forms, a building line and a label,
 /// not the currently selected string length. The flow master owns two insets;
 /// the fixed form owner reserves the native rail and clearance.
 pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f32){
@@ -449,8 +449,9 @@ pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f
         (modal_width-2.0*theme::MODAL_MASTER_CONTENT_INSET).max(1.0));
     let stacked=search_action_stacked(content_width,button_width);
     let (primary_line,secondary_line)=typography::address_detail_line_heights();
+    let lines=if content_width<240.0 {4.0} else if content_width<400.0 {3.0} else {2.0};
     let height=search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8
-        +2.0*primary_line+theme::SPACE_8+theme::INPUT_HEIGHT+2.0*theme::SPACE_4+2.0*secondary_line;
+        +lines*primary_line+theme::SPACE_8+theme::INPUT_HEIGHT+2.0*theme::SPACE_4+2.0*secondary_line;
     (height,button_width)
 }
 
@@ -933,16 +934,8 @@ pub(crate) struct TagBlockEdit{
     pub remove:Option<String>,
 }
 pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
-    tag_block_editor_inner(ui,tags,input,hint,false)
-}
-
-pub(crate) fn fixed_tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
-    tag_block_editor_inner(ui,tags,input,hint,true)
-}
-
-fn tag_block_editor_inner(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str,fixed:bool)->TagBlockEdit{
     let mut remove=None;
-    let mut render_tags=|ui:&mut Ui|{
+    fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,|ui|{
         // Start-align fixed-height chips so the first sibling cannot be
         // repositioned when a later sibling expands the wrapping row.
         ui.scope_builder(egui::UiBuilder::new()
@@ -954,12 +947,7 @@ fn tag_block_editor_inner(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str,
                 }
             }
         });
-    };
-    if fixed {
-        fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,render_tags);
-    }else if !tags.is_empty(){
-        render_tags(ui);
-    }
+    });
     let (changed,add)=ui.horizontal(|entry|{
         apply_spacing_role(entry,SpacingRole::Toolbar);
         let width=(entry.available_width()-theme::INPUT_HEIGHT*2.5-theme::SPACE_8).max(60.0);

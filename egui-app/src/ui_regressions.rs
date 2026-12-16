@@ -1816,8 +1816,8 @@ pub(crate) mod general_screen_geometry_tests {
                         }
                     }
                     if kind==1{
-                        assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),7,
-                            "dispatch information and detail labels must use the traced common form owner");
+                        assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),8,
+                            "dispatch information including separate base and detail address labels must use the traced common form owner");
                     }
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
@@ -2196,7 +2196,7 @@ pub(crate) mod general_screen_geometry_tests {
             assert_eq!(samples.iter().filter(|s|s.role=="editor section group").count(),4);
             assert_eq!(samples.iter().filter(|s|s.role=="editor section boundary").count(),3);
             let inputs=samples.iter().filter(|s|s.form.is_some()&&s.role=="input").count();
-            assert_eq!(inputs,if opened{9}else{6},"optional fields must actually render only when open");
+            assert_eq!(inputs,if opened{6+4}else{6},"base address, detail address, industry and category must actually render only when open");
         };
         for _ in 0..3{let _=draw(&mut page,vec![]);}
         let (mut output,mut samples)=draw(&mut page,vec![]);
