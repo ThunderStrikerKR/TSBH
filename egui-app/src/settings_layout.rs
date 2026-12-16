@@ -256,9 +256,9 @@ pub(super) fn business_lookup_controls(
 
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
-pub(super) fn fulfillment_choices(ui:&mut Ui,selected:&mut [bool;5]){
+pub(super) fn fulfillment_choices(ui:&mut Ui,label:&str,selected:&mut [bool;5]){
     let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
-    crate::popup::modal_grid_row(ui,"상품 인도 방식",|line|{
+    crate::popup::modal_grid_row(ui,label,|line|{
         crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);
     });
 }

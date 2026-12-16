@@ -79,9 +79,8 @@ struct AccountTransfer{
 struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
-// The inline status fixture remains for fixed-form geometry coverage; apply failures use floating_notice.
-struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,error:Option<String>,
-    tab:usize,vat_rate:String,policy_error:Option<String>,
+struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,
+    tab:usize,vat_rate:String,
     amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool,
     pending_direct_tariff:bool}
 fn channel_current_policy(row:&Value)->bool{
@@ -94,8 +93,8 @@ impl ChannelModal{
         let other_platform=!platform.is_empty()&&!matches!(platform.as_str(),"b2b"|"kakao")&&
             !bando_data_access::CURRENT_PLATFORMS.iter().any(|(key,_)|*key==platform.as_str());
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
-        let mut modal=Self{row,other_platform,business_locked,error:None,
-            tab:0,vat_rate,policy_error:None,amount_manager:None,amount_management_open:false,
+        let mut modal=Self{row,other_platform,business_locked,
+            tab:0,vat_rate,amount_manager:None,amount_management_open:false,
             pending_direct_tariff:pending.as_deref()==Some(bando_data_access::native_rules::sales_channel_policy::LEGACY_DIRECT_ROUTE)};
         if let Some(key)=pending{
             // Prepare the existing editor draft, not the stored row. Cancel
@@ -1353,7 +1352,7 @@ impl SettingsView{
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
                                         let before=dispatch_fulfillment_selection(&modal.row);
                                         let mut selected=before;
-                                        settings_layout::fulfillment_choices(ui,&mut selected);
+                                        settings_layout::fulfillment_choices(ui,"상품 인도 방식",&mut selected);
                                         if selected!=before{
                                             if allow_unconfigured&&!selected.iter().any(|checked|*checked){
                                                 if let Some(row)=modal.row.as_object_mut(){row.remove("fulfillmentMethods");}
@@ -1872,14 +1871,14 @@ impl SettingsView{
                             if !current_policy||modal.tab==0{
                             sections.section("판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
-                                let response=settings_layout::form_text_controls(ui,"판매 경로 명칭",FieldRow::Editor,FormTextRole::ChannelName,&mut name,false);
+                                let response=settings_layout::form_text_controls(ui,"판매 경로 명칭 (필수)",FieldRow::Editor,FormTextRole::ChannelName,&mut name,false);
                                 if response.changed(){modal.row["name"]=json!(name);}
                                 if current_policy{
-                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자",businesses,false,FieldRow::Editor);});
+                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자 (필수)",businesses,false,FieldRow::Editor);});
                                     let types=[("B2B","사업자 간 거래 (B2B)"),("B2C","소비자 판매 (B2C)")];
                                     let mut selected=field(&modal.row["policy"],"transactionType");
                                     let caption=types.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
-                                    if settings_layout::form_selection_controls(ui,"거래 유형",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
+                                    if settings_layout::form_selection_controls(ui,"거래 유형 (필수)",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
                                         types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
                                         modal.pending_direct_tariff=false;
                                         channel_set_transaction(&mut modal.row,&selected);
@@ -1895,7 +1894,7 @@ impl SettingsView{
                                 let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|(*label).to_owned())
                                     .unwrap_or_else(||if selected.is_empty(){"선택".into()}else{format!("{} (기존 / 확인 필요)",field(&modal.row,"platform"))});
                                 ui.add_enabled_ui(!current_policy||matches!(transaction.as_str(),"B2B"|"B2C"),|ui|{
-                                    settings_layout::form_selection_controls(ui,"플랫폼",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,
+                                    settings_layout::form_selection_controls(ui,"플랫폼 (필수)",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,
                                         choices.iter().map(|(key,label)|(key.to_string(),label.to_string())));
                                 });
                                 if selected!=previous{
@@ -1904,7 +1903,7 @@ impl SettingsView{
                                 }
                                 if modal.other_platform{
                                     let mut custom=field(&modal.row,"platform");
-                                    let response=settings_layout::form_text_controls(ui,"기타 플랫폼",FieldRow::Editor,FormTextRole::Full,&mut custom,false);
+                                    let response=settings_layout::form_text_controls(ui,"기타 플랫폼 (필수)",FieldRow::Editor,FormTextRole::Full,&mut custom,false);
                                     if response.changed(){modal.row["platform"]=json!(custom);}
                                 }
                             });
@@ -1925,7 +1924,7 @@ impl SettingsView{
                                     let choices=channel_price_choices(&modal.row,&self.draft);
                                     let mut selected=channel_price_selection(&modal.row["policy"]["pricing"]);
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,label)|label.clone()).unwrap_or_else(||"선택".into());
-                                    if settings_layout::form_selection_controls(ui,"가격 기준",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,choices){
+                                    if settings_layout::form_selection_controls(ui,"가격 기준 (필수)",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,choices){
                                         modal.row["policy"]["pricing"]=if let Some(id)=selected.strip_prefix("tier:"){
                                             json!({"kind":"REGISTERED_TIER","tierId":id})
                                         }else{json!(selected)};
@@ -1950,7 +1949,7 @@ impl SettingsView{
                                     if settings_layout::form_checkbox_controls(ui,"부가세 적용",&mut enabled).changed(){
                                         modal.row["policy"]["vat"]["enabled"]=json!(enabled);
                                     }
-                                    if settings_layout::form_percent_controls(ui,"부가세율",&mut modal.vat_rate).changed(){
+                                    if settings_layout::form_percent_controls(ui,"부가세율 (필수)",&mut modal.vat_rate).changed(){
                                         modal.row["policy"]["vat"]["rateBps"]=crate::parse_vat_rate(&modal.vat_rate).map(|bps|json!(bps)).unwrap_or(Value::Null);
                                     }
                                 });
@@ -1959,7 +1958,7 @@ impl SettingsView{
                                 sections.section("상품 인도 설정",|ui|{
                                     let before=channel_fulfillment_selection(&modal.row);
                                     let mut selected=before;
-                                    settings_layout::fulfillment_choices(ui,&mut selected);
+                                    settings_layout::fulfillment_choices(ui,"상품 인도 방식 (필수)",&mut selected);
                                     if selected!=before{
                                         modal.pending_direct_tariff=false;
                                         channel_set_fulfillments(&mut modal.row,selected);
@@ -1974,7 +1973,7 @@ impl SettingsView{
                                         .map(|(_,name)|name.as_str()).unwrap_or("송하인 선택");
                                     let caption=caption.to_owned();
                                     let previous=selected.clone();
-                                    let manage=settings_layout::managed_directory_controls(ui,"송하인",&caption,&mut selected,choices);
+                                    let manage=settings_layout::managed_directory_controls(ui,"송하인 (필수)",&caption,&mut selected,choices);
                                     if previous!=selected{apply_channel_sender_choice(&mut modal.row,&selected);}
                                     if manage{self.sender_management=Some(field(&modal.row,"senderId"));}
                                     let records=modal.amount_manager.as_ref().and_then(|m|m.amount_policy_records());
@@ -1987,7 +1986,7 @@ impl SettingsView{
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.clone())
                                         .unwrap_or_else(||"운임 기준 선택".into());
                                     let previous=selected.clone();
-                                    let manage=settings_layout::managed_directory_controls(ui,"운임 기준",&caption,&mut selected,choices);
+                                    let manage=settings_layout::managed_directory_controls(ui,"운임 기준 (필수)",&caption,&mut selected,choices);
                                     if selected!=previous{
                                         modal.pending_direct_tariff=false;
                                         if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
@@ -2004,17 +2003,13 @@ impl SettingsView{
                                 });
                             }
                             }
-                            if before!=modal.row{modal.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
-                            modal.policy_error=if channel_current_policy(&modal.row){bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row).err()}else{None};
-                            let validation=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row);
-                            let status=validation.or(modal.policy_error.as_deref()).or(modal.error.as_deref());
-                            (status,theme::message_ink(theme::MessageInkRole::Danger))
+                            if before!=modal.row{crate::floating_notice::clear_source(ctx,"settings.channel.apply");}
+                            (None,theme::message_ink(theme::MessageInkRole::Danger))
                     });
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,true).clicked(){cancel=true;}
                     },|right|{
-                        let valid=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row).is_none()&&modal.policy_error.is_none();
-                        let action=crate::button::action(right,"적용",ButtonRole::Primary,valid);
+                        let action=crate::button::action(right,"적용",ButtonRole::Primary,!manage_blocked);
                         crate::floating_notice::clicked(ctx,"settings.channel.apply",&action);
                         apply=action.clicked();
                     });
@@ -2029,14 +2024,22 @@ impl SettingsView{
             }
         }
         if apply{
-            let mut row=modal.row.clone();let mut id=field(&row,"id");
-            row["name"]=json!(field(&row,"name").trim());
-            if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
-            let mut next=rows;
-            if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
-            let mut draft=self.draft.clone();draft["salesChannels"]=json!(next);
-            match bando_data_access::validate_business_directory(&draft){
-                Ok(())=>{self.draft=draft;self.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");return;}
+            let result=(||->Result<Value,String>{
+                if let Some(error)=bando_data_access::sales_channel_error(&self.draft,&rows,&modal.row){
+                    return Err(error.into());
+                }
+                if current_policy{bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row)?;}
+                let mut row=modal.row.clone();let mut id=field(&row,"id");
+                row["name"]=json!(field(&row,"name").trim());
+                if id.is_empty(){id=settings_store::new_account_id();row["id"]=json!(id);}
+                let mut next=rows;
+                if let Some(old)=next.iter_mut().find(|r|r["id"].as_str()==Some(id.as_str())){*old=row;}else{next.push(row);}
+                let mut draft=self.draft.clone();draft["salesChannels"]=json!(next);
+                bando_data_access::validate_business_directory(&draft)?;
+                Ok(draft)
+            })();
+            match result{
+                Ok(draft)=>{self.draft=draft;self.error=None;crate::floating_notice::clear_source(ctx,"settings.channel.apply");return;}
                 Err(error)=>crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error),
             }
         }
@@ -3054,7 +3057,7 @@ impl SettingsView {
             1|5=>{self.dispatch_modal.as_mut().unwrap().error=message;}
             2=>{self.sender_modal.as_mut().unwrap().notice=message.unwrap_or_default();}
             3=>{let modal=self.channel_modal.as_mut().unwrap();
-                modal.other_platform=expanded;modal.error=message;}
+                modal.other_platform=expanded;}
             4=>{
                 let mut duplicate=self.draft["accounts"][1].clone();
                 duplicate["holder"]=json!("합성 다른 예금주");

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "sales-channel-apply-toast",
+  "screen": "설정 > 판매 경로 등록 및 수정",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/ui_regressions.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Windows 개발 빌드의 1600×900 실제 창에서 등록·수정 초기 필수 라벨, 누락 시 적용 버튼 위 토스트와 편집 유지, 택배 조건부 송하인·운임 라벨, 정상 적용·설정 저장·다시 열기 및 격리 SQLite 반영을 확인했습니다. 표준 배포용 화면 크기와 정확한 배포 커밋 CI까지는 확인하지 않았습니다.",
+  "localBuild": {
+    "baseCommit": "a193f4249eb38a9e3a0b04cf110a5a82fcc072a4",
+    "exeSha256": "543deb68a98f1c741b488d82487dd95ad770ff004f045dcf072f5ade80bd7d14",
+    "mode": "developer-test"
+  }
+}

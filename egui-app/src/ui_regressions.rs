@@ -1611,6 +1611,7 @@ pub(crate) mod general_screen_geometry_tests {
                     begin_component_geometry();
                     egui::CentralPanel::default().show(ctx,|_|{});
                     page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+                    crate::floating_notice::show(ctx);
                 });
                 (output,finish_component_geometry(screen))
             };
@@ -1627,11 +1628,19 @@ pub(crate) mod general_screen_geometry_tests {
             let original=page.geometry_current_channel_state().0.clone();
             page.geometry_open_current_channel(false);
             for _ in 0..4{let _=draw(&mut page,vec![]);}
+            let error="판매 경로 명칭을 입력하세요.";
+            let (output,_)=draw(&mut page,vec![]);
+            assert!(painted_text_rects(&output,error).is_empty(),"no error on open");
+            assert!(!painted_text_rects(&output,"판매 경로 명칭 (필수)").is_empty());
             click(&mut page,"적용");
+            let (output,_)=draw(&mut page,vec![]);
+            assert_eq!(painted_text_rects(&output,error).len(),1,"only the apply toast reports the error");
             assert!(page.geometry_current_channel_state().1.is_some(),"incomplete policy cannot apply");
             assert_eq!(page.geometry_current_channel_state().0,&original);
             click(&mut page,"취소");
             assert!(page.geometry_current_channel_state().1.is_none());
+            let (output,_)=draw(&mut page,vec![]);
+            assert!(painted_text_rects(&output,error).is_empty(),"cancel clears the toast");
             page.geometry_open_current_channel(true);
             for _ in 0..4{let _=draw(&mut page,vec![]);}
             let draft=page.geometry_current_channel_state().1.unwrap().1.clone();
@@ -1657,15 +1666,15 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
                     "modal tabs-to-content gap: {:?} {:?}",strip,first);
                 assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
-                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인도 방식"};
+                let expected=match tab{0=>"판매 경로 명칭 (필수)",1=>"가격 기준 (필수)",_=>"상품 인도 방식 (필수)"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
-                assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
+                assert_eq!(!painted_text_rects(&output,"거래 유형 (필수)").is_empty(),tab==0,
                     "transaction type belongs only to basic information");
                 assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
                     "normal current-channel editor must not expose migration mapping");
                 if tab==2{
-                    assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
-                    assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
+                    assert!(painted_text_rects(&output,"송하인 (필수)").is_empty(),"pickup has no parcel sender");
+                    assert!(painted_text_rects(&output,"운임 기준 (필수)").is_empty(),"pickup has no parcel freight");
                 }
             }
             click(&mut page,"적용");
@@ -1701,7 +1710,7 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!(form.inner.expand(0.5).contains_rect(sample.rect)
                         &&sample.clip.expand(0.5).contains_rect(sample.rect),"clipped shipping choice");
                 }
-                for label in ["기본 출고지","송하인","운임 기준"]{
+                for label in ["기본 출고지","송하인 (필수)","운임 기준 (필수)"]{
                     assert!(painted_text_rects(&output,label).iter().any(|(rect,clip)|
                         form.inner.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)),
                         "shipping branch field must fit: {label}");
