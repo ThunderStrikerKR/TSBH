@@ -149,8 +149,20 @@ struct NumberEdit{
     pending:bool,
 }
 
-pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,highlights:&mut crate::table::RegistryInputHighlights,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>)->Response{
-    crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))
+pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,highlights:&mut crate::table::RegistryInputHighlights,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>,show_required:bool)->Response{
+    crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,mut margin|{
+        if show_required{margin.left=margin.left.saturating_add(crate::theme::SPACE_12 as i8);}
+        let response=edit(editor,key,bank,current,width,Some(margin),stored_number);
+        let invalid_number=key=="number"&&stored_number!=Some(current.as_str())&&
+            (!current.bytes().any(|byte|byte.is_ascii_digit())||
+                current.chars().any(|ch|!ch.is_ascii_digit()&&ch!='-'&&!ch.is_whitespace()));
+        if show_required&&(current.trim().is_empty()||invalid_number){
+            let rect=response.rect;
+            crate::ui_primitives::paint_required_star(editor,eframe::egui::Rect::from_min_max(
+                rect.min,eframe::egui::pos2(rect.left()+crate::theme::SPACE_12,rect.bottom())));
+        }
+        response
+    })
 }
 pub(super) fn edit_form(ui:&mut Ui,key:&str,bank:&str,current:&mut String,width:f32)->Response{
     edit(ui,key,bank,current,width,None,None)

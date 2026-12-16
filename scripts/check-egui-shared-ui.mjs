@@ -3179,7 +3179,9 @@ function auditSettingsSectionContracts(source,file,partial=false){
     if(!record)continue;
     if(v[i]==="section"&&isCall(i)){
       if(v[i-2]!=="sections"||v[i-1]!==".")flag(i,"section must use private stack");
-      record.titles.push(tokens[i+2]?.literal??"");
+      const marker=contractValues('FormLabel::required_if("연락처 정보",show_required.then_some(');
+      const markedContact=scope==="sender_fields"&&code.slice(i+2,i+2+marker.length).join(" ")===marker.join(" ");
+      record.titles.push(markedContact?JSON.stringify("연락처 정보"):tokens[i+2]?.literal??"");
       sectionBodies.push([i+1,pairs.get(i+1)]);
       const root=scope==="sender_fields"?fnBodies.get(scope):record.roots[0],parent=parents[i];
       if(["show_business_modal","show_channel_modal","show_sender_modal"].includes(scope)&&tokens[i+2]?.literal===JSON.stringify("상세 관리")){
@@ -3645,8 +3647,8 @@ function auditSectionTitle(source,file){
     flag("structural text must remain inside its shared renderer");
   if(file==="ui_primitives.rs"){
     const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("renderer requires "+pattern);};
-    expect("pub(crate) fn section_title(ui:&mut Ui,title:&str)");
-    expect("accented_title_content(row,width,title,None);");
+    expect("pub(crate) fn section_title<'a>(ui:&mut Ui,title:impl Into<FormLabel<'a>>)");
+    expect("accented_title_content(row,width,title.text,None);");
     expect("accented_title_content(ui,width,title,count);");
     expect('row.add(truncated_label(typography::caption(&format!("{count}개"))))');
     expect("let accent_width=3.0_f32.min(width);");
@@ -4250,11 +4252,13 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   };
   check("settings_view.rs","show_account_rows",[
     ['for (column,key) in ["bank","number","holder"].into_iter().enumerate()',1],
-    ["account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number)",1],
+    ["account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number,editable)",1],
     ["highlights.paint_registry_inputs(ui.ctx(),account_viewport);",1],["highlight::field_outline(",0]
   ]);
   check("account_fields.rs","edit_registry_cell",[
-    ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|edit(editor,key,bank,current,width,Some(margin),stored_number))",1]
+    ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,mut margin|",1],
+    ["edit(editor,key,bank,current,width,Some(margin),stored_number)",1],
+    ["crate::ui_primitives::paint_required_star(editor,",1]
   ]);
   check("account_fields.rs","edit",[
     ["crate::dropdown::management_input_suggestions(ui,current,width,registry_margin,suggestions)",1],
@@ -4424,7 +4428,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',1],
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',5],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",4],['settings_layout::fulfillment_choices(ui,"상품 인도 방식 (필수)",&mut selected)',1],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_selection_controls(",4],['settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v)),&mut selected)',1],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_checkbox_controls(",2],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);

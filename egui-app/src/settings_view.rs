@@ -2,6 +2,7 @@
  //! section order, dirty-tab guard and CAS saves match the original React
  //! implementation. The shared theme/components own visual tokens.
 use crate::{gateway::BandoGateway, settings_store, theme::{self,ButtonRole}, typography};
+use crate::ui_primitives::FormLabel;
 use eframe::egui::{self,Align,Context,Layout,Ui};
 use serde_json::{json,Map,Value};
 use std::{sync::{mpsc::{self,Receiver},Arc},thread};
@@ -525,6 +526,7 @@ impl BusinessModal{
         let before=self.row.get(key).cloned();
         let mut value=field(&self.row,key);
         let required=self.needs_attention(key);
+        let label=if key=="name"{FormLabel::required(label,value.trim().is_empty())}else{label.into()};
         let response=settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required);
         if response.changed()&&before.as_ref().and_then(Value::as_str).unwrap_or("")!=value.as_str(){
             self.row[key]=json!(value);
@@ -799,8 +801,8 @@ fn account_complete(account:&Value)->bool {
 }
 /// A Settings text field keeps the shared 36pt input style but not the
 /// available width of an entire management card.
-fn edit_input_width(
-    ui:&mut Ui,draft:&mut Value,key:&str,label:&str,role:FormTextRole,row_role:FieldRow
+fn edit_input_width<'a>(
+    ui:&mut Ui,draft:&mut Value,key:&str,label:impl Into<FormLabel<'a>>,role:FormTextRole,row_role:FieldRow
 ){
     let mut current=if key=="senderName"{
         canonical(key,draft.get(key)).as_str().unwrap_or("").to_owned()
@@ -836,7 +838,7 @@ fn card(ui:&mut Ui,title:&str,body:impl FnOnce(&mut Ui)){
 fn account_display(account:&Value)->String{
     format!("{} {} {}",field(account,"bank"),field(account,"number"),field(account,"holder"))
 }
-fn directory_picker(ui:&mut Ui,row:&mut Value,key:&str,label:&str,options:&[Value],account:bool,row_role:FieldRow){
+fn directory_picker<'a>(ui:&mut Ui,row:&mut Value,key:&str,label:impl Into<FormLabel<'a>>,options:&[Value],account:bool,row_role:FieldRow){
     let mut selected=field(row,key);
     let display=|item:&Value|if account{account_display(item)}else{field(item,"name")};
     let preview=options.iter().find(|item|field(item,"id")==selected)
@@ -1202,7 +1204,11 @@ impl SettingsView{
                     if row["active"]!=true{continue;}
                     form.push_id(("price-tier",index),|line|{
                         let label=if index<3{"기본 단계"}else{"추가 단계"};
-                        crate::popup::modal_labeled_row_with_width(line,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                        let name=field(row,"name");
+                        let normalized=name.trim();
+                        let missing=normalized.is_empty()||normalized.chars().count()>10||
+                            normalized=="특수"||normalized.eq_ignore_ascii_case("special");
+                        crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                             let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
                                 (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
                             let mut name=field(row,"name");
@@ -1333,7 +1339,7 @@ impl SettingsView{
                         settings_layout::editor_sections(workspace,"dispatch-editor-body",height,!busy,true,&mut modal,|sections,modal|{
                                     sections.section("입출고지 정보",|ui|{
                                         let mut name=field(&modal.row,"name");
-                                        let response=crate::popup::modal_grid_row(ui,"입출고지 명칭",|line|{
+                                        let response=crate::popup::modal_grid_row(ui,FormLabel::required("입출고지 명칭",name.trim().is_empty()),|line|{
                                             let width=line.available_width();
                                             crate::input::flexible_text_field(line,&mut name,width,"내부 사용자의 업무용 식별 명칭 (예: 매장1, 공장2, 창고)")
                                         });
@@ -1342,7 +1348,7 @@ impl SettingsView{
                                             self.address_popup=Some(AddressParts::chooser(modal.address_parts.as_ref(),&modal.row));
                                         }
                                         let mut mode=field(&modal.row,"mode");
-                                        crate::popup::modal_grid_row(ui,"출고 처리 방식",|line|{
+                                        crate::popup::modal_grid_row(ui,FormLabel::required("출고 처리 방식",!matches!(mode.as_str(),"DIRECT"|"REQUEST")),|line|{
                                             let width=line.available_width().min(theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH);
                                             crate::dropdown::management_dropdown(line,dispatch_mode_label(&modal.row),width,!modal.mode_locked,|choices|{
                                                 crate::dropdown::management_dropdown_option(choices,&mut mode,"DIRECT".into(),"직접 출고");
@@ -1352,7 +1358,8 @@ impl SettingsView{
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
                                         let before=dispatch_fulfillment_selection(&modal.row);
                                         let mut selected=before;
-                                        settings_layout::fulfillment_choices(ui,"상품 인도 방식",&mut selected);
+                                        let label=if allow_unconfigured{"상품 인도 방식".into()}else{FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v))};
+                                        settings_layout::fulfillment_choices(ui,label,&mut selected);
                                         if selected!=before{
                                             if allow_unconfigured&&!selected.iter().any(|checked|*checked){
                                                 if let Some(row)=modal.row.as_object_mut(){row.remove("fulfillmentMethods");}
@@ -1871,14 +1878,16 @@ impl SettingsView{
                             if !current_policy||modal.tab==0{
                             sections.section("판매 경로 정보",|ui|{
                                 let mut name=field(&modal.row,"name");
-                                let response=settings_layout::form_text_controls(ui,"판매 경로 명칭 (필수)",FieldRow::Editor,FormTextRole::ChannelName,&mut name,false);
+                                let response=settings_layout::form_text_controls(ui,FormLabel::required("판매 경로 명칭",name.trim().is_empty()),FieldRow::Editor,FormTextRole::ChannelName,&mut name,false);
                                 if response.changed(){modal.row["name"]=json!(name);}
                                 if current_policy{
-                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId","연결 사업자 (필수)",businesses,false,FieldRow::Editor);});
+                                    let business=field(&modal.row,"businessId");
+                                    let missing=!businesses.iter().any(|row|row["active"]!=false&&row["id"].as_str()==Some(business.as_str()));
+                                    ui.add_enabled_ui(!modal.business_locked,|ui|{directory_picker(ui,&mut modal.row,"businessId",FormLabel::required("연결 사업자",missing),businesses,false,FieldRow::Editor);});
                                     let types=[("B2B","사업자 간 거래 (B2B)"),("B2C","소비자 판매 (B2C)")];
                                     let mut selected=field(&modal.row["policy"],"transactionType");
                                     let caption=types.iter().find(|(id,_)|*id==selected.as_str()).map(|(_,label)|*label).unwrap_or("선택");
-                                    if settings_layout::form_selection_controls(ui,"거래 유형 (필수)",FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
+                                    if settings_layout::form_selection_controls(ui,FormLabel::required("거래 유형",!matches!(selected.as_str(),"B2B"|"B2C")),FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
                                         types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
                                         modal.pending_direct_tariff=false;
                                         channel_set_transaction(&mut modal.row,&selected);
@@ -1891,10 +1900,14 @@ impl SettingsView{
                                 let current=bando_data_access::sales_channel_platform_key(&modal.row);
                                 let mut selected=if modal.other_platform{"other".to_owned()}else{current};
                                 let previous=selected.clone();
+                                let missing=if current_policy{
+                                    !choices.iter().any(|(key,_)|*key==selected.as_str())
+                                }else{selected.is_empty()&&original.as_ref().is_none_or(|row|!bando_data_access::sales_channel_platform_key(row).is_empty())};
+                                let platform_label=FormLabel::required("플랫폼",missing);
                                 let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|(*label).to_owned())
                                     .unwrap_or_else(||if selected.is_empty(){"선택".into()}else{format!("{} (기존 / 확인 필요)",field(&modal.row,"platform"))});
                                 ui.add_enabled_ui(!current_policy||matches!(transaction.as_str(),"B2B"|"B2C"),|ui|{
-                                    settings_layout::form_selection_controls(ui,"플랫폼 (필수)",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,
+                                    settings_layout::form_selection_controls(ui,platform_label,FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,
                                         choices.iter().map(|(key,label)|(key.to_string(),label.to_string())));
                                 });
                                 if selected!=previous{
@@ -1903,7 +1916,7 @@ impl SettingsView{
                                 }
                                 if modal.other_platform{
                                     let mut custom=field(&modal.row,"platform");
-                                    let response=settings_layout::form_text_controls(ui,"기타 플랫폼 (필수)",FieldRow::Editor,FormTextRole::Full,&mut custom,false);
+                                    let response=settings_layout::form_text_controls(ui,FormLabel::required("기타 플랫폼",custom.trim().is_empty()),FieldRow::Editor,FormTextRole::Full,&mut custom,false);
                                     if response.changed(){modal.row["platform"]=json!(custom);}
                                 }
                             });
@@ -1924,7 +1937,7 @@ impl SettingsView{
                                     let choices=channel_price_choices(&modal.row,&self.draft);
                                     let mut selected=channel_price_selection(&modal.row["policy"]["pricing"]);
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,label)|label.clone()).unwrap_or_else(||"선택".into());
-                                    if settings_layout::form_selection_controls(ui,"가격 기준 (필수)",FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,choices){
+                                    if settings_layout::form_selection_controls(ui,FormLabel::required("가격 기준",!choices.iter().any(|(id,_)|id==&selected)),FieldRow::Editor,FormSelectionRole::Directory,&caption,&mut selected,choices){
                                         modal.row["policy"]["pricing"]=if let Some(id)=selected.strip_prefix("tier:"){
                                             json!({"kind":"REGISTERED_TIER","tierId":id})
                                         }else{json!(selected)};
@@ -1949,7 +1962,7 @@ impl SettingsView{
                                     if settings_layout::form_checkbox_controls(ui,"부가세 적용",&mut enabled).changed(){
                                         modal.row["policy"]["vat"]["enabled"]=json!(enabled);
                                     }
-                                    if settings_layout::form_percent_controls(ui,"부가세율 (필수)",&mut modal.vat_rate).changed(){
+                                    if settings_layout::form_percent_controls(ui,FormLabel::required("부가세율",crate::parse_vat_rate(&modal.vat_rate).is_err()),&mut modal.vat_rate).changed(){
                                         modal.row["policy"]["vat"]["rateBps"]=crate::parse_vat_rate(&modal.vat_rate).map(|bps|json!(bps)).unwrap_or(Value::Null);
                                     }
                                 });
@@ -1958,7 +1971,7 @@ impl SettingsView{
                                 sections.section("상품 인도 설정",|ui|{
                                     let before=channel_fulfillment_selection(&modal.row);
                                     let mut selected=before;
-                                    settings_layout::fulfillment_choices(ui,"상품 인도 방식 (필수)",&mut selected);
+                                    settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v)),&mut selected);
                                     if selected!=before{
                                         modal.pending_direct_tariff=false;
                                         channel_set_fulfillments(&mut modal.row,selected);
@@ -1973,7 +1986,7 @@ impl SettingsView{
                                         .map(|(_,name)|name.as_str()).unwrap_or("송하인 선택");
                                     let caption=caption.to_owned();
                                     let previous=selected.clone();
-                                    let manage=settings_layout::managed_directory_controls(ui,"송하인 (필수)",&caption,&mut selected,choices);
+                                    let manage=settings_layout::managed_directory_controls(ui,FormLabel::required("송하인",!choices.iter().any(|(id,_)|id==&selected)),&caption,&mut selected,choices);
                                     if previous!=selected{apply_channel_sender_choice(&mut modal.row,&selected);}
                                     if manage{self.sender_management=Some(field(&modal.row,"senderId"));}
                                     let records=modal.amount_manager.as_ref().and_then(|m|m.amount_policy_records());
@@ -1986,7 +1999,7 @@ impl SettingsView{
                                     let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.clone())
                                         .unwrap_or_else(||"운임 기준 선택".into());
                                     let previous=selected.clone();
-                                    let manage=settings_layout::managed_directory_controls(ui,"운임 기준 (필수)",&caption,&mut selected,choices);
+                                    let manage=settings_layout::managed_directory_controls(ui,FormLabel::required("운임 기준", selected=="tariff:"||(records.is_some()&&!choices.iter().any(|(id,_)|id==&selected))),&caption,&mut selected,choices);
                                     if selected!=previous{
                                         modal.pending_direct_tariff=false;
                                         if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
@@ -2122,10 +2135,11 @@ impl SettingsView{
         if close{self.sender_management=None;}else if let Some(modal)=open{self.sender_modal=Some(modal);}
     }
     pub fn has_sender_modal(&self)->bool{self.sender_modal.is_some()}
-    fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value,legacy:bool){
+    fn sender_fields(&mut self,sections:&mut crate::popup::ModalSectionStack<'_>,row:&mut Value,legacy:bool,show_required:bool){
         sections.section("기본 정보",|ui|{
             for (key,label) in [("name","송하인 이름"),("alias","관리용 별칭")]{
                 if legacy&&key=="alias"{continue;}
+                let label=if show_required&&key=="name"{FormLabel::required(label,field(row,key).trim().is_empty())}else{label.into()};
                 edit_input_width(ui,row,key,label,FormTextRole::Full,FieldRow::Editor);
             }
         });
@@ -2133,10 +2147,13 @@ impl SettingsView{
             if postcode_search_field(ui,row,"postcode",FieldRow::Editor){
                 self.address_popup=Some(AddressSearchPopup::new(&field(row,"address"),Some(&field(row,"detailAddress")),&row["officialAddress"]));
             }
-            settings_layout::address_value(ui,"기본주소",FieldRow::Editor,&field(row,"address"));
+            let address=field(row,"address");
+            let label=if show_required{FormLabel::required("기본주소",address.trim().is_empty())}else{"기본주소".into()};
+            settings_layout::address_value(ui,label,FieldRow::Editor,&address);
             edit_input_width(ui,row,"detailAddress","상세주소",FormTextRole::Full,FieldRow::Editor);
         });
-        sections.section("연락처 정보",|ui|{
+        let contact_missing=["phone","mobile"].iter().all(|key|field(row,key).trim().is_empty());
+        sections.section(FormLabel::required_if("연락처 정보",show_required.then_some(contact_missing)),|ui|{
             for (key,label) in [("phone","전화번호"),("mobile","휴대폰 번호")]{
                 edit_input_width(ui,row,key,label,FormTextRole::ContactText,FieldRow::Editor);
             }
@@ -2202,7 +2219,7 @@ impl SettingsView{
                     // New sender fields continue on the same outer section stack.
                     let target=if *new_mode{
                         let old=modal.row.clone();
-                        self.sender_fields(form,&mut modal.row,false);
+                        self.sender_fields(form,&mut modal.row,false,false);
                         if old!=modal.row{modal.notice.clear();}
                         let identity=sender_identity(&modal.row);
                         let id=field(&modal.row,"id");
@@ -2238,7 +2255,7 @@ impl SettingsView{
                         settings_layout::editor_sections(workspace,"sender-editor-body",height,!busy,!busy,&mut modal,|sections,modal|{
                                         let old=modal.row.clone();
                                         let legacy=matches!(&modal.kind,SenderModalKind::LegacyEdit);
-                                        self.sender_fields(sections,&mut modal.row,legacy);
+                                        self.sender_fields(sections,&mut modal.row,legacy,true);
                                         if old!=modal.row{modal.notice.clear();}
                                         let id=field(&modal.row,"id");
                                         if let (Some(locations),Some(selected))=(locations.as_ref(),modal.location_selection.as_mut()){
@@ -2497,7 +2514,7 @@ impl SettingsView{
                     let stored_number=settings(&self.source)["accounts"].as_array().into_iter().flatten()
                         .find(|stored|stored["id"].as_str()==Some(id.as_str()))
                         .and_then(|stored|stored["number"].as_str());
-                    let response=account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number);
+                    let response=account_fields::edit_registry_cell(row,&cells,column,(&id,key),&mut highlights,key,&bank,&mut current,stored_number,editable);
                     if key=="bank"&&added_account==Some(id.as_str())&&response.enabled(){
                         response.request_focus();
                         response.scroll_to_me(None);

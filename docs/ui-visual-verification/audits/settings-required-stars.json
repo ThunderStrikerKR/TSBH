@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "settings-required-stars",
+  "screen": "Settings: required fields in registration and edit screens",
+  "files": [
+    "egui-app/src/account_fields.rs",
+    "egui-app/src/popup/mod.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/theme.rs",
+    "egui-app/src/ui_primitives.rs",
+    "egui-app/src/ui_regressions.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "An earlier Windows developer build showed the larger red marks in the dispatch-location editor. The final optically centered marks and left-side account markers have not completed the Windows visual checks at both required sizes."
+}

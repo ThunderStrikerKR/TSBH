@@ -1631,7 +1631,8 @@ pub(crate) mod general_screen_geometry_tests {
             let error="판매 경로 명칭을 입력하세요.";
             let (output,_)=draw(&mut page,vec![]);
             assert!(painted_text_rects(&output,error).is_empty(),"no error on open");
-            assert!(!painted_text_rects(&output,"판매 경로 명칭 (필수)").is_empty());
+            assert!(!painted_text_rects(&output,"판매 경로 명칭").is_empty());
+            assert!(!painted_text_rects(&output,"*").is_empty(),"incomplete channel shows a required mark");
             click(&mut page,"적용");
             let (output,_)=draw(&mut page,vec![]);
             assert_eq!(painted_text_rects(&output,error).len(),1,"only the apply toast reports the error");
@@ -1666,15 +1667,16 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
                     "modal tabs-to-content gap: {:?} {:?}",strip,first);
                 assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
-                let expected=match tab{0=>"판매 경로 명칭 (필수)",1=>"가격 기준 (필수)",_=>"상품 인도 방식 (필수)"};
+                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인도 방식"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
-                assert_eq!(!painted_text_rects(&output,"거래 유형 (필수)").is_empty(),tab==0,
+                assert!(painted_text_rects(&output,"*").is_empty(),"completed draft has no required mark on tab {tab}");
+                assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
                     "transaction type belongs only to basic information");
                 assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
                     "normal current-channel editor must not expose migration mapping");
                 if tab==2{
-                    assert!(painted_text_rects(&output,"송하인 (필수)").is_empty(),"pickup has no parcel sender");
-                    assert!(painted_text_rects(&output,"운임 기준 (필수)").is_empty(),"pickup has no parcel freight");
+                    assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
+                    assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
                 }
             }
             click(&mut page,"적용");
@@ -1710,7 +1712,8 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!(form.inner.expand(0.5).contains_rect(sample.rect)
                         &&sample.clip.expand(0.5).contains_rect(sample.rect),"clipped shipping choice");
                 }
-                for label in ["기본 출고지","송하인 (필수)","운임 기준 (필수)"]{
+                assert_eq!(painted_text_rects(&output,"*").len(),2,"parcel requires sender and freight");
+                for label in ["기본 출고지","송하인","운임 기준"]{
                     assert!(painted_text_rects(&output,label).iter().any(|(rect,clip)|
                         form.inner.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)),
                         "shipping branch field must fit: {label}");
@@ -4015,9 +4018,9 @@ mod inline_labeled_form_contract_tests{
         // obsolete requirement that each caller spells the raw row API.
         fn has_settings_row_contract(settings:&str,layout:&str)->bool{
             for (start,end,entry) in [
-                ("fn edit_input_width(","fn card_section(",
+                ("fn edit_input_width<'a>(","fn card_section(",
                     "settings_layout::form_text_controls(ui,label,row_role,role,&mut current,false)"),
-                ("fn directory_picker(","fn settings_title_row(",
+                ("fn directory_picker<'a>(","fn settings_title_row(",
                     "settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices)"),
             ]{
                 let Some((_,tail))=settings.split_once(start)else{return false;};
@@ -4029,8 +4032,8 @@ mod inline_labeled_form_contract_tests{
             }
             let Some((_,tail))=layout.split_once("impl FieldRow{")else{return false;};
             let Some((owners,_))=tail.split_once("enum InputAction")else{return false;};
-            for (start,end) in [("fn form_text_controls(","enum FormSelectionRole"),
-                ("fn form_selection_controls<'a>(","fn form_checkbox_controls(")]{
+            for (start,end) in [("fn form_text_controls<'a>(","enum FormSelectionRole"),
+                ("fn form_selection_controls<'a,'label>(","fn form_checkbox_controls(")]{
                 let Some((_,tail))=owners.split_once(start)else{return false;};
                 let Some((section,_))=tail.split_once(end)else{return false;};
                 if section.matches("row.render(ui,label,60.0,|line|{").count()!=1

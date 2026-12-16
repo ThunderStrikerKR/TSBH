@@ -950,7 +950,7 @@ impl ModalSectionStack<'_>{
         self.form.ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP);
         tabs.inner
     }
-    pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
+    pub(crate) fn section<'a,R>(&mut self,title:impl Into<crate::ui_primitives::FormLabel<'a>>,contents:impl FnOnce(&mut Ui)->R)->R{
         let content_width=self.content_width;
         // The first group's native minimum must not become the next group's
         // width policy. A fresh child starts from the original form budget.
@@ -1564,8 +1564,8 @@ pub(crate) fn modal_labeled_row<R>(
 }
 
 /// A grid-owned row has no local width option.
-pub(crate) fn modal_grid_row<R>(
-    ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R
+pub(crate) fn modal_grid_row<'a,R>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,control:impl FnOnce(&mut Ui)->R
 )->R{
     let grid=modal_label_grid(ui).expect("modal grid row requires section stack");
     let width=grid.label_width;
@@ -1574,14 +1574,14 @@ pub(crate) fn modal_grid_row<R>(
 
 /// A wider label column for forms containing longer localized captions.
 /// The same row geometry applies to all controls, including selectors.
-pub(crate) fn modal_labeled_row_with_width<R>(
-    ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+pub(crate) fn modal_labeled_row_with_width<'a,R>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R {
     let grid=modal_label_grid(ui);
     render_modal_labeled_row(ui,label,label_width,grid,control)
 }
 
-fn render_modal_labeled_row<R>(ui:&mut Ui,label:&str,label_width:f32,grid:Option<ModalGrid>,
+fn render_modal_labeled_row<'a,R>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,grid:Option<ModalGrid>,
     control:impl FnOnce(&mut Ui)->R)->R{
     let start_y=ui.cursor().top();
     let owner_width=grid.as_ref().map(|grid|grid.label_width);

@@ -529,6 +529,8 @@ pub const MODAL_FORM_LABEL_WIDTH: f32 = 80.0;
 // Wide form label role for localized captions such as 주 사용 입금계좌.
 pub const MODAL_FORM_WIDE_LABEL_WIDTH:f32=128.0;
 pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;
+pub(crate) const REQUIRED_STAR_TEXT_SIZE:f32=21.0;
+pub(crate) const fn required_star_ink()->Color32{Color32::from_rgb(255,32,32)}
 pub const MODAL_PANEL_PADDING_X: f32 = SPACE_12;
 pub const MODAL_PANEL_PADDING_Y: f32 = SPACE_12;
 pub const MODAL_DECISION_MAX_WIDTH: f32 = 560.0;

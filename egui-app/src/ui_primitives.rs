@@ -245,11 +245,18 @@ fn accented_title_content(row:&mut Ui,width:f32,title:&str,count:Option<usize>){
 }
 
 /// Structural subheading; the full-width row and inherited clip are unchanged.
-pub(crate) fn section_title(ui:&mut Ui,title:&str){
+pub(crate) fn section_title<'a>(ui:&mut Ui,title:impl Into<FormLabel<'a>>){
+    let title=title.into();
     let width=ui.available_width().max(0.0);
     ui.shared_allocate_ui_with_layout(
         Vec2::new(width,theme::MODAL_SECTION_TITLE_HEIGHT),Layout::left_to_right(Align::Center),|row|{
-            accented_title_content(row,width,title,None);
+            accented_title_content(row,width,title.text,None);
+            if title.required==Some(true){
+                let (rect,marker)=row.shared_allocate_exact_size(
+                    Vec2::new(theme::SPACE_12,theme::MODAL_SECTION_TITLE_HEIGHT),Sense::hover());
+                paint_required_star(row,rect);
+                overflow_tooltip(marker,true,"필수 입력");
+            }
         }
     );
 }
@@ -309,8 +316,33 @@ pub fn soft_divider(ui: &mut Ui) {
 /// A 36pt inline form label. Unlike natural-height ui.label(), the text is
 /// measured and painted inside the SAME row height as its sibling TextEdit.
 /// Optical adjustment comes from the typography layer, not each screen.
-pub fn form_field_label_sized(ui:&mut Ui,label:&str,width:f32)->Response {
-    let galley=typography::field_label_galley(ui,label);
+#[derive(Clone,Copy)]
+pub(crate) struct FormLabel<'a>{text:&'a str,required:Option<bool>}
+impl<'a> FormLabel<'a>{
+    pub(crate) fn required(text:&'a str,missing:bool)->Self{Self{text,required:Some(missing)}}
+    pub(crate) fn required_if(text:&'a str,missing:Option<bool>)->Self{Self{text,required:missing}}
+}
+impl<'a> From<&'a str> for FormLabel<'a>{
+    fn from(text:&'a str)->Self{Self{text,required:None}}
+}
+
+impl<'a> From<&'a String> for FormLabel<'a>{
+    fn from(text:&'a String)->Self{text.as_str().into()}
+}
+
+pub(crate) fn paint_required_star(ui:&Ui,rect:Rect){
+    let mut font=typography::field_label_galley(ui,"*").job.sections[0].format.font_id.clone();
+    font.size=theme::REQUIRED_STAR_TEXT_SIZE;
+    let painter=ui.painter().with_shared_clip(rect.intersect(ui.clip_rect()));
+    let galley=painter.layout_no_wrap("*".into(),font,theme::required_star_ink());
+    // Center the visible asterisk, not the font's full line box.
+    let origin=rect.center()-galley.mesh_bounds.center().to_vec2();
+    painter.galley(origin,galley,theme::required_star_ink());
+}
+
+pub(crate) fn form_field_label_sized<'a>(ui:&mut Ui,label:impl Into<FormLabel<'a>>,width:f32)->Response {
+    let label=label.into();
+    let galley=typography::field_label_galley(ui,label.text);
     let width=width.max(1.0).min(ui.available_width().max(1.0));
     let (rect,response)=ui.shared_allocate_exact_size(
         Vec2::new(width,theme::INPUT_HEIGHT),Sense::hover()
@@ -321,9 +353,17 @@ pub fn form_field_label_sized(ui:&mut Ui,label:&str,width:f32)->Response {
         rect.top()+typography::form_label_text_y(rect.height(),galley.size().y));
     let overflow=galley.size().x>rect.width()+0.5;
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).galley(pos,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+    if label.required==Some(true){
+        // Keep the common right-aligned label and input positions. The mark
+        // uses adjacent label whitespace; narrow rows use the existing gap.
+        let width=theme::SPACE_12;
+        let x=if pos.x-rect.left()>=width{pos.x-width}else{rect.right()};
+        paint_required_star(ui,Rect::from_min_size(egui::pos2(x,rect.top()),Vec2::new(width,rect.height())));
+    }
     #[cfg(test)]
     crate::ui_test_support::record_control_response("form label",&response,ui.clip_rect(),None);
-    overflow_tooltip(response,overflow,label)
+    if label.required==Some(true){overflow_tooltip(response,true,&format!("{}: 필수 입력",label.text))}
+    else{overflow_tooltip(response,overflow,label.text)}
 }
 pub fn form_field_label(ui:&mut Ui,label:&str)->Response {
     let width=typography::field_label_galley(ui,label).size().x;

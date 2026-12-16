@@ -79,7 +79,7 @@ pub(super) fn card_header(form:&mut Ui,title:&str,count:Option<usize>,add:Option
 #[derive(Clone,Copy)]
 pub(crate) enum FieldRow{Editor,WidePage}
 impl FieldRow{
-    pub(super) fn render<R>(self,ui:&mut Ui,label:&str,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
+    pub(super) fn render<'a,R>(self,ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
         match self{
             Self::Editor=>crate::popup::modal_grid_row(ui,label,control),
             Self::WidePage=>{
@@ -94,7 +94,7 @@ impl FieldRow{
 /// Text roles own the native control, hint and existing width policy.
 #[derive(Clone,Copy)]
 pub(crate) enum FormTextRole{Full,Identity,Date,Operator,ContactText,FullPhone,SubBusinessNumber,ChannelName}
-pub(crate) fn form_text_controls(ui:&mut Ui,label:&str,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
+pub(crate) fn form_text_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
     row.render(ui,label,60.0,|line|{
         let preferred=match role{
             FormTextRole::Full|FormTextRole::FullPhone|FormTextRole::ChannelName=>f32::INFINITY,
@@ -116,7 +116,7 @@ pub(crate) fn form_text_controls(ui:&mut Ui,label:&str,row:FieldRow,role:FormTex
 #[derive(Clone,Copy)]
 pub(crate) enum FormSelectionRole{Full,Directory}
 /// Consumers supply option data, never a replacement renderer.
-pub(crate) fn form_selection_controls<'a>(ui:&mut Ui,label:&str,row:FieldRow,role:FormSelectionRole,
+pub(crate) fn form_selection_controls<'a,'label>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'label>>,row:FieldRow,role:FormSelectionRole,
     caption:impl Into<crate::dropdown::DropdownCaption<'a>>,selected:&mut String,
     options:impl IntoIterator<Item=(String,String)>)->bool{
     row.render(ui,label,60.0,|line|{
@@ -137,7 +137,7 @@ pub(crate) fn form_selection_controls<'a>(ui:&mut Ui,label:&str,row:FieldRow,rol
 pub(super) fn form_checkbox_controls(ui:&mut Ui,label:&str,value:&mut bool)->egui::Response{
     FieldRow::Editor.render(ui,label,60.0,|line|crate::checkbox::checkbox(line,value,"",true))
 }
-pub(super) fn form_percent_controls(ui:&mut Ui,label:&str,value:&mut String)->egui::Response{
+pub(super) fn form_percent_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,value:&mut String)->egui::Response{
     FieldRow::Editor.render(ui,label,60.0,|line|{
         let response=crate::input::compact_text_field(line,value,48.0,true);
         line.label(typography::body("%"));
@@ -176,8 +176,8 @@ const ADDRESS_INPUT_MIN_WIDTH:f32=60.0;
 const TRANSFER_CHOICE_MIN_PANE_WIDTH:f32=214.0;
 
 /// Shared measured input/action composition with narrow-width fallback.
-fn input_action_controls(
-    ui:&mut Ui,label:&str,row:FieldRow,preferred_input:f32,action:InputAction,
+fn input_action_controls<'a>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,row:FieldRow,preferred_input:f32,action:InputAction,
     input:impl FnOnce(&mut Ui,f32)->egui::Response,
 )->(egui::Response,egui::Response){
     let button_width=action.button_width(ui);
@@ -198,7 +198,7 @@ fn input_action_controls(
 }
 
 /// Registry selector with the existing measured adjacent management action.
-pub(super) fn managed_directory_controls(ui:&mut Ui,label:&str,caption:&str,selected:&mut String,
+pub(super) fn managed_directory_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,caption:&str,selected:&mut String,
     options:impl IntoIterator<Item=(String,String)>)->bool{
     input_action_controls(ui,label,FieldRow::Editor,theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH,InputAction::Manage,|slot,width|{
         crate::dropdown::management_dropdown(slot,caption,width,true,|menu|{
@@ -225,7 +225,7 @@ pub(crate) fn address_detail(ui:&mut Ui,row:FieldRow,data:&mut serde_json::Value
 }
 
 /// An immutable TextBuffer still allows selection and copying.
-pub(crate) fn address_value(ui:&mut Ui,label:&str,row:FieldRow,mut value:&str){
+pub(crate) fn address_value<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,row:FieldRow,mut value:&str){
     row.render(ui,label,60.0,|line|{
         let width=line.available_width();
         crate::input::flexible_text_field(line,&mut value,width,"")
@@ -256,7 +256,7 @@ pub(super) fn business_lookup_controls(
 
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
-pub(super) fn fulfillment_choices(ui:&mut Ui,label:&str,selected:&mut [bool;5]){
+pub(super) fn fulfillment_choices<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,selected:&mut [bool;5]){
     let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
     crate::popup::modal_grid_row(ui,label,|line|{
         crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);
