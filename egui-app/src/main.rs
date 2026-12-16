@@ -208,24 +208,21 @@ impl IntakeMethod{
 struct IntakeRoute{
     label:String,
     kind:OrderType,
-    directory:Option<(String,String)>,
+    directory:(String,String),
 }
 
-/// Each fixed entry point remains until its own explicit, compatible current
-/// migration row takes ownership. Normal new channels never claim it.
+/// Only visible, active current channels can start a new receipt.
 fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
-    use gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,TransactionType,read_channel_policy,compatible_legacy_intake_route};
+    use gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,TransactionType,read_channel_policy};
     let rows=directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut seen=std::collections::HashSet::new();
-    let registered=rows.iter().filter_map(|c|{
-        if c["active"]!=true{return None;}
+    rows.iter().filter_map(|c|{
+        if c["active"]!=true||c["showInReception"]!=true{return None;}
         let Some(ChannelPolicy::Current(policy))=read_channel_policy(c).ok().flatten()else{return None;};
-        let slot=compatible_legacy_intake_route(c,&policy).ok()?;
         let id=c["id"].as_str().filter(|id|!id.trim().is_empty())?;
         let business=c["businessId"].as_str().filter(|id|!id.trim().is_empty())?;
         let label=c["name"].as_str().filter(|name|!name.trim().is_empty())?;
         // Current policy owns the recognition shell for every channel.
-        // Migration identity affects only replacement of the old fixed button.
         let kind=match (policy.transaction_type,policy.sender){
             (TransactionType::B2C,_)=>OrderType::Retail,
             (_,Some(SenderPolicy::RecognizedClient))=>OrderType::Agency,
@@ -235,50 +232,8 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         if kind==OrderType::Retail{order["directShipmentVersion"]=serde_json::json!(1);}
         let decision=gateway::rules::resolve_reception_sales_channel(directory,&mut order,&serde_json::Value::Null).ok()?;
         if decision["status"]!="MANUAL"||!seen.insert(id){return None;}
-        Some((slot,c["showInReception"]==true,IntakeRoute{label:label.into(),kind,directory:Some((business.into(),id.into()))}))
-    }).collect::<Vec<_>>();
-    // A fresh initialized directory carries the existing completed marker
-    // but no historical route or seller provenance. Do not create a legacy
-    // intake route in that case. Older/unresolved migration evidence keeps
-    // the compatibility paths below.
-    let settings=&directory["settings"];
-    let historical=rows.iter().any(|row|row["legacyIntakeRoute"].as_str().is_some_and(|key|!key.is_empty()))
-        ||settings["businessProfiles"].as_array().into_iter().flatten().any(|business|
-            matches!(business["legacyCatalogKey"].as_str(),Some("BANDOSTAND"|"BANDOMALL")));
-    if settings["legacySalesRoutesMigrated"]==true&&!historical{
-        return registered.into_iter().filter_map(|(_,visible,route)|visible.then_some(route)).collect();
-    }
-    let mut routes=Vec::new();
-    for (key,label,kind) in [("AGENCY","대리발송",OrderType::Agency),
-        ("DEALER","대리점 납품",OrderType::Dealer),("DIRECT_SHIPMENT_V1","직접발송",OrderType::Retail)]{
-        let matches=registered.iter().filter(|(slot,_,_)|*slot==Some(key)).collect::<Vec<_>>();
-        let mut owners=std::collections::HashSet::new();
-        let valid=!matches.is_empty()&&(key!=gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE||matches.len()==1)&&
-            matches.iter().all(|(_,_,route)|route.directory.as_ref().is_some_and(|(owner,_)|owners.insert(owner.clone())));
-        let uncovered=key!=gateway::rules::sales_channel_policy::LEGACY_DIRECT_ROUTE&&valid&&(
-            directory["settings"]["businessProfiles"].as_array().into_iter().flatten().any(|business|
-                business["active"]!=false&&matches!(business["legacyCatalogKey"].as_str(),Some("BANDOSTAND"|"BANDOMALL"))&&
-                business["id"].as_str().is_some_and(|id|!owners.contains(id)))||
-            rows.iter().any(|row|
-                matches!(gateway::rules::sales_channel_policy::legacy_intake_route(row),Ok(Some(slot)) if slot==key)&&
-                row["businessId"].as_str().is_none_or(|id|!owners.contains(id))));
-        if !valid||uncovered{
-            // Retain the fixed entry for an uncovered seller, alongside
-            // the usable mapped sibling. Keep hidden active routes hidden.
-            let collision=registered.iter().any(|(slot,visible,route)|
-                (slot.is_none()||valid&&*slot==Some(key))&&*visible&&route.label==label);
-            let label=if collision{format!("{label} (기존)")}else{label.into()};
-            routes.push(IntakeRoute{label,kind,directory:None});
-        }
-        if valid{
-            for (_,visible,route) in matches{
-                if *visible{routes.push(route.clone());}
-            }
-        }
-    }
-    routes.extend(registered.into_iter().filter_map(|(slot,visible,route)|
-        (slot.is_none()&&visible).then_some(route)));
-    routes
+        Some(IntakeRoute{label:label.into(),kind,directory:(business.into(),id.into())})
+    }).collect()
 }
 
 struct FolderIntake {
@@ -5037,19 +4992,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if !self.new_reception(ctx){return;}
         let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id))
             .filter(|row|row.raw.trim().is_empty()&&row.manual_model.is_none())else{return;};
-        // The empty receipt may have been reused after a cancelled intake.
-        // Every explicit route click owns both identities, including a
-        // legacy button which must not inherit the previous channel.
-        let (business,channel)=match route.directory{
-            Some((business,channel))=>(Some(business),Some(channel)),
-            None=>(None,None),
-        };
-        if row.business_id!=business||row.sales_channel_id!=channel||channel.is_some(){
-            row.business_id=business;
-            row.sales_channel_id=channel;
-            row.pricing_preview=None;
-            row.working_synced=false;
-        }
+        // A cancelled intake may leave an empty draft with another channel.
+        let (business,channel)=route.directory;
+        row.business_id=Some(business);
+        row.sales_channel_id=Some(channel);
+        row.pricing_preview=None;
+        row.working_synced=false;
         self.order_type=route.kind;
         self.folder_retry_target=None;
         self.clear_source_analysis();
@@ -12148,14 +12096,13 @@ fn main() -> eframe::Result<()> {
             if business_state::authorized_business_write_path().is_ok() {
                 // Recover the exact previous-upgrade evidence before other maintenance
                 // can replace the latest manual backup or advance the DB revision.
-                // Keep the old intake buttons usable if a legacy directory
-                // needs manual review or its verified backup cannot be made.
+                // Failed import must never enable an unregistered intake route.
                 if let Err(_)=business_state::migrate_bound_legacy_sales_routes(){
                     eprintln!("[BANDO HUB] 기존 판매 경로 이전 실패: 기존 데이터 유지");
                     #[cfg(windows)]
                     rfd::MessageDialog::new().set_title("BANDO HUB 판매 경로")
                         .set_level(rfd::MessageLevel::Warning)
-                        .set_description("기존 판매 경로를 자동 등록하지 못했습니다. 기존 접수 경로와 데이터는 유지됩니다. 설정에서 확인해 주세요.").show();
+                        .set_description("기존 판매 경로를 자동 등록하지 못했습니다. 기존 데이터는 유지됩니다. 설정에서 접수할 판매경로를 확인해 주세요.").show();
                 } else {
                     if let Err(error)=business_state::migrate_bound_product_colors() {
                         startup_failure(&format!("상품 색상/옵션 데이터 정리를 완료하지 못했습니다.\n{error}"),&error.to_string());
@@ -13119,10 +13066,15 @@ mod reception_workflow_admission_integration_tests {
                     "vat":{"enabled":false,"rateBps":1000}}}]
         }});
         enable_delete_worker(&mut app,&ctx,false);
+        let mut other=app.business_directory["settings"]["salesChannels"][0].clone();
+        other["id"]=serde_json::json!("channel:other");
+        other["name"]=serde_json::json!("두 번째 경로");
+        app.business_directory["settings"]["salesChannels"].as_array_mut().unwrap().push(other);
         let routes=intake_routes(&app.business_directory);
-        let registered=routes.iter().find(|route|route.directory.is_some()).unwrap().clone();
-        let legacy=routes.iter().find(|route|route.kind==OrderType::Agency&&route.directory.is_none()).unwrap().clone();
-        assert_eq!(registered.kind,legacy.kind);
+        assert_eq!(routes.len(),2);
+        let registered=routes[0].clone();
+        let second=routes[1].clone();
+        assert_eq!(registered.kind,second.kind);
         app.start_intake_route(registered,&ctx);
         assert!(app.source_save_error.is_none());
         assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,Some("channel:fixture".into()))));
@@ -13132,13 +13084,19 @@ mod reception_workflow_admission_integration_tests {
         assert!(!app.folder_intake_requested);
         app.drafts[0].pricing_preview=Some(serde_json::json!({"total":123}));
         app.drafts[0].working_synced=true;
-        app.start_intake_route(legacy,&ctx);
+        app.business_directory["settings"]["salesChannels"][1]["active"]=serde_json::json!(false);
+        app.start_intake_route(second.clone(),&ctx);
+        assert!(!app.folder_intake_requested);
+        assert_eq!(app.drafts[0].sales_channel_id.as_deref(),Some("channel:fixture"));
+        app.business_directory["settings"]["salesChannels"][1]["active"]=serde_json::json!(true);
+        app.start_intake_route(second,&ctx);
         assert!(app.source_save_error.is_none());
         assert!(app.folder_intake_requested);
-        assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,None)));
+        assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,Some("channel:other".into()))));
         let saved=app.source_snapshot().unwrap();
         assert_eq!(saved.drafts.len(),2);
-        assert!(saved.drafts[0].business_id.is_none()&&saved.drafts[0].sales_channel_id.is_none());
+        assert_eq!(saved.drafts[0].business_id.as_deref(),Some("business:fixture"));
+        assert_eq!(saved.drafts[0].sales_channel_id.as_deref(),Some("channel:other"));
         assert!(saved.drafts[0].pricing_preview.is_none()&&!saved.drafts[0].working_synced);
         assert_eq!(saved.drafts[1].id,"draft-2");
         assert_eq!(saved.drafts[1].raw,"원문");
@@ -13959,17 +13917,17 @@ mod sc08_intake_routes_tests{
         assert!(projected["settings"]["salesChannels"][0].get("legacyIntakeRoute").is_none());
         let routes=intake_routes(&projected);
         assert_eq!(routes.len(),1);
-        assert_eq!(routes[0].directory,Some(("b".into(),"new".into())));
+        assert_eq!(routes[0].directory,("b".into(),"new".into()));
         settings["salesChannels"][0]["showInReception"]=serde_json::json!(false);
         assert!(intake_routes(&project(&settings)).is_empty());
         settings["businessProfiles"][0]["legacyCatalogKey"]=serde_json::json!("BANDOSTAND");
-        assert_eq!(intake_routes(&project(&settings)).len(),3);
+        assert_eq!(intake_routes(&project(&settings)).len(),0);
     }
     #[test]
     fn current_intake_routes_follow_registry_visibility_and_identity(){
         let mut directory=serde_json::json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
             "salesChannels":[]}});
-        assert_eq!(intake_routes(&directory).len(),3);
+        assert_eq!(intake_routes(&directory).len(),0);
         let channel=|id:&str,label:&str,visible:bool,active:bool|serde_json::json!({
             "id":id,"name":label,"active":active,"showInReception":visible,"businessId":"b","platform":"오프라인",
             "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP",
@@ -13979,11 +13937,11 @@ mod sc08_intake_routes_tests{
             channel("z","매장 판매",true,true),channel("hidden","숨김",false,true),
             channel("off","중지",true,false),channel("a","다른 판매",true,true)]);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),vec!["대리발송","대리점 납품","직접발송","매장 판매","다른 판매"]);
-        assert_eq!(routes[3].directory,Some(("b".into(),"z".into())));
+        assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),vec!["매장 판매","다른 판매"]);
+        assert_eq!(routes[0].directory,("b".into(),"z".into()));
         directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(false);
         directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory).len(),3);
+        assert_eq!(intake_routes(&directory).len(),0);
         let mapped=|key:&str,id:&str,name:&str|{
             let mut row=channel(id,name,true,true);
             row["legacyIntakeRoute"]=serde_json::json!(key);
@@ -14008,47 +13966,45 @@ mod sc08_intake_routes_tests{
             mapped("AGENCY","agency","연결 대리발송")]);
         let routes=intake_routes(&directory);
         assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),
-            vec!["연결 대리발송","대리점 납품","직접발송"]);
-        assert_eq!(routes[0].directory,Some(("b".into(),"agency".into())));
-        assert!(routes[1..].iter().all(|r|r.directory.is_none()));
+            vec!["연결 대리발송"]);
+        assert_eq!(routes[0].directory,("b".into(),"agency".into()));
+        assert_eq!(routes.len(),1);
         directory["settings"]["salesChannels"].as_array_mut().unwrap().extend([
             mapped("DEALER","dealer","연결 납품"),mapped("DIRECT_SHIPMENT_V1","direct","직접발송")]);
         let routes=intake_routes(&directory);
         assert_eq!(routes.iter().map(|r|r.kind).collect::<Vec<_>>(),vec![OrderType::Agency,OrderType::Dealer,OrderType::Retail]);
-        assert_eq!(routes[1].directory,Some(("b".into(),"dealer".into())));
-        assert_eq!(routes[2].directory,Some(("b".into(),"direct".into())));
+        assert_eq!(routes[1].directory,("b".into(),"dealer".into()));
+        assert_eq!(routes[2].directory,("b".into(),"direct".into()));
         assert_eq!(routes[2].label,"직접발송");
         directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(false);
         let routes=intake_routes(&directory);
         assert_eq!(routes.len(),2,"a hidden active migrated route must not restore the fixed button");
         directory["settings"]["salesChannels"][2]["active"]=serde_json::json!(false);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.len(),3);
-        assert_eq!(routes[2].label,"직접발송");
-        assert_eq!(routes[2].directory,None);
+        assert_eq!(routes.len(),2);
+        assert!(routes.iter().all(|r|r.kind!=OrderType::Retail));
         directory["settings"]["salesChannels"][2]["active"]=serde_json::json!(true);
         directory["settings"]["salesChannels"][2]["showInReception"]=serde_json::json!(true);
         directory["settings"]["salesChannels"][2]["policy"]["fulfillmentMethod"]=serde_json::json!("PARCEL");
         let routes=intake_routes(&directory);
-        assert_eq!(routes.len(),4);
-        assert_eq!(routes[2].label,"직접발송 (기존)");
-        assert_eq!(routes[2].directory,None);
-        assert_eq!(routes[3].directory,Some(("b".into(),"direct".into())));
+        assert_eq!(routes.len(),3);
+        assert_eq!(routes[2].label,"직접발송");
+        assert_eq!(routes[2].directory,("b".into(),"direct".into()));
         directory["settings"]["salesChannels"][2]["policy"]["fulfillmentMethod"]=serde_json::json!("PARCEL_QUICK");
         directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(false);
         assert_eq!(intake_routes(&directory).len(),2);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(false);
-        assert_eq!(intake_routes(&directory)[0].directory,None);
+        assert_eq!(intake_routes(&directory).iter().map(|r|r.directory.1.as_str()).collect::<Vec<_>>(),vec!["dealer","direct"]);
         directory["settings"]["salesChannels"][0]["active"]=serde_json::json!(true);
         directory["settings"]["salesChannels"].as_array_mut().unwrap().push(mapped("AGENCY","duplicate","중복"));
-        assert_eq!(intake_routes(&directory)[0].directory,None);
+        assert_eq!(intake_routes(&directory).iter().map(|r|r.directory.1.as_str()).collect::<Vec<_>>(),vec!["dealer","direct","duplicate"]);
         assert_eq!(IntakeMethod::ALL.map(IntakeMethod::index),[0,1,2,3]);
         directory["settings"]["businessProfiles"].as_array_mut().unwrap().push(serde_json::json!({"id":"mall","active":true}));
         directory["settings"]["salesChannels"][3]["businessId"]=serde_json::json!("mall");
         directory["settings"]["salesChannels"][0]["showInReception"]=serde_json::json!(true);
         let routes=intake_routes(&directory);
-        assert_eq!(routes[0].directory,Some(("b".into(),"agency".into())));
-        assert_eq!(routes[1].directory,Some(("mall".into(),"duplicate".into())));
+        assert_eq!(routes[0].directory,("b".into(),"agency".into()));
+        assert_eq!(routes[3].directory,("mall".into(),"duplicate".into()));
         assert_eq!(routes.len(),4);
         directory["settings"]["salesChannels"][3]["showInReception"]=serde_json::json!(false);
         assert_eq!(intake_routes(&directory).len(),3);
@@ -14056,10 +14012,10 @@ mod sc08_intake_routes_tests{
         directory["settings"]["businessProfiles"][1]["legacyCatalogKey"]=serde_json::json!("BANDOMALL");
         directory["settings"]["salesChannels"][3]["active"]=serde_json::json!(false);
         let routes=intake_routes(&directory);
-        assert_eq!(routes[0].directory,None);
-        assert_eq!(routes[1].directory,Some(("b".into(),"agency".into())));
+        assert_eq!(routes.len(),3);
+        assert_eq!(routes[0].directory,("b".into(),"agency".into()));
         directory["settings"]["salesChannels"][3]["active"]=serde_json::json!(true);
-        assert_eq!(intake_routes(&directory)[0].directory,Some(("b".into(),"agency".into())));
+        assert_eq!(intake_routes(&directory)[0].directory,("b".into(),"agency".into()));
         directory["settings"]["businessProfiles"][0].as_object_mut().unwrap().remove("legacyCatalogKey");
         directory["settings"]["businessProfiles"][1].as_object_mut().unwrap().remove("legacyCatalogKey");
         let mut edited=mapped("AGENCY","edited","변경한 판매 경로");
@@ -14068,21 +14024,18 @@ mod sc08_intake_routes_tests{
         edited["policy"]["freight"]=serde_json::Value::Null;
         directory["settings"]["salesChannels"]=serde_json::json!([edited]);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.len(),4);
-        assert!(routes[..3].iter().all(|route|route.directory.is_none()));
-        assert_eq!(routes[3].directory,Some(("b".into(),"edited".into())));
-        assert_eq!(routes[3].kind,OrderType::Dealer);
+        assert_eq!(routes.len(),1);
+        assert_eq!(routes[0].directory,("b".into(),"edited".into()));
+        assert_eq!(routes[0].kind,OrderType::Dealer);
         let mut edited=mapped("AGENCY","edited","변경한 판매 경로");
         edited["policy"]["sender"]=serde_json::json!("REGISTERED_SENDER");
         edited["senderId"]=serde_json::json!("s");
         directory["settings"]["salesChannels"]=serde_json::json!([edited]);
         let routes=intake_routes(&directory);
-        assert_eq!(routes.len(),4);
-        assert_eq!(routes[0].directory,None);
-        assert_eq!(routes[3].kind,OrderType::Dealer);
-        // Independent current channels may use either of the historical
-        // B2B captions. Distinguish the remaining compatibility buttons,
-        // without changing visibility or the chosen channel identity.
+        assert_eq!(routes.len(),1);
+        assert_eq!(routes[0].directory,("b".into(),"edited".into()));
+        assert_eq!(routes[0].kind,OrderType::Dealer);
+        // Historical captions do not cause extra entries.
         let mut agency=mapped("AGENCY","independent-agency","대리발송");
         agency.as_object_mut().unwrap().remove("legacyIntakeRoute");
         let mut dealer=mapped("DEALER","independent-dealer","대리점 납품");
@@ -14090,9 +14043,10 @@ mod sc08_intake_routes_tests{
         directory["settings"]["salesChannels"]=serde_json::json!([agency,dealer]);
         let routes=intake_routes(&directory);
         assert_eq!(routes.iter().map(|r|r.label.as_str()).collect::<Vec<_>>(),
-            vec!["대리발송 (기존)","대리점 납품 (기존)","직접발송","대리발송","대리점 납품"]);
-        assert!(routes[..3].iter().all(|route|route.directory.is_none()));
-        assert_eq!(routes[3].directory,Some(("b".into(),"independent-agency".into())));
-        assert_eq!(routes[4].directory,Some(("b".into(),"independent-dealer".into())));
+            vec!["대리발송","대리점 납품"]);
+        assert_eq!(routes[0].directory,("b".into(),"independent-agency".into()));
+        assert_eq!(routes[1].directory,("b".into(),"independent-dealer".into()));
+        directory["settings"]["salesChannels"]=serde_json::json!([]);
+        assert!(intake_routes(&directory).is_empty());
     }
 }

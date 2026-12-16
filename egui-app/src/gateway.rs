@@ -1756,10 +1756,9 @@ mod reception_metadata_tests {
             .find(|issue|issue["kind"]=="SALES_DIRECTORY").cloned();
         let routes=crate::intake_routes(&intake);
         for (index,(id,kind)) in [("agency","AGENCY"),("dealer","DEALER"),("retail","RETAIL")].into_iter().enumerate(){
-            let route=routes.iter().find(|route|route.directory.as_ref()
-                .is_some_and(|(_,channel)|channel==id)).expect("registered intake button");
+            let route=routes.iter().find(|route|route.directory.1==id).expect("registered intake button");
             assert_eq!(route.kind.as_str(),kind);
-            let (business,channel)=route.directory.as_ref().unwrap();
+            let (business,channel)=&route.directory;
             let mut order=json!({"id":"o","orderType":kind,"businessId":business,"salesChannelId":channel,
                 "clientId":if kind=="RETAIL"{""}else{"c"},"recipients":[{"id":"r","name":"가상 수취인",
                     "address":"서울특별시 중구 세종대로 1","phone":"02-1234-5678",
