@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01~R-05 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01~R-06 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -559,6 +559,42 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 
 **판정:** LD-08/24 현행 카탈로그 구 키 의존 소스상 확인. LD-15 구 변경 명령 노출 확인, 실제 운영 호출 미확정. LD-16 진단 분기 확인, 신규 저장 우회 미확정. LD-21 배열 누락 조건의 구 인식 경로 확인, 운영 입력에서 발생 여부 미확정. 운영 코드/DB 변경 0건, 테스트 미실행.
 
+## 2단계 7차 — R-06 접수·주소·원장 이관 경계 (기준 `6ad7219`)
+
+범위 LD-11/22/25/26. main의 실제 함수 본문과 주요 진입점을 조회. 운영 변경 및 실행 검증 없음.
+
+### R-06-A — 미확정 원문 복원 (LD-11)
+- main.rs:12167 → gateway.rs:1321–1327 load_working_source → PreviewStore::load_initialized_source. preview_store.rs:830–880은 저장된 drafts를 복원하고, drafts가 비어 있고 기존 raw가 비어 있지 않을 때 legacy-working-source 가상 작업본을 생성. business_id/sales_channel_id/working_version 및 인식 근거는 None. 원본 SQLite 행은 이 시점에 변경하지 않음.
+- reception_commands.rs:85–115는 egui- ID 외 legacy-working-source를 권위 미확정 접수 저장에서 명시 허용. raw/direct 입력 검증 및 Immediate 트랜잭션 유지. 260–300은 수동 모델 또는 판매경로 ID 존재 시 현행 견적 실행, 결과 receptionVersion=1 및 미확정 여부 검증, capture_order_directory, 작업 버전/authority revision/hash 기록.
+- 판정: 과거 미완성 원문 보존 자체는 필요. 다만 구 고정 ID가 현행 쓰기 경계까지 허용되고 판매경로 없는 작업본이 복원되는 것은 확인. 실제 복원 후 UI의 저장/ID 재발급 전체 호출은 미확정. 원문 없는 신규 접수에 구 ID를 생성하는 증거 없음.
+
+### R-06-B — 주소 확인 (LD-25)
+- issues.rs:275–288 address_format_ok는 비어 있지 않은 주소에 대해 allow_legacy && addressStatus=CONFIRMED이면 valid_address를 생략. delivery_requirements는 payload.allowLegacyAddressConfirmation=true일 때 허용하며 명시 승인 ADDRESS도 별도로 인정. 305–325 UI 메시지 projection은 같은 함수를 호출.
+- rules/mod.rs:415–417 두 배송 검증 연산 노출. retail_operations.rs:10–12 신규 소매 검증은 allowLegacyAddressConfirmation=false 명시. reception_commands.rs:277 신규 권위 미확정 저장 결과 receptionVersion=1 강제.
+- issues.rs:620–645 주문 이슈 생성은 receptionVersion != 1이면 구 주소 확인 허용. 누락/null/다른 버전도 포함하고 이 조건 자체는 확정 여부를 검사하지 않음. 신규 미확정 주문이 버전 누락 상태로 이 함수에 도달하면 형식 불완전 주소가 CONFIRMED만으로 통과할 수 있음. 정상 권위 저장에는 위 버전 보호가 있어 실제 신규 우회는 미확정.
+- 판정: 구 확인을 버전 누락으로 추론하는 조건은 신규/과거 경계가 불명확. 명시 사용자 승인, 공식 주소 증빙, 복수 후보, 우편번호 충돌 및 비택배 예외는 별도 현행 규칙으로 보존.
+
+### R-06-C — 결산 읽기 (LD-22)
+- rules/history.rs:145–177 list_scoped/list_filtered는 삭제 주문 및 receptionVersion=1인 미확정 주문 제외, confirmedAt 없으면 createdAt 날짜 사용. 따라서 버전 누락 미확정 행은 이 제외 조건만으로 걸러지지 않음.
+- output/mod.rs:49–57 prepare_settlement → settlement::prepare/prepare_scoped(state,date,historyRows). settlement.rs:190–255 current_order_terms가 없고 RETAIL이면 구 소매로 분류하여 paymentTerms=소매, outstanding=null, cashEvidenceMissing 제외. confirmedAt 없으면 createdAt 및 legacyDate 경고.
+- 결산은 입력 historyRows를 읽고 결과 JSON을 생성하는 경로로 원장 쓰기 없음. 입금 배분과 승인 금액은 배송별 max로 중복 인식 방지, 입금 완료 플래그만으로 현금 수입 추정 금지. 이 규칙 유지.
+- 판정: 과거 결산 호환은 보존 대상. 신규 주문의 현행 정책/버전 누락이 동일 구 분류로 들어갈 가능성은 조건부 확인. 실제 historyRows 생산→UI 결산의 모든 호출자 및 운영 데이터 발생 여부 미확정.
+
+### R-06-D — workflow 이관 (LD-26)
+- rules/mod.rs:448 migrate_workflow → legacy_migration.rs:25–끝 migrate. 입력 state에 reconciliation 실행 후 모든 배송을 순회. legacy_step(19–23)은 paid/postpaidApproved/QUEUED/EXPORTED→4, notified→3, 그 외 0.
+- 48–82 단계 reset, legacyApproval, sender, 수동 운임, confirmedFreightVersion, billingSignature, EXPORTED의 transferred/legacyArchived 변경. 83–120 구 queue에서 배송별 Excel snapshot 생성/추가. 121 이후 이관 이벤트 추가 및 state 반환.
+- 함수 자체는 JSON 변환이며 SQLite 직접 쓰기 없음. 전체 배송 순회에 명시 이관 완료 marker나 현행 배송 제외 조건이 보이지 않으므로 반복 적용 시 단계 재설정/queue·이벤트 추가 위험. 동일 이벤트 ID는 오류. 실제 운영 저장/부팅 호출은 조사한 main/gateway/business_state에서 확인되지 않음. 현재 운영 DB가 반복 변경된다는 결론 금지.
+- 과거 원장/입금/회신 원본을 보호하는 의도와 실제 이관 결과의 동치성은 구분. 기존 큐 스냅샷을 재사용하지 않고 totals를 계산하는 부분은 이관 전후 금액 검증 필요.
+
+### R-06-E — 수정 지점 및 회귀 계약 (미구현)
+1. preview_store.rs:860–880 및 reception_commands.rs:95,260–300: 기존 원문을 현행 작업본 ID로 단발 이전하는 명시 경계 검토. 원문/입력 유형/기존 작업 버전 보존, 근거 없는 판매경로 자동 선택 금지. 신규 작업본은 현행 ID와 판매경로 검증 사용. 기존 참조와 CAS/원자성 확인 후 구 ID 쓰기 특례 제거.
+2. issues.rs:275–288,636–637 및 rules/mod.rs:415–417: 신규 주소 검증에서 버전 누락을 구 확인 허용 근거로 사용하지 않음. 과거 읽기 호환은 명시 출처/이관 경계로 분리. 승인 및 공식 주소 검토를 삭제하지 않음.
+3. history.rs:145–177 및 settlement.rs:190–255: 신규 미확정/현행 정책 누락 행을 과거 주문으로 분류하지 않도록 현행 출처·확정 상태 검증. 실제 과거 확정일 없는 주문의 작성일, 소매 미수금 미확인, 원장·스냅샷·배분·승인 증빙 보존. 없는 과거 결제 근거를 생성하지 않음.
+4. legacy_migration.rs:25–끝 및 rules/mod.rs:448: 전체 호출자/권위 저장 경계 확인 후 일회성 이관으로 격리. 대상 범위, 백업, 완료 marker, CAS, 실패 롤백 및 재실행 멱등 검증. 기존 현행 배송의 단계/승인/큐/이벤트 변경 금지. 이관 완료 후 일반 명령 진입 제거 여부 결정.
+5. 회귀(미실행): 구 단일 원문 복원→현행 ID 이전→재시작 중복 없음; 신규 버전 누락/잘못된 버전/CONFIRMED 불완전 주소 차단; 정상 공식 주소 및 명시 승인/직접 인계 유지; 신규 미확정 결산 제외; 과거 확정일 없는 소매 결산 날짜·금액·미수금 표시 유지; 입금과 승인 중복 방지; 구 workflow 단발 이관 전후 금액/큐/원장 비교; 재실행 시 현행 배송/이벤트 불변; CAS 충돌 및 실패 롤백.
+
+**판정:** LD-11 구 작업 ID 쓰기 허용 확인, 실제 신규 생성 미확정. LD-25 버전 누락 주소 fallback 확인, 신규 실행 우회 미확정. LD-22 과거 읽기 호환 보존, 신규 오분류 조건부 후보. LD-26 변환 명령 노출 및 반복 적용 위험 확인, 운영 호출/저장 미확정. 운영 코드·DB 수정 0건, 테스트 미실행.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -567,4 +603,4 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01~R-05 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01~R-06 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
