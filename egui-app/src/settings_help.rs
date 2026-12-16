@@ -14,7 +14,7 @@ use std::time::{Duration,Instant};
 pub const HELP_ICONS_ENABLED: bool = false;
 
 /// Contextual help for the incoming reply workbook format.
-const FACTORY_REPLY_FORMAT_GUIDANCE:&str="회신 Excel: G열에 발생 운임(0 이상의 정수), Q열에 운송장번호(텍스트 8~30자리)를 입력하세요. A열 수하인명으로 최근 출력 주문을 찾고, 같은 날짜에 이름이 중복되면 I열 품목을 비교합니다. R열 등 다른 열의 운임은 반영되지 않습니다.";
+const FACTORY_REPLY_FORMAT_GUIDANCE:&str="내보낸 수하인명(A열), 주소(C열), 전화번호(D·E열)를 그대로 두세요. 품목(I열)도 원본 그대로 유지하고, 발생 운임(G열, 0 이상의 정수)과 운송장번호(Q열, 텍스트 8~30자리)를 입력하세요.";
 
 #[derive(Clone,Default)]
 struct TooltipState {
@@ -229,7 +229,7 @@ fn info(title:&str)->Option<HelpInfo>{
               "설정 저장을 누릅니다.","공장이 작성한 회신 Excel 파일을 지정한 폴더에 넣습니다.",
               FACTORY_REPLY_FORMAT_GUIDANCE,
               "일치하지 않는 내용은 공장 회신 이력에서 확인합니다."],
-            Some("반도허브 실행 중 새 파일을 확인하고 수취인 정보가 일치하는 배송 건의 운송장번호와 발생 운임을 반영합니다."),
+            Some("수취인 정보가 한 배송 건과 명확히 일치할 때만 자동 반영합니다. 폴더를 설정하지 않으면 회신을 자동으로 받지 않습니다."),
             Some("업무 Excel 보관함과 별도의 폴더를 지정합니다.")
         ),
         "발주 이미지 자동 수신 폴더"=>(

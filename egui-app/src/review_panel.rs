@@ -239,14 +239,24 @@ impl ReviewPanel {
                         .unwrap_or(Value::Null);
                     let channel=request["state"]["settings"]["salesChannels"].as_array().into_iter().flatten()
                         .find(|c|saved.sales_channel_id.as_deref()==c["id"].as_str());
-                    let uses_client=channel.and_then(|c|c.pointer("/policy/sender")).and_then(Value::as_str)
-                        .is_none_or(|s|s=="RECOGNIZED_CLIENT");
+                    use crate::gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,read_channel_policy};
+                    let current=channel.and_then(|row|match read_channel_policy(row).ok().flatten(){
+                        Some(ChannelPolicy::Current(policy))=>Some(policy),_=>None,
+                    });
+                    let uses_client=current.as_ref().map_or(saved.order_type=="AGENCY",|policy|
+                        policy.sender==Some(SenderPolicy::RecognizedClient));
                     let parcel=order["recipients"].as_array().into_iter().flatten().any(|row|
-                        row["quickDelivery"]!=true && row["fulfillmentMethod"].as_str().is_none_or(|m|m=="PARCEL"));
-                    let choices=if saved.order_type=="AGENCY" && uses_client && parcel{
-                        request["state"]["clients"].as_array().into_iter().flatten()
+                        row["senderId"].as_str().is_none_or(str::is_empty)&&
+                        order["senderId"].as_str().is_none_or(str::is_empty)&&
+                        current.as_ref().map_or_else(
+                            ||row["quickDelivery"]!=true&&row["fulfillmentMethod"].as_str().is_none_or(|m|m=="PARCEL"),
+                            |policy|policy.fulfillment_methods.actual(row).is_ok_and(|method|method=="PARCEL"),
+                        ));
+                    let choices=if saved.client_id.is_some()&&uses_client&&parcel{
+                        let registered=request["state"]["clients"].as_array().into_iter().flatten()
                             .find(|c|saved.client_id.as_deref().is_some_and(|id|c["id"].as_str()==Some(id)))
-                            .and_then(|c|c["dispatchSenders"].as_array()).cloned()
+                            .and_then(|c|c["dispatchSenders"].as_array()).cloned();
+                        if current.is_some(){Some(registered.unwrap_or_default())}else{registered}
                     }else{None};
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
@@ -428,9 +438,9 @@ impl ReviewPanel {
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
                 let hint=match list.len(){
-                    0=>"거래처에 대리발송 송하인을 등록하세요.",
-                    1=>"등록된 송하인 한 명을 기본으로 사용합니다.",
-                    _=>"이번 발주에 사용할 송하인을 선택하세요.",
+                    0=>"등록 송하인이 없습니다. 발주서 또는 거래처의 송하인 정보를 확인하세요.",
+                    1=>"발주서에 명시된 송하인이 없으면 등록 송하인을 사용합니다.",
+                    _=>"발주서에 명시된 송하인이 없으면 이번 발주에 사용할 등록 송하인을 선택하세요.",
                 };
                 crate::card::review_message(content,tone,"대리발송 송하인",[hint]);
                 for (index,entry) in list.iter().enumerate(){
@@ -469,7 +479,7 @@ impl ReviewPanel {
                     let detail=if dispatch["status"]=="ambiguous"{
                         Some("발주서에서 여러 송하인을 인식했습니다. 서로 다른 송하인의 정보는 합치지 않았습니다. 사용할 송하인을 확인해 주세요.")
                     }else if dispatch["status"]=="explicit"&&dispatch["sameDealer"]!=true{
-                        Some("발주서에 기재된 송하인을 등록 거래처와 동일한 곳으로 확인하지 못했습니다. 발주서의 송하인 정보만 사용합니다.")
+                        Some("발주서에 기재된 송하인과 등록 거래처가 다릅니다. 사용할 택배 송하인을 확인하세요.")
                     }else{None};
                     if let Some(detail)=detail{
                         crate::card::review_detail_line(content,tone,detail);

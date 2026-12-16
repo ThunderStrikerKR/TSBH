@@ -283,9 +283,11 @@ impl BoardUi{
 fn pending_title_tooltip_allowed(previews_allowed:bool,selected:bool,open:bool,in_preview:bool)->bool{
     !previews_allowed||selected||open||in_preview
 }
-fn stage_name(step:usize,notice:bool)->&'static str{
+fn stage_name(step:usize,notice:bool,stage4_action:Option<&str>)->&'static str{
     if notice && step>=2 {"계좌 재안내 완료"}
     else if step==4 {"처리완료"}
+    else if step==3 && stage4_action==Some("POSTPAID"){"후불 출고 승인"}
+    else if step==3 && stage4_action==Some("EXTERNAL"){"외부 결제 확인 완료"}
     else {["주문 확인 완료","운임 적용","계좌 안내 완료","입금 확인 완료"]
         [step.min(3)]}
 }
@@ -369,7 +371,8 @@ fn group_frame(
             ui,bottom,&group.id,group.shipments.len(),group.total,
             if group.vat_included>0{Some(vat)}else{None},
             Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
-                else{stage_name(group.step,group.needs_notice)}),
+                else{stage_name(group.step,group.needs_notice,group.shipments.first()
+                    .and_then(|ship|ship.recipient["_stage4Action"].as_str()))}),
             (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,
             writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
                 && !group.transferred,in_preview,stage_emphasis && group.step>=3,None
@@ -484,17 +487,18 @@ fn pending_button_text(has_client:bool,retail:bool)->Option<&'static str>{
     else{Some("거래처 확인")}
 }
 
-/// Use the current native recipient override or inherited VAT default.
-/// Missing both is not evidence that VAT is included or excluded.
-fn pending_vat_label(rows:&[serde_json::Value],quote_ready:bool)->Option<&'static str>{
-    if !quote_ready || rows.is_empty(){return None;}
-    let mut included=0;
-    for row in rows{
-        if row.get("vatOverride").and_then(serde_json::Value::as_bool)
-            .or_else(||row.get("vatDefault").and_then(serde_json::Value::as_bool))?{included+=1;}
+/// The total and VAT caption must both describe the same native priced order.
+pub(crate) fn quote_vat_label(quote:Option<&serde_json::Value>)->Option<&'static str>{
+    let quote=quote?;
+    match quote["vatCoverage"].as_str(){
+        Some("ALL")=>Some("부가세 포함"),
+        Some("MIXED")=>Some("부가세 일부 포함"),
+        Some("NONE")=>Some("부가세 별도"),
+        // Older cached quotes may still have a positive VAT component; do
+        // not present an absent or zero component as a decision to exclude it.
+        _ if quote["vatAmount"].as_i64().is_some_and(|amount|amount>0)=>Some("부가세 포함"),
+        _=>None,
     }
-    if included==0{return None;}
-    Some(if included==rows.len(){"부가세 포함"}else{"부가세 일부 포함"})
 }
 
 pub(crate) fn pending_recipients(draft:&WorkingReception)->&[serde_json::Value]{
@@ -557,7 +561,8 @@ fn pending_frame(
         }else{None};
         let retail=draft.order_type=="RETAIL";
         let button_text=pending_button_text(has_client,retail);
-        let vat=pending_vat_label(recipients,quote_ready);
+        let vat=quote_vat_label(quote.filter(|_|quote_ready))
+            .filter(|label|*label!="부가세 별도");
         // A valid selected-client quote exposes the explicit first stage even
         // when freight/total is pending. Rust blocks only the issues assigned
         // to this stage; freight and payment remain later workflow steps.
@@ -1079,22 +1084,27 @@ mod pending_matching_tests {
     use super::*;
 
     #[test]
-    fn pending_labels_are_stable_and_vat_is_never_inferred_from_amount(){
+    fn pending_vat_label_uses_quote_coverage(){
         use serde_json::json;
         assert_eq!(pending_button_text(false,false),Some("거래처 확인"));
         assert_eq!(pending_button_text(true,false),Some("주문 확인 완료"));
         assert_eq!(pending_button_text(true,true),Some("주문 확인 완료"));
         assert_eq!(pending_button_text(false,true),Some("주문 확인 완료"));
-        let yes=json!({"vatOverride":true});
-        let no=json!({"vatOverride":false});
-        let unknown=json!({"vatOverride":null});
-        assert_eq!(pending_vat_label(&[yes.clone()],false),None);
-        assert_eq!(pending_vat_label(&[],true),None);
-        assert_eq!(pending_vat_label(&[yes.clone()],true),Some("부가세 포함"));
-        assert_eq!(pending_vat_label(&[yes.clone(),no.clone()],true),Some("부가세 일부 포함"));
-        assert_eq!(pending_vat_label(&[no],true),None);
-        assert_eq!(pending_vat_label(&[json!({"vatDefault":false}),json!({"vatOverride":false,"vatDefault":true})],true),None);
-        assert_eq!(pending_vat_label(&[yes,unknown],true),None);
+        assert_eq!(quote_vat_label(None),None);
+        assert_eq!(quote_vat_label(Some(&json!({"vatCoverage":"ALL","vatAmount":0}))),Some("부가세 포함"));
+        assert_eq!(quote_vat_label(Some(&json!({"vatCoverage":"MIXED","vatAmount":7530}))),Some("부가세 일부 포함"));
+        assert_eq!(quote_vat_label(Some(&json!({"vatCoverage":"NONE"}))),Some("부가세 별도"));
+        assert_eq!(quote_vat_label(Some(&json!({"vatAmount":7530}))),Some("부가세 포함"));
+        assert_eq!(quote_vat_label(Some(&json!({"vatAmount":0}))),None);
+    }
+
+    #[test]
+    fn confirmed_payment_button_uses_native_action_and_reannounce_precedes_it(){
+        assert_eq!(stage_name(3,false,Some("POSTPAID")),"후불 출고 승인");
+        assert_eq!(stage_name(3,false,Some("EXTERNAL")),"외부 결제 확인 완료");
+        assert_eq!(stage_name(3,false,None),"입금 확인 완료");
+        assert_eq!(stage_name(3,true,Some("POSTPAID")),"계좌 재안내 완료");
+        assert_eq!(stage_name(4,false,Some("POSTPAID")),"처리완료");
     }
 
     #[test]

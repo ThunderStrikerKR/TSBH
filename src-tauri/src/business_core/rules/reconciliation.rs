@@ -205,18 +205,63 @@ fn independent_sender(base:&Value)->Value{
     if let Some(obj)=result.as_object_mut(){obj.remove("displayName");}
     result
 }
-fn client_sender(order:&Value,base:&Value)->Option<Value>{
-    if str_field(order,"orderType")!="AGENCY"{return None;}
+fn selected_client_sender<'a>(order:&Value,base:&'a Value)->Option<&'a Value>{
     let list=base.get("dispatchSenders")?.as_array()?;
     let selected=match list.as_slice(){
         [only]=>only,
-        _=>{
-            let choice=field(order,"dispatchSenderChoice");
-            let Some(found)=list.iter().find(|s|*s==choice) else{return Some(json!({}));};
-            found
-        }
+        _=>list.iter().find(|s|*s==field(order,"dispatchSenderChoice"))?,
     };
-    if !super::sender_profile::sender_complete(selected){return Some(json!({}));}
+    super::sender_profile::sender_complete(selected).then_some(selected)
+}
+fn current_client_sender(order:&Value,base:&Value)->Result<Value,String>{
+    use super::sender_profile::{current_sender_snapshot,export_sender_postcode,sender_complete};
+    if let Some(review)=active_sender_review(order){
+        let dispatch=&review["dispatch"];
+        if dispatch["status"]=="ambiguous"{
+            return Err("발주서에 송하인이 여러 명입니다. 사용할 송하인을 확인하세요.".into());
+        }
+        if dispatch["status"]=="explicit"{
+            let group=dispatch["groupIndex"].as_u64().and_then(|i|review["groups"].get(i as usize))
+                .filter(|g|g["origin"]=="explicitSender"&&g["sameDealer"]==dispatch["sameDealer"])
+                .ok_or("발주서의 송하인 분석 근거를 다시 확인하세요.")?;
+            let mut sender=group["fields"].clone();
+            if !sender_complete(&sender){
+                return Err("발주서에 명시된 송하인의 상호, 주소와 연락처를 확인하세요.".into());
+            }
+            // The entire explicit identity wins. Only an existing proof for
+            // that same name/address and a nonconflicting code can follow it.
+            for candidate in [selected_client_sender(order,base),Some(base)].into_iter().flatten(){
+                let master=current_sender_snapshot(candidate);
+                let code=export_sender_postcode(&master);
+                if master["address"]==sender["address"]&&compatible_sender_identity(&master,&sender)
+                    &&!code.is_empty()&&(str_field(&sender,"postcode").is_empty()||str_field(&sender,"postcode")==code){
+                    sender["postcode"]=master["postcode"].clone();
+                    sender["officialAddress"]=master["officialAddress"].clone();
+                    break;
+                }
+            }
+            return Ok(current_sender_snapshot(&sender));
+        }
+        // A legacy review without a dispatch decision doesn't prove which
+        // classified sender is explicit; rerun the source-bound analysis.
+        if dispatch.is_null()&&review["fields"].as_object().is_some_and(|f|!f.is_empty()){
+            return Err("발주서의 송하인 분석을 다시 확인하세요.".into());
+        }
+    }
+    match base.get("dispatchSenders"){
+        Some(Value::Array(list)) if !list.is_empty()=>return selected_client_sender(order,base)
+            .map(current_sender_snapshot).ok_or_else(||
+                "이번 발주에 사용할 송하인을 선택하세요. 등록 정보가 변경되었다면 다시 선택하세요.".into()),
+        Some(value) if !value.is_array()=>return Err("거래처의 등록 송하인 목록을 확인하세요.".into()),
+        _=>{},
+    }
+    if !sender_complete(base){return Err("거래처의 상호, 기본 주소와 연락처를 확인하세요.".into());}
+    Ok(current_sender_snapshot(base))
+}
+fn client_sender(order:&Value,base:&Value)->Option<Value>{
+    if str_field(order,"orderType")!="AGENCY"{return None;}
+    base.get("dispatchSenders")?.as_array()?;
+    let Some(selected)=selected_client_sender(order,base)else{return Some(json!({}));};
     let mut identity=json!({});
     for key in ["id","name","postcode","address","phone","mobile"]{
         identity[key]=json!(str_field(selected,key));
@@ -225,9 +270,12 @@ fn client_sender(order:&Value,base:&Value)->Option<Value>{
 }
 
 pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Result<(),String>{
-    if str_field(order,"orderType")!="AGENCY" || base.get("dispatchSenders").is_none(){return Ok(());}
-    if let Some(policy)=super::sales_channel_decision::current_reception_policy(state,order,base)?{
+    let current=super::sales_channel_decision::current_reception_policy(state,order,base)?;
+    if let Some(policy)=current.as_ref(){
         if !matches!(policy.sender,Some(super::sales_channel_policy::SenderPolicy::RecognizedClient)){return Ok(());}
+    }else if str_field(order,"orderType")!="AGENCY" || base.get("dispatchSenders").is_none(){
+        // A genuinely historical receipt retains its previous behavior.
+        return Ok(());
     }
     let mut parcel=false;
     for row in rows(field(order,"recipients")){
@@ -238,8 +286,9 @@ pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Res
         if uses_parcel && str_field(row,"senderId").is_empty() && str_field(order,"senderId").is_empty(){parcel=true;}
     }
     if !parcel{return Ok(());}
+    if current.is_some(){return current_client_sender(order,base).map(|_|());}
     if rows(field(base,"dispatchSenders")).is_empty(){return Err("거래처에 대리발송 송하인을 등록하세요.".into());}
-    if !client_sender(order,base).as_ref().is_some_and(super::sender_profile::sender_complete){
+    if selected_client_sender(order,base).is_none(){
         return Err("이번 발주에 사용할 송하인을 선택하세요. 등록 정보가 변경되었다면 다시 선택하세요.".into());
     }
     Ok(())
@@ -324,11 +373,15 @@ fn current_draft_sender(state:&Value,order:&Value,row:&Value,base:&Value)->Optio
     if !policy.fulfillment_methods.has("PARCEL"){return Some(json!({}));}
     // Preserve existing explicit delivery/order overrides for parcel work.
     let explicit=[str_field(row,"senderId"),str_field(order,"senderId")].into_iter().find(|id|!id.is_empty());
-    if let Some(id)=explicit{return Some(registered_sender(state,id));}
     use super::sales_channel_policy::SenderPolicy;
+    if let Some(id)=explicit{return Some(if policy.sender==Some(SenderPolicy::RecognizedClient){
+        super::sender_profile::current_registered_sender(state,id)
+    }else{registered_sender(state,id)});}
     Some(match policy.sender{
         Some(SenderPolicy::RegisteredSender)=>registered_sender(state,str_field(channel,"senderId")),
-        Some(SenderPolicy::RecognizedClient)=>recognized_sender(order,base).unwrap_or_else(||base.clone()),
+        // Current client-sender routing is PO, registered client sender, then
+        // the client's own address. No stage switches to a different fallback.
+        Some(SenderPolicy::RecognizedClient)=>current_client_sender(order,base).unwrap_or_else(|_|json!({})),
         _=>json!({}),
     })
 }
@@ -1543,6 +1596,57 @@ mod pending_first_freight_tests{
 mod current_channel_sender_tests{
     use super::*;
     #[test]
+    fn current_parcel_sender_priority_preserves_legitimate_fallback_and_postal_binding(){
+        let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,
+                "policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
+                    "fulfillmentMethods":["PARCEL","QUICK"],"pricing":"CLIENT_TIER",
+                    "sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]}});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","clientId":"dealer","raw":"원문",
+            "senderReview":{"sourceRaw":"원문","clientId":"dealer","orderType":"AGENCY","released":false,
+                "dispatch":{"status":"explicit","groupIndex":0,"sameDealer":false},
+                "groups":[{"origin":"explicitSender","sameDealer":false,
+                    "fields":{"name":"원문 상호","address":"원문 주소","postcode":"99999","phone":"02-222-9999"}}]},
+            "recipients":[{"id":"r","items":[{"origin":"FACTORY"}]}]});
+        let master=json!({"id":"dealer","name":"거래처","address":"거래처 주소","phone":"02-111-1111"});
+        let registered=json!({"id":"a","name":"등록 송하인","address":"서울시 기준길 15","phone":"02-999-1111",
+            "postcode":"01234","officialAddress":{"verifiedAddress":"서울시 기준길 15","postcode":"01234",
+                "verifiedAt":"2026-12-17","roadAddress":"서울시 기준길 15","buildingManagementNo":"building"}});
+        let mut client=master.clone();
+        client["dispatchSenders"]=json!([registered,{"id":"b","name":"다른 송하인","address":"다른 주소","phone":"02-333-3333"}]);
+        state["clients"]=json!([client]);
+        let base=&state["clients"][0];
+        order["dispatchSenderChoice"]=registered.clone();
+        validate_client_sender(&state,&order,base).unwrap();
+        let po=sender_for_confirmation(&state,&order);
+        assert_eq!(po["name"],"원문 상호","explicit PO sender wins even when a registered sender is selected");
+        assert_eq!(delivery_sender_snapshots(&state,&order).unwrap()["r"]["FACTORY"],po);
+        assert_eq!(super::super::sender_profile::export_sender_postcode(&po),"",
+            "a PO postcode without bound official proof does not get exported");
+        let mut incomplete=order.clone();
+        incomplete["senderReview"]["groups"][0]["fields"]["address"]=json!("");
+        assert!(validate_client_sender(&state,&incomplete,base).is_err());
+        incomplete["senderReview"]["dispatch"]["status"]=json!("ambiguous");
+        assert!(validate_client_sender(&state,&incomplete,base).is_err());
+        incomplete["recipients"][0]["quickDelivery"]=json!(true);
+        validate_client_sender(&state,&incomplete,base).unwrap();
+        order["senderReview"]["released"]=json!(true);
+        validate_client_sender(&state,&order,base).unwrap();
+        let sender=sender_for_confirmation(&state,&order);
+        assert_eq!(sender["name"],"등록 송하인");
+        assert_eq!(current_client_sender(&order,&master).unwrap()["address"],"거래처 주소");
+        let mut empty=master.clone();empty["dispatchSenders"]=json!([]);
+        assert_eq!(current_client_sender(&order,&empty).unwrap()["address"],"거래처 주소");
+        assert_eq!(sender["postcode"],"01234");
+        assert_eq!(super::super::sender_profile::export_sender_postcode(&sender),"01234");
+        assert_eq!(delivery_sender_snapshots(&state,&order).unwrap()["r"]["FACTORY"],sender);
+        let mut changed=sender.clone();
+        changed["address"]=json!("이전 우편번호와 무관한 주소");
+        assert_eq!(super::super::sender_profile::export_sender_postcode(&changed),"");
+        assert_eq!(super::super::sender_profile::export_sender_postcode(&json!({"postcode":"01234"})),"01234",
+            "unmarked historical snapshots keep their original export");
+    }
+    #[test]
     fn selected_sender_does_not_inherit_business_or_location_defaults(){
         let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true,"senderId":"wrong"}],
             "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,"senderId":"selected",
@@ -1561,7 +1665,7 @@ mod current_channel_sender_tests{
         let channel=&mut state["settings"]["salesChannels"][0];
         channel.as_object_mut().unwrap().remove("senderId");
         channel["policy"]["sender"]=json!("RECOGNIZED_CLIENT");
-        assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(base.clone()));
+        assert_eq!(current_draft_sender(&state,&order,&row,&base),Some(json!({})));
         let channel=&mut state["settings"]["salesChannels"][0];
         channel["policy"]["fulfillmentMethod"]=json!("PICKUP");
         channel["policy"]["sender"]=Value::Null;

@@ -87,6 +87,14 @@ pub fn vat_applies(order:&Value,recipient:&Value)->bool{
         .or_else(||field(recipient,"vatDefault").as_bool())
         .unwrap_or_else(||flag(order,"applyVat"))
 }
+/// Coverage describes the policy used by the quoted order, including zero-rate VAT.
+pub fn reception_vat_coverage(order:&Value)->Option<&'static str>{
+    let recipients=rows(field(order,"recipients"));
+    if recipients.is_empty(){return None;}
+    let count=recipients.iter().filter(|row|vat_applies(order,row)).count();
+    Some(if count==0{"NONE"}else if count==recipients.len(){"ALL"}else{"MIXED"})
+}
+
 pub(super) fn vat_rate(recipient:&Value)->Result<i64,String>{
     let rate=field(recipient,"vatRateBps").as_i64().unwrap_or(1000);
     if !(0..=10_000).contains(&rate){
@@ -1041,6 +1049,18 @@ mod current_channel_freight_vat_tests{
         assert!(super::super::reception_retail_party(&state,&order).is_err());
         order.as_object_mut().unwrap().remove("salesChannelId");
         assert_eq!(super::super::reception_retail_party(&state,&order).unwrap(),legacy);
+    }
+    #[test]
+    fn reception_vat_coverage_respects_overrides_even_at_zero_rate(){
+        let mut order=json!({"applyVat":true,"recipients":[
+            {"vatRateBps":0},{"vatDefault":false,"vatOverride":true}
+        ]});
+        assert_eq!(reception_vat_coverage(&order),Some("ALL"));
+        order["recipients"][1]["vatOverride"]=json!(false);
+        assert_eq!(reception_vat_coverage(&order),Some("MIXED"));
+        order["recipients"][0]["vatOverride"]=json!(false);
+        assert_eq!(reception_vat_coverage(&order),Some("NONE"));
+        assert_eq!(reception_vat_coverage(&json!({})),None);
     }
     #[test]
     fn selected_amount_tariff_and_vat_feed_common_quote(){

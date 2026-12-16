@@ -320,16 +320,38 @@ impl FulfillmentMethods{
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CurrentSalesChannelPolicy{
     pub transaction_type:TransactionType,
+    pub b2b_intake_kind:Option<B2bIntakeKind>,
     pub fulfillment_methods:FulfillmentMethods,
     pub pricing:PricingPolicy,
     pub sender:Option<SenderPolicy>,
     pub freight:Option<FreightPolicy>,
     pub vat:VatPolicy,
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum B2bIntakeKind{Agency,Dealer}
+impl B2bIntakeKind{
+    pub fn as_str(self)->&'static str{
+        match self{Self::Agency=>"AGENCY",Self::Dealer=>"DEALER"}
+    }
+}
 impl CurrentSalesChannelPolicy{
+    pub fn reception_order_type(&self)->&'static str{
+        if self.transaction_type==TransactionType::B2C{return "RETAIL";}
+        self.b2b_intake_kind.unwrap_or(if self.sender==Some(SenderPolicy::RecognizedClient){
+            B2bIntakeKind::Agency
+        }else{B2bIntakeKind::Dealer}).as_str()
+    }
     pub fn parse(value:&Value)->Result<Self,String>{
         let method_key=if value.get("fulfillmentMethods").is_some(){"fulfillmentMethods"}else{"fulfillmentMethod"};
-        exact_keys(value,&["version","transactionType",method_key,"pricing","sender","freight","vat"])?;
+        let mut keys=vec!["version","transactionType",method_key,"pricing","sender","freight","vat"];
+        if value.get("b2bIntakeKind").is_some(){keys.push("b2bIntakeKind");}
+        exact_keys(value,&keys)?;
+        let b2b_intake_kind=match value.get("b2bIntakeKind"){
+            None=>None,
+            Some(v) if v=="AGENCY"=>Some(B2bIntakeKind::Agency),
+            Some(v) if v=="DEALER"=>Some(B2bIntakeKind::Dealer),
+            _=>return Err("거래처 접수 업무를 선택하세요.".into()),
+        };
         if value["version"].as_u64()!=Some(CURRENT_VERSION){return Err("지원하지 않는 판매 경로 정책 버전입니다.".into());}
         let transaction_type=match value["transactionType"].as_str(){
             Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
@@ -343,13 +365,16 @@ impl CurrentSalesChannelPolicy{
             _=>return Err("송하인을 선택하세요.".into()),
         };
         let freight=if value["freight"].is_null(){None}else{Some(parse_freight(value)?)};
-        let policy=Self{transaction_type,fulfillment_methods,pricing:parse_pricing(value)?,
+        let policy=Self{transaction_type,b2b_intake_kind,fulfillment_methods,pricing:parse_pricing(value)?,
             sender,freight,vat:parse_vat(value)?};
         policy.validate()?;
         Ok(policy)
     }
     pub fn validate(&self)->Result<(),String>{
         self.fulfillment_methods.validate()?;
+        if self.transaction_type==TransactionType::B2C&&self.b2b_intake_kind.is_some(){
+            return Err("소비자 판매에는 거래처 접수 업무를 지정할 수 없습니다.".into());
+        }
         if self.transaction_type==TransactionType::B2C&&
             (self.pricing==PricingPolicy::ClientTier||self.sender==Some(SenderPolicy::RecognizedClient)){
             return Err("소비자 판매에는 거래처 기준 정책을 적용할 수 없습니다.".into());
@@ -381,6 +406,7 @@ impl CurrentSalesChannelPolicy{
             "freight":self.freight.as_ref().map(freight_value).unwrap_or(Value::Null),
             "vat":{"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps}});
         self.fulfillment_methods.write_to(&mut value);
+        if let Some(kind)=self.b2b_intake_kind{value["b2bIntakeKind"]=json!(kind.as_str());}
         Ok(value)
     }
 }
@@ -451,7 +477,8 @@ pub fn compatible_legacy_intake_route<'a>(channel:&'a Value,policy:&CurrentSales
         matches!(methods,FulfillmentMethods::Choices(codes) if methods.has("PARCEL")&&methods.has("QUICK")&&
             (codes.len()==2||slot==Some("DEALER")&&codes.len()==3&&(methods.has("SELF_DELIVERY")||methods.has(DIRECT_HANDOVER))));
     if !compatible{return Ok(None);}
-    Ok(slot.filter(|key|matches!((*key,policy.transaction_type,policy.sender),
+    Ok(slot.filter(|key|policy.b2b_intake_kind.is_none_or(|kind|kind.as_str()==*key)
+        &&matches!((*key,policy.transaction_type,policy.sender),
         ("AGENCY",TransactionType::B2B,Some(SenderPolicy::RecognizedClient))|
         ("DEALER",TransactionType::B2B,Some(SenderPolicy::RegisteredSender))|
         (LEGACY_DIRECT_ROUTE,TransactionType::B2C,Some(SenderPolicy::RegisteredSender)))))
@@ -577,6 +604,7 @@ pub fn current_legacy_template_policy(key:&str)->Result<CurrentSalesChannelPolic
             WorkflowPolicy::ClientOrder=>TransactionType::B2B,
             WorkflowPolicy::DirectShipment=>TransactionType::B2C,
         },
+        b2b_intake_kind:None,
         fulfillment_methods:FulfillmentMethods::legacy_intake_default(key),
         pricing:template.pricing,
         sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),

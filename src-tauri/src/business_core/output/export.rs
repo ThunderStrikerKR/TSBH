@@ -285,7 +285,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
         trimmed(recipient, "phone"), trimmed(recipient, "mobile"),
         String::new(), String::new(), code.to_owned(),
         goods, String::new(), trimmed(recipient, "note"), sender_name,
-        trimmed(sender, "postcode"), trimmed(sender, "address"),
+        super::super::rules::sender_profile::export_sender_postcode(sender).to_owned(), trimmed(sender, "address"),
         trimmed(sender, "phone"), trimmed(sender, "mobile"),
     ];
     if values.len() != LOGEN_COLUMN_COUNT {
@@ -374,6 +374,14 @@ mod sender_review_tests {
             assert_eq!(output["rows"][0]["values"][1],if origin=="FACTORY"{"01234"}else{""});
             assert_eq!(output["rows"][0]["values"][11],"별도 상호");
             assert_eq!(output["rows"][0]["values"][13],"별도 주소");
+            let sender=&mut state["workflow"]["queue"][0]["snapshot"]["sender"];
+            sender["postcode"]=json!("01234");
+            sender["postcodeVerificationVersion"]=json!(1);
+            sender["officialAddress"]=json!({"verifiedAddress":"일치하지 않는 주소","postcode":"01234",
+                "verifiedAt":"2026-12-17","roadAddress":"일치하지 않는 주소","buildingManagementNo":"proof"});
+            assert_eq!(prepare(&state,&json!(["q"]),origin).unwrap()["rows"][0]["values"][12],"");
+            state["workflow"]["queue"][0]["snapshot"]["sender"]["officialAddress"]["verifiedAddress"]=json!("별도 주소");
+            assert_eq!(prepare(&state,&json!(["q"]),origin).unwrap()["rows"][0]["values"][12],"01234");
             assert_eq!(output["rows"][0]["values"][14],"031-234-5678");
             state["workflow"]["queue"][0]["snapshot"]["sender"]["phone"]=json!("");
         }

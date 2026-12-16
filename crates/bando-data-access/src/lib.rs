@@ -51,7 +51,7 @@ pub mod native_rules {
     pub use super::rules::{
         execute, terminology, catalog_membership, correction_message_header,
         correction_change_line, correction_fee_text, factory_conflict_message,
-        ReceptionEditQuoteCache, vat_applies, sender_for_export,
+        ReceptionEditQuoteCache, vat_applies, reception_vat_coverage, sender_for_export,
         refresh_pending_freight_preview, install_document_review,
         refresh_material_states_display, is_direct_shipment, legacy_direct_payment, external_payment_covered, bank_notice_shipments, direct_shipment_party, reception_retail_party,
         workflow_party, directory_account, directory_business_name, retail_order_display_name, quantity_user_approved, scope_recognition_rows_for_order,

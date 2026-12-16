@@ -186,13 +186,10 @@ pub fn create(origin:&str,ids:&[String])->Result<Value,String>{
         next["revision"]=json!(revision);
         let commit=bando_data_access::write_v2_export_with_aggregate(&mut db,next,revision,&date,&archive_origin,aggregate)?;
         crate::excel_aggregate::notify(false);
-        let new_rev=commit["revision"].as_u64().ok_or("출력 이력 revision 누락")?;
-        drop(db);
-        let fresh=business_state::load()?;
-        if fresh["revision"].as_u64()!=Some(new_rev){
-            return Err("출력은 저장됐지만 최신 DB가 다시 변경됐습니다.".into())
-        }
-        Ok(json!({"state":fresh,"exportId":result["exportId"],"savedPath":saved,
+        // The transaction already committed the history and the aggregate job.
+        // A subsequent reader may see a different revision (or be unavailable);
+        // neither outcome can turn this committed export into a failed one.
+        Ok(json!({"state":commit,"exportId":result["exportId"],"savedPath":saved,
             "count":preview["rows"].as_array().map_or(0,Vec::len),"origin":origin}))
     };
     outcome().map_err(|e|format!(

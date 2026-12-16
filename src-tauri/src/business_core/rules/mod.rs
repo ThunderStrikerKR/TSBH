@@ -145,7 +145,7 @@ pub mod terminology {
     }
 }
 
-pub use pricing::{ReceptionEditQuoteCache,vat_applies};
+pub use pricing::{ReceptionEditQuoteCache,vat_applies,reception_vat_coverage};
 pub mod settings_accounts;
 mod reconciliation;
 pub use reconciliation::{sender_for_export,refresh_pending_freight_preview};

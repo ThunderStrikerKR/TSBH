@@ -158,10 +158,12 @@ pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
 
 /// Resolve the existing profile as a whole identity. Retain the established
 /// address formatting and inactive-profile behavior in operational callers.
-pub fn registered_sender(state:&Value,id:&str)->Value{
-    let Some(sender)=super::find_by_id(super::field(super::field(state,"settings"),"senderProfiles"),id)
+fn active_registered_sender<'a>(state:&'a Value,id:&str)->Option<&'a Value>{
+    super::find_by_id(super::field(super::field(state,"settings"),"senderProfiles"),id)
         .filter(|s|!id.is_empty()&&super::field(s,"active").as_bool()!=Some(false))
-        else{return json!({});};
+}
+pub fn registered_sender(state:&Value,id:&str)->Value{
+    let Some(sender)=active_registered_sender(state,id) else{return json!({});};
     let mut value=sender.clone();
     let detail=super::str_field(sender,"detailAddress").trim();
     if !detail.is_empty(){
@@ -170,6 +172,33 @@ pub fn registered_sender(state:&Value,id:&str)->Value{
     value
 }
 
+
+/// Freeze the exact current master sender. Keep postcode evidence only if
+/// the complete exported address is bound to the same five-digit code.
+pub(super) fn current_sender_snapshot(sender:&Value)->Value{
+    let mut snapshot=sender.clone();
+    let Some(map)=snapshot.as_object_mut().filter(|m|!m.is_empty())else{return json!({});};
+    map.insert("address".into(),json!(sender_address(sender)));
+    map.remove("detailAddress");
+    map.remove("officialAddress");
+    if let Ok(proof)=combined_proof(sender){
+        if proof.is_object(){map.insert("officialAddress".into(),proof);}
+    }
+    // Existing immutable queue entries were not required to retain proof.
+    map.insert("postcodeVerificationVersion".into(),json!(1));
+    snapshot
+}
+pub(super) fn current_registered_sender(state:&Value,id:&str)->Value{
+    active_registered_sender(state,id).map(current_sender_snapshot).unwrap_or_else(||json!({}))
+}
+
+/// Preserve previous export history for a snapshot predating the proof marker.
+pub fn export_sender_postcode(sender:&Value)->&str{
+    let code=sender["postcode"].as_str().unwrap_or("").trim();
+    if sender["postcodeVerificationVersion"]==1&&!official_address_bound(
+        &sender["officialAddress"],sender["address"].as_str().unwrap_or(""),code
+    ){""}else{code}
+}
 
 /// Prepare the existing explicit import/link action without mutating the
 /// caller. Reuse an active exact match; never create an identical second

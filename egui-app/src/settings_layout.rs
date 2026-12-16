@@ -323,7 +323,7 @@ pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,
         let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());
         let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));
         match tab{
-            0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)],
+            0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],
             1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],
             2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],
             _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],

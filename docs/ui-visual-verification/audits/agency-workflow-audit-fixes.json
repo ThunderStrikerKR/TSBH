@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "agency-workflow-audit-fixes",
+  "screen": "접수 > 대리발송, 설정 > 판매 경로·파일 관리, 엑셀 관리 > 공장 엑셀, 주문 내역",
+  "files": [
+    "egui-app/src/main.rs",
+    "egui-app/src/review_panel.rs",
+    "egui-app/src/settings_help.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/workflow_board.rs",
+    "egui-app/src/workflow_board_ui.rs",
+    "egui-app/src/excel_service.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "1600×900 Windows 격리 개발자 모드에서 가상 대리발송 한 건의 발주서 붙여넣기, 거래처 매칭, 부가세 포함, 원터치 후불 출고 승인, 엑셀 저장 및 발주서 송하인 출력, 잘못된 주소 회신 보류, 수정 회신 반영, 앞자리 0을 포함한 송장 복사를 확인했다. 모든 화면 및 표준·초소형 해상도의 종합 검수, 그리고 마지막 판매 경로 폼 높이 조정의 실화면 재확인은 수행하지 않아 전체 VISUAL PASS는 부여하지 않는다.",
+  "localBuild": {
+    "baseCommit": "91a3ce8e6a7777274b81f1ec0674db62b76116de",
+    "exeSha256": "0aad538a272b46311df3b9dd956640d45543ec4f85c6d555a8402daea44f7f81",
+    "mode": "developer-test"
+  }
+}

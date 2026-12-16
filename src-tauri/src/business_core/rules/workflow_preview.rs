@@ -226,6 +226,15 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             "issues": issues,
             "nextStageBlockers": blockers
         });
+        if next_step==4{
+            let payment=workflow::party(state,first_order).and_then(|party|
+                super::sales_channel_decision::payment_method(state,first_order,party).ok());
+            if payment==Some("POSTPAID"){
+                projection["stage4Action"]=json!("POSTPAID");
+            }else if workflow::external_payment_covered(state,group_id)?{
+                projection["stage4Action"]=json!("EXTERNAL");
+            }
+        }
         if let Some(amount)=workflow::external_payment_amount(state,group_id)?{
             projection["externalPaymentAmount"]=json!(amount);
         }

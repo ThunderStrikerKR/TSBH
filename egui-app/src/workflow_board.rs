@@ -396,6 +396,9 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             if crate::gateway::rules::legacy_direct_payment(state,order){
                 display_recipient["_directShipment"]=json!(true);
             }
+            if let Some(action)=native.get("stage4Action"){
+                display_recipient["_stage4Action"]=action.clone();
+            }
             if let Some(amount)=native.get("externalPaymentAmount").filter(|v|v.is_i64()){
                 display_recipient["_externalPaymentAmount"]=amount.clone();
             }

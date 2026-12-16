@@ -1,6 +1,6 @@
 //! Factory-reply XLSX business row validation, shipment matching and audit.
-//! Source oracles: src/factory-reply-workbook.ts and src/factory-replies.ts.
-//! ExcelJS remains an XLSX cell reader; this Rust module owns all decisions.
+//! The carrier workbook supplies row values, not an authoritative shipment ID.
+//! This Rust module verifies identity before any automatic application.
 //! Pure computations do not write SQLite. The caller commits a fresh,
 //! revision-checked state once through the existing Tauri persistence layer.
 use serde_json::{json, Value};
@@ -77,7 +77,6 @@ struct QueueCandidate<'a>{
     day:Option<chrono::NaiveDate>,
     queue:&'a Value,
     tracking:&'a str,
-    pending:bool,
 }
 type QueueMatchIndex<'a> = HashMap<String,Vec<QueueCandidate<'a>>>;
 
@@ -110,9 +109,7 @@ fn queue_match_index_for<'a>(state:&'a Value,origin:&str)->QueueMatchIndex<'a>{
         let ship=ships.get(s(queue,"shipmentId")).copied();
         if ship.is_some_and(|s|field(s,"legacyArchived")==true){continue;}
         let tracking=ship.map(|s|self::s(field(s,"tracking"),origin)).unwrap_or("");
-        let pending=tracking.is_empty()||ship.is_none_or(|s|
-            actual(s,field(field(queue,"snapshot"),"recipient"),origin).is_null());
-        index.entry(key).or_insert_with(Vec::new).push(QueueCandidate{day,queue,tracking,pending});
+        index.entry(key).or_insert_with(Vec::new).push(QueueCandidate{day,queue,tracking});
     }
     index
 }
@@ -128,31 +125,50 @@ fn queue_goods(queue:&Value)->Vec<String>{
             format!("◆ {} {}개",s(i,"name").trim(),qty))).collect::<Vec<_>>().join(" ");
     goods_key(&goods)
 }
-fn matching_queues<'a>(index:&QueueMatchIndex<'a>,row:&Value)->Vec<&'a Value>{
-    let Some(entries)=index.get(&match_key(row)) else{return Vec::new();};
+fn address_key(text:&str)->String{
+    // A lot or building number hyphen is meaningful (10-1 is not 101).
+    text.nfkc().filter(|c|!c.is_whitespace()&&*c!=',').flat_map(char::to_lowercase).collect()
+}
+fn contact_key(text:&str)->Option<String>{
+    let key:String=text.nfkc().filter(|c|!c.is_whitespace()&&!"()-.".contains(*c)).collect();
+    ((7..=15).contains(&key.len())&&key.bytes().all(|b|b.is_ascii_digit())).then_some(key)
+}
+fn recipient_evidence_matches(row:&Value,recipient:&Value)->bool{
+    let address=address_key(s(row,"address"));
+    if address.is_empty()||address!=address_key(s(recipient,"address")){return false;}
+    let known=["phone","mobile"].into_iter().filter_map(|key|contact_key(s(recipient,key))).collect::<Vec<_>>();
+    let supplied=rows(row,"contacts");
+    !known.is_empty()&&!supplied.is_empty()&&supplied.iter().all(|contact|
+        contact.as_str().and_then(contact_key).is_some_and(|key|known.contains(&key)))
+}
+fn eligible_named_queues<'i,'a>(index:&'i QueueMatchIndex<'a>,row:&Value)->impl Iterator<Item=&'i QueueCandidate<'a>>{
     let cutoff=business_day(s(row,"matchDate"));
-    let eligible=entries.iter().filter(|e|e.day.is_none_or(|day|cutoff.is_none_or(|max|day<=max)))
-        .collect::<Vec<_>>();
-    // An already registered identical Q value is replay/correction evidence,
-    // not a second new shipment. Only within the same recipient name.
+    index.get(&match_key(row)).into_iter().flatten().filter(move|candidate|
+        candidate.day.is_none_or(|day|cutoff.is_none_or(|max|day<=max)))
+}
+fn matching_queues<'a>(index:&QueueMatchIndex<'a>,row:&Value)->Vec<&'a Value>{
+    // Recency and outstanding status cannot establish identity. Compare every
+    // eligible exported request using its frozen recipient, not the live order.
+    let eligible=eligible_named_queues(index,row).filter(|candidate|
+        recipient_evidence_matches(row,&candidate.queue["snapshot"]["recipient"])).collect::<Vec<_>>();
     let tracking=s(row,"tracking");
     if !tracking.is_empty(){
+        // Existing Q can resolve a replay only after C and D/E corroborate it.
         let identical=eligible.iter().filter(|e|e.tracking==tracking)
             .map(|e|e.queue).collect::<Vec<_>>();
         if !identical.is_empty(){return identical;}
     }
-    // New replies search pending orders from today's export backwards.
-    // Completed orders are a fallback only when no pending candidate exists.
-    let pending=eligible.iter().any(|e|e.pending);
-    let latest=eligible.iter().filter(|e|!pending||e.pending).filter_map(|e|e.day).max();
-    let candidates=eligible.iter().filter(|e|(!pending||e.pending)&&e.day==latest)
-        .map(|e|e.queue).collect::<Vec<_>>();
+    let candidates=eligible.iter().map(|e|e.queue).collect::<Vec<_>>();
     let unique=candidates.iter().map(|q|s(q,"shipmentId")).collect::<HashSet<_>>();
     if unique.len()<=1{return candidates;}
     let wanted=goods_key(s(row,"goods"));
     if wanted.is_empty(){return candidates;}
-    let narrowed=candidates.iter().copied().filter(|q|queue_goods(q)==wanted).collect::<Vec<_>>();
-    // A missing or changed description cannot pick an unrelated older date.
+    // Only positive, comparable item evidence can resolve otherwise verified
+    // same-recipient orders. Unknown item data cannot be eliminated by it.
+    let descriptions=candidates.iter().map(|q|queue_goods(q)).collect::<Vec<_>>();
+    if descriptions.iter().any(Vec::is_empty){return candidates;}
+    let narrowed=candidates.iter().zip(descriptions)
+        .filter_map(|(queue,goods)|(goods==wanted).then_some(*queue)).collect::<Vec<_>>();
     if narrowed.is_empty(){candidates}else{narrowed}
 }
 /// The legacy Tauri write guard must use exactly the same business matcher.
@@ -165,7 +181,8 @@ pub fn factory_reply_matches_shipment(state:&Value,row:&Value,id:&str)->bool{
 // Independent linear baseline for the undated, unique-name performance fixture.
 #[cfg(test)]
 fn row_matches(row:&Value,queue:&Value)->bool{
-    match_key(row)==match_key(field(field(queue,"snapshot"),"recipient"))
+    let recipient=field(field(queue,"snapshot"),"recipient");
+    match_key(row)==match_key(recipient)&&recipient_evidence_matches(row,recipient)
 }
 // Shipment positions never change during connect(). Keep the first position
 // for an ID, just like the original find(), and all tracking owners.
@@ -265,7 +282,7 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
         }else{""};
         let candidates=if approve&&!explicit.is_empty(){
             // A historical correction owns its previously recorded shipment.
-            queue_index.get(&match_key(&current)).into_iter().flatten()
+            eligible_named_queues(&queue_index,&current)
                 .filter(|e|s(e.queue,"shipmentId")==explicit).map(|e|e.queue).collect()
         }else{matching_queues(&queue_index,&current)};
         let mut ids=Vec::<String>::new();
@@ -281,7 +298,10 @@ fn connect(input:&Value,source:&Value,approve:bool,context:&Value)->Result<Value
         }
         if ids.len()!=1{
             if ids.is_empty(){
-                ReplyHold::NoMatch.set(&mut reply["rows"][index],"일치하는 공장 발송 배송 건이 없습니다.");
+                let detail=if eligible_named_queues(&queue_index,&current).next().is_some(){
+                    "수하인 주소(C열) 또는 연락처(D/E열)를 출력 원본과 대조할 수 없습니다. 원본을 확인한 뒤 수정된 회신을 다시 넣으세요."
+                }else{"일치하는 공장 발송 배송 건이 없습니다."};
+                ReplyHold::NoMatch.set(&mut reply["rows"][index],detail);
             }else{
                 ReplyHold::AmbiguousTarget.set(&mut reply["rows"][index],"배송 건이 여러 개입니다. 연결 대상 확인 필요");
             }
@@ -543,8 +563,8 @@ fn analyze(payload:&Value)->Result<Value,String>{
 pub(crate) fn import_automatic_factory_reply(state:&Value,payload:&Value)->Result<Value,String>{
     apply_prepared_factory_reply(state,&parse_reply(payload)?,payload)
 }
-/// Scope hydration by the same name/date/product matcher used by connect.
-/// It must include every possible selected shipment, not address/contact matches.
+/// Scope hydration by the same frozen export identity matcher used by connect.
+/// The full queue and shipment index are still supplied for duplicate-Q checks.
 pub(crate) fn prepare_automatic_factory_reply(state:&Value,payload:&Value)
     ->Result<(Value,Vec<String>),String>{
     let reply=parse_reply(payload)?;
@@ -970,7 +990,7 @@ mod tests {
         assert_eq!(next["factoryReplies"][0]["status"],"APPLIED");
     }
 
-    fn legacy_matching_queues<'a>(state:&'a Value,row:&Value)->Vec<&'a Value>{
+    fn linear_matching_queues<'a>(state:&'a Value,row:&Value)->Vec<&'a Value>{
         rows(field(state,"workflow"),"queue").iter()
             .filter(|q|s(q,"origin")=="FACTORY" && s(q,"status")=="EXPORTED"
                 && !field(q,"snapshot").is_null() && row_matches(row,q))
@@ -978,7 +998,7 @@ mod tests {
     }
 
     #[test]
-    fn indexed_queue_matching_ignores_address_and_contact_and_preserves_candidate_order(){
+    fn indexed_queue_matching_checks_frozen_address_and_contact_and_preserves_candidate_order(){
         let mut state=fixture();
         let original=state["workflow"]["queue"][0].clone();
         let mut same=original.clone();
@@ -990,7 +1010,6 @@ mod tests {
         let mut wrong_contact=original.clone();
         wrong_contact["shipmentId"]=json!("s3");
         wrong_contact["snapshot"]["recipient"]["phone"]=json!("010-9999-9999");
-        let wrong_contact_copy=wrong_contact.clone();
         let mut store=original.clone();
         store["origin"]=json!("STORE");
         let mut pending=original.clone();
@@ -1007,10 +1026,10 @@ mod tests {
             json!({"name":"김수취","address":"다른 주소","contacts":["010-1234-5678"]}),
             json!({"name":"김수취","address":"서울 종로구 10","contacts":[]})
         ]{
-            assert_eq!(matching_queues(&index,&row),legacy_matching_queues(&state,&row));
+            assert_eq!(matching_queues(&index,&row),linear_matching_queues(&state,&row));
         }
         let row=json!({"name":"김수취","address":"서울 종로구 10","contacts":["01012345678"]});
-        assert_eq!(matching_queues(&index,&row),vec![&original,&wrong_contact_copy,&same,&original]);
+        assert_eq!(matching_queues(&index,&row),vec![&original,&same,&original]);
     }
 
     #[test]
@@ -1028,7 +1047,7 @@ mod tests {
             "address":format!("서울 종로구 {}",i*100),"contacts":["01012345678"]
         })).collect::<Vec<_>>();
         let start=std::time::Instant::now();
-        let expected=replies.iter().map(|r|legacy_matching_queues(&state,r)).collect::<Vec<_>>();
+        let expected=replies.iter().map(|r|linear_matching_queues(&state,r)).collect::<Vec<_>>();
         let legacy=start.elapsed();
         let start=std::time::Instant::now();
         let index=queue_match_index(&state);
@@ -1108,12 +1127,8 @@ mod tests {
         assert_eq!(result["next"]["workflow"]["shipments"][0]["actualFreight"]["FACTORY"],4000);
         assert_eq!(result["next"]["workflow"]["events"].as_array().unwrap().len(),2);
     }
-    #[test] fn mismatched_address_is_ignored_but_duplicate_number_never_applies(){
-        let s=fixture();
-        let mut req=input(s.clone(),"001234567890","4000");
-        req["sourceRows"][0]["address"]=json!("서울 다른 구 22");
-        assert_eq!(analyze(&req).unwrap()["applied"],1);
-        let mut duplicate=input(s,"001234567890","4000");
+    #[test] fn duplicate_number_in_one_workbook_never_applies(){
+        let mut duplicate=input(fixture(),"001234567890","4000");
         let another=duplicate["sourceRows"][0].clone();
         duplicate["sourceRows"].as_array_mut().unwrap().push(another);
         duplicate["sourceRowCount"]=json!(2);
@@ -1195,7 +1210,7 @@ fn factory_business_hold_categories_and_missing_tracking_are_row_local(){
     }
 
     #[test]
-    fn operational_reply_matches_normalized_name_independent_of_address_and_contact(){
+    fn operational_reply_requires_frozen_recipient_address_and_contact(){
         let mut state=fixture();
         state["orders"][0]["recipients"][0]["address"]=json!("서울 다른 주소 20");
         let mut request=input(state.clone(),"001234567890","4000");
@@ -1203,16 +1218,43 @@ fn factory_business_hold_categories_and_missing_tracking_are_row_local(){
         request["sourceRows"][0]["address"]=json!("서울 종로구 １０");
         request["sourceRows"][0]["phone"]=json!("010 (1234)-5678");
         assert_eq!(analyze(&request).unwrap()["applied"],1);
-        request["sourceRows"][0]["address"]=json!("서울 다른 주소 20");
-        assert_eq!(analyze(&request).unwrap()["applied"],1);
-        request["sourceRows"][0]["address"]=json!("서울 종로구 10");
-        request["sourceRows"][0]["phone"]=json!("010-0000-0000");
-        assert_eq!(analyze(&request).unwrap()["applied"],1);
-        request["sourceRows"][0]["address"]=json!("");
-        request["sourceRows"][0]["phone"]=json!("");
-        assert_eq!(analyze(&request).unwrap()["applied"],1);
-        request["sourceRows"][0]["name"]=json!("다른 수하인");
-        assert_eq!(analyze(&request).unwrap()["held"],1);
+        for (key,value) in [("address","서울 다른 주소 20"),("address","서울 종로구 1-0"),("address",""),
+            ("phone","010-0000-0000"),("phone",""),("mobile","010-0000-0000"),("name","다른 수하인")]{
+            let mut bad=request.clone();
+            bad["sourceRows"][0][key]=json!(value);
+            let result=import_automatic_factory_reply(&state,&bad).unwrap();
+            assert_eq!(result["held"],1,"{key}: {value}");
+            assert_eq!(result["next"]["workflow"],state["workflow"],"a hold may not write freight or tracking");
+        }
+    }
+    #[test]
+    fn delayed_same_name_reply_updates_the_exact_older_recipient_and_never_the_newer_order(){
+        let mut state=fixture();
+        state["workflow"]["queue"][0]["exportedAt"]=json!("2026-11-11");
+        let mut newer=state["orders"][0].clone();
+        newer["id"]=json!("o2");
+        newer["recipients"][0]["address"]=json!("서울 종로구 50");
+        newer["recipients"][0]["phone"]=json!("010-9999-8888");
+        let mut queue=state["workflow"]["queue"][0].clone();
+        queue["shipmentId"]=json!("s2");
+        queue["exportedAt"]=json!("2026-11-12");
+        queue["snapshot"]["recipient"]=newer["recipients"][0].clone();
+        state["orders"].as_array_mut().unwrap().push(newer);
+        state["workflow"]["queue"].as_array_mut().unwrap().push(queue);
+        state["workflow"]["shipments"].as_array_mut().unwrap().push(json!({
+            "id":"s2","orderId":"o2","recipientId":"r1","tracking":{},"actualFreight":{}
+        }));
+        let mut request=input(state.clone(),"001234567890","4000");
+        request["freightAt"]=json!("2026-11-13T10:00:00Z");
+        request["freightEventIds"]=json!(["cost"]);
+        request["replyEventIds"]=json!(["reply"]);
+        let (prepared,scope)=prepare_automatic_factory_reply(&state,&request).unwrap();
+        assert_eq!(scope,vec!["o1"]);
+        let result=apply_prepared_factory_reply(&state,&prepared,&request).unwrap();
+        assert_eq!(result["applied"],1);
+        assert_eq!(result["next"]["workflow"]["shipments"][0]["tracking"]["FACTORY"],"001234567890");
+        assert_eq!(result["next"]["workflow"]["shipments"][1],state["workflow"]["shipments"][1]);
+        assert!(apply_prepared_factory_reply(&result["next"],&prepared,&request).is_err());
     }
     #[test]
     fn operational_reply_only_matches_exported_factory_and_unique_shipment(){
@@ -1320,10 +1362,7 @@ mod ambiguity_selection_tests{
         latest["factoryReplies"].as_array_mut().unwrap().push(later);
         latest["workflow"]["shipments"][1]=next["workflow"]["shipments"][1].clone();
         latest["workflow"]["shipments"][1]["tracking"]["FACTORY"]=json!("000099990002");
-        // Both shipments must be completed, otherwise the pending-first matcher
-        // legitimately excludes the selected target before the stale-reply guard.
-        latest["workflow"]["shipments"][0]["actualFreight"]["FACTORY"]=json!(1000);
-        review["confirmedText"]=conflict_confirmation_for_state(&latest,&review).unwrap()["text"].clone();
+         review["confirmedText"]=conflict_confirmation_for_state(&latest,&review).unwrap()["text"].clone();
         let error=approve_factory_conflict_for_state(&latest,&review).unwrap_err();
         assert!(error.contains("더 최근 공장 회신"),"{error}");
         assert_eq!(latest["workflow"]["shipments"][1]["tracking"]["FACTORY"],"000099990002");
@@ -1331,51 +1370,45 @@ mod ambiguity_selection_tests{
 }
 
 #[cfg(test)]
-mod date_name_matching_tests{
+mod reply_identity_policy_tests{
     use super::*;
     #[test]
-    fn newest_korea_export_day_first_and_goods_only_for_same_day_duplicates(){
-        fn queue(id:&str,at:&str,goods:&str)->Value{
-            json!({"shipmentId":id,"origin":"FACTORY","status":"EXPORTED","exportedAt":at,
-                "snapshot":{"recipient":{"name":"가상 수하인","items":[
-                    {"origin":"FACTORY","name":goods,"quantity":1}]}}})
-        }
-        let state=json!({"workflow":{"queue":[
-            queue("old","2026-11-25T04:00:00Z","BD 709"),
-            queue("today","2026-11-26T15:01:00Z","BD 709"),
-            queue("other","2026-11-27T03:00:00Z","BD 710"),
-            queue("future","2026-11-28T03:00:00Z","BD 709")
-        ]}});
-        let index=queue_match_index(&state);
-        let mut row=json!({"name":"가상수하인","matchDate":"2026-11-27","goods":"◆ BD 709 1개"});
-        let ids=|row:&Value|matching_queues(&index,row).into_iter().map(|q|s(q,"shipmentId")).collect::<Vec<_>>();
-        assert_eq!(ids(&row),vec!["today"]);
-        row["goods"]=json!("◆ BD 710 1개");
-        assert_eq!(ids(&row),vec!["other"]);
-        row["goods"]=json!("다른 품목");
-        assert_eq!(ids(&row),vec!["today","other"]);
-        row["matchDate"]=json!("2026-11-26");
-        assert_eq!(ids(&row),vec!["old"]);
-        row["matchDate"]=json!("2026-11-24");
-        assert!(ids(&row).is_empty());
-    }
-}
-
-#[cfg(test)]
-mod pending_reply_policy_tests{
-    use super::*;
-    #[test]
-    fn pending_orders_take_precedence_but_existing_waybill_replay_keeps_its_owner(){
+    fn same_recipient_stays_ambiguous_unless_existing_waybill_is_corroborated(){
         let q=|id:&str,date:&str|json!({"shipmentId":id,"origin":"FACTORY","status":"EXPORTED","exportedAt":date,
-            "snapshot":{"recipient":{"name":"김수하","items":[{"origin":"FACTORY","name":"BD 709","quantity":1}]}}});
+            "snapshot":{"recipient":{"name":"김수하","address":"서울 종로구 10","phone":"010-1234-5678",
+                "items":[{"origin":"FACTORY","name":"BD 709","quantity":1}]}}});
         let state=json!({"workflow":{"queue":[q("today","2026-11-27"),q("yesterday","2026-11-26"),q("future","2026-11-28")],
             "shipments":[{"id":"today","tracking":{"FACTORY":"11111111"},"actualFreight":{"FACTORY":3000}},
                 {"id":"yesterday","tracking":{},"actualFreight":{}},{"id":"future","tracking":{},"actualFreight":{}}]}});
         let index=queue_match_index(&state);
-        let mut row=json!({"name":"김수하","matchDate":"2026-11-27","tracking":"22222222"});
-        assert_eq!(s(matching_queues(&index,&row)[0],"shipmentId"),"yesterday");
+        let mut row=json!({"name":"김수하","matchDate":"2026-11-27","tracking":"22222222",
+            "address":"서울 종로구 10","contacts":["010-1234-5678"]});
+        let ids=|row:&Value|matching_queues(&index,row).into_iter().map(|q|s(q,"shipmentId")).collect::<Vec<_>>();
+        assert_eq!(ids(&row),vec!["today","yesterday"]);
         row["tracking"]=json!("11111111");
-        assert_eq!(s(matching_queues(&index,&row)[0],"shipmentId"),"today");
+        assert_eq!(ids(&row),vec!["today"]);
+        row["address"]=json!("");
+        assert!(ids(&row).is_empty(),"existing Q must not bypass missing independent evidence");
+    }
+    #[test]
+    fn goods_only_break_ties_with_comparable_data_and_korean_export_cutoff(){
+        let q=|id:&str,at:&str,goods:&str|json!({"shipmentId":id,"origin":"FACTORY","status":"EXPORTED","exportedAt":at,
+            "snapshot":{"recipient":{"name":"QA","address":"Test 10-1","phone":"010-0000-0000",
+                "items":[{"origin":"FACTORY","name":goods,"quantity":1}]}}});
+        let mut state=json!({"workflow":{"queue":[q("previous","2026-11-26T14:59:00Z","Alpha"),
+            q("today","2026-11-26T15:00:00Z","Beta"),q("future","2026-11-27T15:00:00Z","Beta")]}});
+        let mut row=json!({"name":"QA","address":"Test 10-1","contacts":["010-0000-0000"],
+            "matchDate":"2026-11-27","goods":"◆ Beta 1개"});
+        let ids=|state:&Value,row:&Value|matching_queues(&queue_match_index(state),row).into_iter()
+            .map(|q|s(q,"shipmentId").to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids(&state,&row),vec!["today"]);
+        row["goods"]=json!("◆ Unknown 1개");
+        assert_eq!(ids(&state,&row),vec!["previous","today"]);
+        row["goods"]=json!("◆ Beta 1개");
+        state["workflow"]["queue"][0]["snapshot"]["recipient"]["items"]=json!([]);
+        assert_eq!(ids(&state,&row),vec!["previous","today"]);
+        row["address"]=json!("Test 101");
+        assert!(ids(&state,&row).is_empty());
     }
     #[test]
     fn later_valid_same_waybill_resolves_invalid_g_without_erasing_history(){

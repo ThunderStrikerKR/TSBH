@@ -213,7 +213,7 @@ struct IntakeRoute{
 
 /// Only visible, active current channels can start a new receipt.
 fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
-    use gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,TransactionType,read_channel_policy};
+    use gateway::rules::sales_channel_policy::{ChannelPolicy,read_channel_policy};
     let rows=directory["settings"]["salesChannels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     let mut seen=std::collections::HashSet::new();
     rows.iter().filter_map(|c|{
@@ -222,12 +222,8 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         let id=c["id"].as_str().filter(|id|!id.trim().is_empty())?;
         let business=c["businessId"].as_str().filter(|id|!id.trim().is_empty())?;
         let label=c["name"].as_str().filter(|name|!name.trim().is_empty())?;
-        // Current policy owns the recognition shell for every channel.
-        let kind=match (policy.transaction_type,policy.sender){
-            (TransactionType::B2C,_)=>OrderType::Retail,
-            (_,Some(SenderPolicy::RecognizedClient))=>OrderType::Agency,
-            _=>OrderType::Dealer,
-        };
+        // The receipt workflow is independent of the parcel sender policy.
+        let kind=OrderType::parse(policy.reception_order_type()).ok()?;
         let mut order=serde_json::json!({"orderType":kind.as_str(),"salesChannelId":id,"businessId":business});
         if kind==OrderType::Retail{order["directShipmentVersion"]=serde_json::json!(1);}
         let decision=gateway::rules::resolve_reception_sales_channel(directory,&mut order,&serde_json::Value::Null).ok()?;
@@ -2822,6 +2818,7 @@ impl BandoEgui {
                             "shippingFee":result.get("shippingFee"),
                             "shippingVersion":result.get("shippingVersion"),
                             "vatAmount":result.get("vatAmount"),
+                             "vatCoverage":result.get("vatCoverage"),
                             "subtotal":result.get("subtotal"),
                             "total":result.get("total"),
                             "notified":false,
@@ -3971,6 +3968,7 @@ impl BandoEgui {
                                 "shippingFee":native_order.get("shippingFee"),
                                 "shippingVersion":native_order.get("shippingVersion"),
                                 "vatAmount":totals.get("vat"),
+                                 "vatCoverage":gateway::rules::reception_vat_coverage(native_order),
                                 "subtotal":totals.get("subtotal"),
                                 "total":totals.get("total"),
                                 "pendingRecipients":totals.get("pendingRecipients"),
@@ -4025,6 +4023,7 @@ impl BandoEgui {
                                 "shippingFee":native_order.get("shippingFee"),
                                 "shippingVersion":native_order.get("shippingVersion"),
                                 "vatAmount":totals.get("vat"),
+                                 "vatCoverage":gateway::rules::reception_vat_coverage(native_order),
                                 "subtotal":totals.get("subtotal"),
                                 "total":totals.get("total"),
                                 "pendingRecipients":totals.get("pendingRecipients"),
@@ -9292,12 +9291,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             crate::button::action_with_emphasis(header,"부가세 설정",ButtonRole::Standard,false,
                                 crate::highlight::freight_role(false,review));
                         },|body|{
-                            let inclusive=recipients.iter().filter(|r|
-                                gateway::rules::vat_applies(&serde_json::Value::Null,r)).count();
-                            let vat=if inclusive==recipients.len() && !recipients.is_empty(){
-                                "부가세 포함"
-                            }else if inclusive>0{"부가세 일부 포함"}
-                            else{"부가세 별도"};
+                            let vat=workflow_board_ui::quote_vat_label(preview).unwrap_or("—");
                             crate::composite_reception::reception_total_footer(
                                 body,preview.and_then(|quote|quote["total"].as_i64()),
                                 Some(recipients.len()),vat
@@ -9897,15 +9891,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .map(|analysis|reception_service::recipients(analysis));
                     let shipment_count=recipients
                         .filter(|rows|!rows.is_empty()).map(|rows|rows.len());
-                    let vat_label=recipients.and_then(|rows|{
-                        if rows.is_empty(){return None;}
-                        let inclusive=rows.iter().filter(|row|
-                            gateway::rules::vat_applies(&serde_json::Value::Null,row)
-                        ).count();
-                        Some(if inclusive==rows.len(){"부가세 포함"}
-                            else if inclusive>0{"부가세 일부 포함"}
-                            else{"부가세 별도"})
-                    }).unwrap_or("—");
+                    let vat_label=workflow_board_ui::quote_vat_label(preview).unwrap_or("—");
                     crate::composite_reception::reception_total_footer(
                         body,total,shipment_count,vat_label
                     );
@@ -13930,6 +13916,22 @@ mod sc08_intake_routes_tests{
         assert!(intake_routes(&project(&settings)).is_empty());
         settings["businessProfiles"][0]["legacyCatalogKey"]=serde_json::json!("BANDOSTAND");
         assert_eq!(intake_routes(&project(&settings)).len(),0);
+    }
+    #[test]
+    fn quick_only_agency_route_does_not_require_parcel_sender(){
+        let mut directory=serde_json::json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"qa","name":"업무 A","active":true,"showInReception":true,"businessId":"b",
+                "platform":"발주서 접수","policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
+                    "fulfillmentMethods":["QUICK"],"pricing":"CLIENT_TIER","sender":null,"freight":null,
+                    "vat":{"enabled":false,"rateBps":1000}}}]}});
+        assert_eq!(intake_routes(&directory)[0].kind,OrderType::Agency);
+        let mut order=serde_json::json!({"orderType":"DEALER","salesChannelId":"qa","businessId":"b"});
+        assert_eq!(gateway::rules::resolve_reception_sales_channel(
+            &directory,&mut order,&serde_json::Value::Null).unwrap()["status"],"INVALID_SELECTION");
+        let row=&mut directory["settings"]["salesChannels"][0];
+        row["name"]=serde_json::json!("대리발송이라고 적힌 기존 경로");
+        row["policy"].as_object_mut().unwrap().remove("b2bIntakeKind");
+        assert_eq!(intake_routes(&directory)[0].kind,OrderType::Dealer,"the display name is not migration evidence");
     }
     #[test]
     fn current_intake_routes_follow_registry_visibility_and_identity(){

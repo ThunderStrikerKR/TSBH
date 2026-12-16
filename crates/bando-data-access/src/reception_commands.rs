@@ -346,6 +346,7 @@ pub fn commit_reception_v2(conn: &mut Connection, request: &Value) -> Result<Val
         "shippingFee":next.get("shippingFee"),
         "shippingVersion":next.get("shippingVersion"),
         "vatAmount":totals.get("vat"),
+        "vatCoverage":crate::rules::reception_vat_coverage(&next),
         "total":totals.get("total"),
         "linePrices":lines,
         "freightLines":freight_lines,

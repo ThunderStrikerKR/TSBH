@@ -162,7 +162,8 @@ pub fn reception_sales_channel_decision(state:&Value,order:&Value,client:&Value)
             (explicit_business.is_empty()||explicit_business==business)&&
             !sales_channel_platform_key(channel).is_empty()&&
             matches!(super::sales_channel_policy::read_channel_policy(channel),
-                Ok(Some(super::sales_channel_policy::ChannelPolicy::Current(_))));
+                Ok(Some(super::sales_channel_policy::ChannelPolicy::Current(policy)))
+                if policy.b2b_intake_kind.is_none()||policy.reception_order_type()==str_field(order,"orderType"));
         return if valid{
             json!({"status":"MANUAL","salesChannelId":selected_id,"businessId":business,
                 "candidates":[{"salesChannelId":selected_id,"businessId":business}],"missingProductIds":[]})
