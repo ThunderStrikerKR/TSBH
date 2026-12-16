@@ -189,9 +189,9 @@ fn channel_price_selection(pricing:&Value)->String{
 }
 fn channel_price_choices(row:&Value,settings:&Value)->Vec<(String,String)>{
     let mut choices=Vec::new();
-    if row["policy"]["transactionType"]=="B2B"{choices.push(("CLIENT_TIER".to_owned(),"거래처 가격 기준".to_owned()));}
+    if row["policy"]["transactionType"]=="B2B"{choices.push(("CLIENT_TIER".to_owned(),"거래처별 가격 사용".to_owned()));}
     choices.extend(bando_data_access::price_tiers::registered(settings).into_iter()
-        .map(|(id,label)|(format!("tier:{id}"),label.to_owned())));
+        .map(|(id,label)|(format!("tier:{id}"),if matches!(id,"wholesale"|"retail"|"semi")&&!label.contains("가격")&&!label.ends_with('가'){format!("{label} 가격만 사용")}else{format!("{label}만 사용")})));
     choices
 }
 #[cfg(test)]

@@ -5136,7 +5136,8 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
                     let columns=line.as_object().ok_or("수취인 운임 행 오류")?;
                     if columns.keys().any(|key|!matches!(key.as_str(),
                         "recipientId"|"origin"|"appliedCharge"|"billableCharge"
-                        |"freightCode"|"source"|"billingReason")) {
+                        |"freightCode"|"source"|"billingReason"|"recipientCharge"))
+                        ||line.get("recipientCharge").is_some_and(|v|!v.is_null()&&v.as_u64().is_none()) {
                         return Err("허용되지 않은 운임 계산 필드입니다.".into());
                     }
                     if !matches!(line["origin"].as_str(),Some("FACTORY")|Some("STORE")){

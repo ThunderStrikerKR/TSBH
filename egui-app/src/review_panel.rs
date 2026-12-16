@@ -409,7 +409,7 @@ impl ReviewPanel {
             let released=sender["released"]==true;
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
-                crate::card::review_message(content,tone,if released{"송하인 분류 해제"}else{"송하인 자동 분류"},[if released{"다음 정보의 송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."}]);
+                crate::card::review_message(content,tone,if released{"송하인 분류 해제"}else{"송하인 분류"},[if released{"다음 정보의 송하인 분류를 해제했습니다."}else{"다음 정보를 송하인으로 분류했습니다."}]);
                 if !released&&sender["orderType"]=="AGENCY"{
                     let dispatch=&sender["dispatch"];
                     let detail=if dispatch["status"]=="ambiguous"{
@@ -789,6 +789,13 @@ fn issue_card(
                         }
                     }
                 }
+                let address_action_first=matches!(kind,"ADDRESS"|"CANDIDATE_address");
+                if address_action_first{
+                if let Some(cancel)=show_validation_approval_action(buttons,issue,enabled){
+                    *selected=Some(Action::ValidationApproval{recipient_id:rid.to_owned(),
+                        request:validation_approval_request(issue),cancel});
+                }
+                }
                 if is_candidate {
                     let field=kind.trim_start_matches("CANDIDATE_");
                     if ["name","address","phone","mobile"].contains(&field){
@@ -848,9 +855,11 @@ fn issue_card(
                 if let Some(target)=notice::show_freight_rate_actions(buttons,issue,enabled){
                     *selected=Some(Action::OpenFreightRate(target));
                 }
+                if !address_action_first{
                 if let Some(cancel)=show_validation_approval_action(buttons,issue,enabled){
                     *selected=Some(Action::ValidationApproval{recipient_id:rid.to_owned(),
                         request:validation_approval_request(issue),cancel});
+                }
                 }
                 if kind!="SALE_STATUS"{
                     if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){

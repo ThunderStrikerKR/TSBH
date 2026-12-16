@@ -117,6 +117,31 @@ fn reception_client(payload:&Value)->Result<Value,String>{
             raw_hits.push((id,label,value.trim().to_owned(),strong));
         }
     }
+    // Only an isolated full business name above a distinct delivery block
+    // qualifies. A recipient name, alias or substring alone is insufficient.
+    if !raw_hits.iter().any(|hit|hit.3){
+        let mut lines=s(payload,"raw").trim().lines().map(str::trim);
+        if let (Some(header),Some(""))=(lines.next(),lines.next()){
+            let mut body=lines.skip_while(|l|l.is_empty()).take_while(|l|!l.is_empty());
+            if let Some(recipient)=body.next(){
+                let rest=body.collect::<Vec<_>>();
+                let contact=rest.iter().any(|l|l.starts_with('0')&&
+                    l.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|' '| '('|')'))&&
+                    (9..=11).contains(&l.chars().filter(char::is_ascii_digit).count()));
+                if contact && key(recipient)!=key(header) &&
+                    !recipient.chars().any(|c|c.is_ascii_digit()) &&
+                    rest.iter().any(|l|l.split_whitespace().zip(l.split_whitespace().skip(1))
+                        .any(|(road,number)|["로","길","동","리"].iter().any(|end|road.ends_with(*end))
+                            &&number.chars().next().is_some_and(|c|c.is_ascii_digit()))){
+                    if let Some(id)=unique_client_id(state,header){
+                        if key(client_name(state,&id))==key(header){
+                            raw_hits.push((id,"상단 발주처".into(),header.to_owned(),true));
+                        }
+                    }
+                }
+            }
+        }
+    }
     let explicit_ids=raw_hits.iter().filter(|hit|hit.3)
         .map(|hit|hit.0.as_str()).collect::<std::collections::HashSet<_>>();
     if explicit_ids.len()>1{
@@ -312,6 +337,17 @@ pub(super) fn execute(operation:&str,payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn isolated_ordering_header_requires_a_distinct_receiver_and_unique_full_name(){
+        let mut p=json!({"state":{"clients":[{"id":"a","name":"별무리테스트악기","active":true}]},"windows":[],
+            "raw":"별무리테스트악기\n\n김가상\n010-0000-2001\n서울특별시 중구 세종대로 110\n테스트동 101호\n\n709 2개\n택배 선불"});
+        assert_eq!(reception_client(&p).unwrap()["clientId"],"a");
+        p["state"]["clients"].as_array_mut().unwrap().push(json!({"id":"b","name":"별무리테스트악기"}));
+        assert_eq!(reception_client(&p).unwrap()["source"],"NONE");
+        p["state"]["clients"].as_array_mut().unwrap().pop();
+        p["raw"]=json!("별무리테스트악기\n010-0000-2001\n서울특별시 중구 세종대로 110");
+        assert_eq!(reception_client(&p).unwrap()["source"],"NONE");
+    }
     #[test]
     fn manual_kakao_candidates_use_native_name_matching_and_preserve_two_character_aliases(){
         let state=json!({"clients":[

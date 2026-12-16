@@ -608,7 +608,11 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
         .filter(|i|str_field(i,"severity")=="ACTION")
         .map(|i|str_field(&i,"title").to_string()).collect::<Vec<_>>();
     for row in rows(field(order,"recipients")){
-        if !super::shipping::registered_dispatch_location(state,str_field(row,"dispatchOrigin")){
+        let split=str_field(row,"dispatchOriginSource")=="AUTO" &&
+            str_field(row,"dispatchOrigin").is_empty() && !rows(field(row,"items")).is_empty() &&
+            rows(field(row,"items")).iter().all(|item|
+                super::shipping::active_dispatch_location(state,str_field(item,"origin")));
+        if !split&&!super::shipping::registered_dispatch_location(state,str_field(row,"dispatchOrigin")){
             issues.push("출고지를 선택하세요.".into());
         }
         let actual=field(row,"actualFreight");

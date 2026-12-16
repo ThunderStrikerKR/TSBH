@@ -944,7 +944,17 @@ fn unquoted_manual_freight(recipient:&serde_json::Value)->Option<i64>{
         .filter(|origin|!origin.is_empty()).unwrap_or("FACTORY");
     gateway::rules::applied_manual_freight(recipient,origin).ok().flatten()
 }
+fn uses_item_origins(row:&serde_json::Value)->bool{
+    row["dispatchOriginSource"]=="AUTO" && row["dispatchOrigin"].as_str().unwrap_or("").is_empty()
+}
+fn item_origin_charge(row:&serde_json::Value,lookup:impl Fn(&str,&str)->Option<i64>)->Option<i64>{
+    let origin=row["items"].as_array()?.iter().find_map(|i|i["origin"].as_str().filter(|v|!v.is_empty()))?;
+    lookup(row["id"].as_str()?,origin)
+}
 fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<i64>{
+    if uses_item_origins(recipient){
+        return item_origin_charge(recipient,|id,origin|quote?.freight(id,Some(origin))?["recipientCharge"].as_i64());
+    }
     let quick=recipient["quickDelivery"]==true;
     let direct=indexed_fulfillment_method(quote,recipient)==Some("DIRECT_HANDOVER");
     if !direct && !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
@@ -960,6 +970,9 @@ fn indexed_billable_freight(quote:Option<&QuoteDisplayIndex>,recipient:&serde_js
 /// Display the charged freight, not the retained parcel tariff.
 /// Legacy prepaid snapshots may contain only appliedCharge.
 fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_json::Value)->Option<i64>{
+    if uses_item_origins(recipient){
+        return item_origin_charge(recipient,|id,origin|quoted_freight_line(quote?,id,Some(origin))?["recipientCharge"].as_i64());
+    }
     let quick=recipient["quickDelivery"]==true;
     let line=quote.and_then(|q|quoted_freight_line(q,recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()));
     if !line.is_some_and(|line|line["fulfillmentMethod"]=="DIRECT_HANDOVER") && !quick && recipient["freightCode"].as_str()==Some("020"){return Some(0);}
@@ -9803,7 +9816,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // not to the scrollable freight and item content.
                                         let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                             items_ui,"운임",line_fee,cod,remote,
-                                            editable,collect_visible,editable,parcel_controls && editable && recipient["quickDelivery"]!=true,parcel_controls,
+                                            editable&&!uses_item_origins(recipient),collect_visible,editable,parcel_controls && editable && recipient["quickDelivery"]!=true,parcel_controls,
                                             (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                 self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                 self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)

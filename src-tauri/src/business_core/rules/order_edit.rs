@@ -335,12 +335,13 @@ fn confirmed_item_dispatch_origin(state:&Value,order:&Value,row:&Value,replaceme
             super::shipping::reception_catalog_dispatch_origin(state,channel,product_id)
                 .ok_or("상품 또는 판매 경로의 사용 중인 출고지를 확인하세요.")?
         };
-        // The common reception contract requires one selected origin per
-        // recipient. Never rewrite another confirmed item's origin.
+        // A confirmed split may reuse another already frozen shipment origin.
+        // Historical single-origin receipts without evidence stay protected.
         if rows(field(row,"items")).iter().any(|item|
             replacement.is_none_or(|previous|str_field(previous,"id")!=str_field(item,"id")) &&
-            str_field(item,"origin")!=origin){
-            return Err("상품별 출고지가 다릅니다. 배송 건을 나누거나 출고지를 선택하세요.".into());
+            str_field(item,"origin")!=origin) &&
+            !order["senderSnapshotsByRecipient"][str_field(row,"id")][origin].is_object(){
+            return Err("최초 확정 송하인이 없는 출고지로는 변경할 수 없습니다.".into());
         }
         if !super::reconciliation::has_frozen_delivery_sender(order,row,origin){
             return Err("최초 확정 송하인이 없는 출고지로는 변경할 수 없습니다.".into());
@@ -553,6 +554,13 @@ fn edit_confirmed_recipient(payload:&Value)->Result<Value,String>{
     }
     let mut state=before.clone();
     let mut recipient=model["rows"][0].clone();
+    if matches!(key,"product"|"addItem"|"removeItem")&&str_field(&recipient,"dispatchOriginSource")=="AUTO"{
+        let items=rows(field(&recipient,"items"));
+        let common=items.first().map(|i|str_field(i,"origin"))
+            .filter(|id|items.iter().all(|i|str_field(i,"origin")==*id)).map(str::to_owned);
+        if let Some(origin)=common{set(&mut recipient,"dispatchOrigin",json!(origin))?;}
+        else if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOrigin");}
+    }
     super::issues::prune_validation_approvals(&mut recipient);
     if &recipient==old{return Ok(json!({"state":before,"unchanged":true}));}
     // Keep the current manual charge only on an existing origin. New
@@ -685,6 +693,8 @@ mod tests{
         assert!(confirmed_item_dispatch_origin(&state,&order,&row,None,"p").is_err());
         assert_eq!(confirmed_item_dispatch_origin(&state,&order,&row,Some(&row["items"][0]),"p").unwrap(),"warehouse:b");
         assert!(confirmed_item_dispatch_origin(&state,&order,&row,None,"off").is_err());
+        let both=json!({"salesChannelId":"c","senderSnapshotsByRecipient":{"r":{"warehouse:a":{},"warehouse:b":{}}}});
+        assert_eq!(confirmed_item_dispatch_origin(&state,&both,&row,None,"p").unwrap(),"warehouse:b");
         let mut manual=row.clone();manual["dispatchOriginSource"]=Value::Null;
         assert_eq!(confirmed_item_dispatch_origin(&state,&order,&manual,None,"p").unwrap(),"warehouse:a");
         let frozen=json!({"salesChannelId":"c","senderSnapshotsByRecipient":{"r":{"warehouse:a":{}}}});

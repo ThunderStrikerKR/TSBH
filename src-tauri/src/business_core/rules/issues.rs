@@ -138,6 +138,18 @@ fn address_candidates_form_one_location(row:&Value,candidates:&[Value])->bool {
     if parts.iter().all(|part|address_relation::extends(part,address))&&
         parts.iter().any(|part|normalized(part)==complete){return true;}
     if normalized(&parts.join(" "))!=complete{return false;}
+    // A named building wing followed by a room is subordinate only after a
+    // complete base. Never suppress another numbered lot or road.
+    if let [base,detail]=parts.as_slice(){
+        if valid_address(base)&&!valid_address(detail){
+            if let Some((wing,unit))=detail.split_once(char::is_whitespace){
+                if wing.ends_with('동')&&wing.chars().all(char::is_alphanumeric)
+                    &&unit.trim().ends_with('호')&&address_relation::detail_unit_text(unit.trim()){
+                    return true;
+                }
+            }
+        }
+    }
     if parts.iter().filter(|value|valid_address(value)||
         (!address_relation::detail_unit_text(value)&&possible_address_fragment(value))).count()>1{return false;}
 
@@ -772,6 +784,12 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
  /// The final approval action uses the SAME predicate, never a React copy.
 pub(super) fn order_issues_with_actions(order:&Value)->Vec<Value>{
     let mut issues=order_issues(order);
+    for row in rows(field(order,"recipients")){
+        if super::shipping::pending_dispatch(row){
+            add(&mut issues,order,Some(row),None,"ORIGIN","출고지 미확정","product",
+                row.get("items"),1,None,None);
+        }
+    }
     for issue in &mut issues {
         if str_field(issue,"kind")!="QUANTITY_MISSING" {continue}
         let rid=str_field(issue,"recipientId");
@@ -1063,6 +1081,14 @@ mod address_fragment_review_tests {
             str_field(issue,"kind")=="CANDIDATE_address")
     }
 
+    #[test]
+    fn named_wing_after_road_is_detail_but_a_second_lot_is_not(){
+        let base="서울특별시 중구 세종대로 110";
+        for (tail,choice) in [("테스트동 101호",false),("가상동 101",true),("다른로 15",true)]{
+            let o=order(&format!("{base} {tail}"),&[base,tail]);
+            assert_eq!(has_address_choice(&o),choice,"{tail}");
+        }
+    }
     #[test]
     fn multiline_province_road_and_floor_are_one_complete_address() {
         let o=order(

@@ -259,7 +259,8 @@ fn reception_totals(order:&Value,client_exempt:bool,freight:&Value)->Result<Valu
         let bundles=rows(field(freight,"bundles")).iter()
             .filter(|bundle|field(bundle,"recipientId")==field(recipient,"id"))
             .collect::<Vec<_>>();
-        let shipping=if client_exempt && !flag(recipient,"quickDelivery"){Some(0)}
+        let shipping=if super::shipping::pending_dispatch(recipient){None}
+            else if client_exempt && !flag(recipient,"quickDelivery"){Some(0)}
             else if bundles.is_empty(){None}
             else{
                 bundles.iter()
@@ -397,8 +398,16 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         "source":field(bundle,"source"),
         });
         if let Some(policy)=current.as_ref(){
+            // Preserve the native per-recipient total for split shipments.
             let recipient=rows(field(&order,"recipients")).iter()
                 .find(|row|field(row,"id")==field(bundle,"recipientId"));
+            if let Some(row)=recipient.filter(|r|str_field(r,"dispatchOriginSource")=="AUTO"&&str_field(r,"dispatchOrigin").is_empty()){
+                let total=if super::shipping::pending_dispatch(row){None}else{
+                    rows(field(&freight,"bundles")).iter().filter(|b|field(b,"recipientId")==field(row,"id"))
+                        .map(|b|safe(field(b,"billableCharge"))).collect::<Option<Vec<_>>>().and_then(checked_sum)
+                };
+                line["recipientCharge"]=json!(total);
+            }
             line["fulfillmentMethod"]=json!(policy.fulfillment_methods.actual(recipient.unwrap_or(&Value::Null))?);
             if policy.fulfillment_methods.is_legacy_pair(){
                 line["quickDeliveryEditable"]=json!(true);
@@ -541,7 +550,8 @@ impl ReceptionEditQuoteCache{
         let total=payable(subtotal,shipping,vat);
         // shippingFee on the order is the aggregate bundle quote, not the
         // per-recipient total (a recipient with no bundles remains pending).
-        let shipping_fee=if !super::direct_shipment_policy::enabled(original) && flag(client,"shippingFeeExcluded") &&
+        let shipping_fee=if quoted_rows.iter().any(super::shipping::pending_dispatch){None}
+            else if !super::direct_shipment_policy::enabled(original) && flag(client,"shippingFeeExcluded") &&
             !rows(field(original,"recipients")).iter().any(|row|flag(row,"quickDelivery")){Some(0)}
             else if freight_lines.is_empty(){None}
             else{freight_lines.iter().map(|line|safe(field(line,"billableCharge")))
@@ -772,6 +782,32 @@ mod migration_tests {
             assert_eq!(current["freightLines"][1]["appliedCharge"],25000);
             assert_eq!(current["freightLines"][1]["billableCharge"],25000);
             assert_eq!(current["totals"]["shipping"],25000);
+
+            let mut draft=selected.clone();
+            draft["recipients"].as_array_mut().unwrap().truncate(1);
+            let row=&mut draft["recipients"][0];
+            row.as_object_mut().unwrap().remove("dispatchOrigin");
+            row["shippingCharges"]=json!({"FACTORY":3000,"STORE":2500});
+            row["items"].as_array_mut().unwrap().push(json!({"id":"extra","productId":"extra",
+                "variantId":"extra-v","quantity":1,"manualUnitPrice":1000}));
+            selected_state["products"][0]["origin"]=json!("FACTORY");
+            selected_state["products"].as_array_mut().unwrap().push(json!({"id":"extra","origin":"",
+                "variants":[{"id":"extra-v","wholesale":1000}]}));
+            selected_state["settings"]["salesChannels"][0]["defaultDispatchLocationId"]=json!("");
+            let pending=reception_quote(&json!({"order":draft,"state":selected_state,"client":exempt_client})).unwrap();
+            assert_eq!(pending["totals"]["subtotal"],20800);
+            assert!(pending["totals"]["total"].is_null()&&pending["order"]["shippingFee"].is_null());
+            assert_eq!(pending["totals"]["pendingRecipients"][0]["freight"],true);
+            assert!(super::super::issues::order_issues_with_actions(&pending["order"]).iter().any(|i|i["kind"]=="ORIGIN"));
+            selected_state["settings"]["dispatchLocations"].as_array_mut().unwrap().push(
+                json!({"id":"STORE","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL"]}));
+            selected_state["products"][1]["origin"]=json!("STORE");
+            let split=reception_quote(&json!({"order":pending["order"],"state":selected_state,"client":{"id":"c","tier":"wholesale"}})).unwrap();
+            assert_eq!(split["freightLines"].as_array().unwrap().len(),2);
+            assert_eq!(split["totals"]["shipping"],11000);
+            assert_eq!(split["totals"]["total"],31800);
+            assert!(split["order"]["recipients"][0]["dispatchOrigin"].is_null());
+            assert!(!super::super::issues::order_issues_with_actions(&split["order"]).iter().any(|i|i["kind"]=="ORIGIN"));
         }
     }
     #[test]

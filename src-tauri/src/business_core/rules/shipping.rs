@@ -328,10 +328,12 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
         super::set(recipient,"dispatchOriginSource",json!("AUTO"))?;
     }
     if auto&&!old.is_empty()&&old!=origin{
+        let retained=rows(field(recipient,"items")).iter()
+            .map(|i|str_field(i,"origin").to_owned()).collect::<Vec<_>>();
         if let Some(map)=recipient.as_object_mut(){
             map.remove("shippingCharge");map.remove("actualFreight");
             if let Some(charges)=map.get_mut("shippingCharges").and_then(Value::as_object_mut){
-                charges.retain(|id,_|!origin.is_empty()&&id==&origin);
+                charges.retain(|id,_|retained.contains(id));
             }
         }
     }
@@ -354,18 +356,18 @@ pub fn resolve_reception_dispatch(state:&Value,order:&mut Value)->Result<(),Stri
     }
     Ok(())
 }
-/// The quote does not reinterpret historical no-channel inputs. For newly
-/// automatic rows, a missing common location requires a deliberate choice
-/// before pricing; mixed catalog origins are never silently homogenized.
+/// A missing origin postpones billing, not recognition or dealer pricing.
+/// Mixed rows already have independently billable origins on their items.
+pub(super) fn pending_dispatch(row:&Value)->bool{
+    str_field(row,"dispatchOriginSource")=="AUTO" &&
+        rows(field(row,"items")).iter().any(|item|
+            str_field(item,"origin").is_empty() &&
+            (!str_field(item,"productId").is_empty()||!str_field(item,"name").trim().is_empty()))
+}
 pub(super) fn resolve_reception_quote_dispatch(state:&Value,order:&mut Value)->Result<(),String>{
     if !str_field(order,"salesChannelId").is_empty()||rows(field(order,"recipients")).iter()
         .any(|r|str_field(r,"dispatchOriginSource")=="AUTO"){
         resolve_reception_dispatch(state,order)?;
-        if rows(field(order,"recipients")).iter().any(|r|str_field(r,"dispatchOriginSource")=="AUTO"&&
-            str_field(r,"dispatchOrigin").is_empty()&&rows(field(r,"items")).iter().any(|i|
-                !str_field(i,"productId").is_empty()||!str_field(i,"name").trim().is_empty())){
-            return Err("상품별 출고지가 다르거나 지정되지 않았습니다. 배송 건을 나누거나 출고지를 선택하세요.".into());
-        }
     }
     Ok(())
 }
@@ -636,7 +638,7 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
     }else if current.is_none()&&super::direct_shipment_policy::enabled(order) {
         super::direct_shipment_policy::apply_base_freight(order,&mut bundles)?;
     }
-    let total = if bundles.is_empty() || bundles.iter()
+    let total = if rows(field(order,"recipients")).iter().any(pending_dispatch) || bundles.is_empty() || bundles.iter()
         .any(|b| !has_value(field(b,"recommendation"))) {
         None
     } else {
@@ -697,7 +699,8 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
         bundle["billingReason"]=json!(reason);
         charges.push(amount);
     }
-    quote["total"]=json!(if exempt && !rows(field(order,"recipients")).iter().any(|r|flag(r,"quickDelivery")){Some(0)}
+    quote["total"]=json!(if rows(field(order,"recipients")).iter().any(pending_dispatch){None}
+        else if exempt && !rows(field(order,"recipients")).iter().any(|r|flag(r,"quickDelivery")){Some(0)}
         else if charges.is_empty(){None}
         else{charges.into_iter().collect::<Option<Vec<_>>>().and_then(checked_sum)});
     Ok(quote)
@@ -731,7 +734,7 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
         bundle["billingReason"]=json!(reason);
         billed.push(billable);
     }
-    let total=if billed.is_empty(){None}else{
+    let total=if billed.is_empty()||rows(field(order,"recipients")).iter().any(pending_dispatch){None}else{
         billed.into_iter().collect::<Option<Vec<_>>>()
             .and_then(checked_sum)
     };

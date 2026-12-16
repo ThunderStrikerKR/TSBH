@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "reception-dispatch-review",
+  "screen": "접수와 수동 분류, 거래처 검색 태그, 판매 경로 가격 선택, 주소 승인 순서",
+  "files": [
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/review_panel.rs",
+    "egui-app/src/ui_layout.rs",
+    "egui-app/src/main.rs",
+    "egui-app/src/manual_workspace.rs",
+    "egui-app/src/preview_store.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "거래처 선택 반려 실화면 제보 후 수정. Windows 기본 및 작은 창에서 미지정 안내, 복수 출고지 운임, 태그 스크롤, 주소 승인 순서와 판매 설정 재검수 필요."
+}

@@ -2815,7 +2815,7 @@ impl ManualWorkspace {
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                 collect_visible.then_some(code=="020"),
                                                                 remote_ready.then_some(remote),
-                                                                can_mutate,collect_visible,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
+                                                                can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
                                                                 (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {

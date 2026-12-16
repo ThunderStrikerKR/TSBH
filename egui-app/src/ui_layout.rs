@@ -934,7 +934,7 @@ pub(crate) struct TagBlockEdit{
 }
 pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
     let mut remove=None;
-    if !tags.is_empty(){
+    fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,|ui|{
         // Start-align fixed-height chips so the first sibling cannot be
         // repositioned when a later sibling expands the wrapping row.
         ui.scope_builder(egui::UiBuilder::new()
@@ -946,7 +946,7 @@ pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:
                 }
             }
         });
-    }
+    });
     let (changed,add)=ui.horizontal(|entry|{
         apply_spacing_role(entry,SpacingRole::Toolbar);
         let width=(entry.available_width()-theme::INPUT_HEIGHT*2.5-theme::SPACE_8).max(60.0);
