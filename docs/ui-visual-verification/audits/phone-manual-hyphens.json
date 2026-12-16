@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "phone-manual-hyphens",
+  "screen": "거래처 전화번호와 휴대전화, 수취인 연락처, 퀵 연락처",
+  "files": [
+    "egui-app/src/input/mod.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "공통 전화 입력에서 수동 하이픈과 자동 서식을 구분함. Windows 기본 및 작은 화면에서 연속 입력, 삭제, 커서 위치와 재진입 확인 전."
+}

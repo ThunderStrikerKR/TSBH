@@ -181,6 +181,27 @@ pub(crate) fn separator_history_shortcut_only(ui:&Ui)->bool{
 }
 
 fn normalize_phone_edit(ui:&Ui,value:&mut String,before:&str,before_cursor:Option<(egui::Id,egui::text::CCursorRange)>,response:&Response){
+    if !response.changed()||separator_history_shortcut_only(ui){return;}
+    // A typed separator belongs to the editor, including a trailing dash and
+    // ambiguous 3/4-digit area-code groups. Keep native cursor/delete behavior
+    // until this draft is cleared or replaced. Never persist the phone text.
+    let key=response.id.with("manual-phone-separators");
+    let replaced=before_cursor.as_ref().is_some_and(|(id,range)|{
+        *id==response.id && range.primary.index.min(range.secondary.index)==0
+            && range.primary.index.max(range.secondary.index)==before.chars().count()
+    });
+    let continuing=!replaced && ui.ctx().data(|data|
+        data.get_temp::<egui::Id>(key)==Some(egui::Id::new(before)));
+    let explicit=value.contains('-') && ui.input(|input|input.events.iter().any(|event|
+        matches!(event,egui::Event::Text(s)|egui::Event::Paste(s) if s.contains('-'))));
+    if (explicit||continuing) && value.bytes().all(|b|b.is_ascii_digit()||b==b'-'){
+        ui.ctx().data_mut(|data|{
+            if value.contains('-'){data.insert_temp(key,egui::Id::new(value.as_str()));}
+            else{data.remove::<egui::Id>(key);}
+        });
+        return;
+    }
+    ui.ctx().data_mut(|data|data.remove::<egui::Id>(key));
     normalize_hyphen_edit(ui,value,before,before_cursor,response,formatted_phone_input,phone_separator_delete);
 }
 
@@ -322,6 +343,42 @@ mod phone_format_tests{
     }
     fn key_event(key:egui::Key)->egui::Event{
         egui::Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:egui::Modifiers::NONE}
+    }
+    #[test]
+    fn manual_phone_separators_survive_each_keystroke_and_full_replacement(){
+        for inline in [false,true]{
+            for number in ["010-1234-5678","02-1234-5678","031-123-4567","1588-1234"]{
+                let ctx=crate::ui_test_support::test_context();
+                let mut value=String::new();
+                let id=render_phone(&ctx,&mut value,vec![],inline);
+                select_phone(&ctx,id,0,0);
+                for (i,ch) in number.chars().enumerate(){
+                    render_phone(&ctx,&mut value,vec![egui::Event::Text(ch.to_string())],inline);
+                    assert_eq!(value,&number[..=i]);
+                    assert_eq!(egui::TextEdit::load_state(&ctx,id).unwrap().cursor.char_range().unwrap().primary.index,i+1);
+                }
+                select_phone(&ctx,id,0,value.len());
+                render_phone(&ctx,&mut value,vec![egui::Event::Paste("01012345678".into())],inline);
+                assert_eq!(value,"010-1234-5678");
+            }
+        }
+    }
+    #[test]
+    fn deleting_a_manual_phone_separator_preserves_adjacent_digits(){
+        for inline in [false,true]{
+            for (key,index) in [(egui::Key::Backspace,9),(egui::Key::Delete,8)]{
+                let ctx=crate::ui_test_support::test_context();
+                let mut value=String::new();
+                let id=render_phone(&ctx,&mut value,vec![],inline);
+                select_phone(&ctx,id,0,0);
+                render_phone(&ctx,&mut value,vec![egui::Event::Paste("010-1234-".into())],inline);
+                assert_eq!(value,"010-1234-");
+                render_phone(&ctx,&mut value,vec![egui::Event::Text("5".into())],inline);
+                select_phone(&ctx,id,index,index);
+                render_phone(&ctx,&mut value,vec![key_event(key)],inline);
+                assert_eq!(value,"010-12345");
+            }
+        }
     }
     #[test]
     fn native_phone_paste_selection_and_middle_edit(){
