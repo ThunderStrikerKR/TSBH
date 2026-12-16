@@ -647,6 +647,49 @@ shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배
 
 **3단계 1차 결과:** 36개 후보를 6개 고유 수정 단위로 배정. 구현 순서는 위 선행 조건 기준으로 확정하되 미확정 호출 조사와 삭제 승인이 선행되어야 함. 운영 코드/DB/테스트 변경 및 실행 없음.
 
+## 3단계 2차 — 미확정 호출 관계 감사 (기준 `41f6455`)
+
+**조회 기준:** `main` 41f6455b9f12a8d2f9d3c7a146447d13d432ba57 (이전 검증 `7f3c6b2` 대비 1커밋 선행). 선행 커밋은 UI 레이아웃·관련 문서/검사 변경 10개 파일이며 본 업무추적표 변경 없음. Git tree의 운영 Rust 260개 정렬 목록 재확인. 기존 16개 파일 단위로 **정적 호출 관계 표본 2묶음(각 16개 파일)** 조회하고 관련 권위 함수 본문을 추가 재조회함. 기존 260/260은 1차 정적 조사 수치 그대로 유지; 이번 조회를 새로운 전수 완료율로 계산하지 않음. 동적 재현, Windows/CI/단위 테스트는 실행하지 않음.
+
+### 2차-A — LD-15 구 분류 변경 명령: 호출 여부와 권위 저장 경계
+
+- `src-tauri/src/business_core/catalog_clients.rs:306–309` → `catalog_clients/categories.rs:338–348`: `legacy_add_category`·`legacy_rename_category`는 여전히 순수 JSON 디스패처의 실행 가능한 명령이다. `legacy_rename`(310–333)은 기존 `category` 문자열을 첫 일치 이름으로 교체하나 그 함수 내부에서 `validate(Some(before),next)`를 재실행하지 않는다. 따라서 **명령 표면상의 검증 차이**는 실재한다.
+- `egui-app/src/category_manager.rs:503–550`의 실제 UI 요청은 `change_category`·`delete_category`. `crates/bando-data-access/src/product_commands.rs:670–727`의 권위 상품/분류 수정 저장 매처도 그 두 명령만 허용하며, 구 명령은 해당 일반 저장 매처에 없다. `src-tauri/src/business_core/mod.rs:10–19` → `src-tauri/src/lib.rs:313–319`의 `business_core_call(domain,operation,payload)`은 범용 순수 명령 경로로 노출되지만 **성공한 계산 자체는 DB 저장이 아님**. Tauri `state_save`(src-tauri/src/lib.rs:322–336)는 별도 권위 저장 단계다.
+- 저장소 기본 브랜치 코드 검색의 두 구 명령 일치 위치는 해당 디스패처·구 구현이며, 조사 범위에서 현행 egui UI/명시된 운영 호출자는 확인되지 않았다. 검색 부재는 모든 외부 호출자 부재의 증명이 아님. **판정: 현행 egui 분류 관리에서는 미사용에 가까운 공개 순수 명령 후보; 운영 쓰기 결함 확정 보류.** 실제 외부/과거 React 호출 및 일반 `state_save` 연계가 확인되기 전 제거·차단하지 않음. P-02 소유, 추가 수정 단위 없음.
+
+### 2차-B — LD-16 모델군: 구 대표색상 및 현행 저장 검증의 조건부 교차
+
+- `egui-app/src/model_group_manager.rs:167–184` → `gateway.rs:739–759` → `catalog_query_bridge.rs:45–55` → `catalog_clients/model_groups.rs:32–96` → `crates/bando-data-access/src/product_commands.rs:95–118`의 `patch_model_groups_v2`: 모델군 변경은 백업을 선행하고 실제 저장 직전 권위 SQLite 트랜잭션 안에서 같은 `validate_native_model_groups`를 재호출하며 CAS를 검사한다. 따라서 UI 예비 검증만 있고 권위 검증이 없다는 주장은 기각한다.
+- `model_groups.rs:58–96`: `representativeProductId`가 비어 있거나 없으면 `representativeColor`가 비어 있을 때만 대표 누락 진단을 추가한다. 색상이 있으면 2개 이상/중복 멤버 여부는 검사하지만, 해당 분기에서 각 멤버의 등록 유효성이나 명시 대표 ID를 검사하지 않는다. 이 경로에 신규/기존 출처 구분이 없다. 이론상 구 색상만 가진 형식의 현행 저장이 위 검증을 통과할 수 있다.
+- `model_group_manager.rs:135–147,329–384`: 신규 UI 그룹은 `representativeProductId:""`로 만들고, 대표 지정 시 구 `representativeColor`를 제거한다. 기존 색상만 있는 그룹은 화면에 재지정 안내를 표시한다. **신규 UI 생성 자체가 자동으로 구 대표색상을 쓰는 증거는 없다.**
+- 별도 `src-tauri/src/lib.rs:354–425`의 `validate_color_guidance`는 구 색상만 있는 행을 제한적으로 읽도록 허용하나 현행 v2 `state_save`는 `bando_data_access::write_v2_snapshot`으로 분기한다(`lib.rs:118–122`). 이를 egui 권위 검증의 대체 경로로 간주하지 않음.
+- **판정: 조건부 현행 저장 검증 공백 후보 / 구 데이터 보존 혼합.** 구 대표색상만 존재하는 기존 행의 읽기 자체는 보존 대상으로, 기존 행을 현행 모델군 변경으로 다시 저장할 때 명시 대표 ID 강제가 되는지와 새로 같은 형식을 삽입할 수 있는지 확인 필요. 기존 테스트 삭제·완화 금지. P-02 소유.
+
+### 2차-C — LD-21 인식 분류: 현행 관계형 읽기와 과거 학습 입력 구분
+
+- `egui-app/src/reception_service.rs:236–245` → `gateway.rs:699–710` → `business_state.rs:1098–1100,1133–1162` → `bando-data-access/src/lib.rs:323–332`: 운영 DB 접수 카탈로그는 관계형 상품/거래처 및 저장 envelope로부터 읽는다. `gateway.rs:369–397`은 `full.get("categories")`를 별도 정규화/검증 없이 projection에 전달한다.
+- `recognition/model.rs:961–970` → `category_evidence.rs:20–53,71–84`: `categories`가 **배열이 아닐 때에만** 상품의 구 `category` 문자열로 가상 분류 노드를 만들고 `is_legacy` 인식 경로를 연다. 현행 배열이면 빈 배열도 구 분기로 들어가지 않는다. `read_v2_catalog_snapshot`은 저장 envelope를 읽어 core 상품/거래처만 채우므로 `categories` 배열을 새로 보장하지 않는다.
+- **판정: 현행 `categories` 배열 누락/null/형식 오류가 권위 저장/읽기 경계에서 허용된다면 신규 인식이 구 문자열로 조용히 대체되는 조건부 운영 후보.** 모든 정상 운영 DB에서 누락이 발생한다는 증거는 없음. `gateway.rs:525–553`에서 과거 학습 digest를 기존/백업 카탈로그로 재구성하는 경로는 별도 읽기 전용 호환이며 삭제 대상으로 보지 않는다. P-02 소유.
+
+### 2차-D — LD-26 workflow 변환 명령: 노출과 실제 운영 호출 구분
+
+- `src-tauri/src/business_core/rules/mod.rs:448` → `legacy_migration.rs:25–끝`: `migrate_workflow`은 순수 JSON 계산 명령으로 남아 있다. 모든 배송에 `legacy_step`, `reset`, `legacyApproval`, sender/운임/청구/queue/event를 다시 투영하며, 이 함수 안에서는 DB를 열거나 저장하지 않는다. 기존 단계·큐/이벤트를 가진 상태에 임의 반복 적용해도 멱등이라고 볼 근거가 없다.
+- `src-tauri/src/business_core/mod.rs:10–19` 및 `lib.rs:313–319`의 범용 `business_core_call`을 통해 이론상 외부 호출할 수 있다. 하지만 기본 브랜치 코드 검색에서 `migrate_workflow` 실제 호출 텍스트는 디스패처 이외 운영 코드에 발견되지 않았다. `state_save` 또는 시작 시 이 명령 결과를 확정 저장하는 경로도 이번 조사에서는 발견되지 않았다.
+- **판정: 일회성 이관용 변환 기능 / 현재 운영 호출 미확정, 실제 반복 DB 변경 결함은 확정 불가.** 변경 명령의 공개 여부와 저장 호출자는 별개의 증거 게이트로 유지하며, 확정 주문·결산·회신 및 승인/큐 원본 불변 검증을 선행한다. P-06 소유.
+
+### 종합 판정 및 다음 증거 게이트
+
+| 항목 | 이번 증거에 따른 분류 | 확정하지 않은 것 |
+|---|---|---|
+| LD-15 | 구 변경 디스패처 잔존, 현행 egui 일반 분류 저장 경로에서는 미사용 후보 | 범용 Tauri 외부 호출 부재 및 실제 DB 쓰기 위험 |
+| LD-16 | 구 대표색상 보존 + 조건부 현행 저장 검증 공백 후보 | 신규 UI가 구 행을 생성한다는 주장, 실제 DB 재현 |
+| LD-21 | 현행 카탈로그 배열 계약 누락 시 조건부 구 인식 | 정상 운영 DB에서 배열 누락 발생, 과거 학습 호환 삭제 |
+| LD-26 | 일회성 변환 명령 노출, 현재 운영 호출 미확정 | 반복 실행으로 실제 운영 DB 변경 |
+| LC/보존 | 관계형 SQLite 이관·과거 학습 digest 복원·기존 모델군 조회/원본 보존 | 구 이름만으로 폐기 대상 판정 |
+
+- 추가 대상: Tauri 외부/React 구 명령 실제 호출 및 저장 경계, `state_save` 경유 형식 변경 승인, 관계형 envelope의 `categories` 초기화/검증 보장, 대표색상-only 기존 행의 수정 재저장 조건. 후속 16개 파일 단위에서 LD-04/09/11/12/22/25 등의 미확정 소비자·도달성 확인.
+- 기존 P-01~06 소유권 및 LD-01~36 집계 **그대로 유지**. 별도 수정 단위/업무 엔진/이관 시스템 신설 없음. 운영 소스·운영 데이터·테스트 변경 **0건**, 실행·Windows·CI 검증 **미실시**. 정적 근거만 업데이트하며 실제 결함 해결이나 PASS를 선언하지 않음.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
