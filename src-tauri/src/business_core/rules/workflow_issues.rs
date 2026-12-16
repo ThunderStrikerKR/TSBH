@@ -230,7 +230,7 @@ fn legacy_copied_total(signature:&Value)->Option<i64>{
     let mut totals=text.lines().filter_map(|line|{
         let tail=line.strip_prefix("합계 : ")?;
         let (amount,suffix)=tail.split_once("원 입니다. ")?;
-        if !matches!(suffix,"(부가세 포함)"|"(부가세 별도)"|"(부가세 포함/별도)"){return None;}
+        if !matches!(suffix,"(부가세 포함)"|"(부가세 별도)"|"(부가세 포함/별도)"|"(부가세 일부 포함)"){return None;}
         if amount.is_empty()||!amount.chars().all(|ch|ch.is_ascii_digit()||ch==','){return None;}
         let parsed=amount.replace(',',"").parse::<i64>().ok()?;
         let canonical=won(Some(parsed));
@@ -787,6 +787,19 @@ mod freight_issue_tests {
 #[cfg(test)]
 mod copied_payment_notice_tests{
     use super::*;
+
+    #[test]
+    fn copied_totals_preserve_both_mixed_vat_spellings(){
+        for label in ["부가세 포함","부가세 별도","부가세 포함/별도","부가세 일부 포함"]{
+            let line=format!("합계 : 12,345원 입니다. ({label})");
+            let signature=json!({"text":line});
+            assert_eq!(legacy_copied_total(&signature),Some(12345));
+            let before=json!({"signature":signature.to_string()});
+            assert!(!copied_billing_changed(&before,&json!({"total":12345})));
+            assert!(copied_billing_changed(&before,&json!({"total":12346})));
+            assert_eq!(legacy_copied_total(&json!({"text":format!("{line}\n{line}")})),None);
+        }
+    }
     #[test]
     fn sale_approval_requires_existing_catalog_and_is_item_scoped(){
         let mut state=json!({"products":[{"id":"p","saleStatus":"판매중지",

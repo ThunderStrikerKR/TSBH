@@ -19,6 +19,45 @@ mod logical_alignment_tests{
     use super::geometry::{SharedPainterClipExt,reserve_min_size,reserve_min_height};
 
     #[test]
+    fn wrapped_actions_keep_both_gaps_independent_of_parent(){
+        let ctx=crate::ui_test_support::test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(640.0,600.0));
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|root|{
+                for (index,(width,count,parent)) in [
+                    (180.0,1,0.0),(180.0,3,0.0),(180.0,4,13.0),(540.0,4,0.0)
+                ].into_iter().enumerate(){
+                    let bounds=Rect::from_min_size(egui::pos2(20.0,20.0+index as f32*130.0),
+                        Vec2::new(width,120.0));
+                    let mut group=root.new_child(UiBuilder::new().id_salt(index)
+                        .aligned_max_rect(bounds).layout(Layout::top_down(Align::Min)));
+                    group.spacing_mut().item_spacing=Vec2::splat(parent);
+                    let rects=group.horizontal_wrapped(|row|{
+                        apply_spacing_role(row,SpacingRole::WrappedActions);
+                        (0..count).map(|i|crate::button::action_with_min_width(
+                            row,["A","B","C","D"][i],theme::ButtonRole::Emphasized,i!=1,80.0
+                        ).rect).collect::<Vec<_>>()
+                    }).inner;
+                    assert_eq!(group.spacing().item_spacing,Vec2::splat(parent));
+                    for rect in &rects{
+                        assert!(rect.right()<=bounds.right()+0.5);
+                        assert_eq!(rect.height(),rects[0].height());
+                    }
+                    for (i,pair) in rects.windows(2).enumerate(){
+                        if width<200.0 && i==1{
+                            assert_eq!(pair[1].top()-pair[0].bottom(),8.0);
+                            assert_eq!(pair[1].left(),rects[0].left());
+                        }else{
+                            assert_eq!(pair[1].left()-pair[0].right(),8.0);
+                            assert_eq!(pair[1].top(),pair[0].top());
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    #[test]
     fn shared_size_constraints_preserve_native_layout_semantics(){
         let ctx=crate::ui_test_support::test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(600.0,500.0));
@@ -168,7 +207,7 @@ mod logical_alignment_tests{
 /// a numeric spacing override. Preserve the reviewed spacing for each role.
 #[derive(Clone,Copy)]
 pub(crate) enum SpacingRole{
-    Toolbar,ToolbarInput,CompactActions,SummaryStrip,FormColumns,
+    Toolbar,ToolbarInput,CompactActions,WrappedActions,SummaryStrip,FormColumns,
     AccountFields,ReportMetrics,ReportMetricPair,SplitWorkspace,
     ExplicitVertical,ExplicitHorizontal,DocumentBody,WorkflowDetail,TagChips,KakaoIconMode,
 }
@@ -185,7 +224,7 @@ pub(crate) fn apply_spacing_role(ui:&mut Ui,role:SpacingRole){
             spacing.interact_size.y=theme::INPUT_HEIGHT;
         }
         SpacingRole::CompactActions=>spacing.item_spacing.x=theme::SPACE_4,
-        SpacingRole::SummaryStrip|SpacingRole::TagChips=>spacing.item_spacing=Vec2::splat(theme::SPACE_8),
+        SpacingRole::WrappedActions|SpacingRole::SummaryStrip|SpacingRole::TagChips=>spacing.item_spacing=Vec2::splat(theme::SPACE_8),
         SpacingRole::FormColumns|SpacingRole::SplitWorkspace=>spacing.item_spacing.x=theme::SPACE_12,
         SpacingRole::AccountFields=>spacing.item_spacing.x=theme::SPACE_8,
         SpacingRole::ReportMetrics=>spacing.item_spacing=Vec2::new(theme::SPACE_12,theme::SPACE_8),

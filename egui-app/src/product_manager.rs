@@ -2158,6 +2158,7 @@ impl ProductManager {
         let size=Self::detail_image_size(ui.available_width());
         self.photos.photo(ui,draft,size);
         ui.horizontal_wrapped(|actions|{
+            crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::WrappedActions);
             if crate::button::action(
                 actions,"이미지 등록",theme::ButtonRole::Standard,
                 editable&&!busy

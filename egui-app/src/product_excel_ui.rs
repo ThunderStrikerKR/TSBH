@@ -317,6 +317,7 @@ impl ProductExcelUi {
                             missing_note.as_deref(),missing_note.as_deref(),theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
                         );
                         ui.horizontal_wrapped(|filters|{
+                            crate::ui_layout::apply_spacing_role(filters,crate::ui_layout::SpacingRole::WrappedActions);
                             for (value,label) in ReviewFilter::options(){
                                 if crate::button::action(filters,label,
                                     if self.filter==value{theme::ButtonRole::Primary}

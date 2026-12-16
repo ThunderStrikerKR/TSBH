@@ -462,11 +462,20 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
 }
 
 
+// Only the rendered VAT suffix before the account separator changed.
+// Preserve byte comparisons for the account wire, items and all other text.
+fn same_payment_signature(saved:&str,current:&str)->bool{
+    if saved==current{return true;}
+    let Some((before,after))=saved.split_once(r" (부가세 포함/별도)\n\n") else{return false;};
+    current.strip_prefix(before)
+        .and_then(|tail|tail.strip_prefix(r" (부가세 일부 포함)\n\n"))==Some(after)
+}
+
 fn payment_was_copied(state:&Value,gid:&str,signature:&str)->bool{
     rows(&state["workflow"],"events").iter().any(|e|
         string(e,"groupId")==gid&&string(e,"action")=="메시지 복사"&&
         string(&e["after"],"type")=="PAYMENT"&&
-        string(&e["after"],"signature")==signature)
+        same_payment_signature(string(&e["after"],"signature"),signature))
 }
 
 /// Only a local read-only board preview uses this cache. Mutations, copy
@@ -589,6 +598,19 @@ mod automatic_preview_cache_tests{
         assert!(string(&parcel,"payment").contains("운임 : 착불"));
         assert!(!string(&parcel,"payment").contains("퀵 운임"));
     }
+    #[test]
+    fn copied_signature_accepts_only_the_mixed_total_label_change(){
+        let view=json!({"recipients":[]});
+        let signature=|text:&str|payment_signature(&view,text,None,&[]).unwrap();
+        let old=signature("합계 : 12,345원 입니다. (부가세 포함/별도)\n\n계좌");
+        let new=signature("합계 : 12,345원 입니다. (부가세 일부 포함)\n\n계좌");
+        assert!(same_payment_signature(&old,&new));
+        assert!(same_payment_signature(&new,&new));
+        assert!(!same_payment_signature(&old,&new.replace("12,345","12,346")));
+        assert!(!same_payment_signature(&old,&new.replace("계좌","다른 계좌")));
+        assert!(!same_payment_signature(&old,&new.replace("일부 포함","별도")));
+    }
+
     #[test]
     fn consumer_payment_preview_reuses_current_workflow_review(){
         let p=fixture();

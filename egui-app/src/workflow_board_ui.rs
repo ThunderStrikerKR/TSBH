@@ -493,9 +493,8 @@ fn pending_vat_label(rows:&[serde_json::Value],quote_ready:bool)->Option<&'stati
         if row.get("vatOverride").and_then(serde_json::Value::as_bool)
             .or_else(||row.get("vatDefault").and_then(serde_json::Value::as_bool))?{included+=1;}
     }
-    Some(if included==rows.len(){"부가세 포함"}
-        else if included>0{"부가세 일부 포함"}
-        else{"부가세 별도"})
+    if included==0{return None;}
+    Some(if included==rows.len(){"부가세 포함"}else{"부가세 일부 포함"})
 }
 
 pub(crate) fn pending_recipients(draft:&WorkingReception)->&[serde_json::Value]{
@@ -1093,7 +1092,8 @@ mod pending_matching_tests {
         assert_eq!(pending_vat_label(&[],true),None);
         assert_eq!(pending_vat_label(&[yes.clone()],true),Some("부가세 포함"));
         assert_eq!(pending_vat_label(&[yes.clone(),no.clone()],true),Some("부가세 일부 포함"));
-        assert_eq!(pending_vat_label(&[no],true),Some("부가세 별도"));
+        assert_eq!(pending_vat_label(&[no],true),None);
+        assert_eq!(pending_vat_label(&[json!({"vatDefault":false}),json!({"vatOverride":false,"vatDefault":true})],true),None);
         assert_eq!(pending_vat_label(&[yes,unknown],true),None);
     }
 

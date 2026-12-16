@@ -8009,6 +8009,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             crate::composite_reception::intake_description(intake,"설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.");
                         }
                         intake.horizontal_wrapped(|row|{
+                            crate::ui_layout::apply_spacing_role(row,crate::ui_layout::SpacingRole::WrappedActions);
                             for route in routes{
                                 if crate::button::action(row,&route.label,ButtonRole::Emphasized,
                                     enabled&&self.reception_metadata_ready).clicked(){
@@ -8053,6 +8054,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         intake.add_space(theme::SPACE_8);
                         let configured=inbox_path.is_some();
                         let (copy,open,retry)=intake.scope_builder(if configured{UiBuilder::new()}else{UiBuilder::new().invisible()},|buttons|{
+                            crate::ui_layout::apply_spacing_role(buttons,crate::ui_layout::SpacingRole::WrappedActions);
                             // The native action's scoped allocation can grow a
                             // wrapped row before egui detects overflow. Budget
                             // against the actual pane clip as well as its layout.

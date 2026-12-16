@@ -721,6 +721,7 @@ fn issue_card(
             }
             // Keep all actions in one wrapping row, regardless of issue tone.
             cell.horizontal_wrapped(|buttons|{
+                crate::ui_layout::apply_spacing_role(buttons,crate::ui_layout::SpacingRole::WrappedActions);
                 if kind=="SALES_DIRECTORY"{
                     for choice in issue["directoryChoices"].as_array().into_iter().flatten(){
                         let id=text(choice,"businessId");

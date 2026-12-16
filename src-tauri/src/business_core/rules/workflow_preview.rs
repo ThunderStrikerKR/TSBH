@@ -220,7 +220,7 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
             },
             "noticeDelta": notice_delta(group, &notice_total),
             "vatLabel": if all_vat { "부가세 포함" }
-                else if any_vat { "부가세 포함/별도" }
+                else if any_vat { "부가세 일부 포함" }
                 else { "부가세 별도" },
             "shipments": shipment_projections,
             "issues": issues,
@@ -294,7 +294,7 @@ pub(super) fn project_order(payload: &Value) -> Result<Value, String> {
         "shipmentCount": ships.len(),
         "lineAmounts": line_amounts,
         "total": sum_field(&amounts, "total"),
-        "vatLabel": if has_vat && has_excluded { "부가세 포함/별도" }
+        "vatLabel": if has_vat && has_excluded { "부가세 일부 포함" }
             else if has_vat { "부가세 포함" } else { "부가세 별도" }
     }))
 }

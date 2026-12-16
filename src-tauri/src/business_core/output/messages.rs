@@ -266,7 +266,7 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
         parts.push(String::new());
     }
     let mixed = vat_flags.contains(&true) && vat_flags.contains(&false);
-    let vat_label = if mixed { " (부가세 포함/별도)" }
+    let vat_label = if mixed { " (부가세 일부 포함)" }
         else if vat_flags.contains(&true) { " (부가세 포함)" }
         else { " (부가세 별도)" };
     let total_string = if total.is_null() { "금액 확인 필요".into() } else { money(total) };
@@ -289,6 +289,24 @@ pub(super) fn payment(payload: &Value, settings: &Value) -> Result<Value, String
     }
     Ok(json!({"payment":parts.join("\n"),"mixedVat":mixed}))
 }
+#[cfg(test)]
+mod vat_output_tests{
+    use super::*;
+    #[test]
+    fn payment_preserves_totals_and_uses_standard_labels(){
+        for (flags,label) in [
+            ([true,true],"부가세 포함"),([true,false],"부가세 일부 포함"),([false,false],"부가세 별도")
+        ]{
+            let recipients=flags.map(|apply|json!({"applyVat":apply,"vat":100,"freightCode":"010","shipping":3000}));
+            let output=payment(&json!({"recipients":recipients,"total":12345}),&json!({})).unwrap();
+            let text=output["payment"].as_str().unwrap();
+            assert!(text.contains(&format!("합계 : 12,345원 입니다. ({label})")));
+            assert_eq!(text.matches("운임 : 3,000원").count(),2);
+            assert_eq!(output["mixedVat"],flags[0]!=flags[1]);
+        }
+    }
+}
+
 pub(super) fn execute(payload: &Value) -> Result<Value, String> {
     let settings = payload.get("settings").unwrap_or(&Value::Null);
     validate_templates(settings)?;

@@ -2704,3 +2704,10 @@
 - 기준 MAIN aae42805d35e7246d1d036ceb834f61c4d515869. 앞선 E6 export 공통 함수 참조 경로 수정 보존. E5의 344차 validation_transitions::product는 diagnostic validation_gate에서만 실행되며 storage::write_validated에서 직접 호출하지 않는다는 점 확인. editor 및 product_sync_preview가 신규 교차 상품군 분류를 막지만 실제 공통 validate_category_transition은 root 활성/깊이/최하위만 검사하여 직접 후보 저장에서 교차 분류 및 기존 catalog 수정 우회 가능.
 - 기존 category_assignment와 registered_catalog_groups, registered_product, product_catalog_key 활용. 신규 상품군 및 기존 raw catalog 불변 조건을 공유 함수로 추출하여 실제 write_validated의 기존 category transition, 진단 및 신규 상품 필드 검사에서 재사용. 기존 archived 판정 재사용, 기존 상품의 archive와 함께 소속 바꾸기도 금지. 신규/변경 분류 및 topology 이동의 새 교차 상품군 오류 차단, 기존 불일치 유지/독립 분류 추가/명시 수정 가능. 일반 미분류, 비활성 사업자 기존 기록, legacy 누락 원본 및 합성 기록 정책 보존. 신규 DB/엔진/이관 규칙/호환 경로 폐지 없음.
 - 단위 회귀 소스에 두 가상 사업자, 교차 분류/폴더 이동/소속 변경/삭제와 함께 변경/정상 삭제/미등록·중지·표시명·정상 등록/기존 교차 분류 유지 및 수정 추가. E4 model.rs legacy brand tie-break 및 product_signal의 historical 3자리/악기 어휘는 ORG-06/인식 동등성 및 기존 이관 계약상 폐지하지 않음. E4 STATIC_PARTIAL, E5 PATCH/STATIC, 실제 실행 및 최신 CI/Windows/배포 검증 미확보. Work/신규 브랜치/수동 CI/추가 빌드/운영 DB 변경 없음.
+
+### 별무리 347차 — 혼합 부가세 표기와 접수 버튼 간격 (PARTIAL)
+- 기준 main bf5292b19f3bd3ca463d91ba9b25b20213a102f7. PATCH — workflow_preview 두 출력과 payment 혼합 표기를 부가세 일부 포함으로 통일. 기존 합계 파서 및 복사 서명 비교는 과거 명칭을 허용. one_touch 양쪽 지원 유지. 대기 카드만 별도 표시 제거, 확정 카드와 고정 슬롯 유지.
+- PATCH — WrappedActions 8pt 양축을 판매경로, 폴더 입력 작업, 상품/거래처 엑셀 필터, 검토 카드 선택지, 상품 이미지 작업에 적용. 탭, 캡처 단축키, 압축 도구 모음 및 토큰 제외.
+- STATIC — Rust 287개 및 mjs 107개 조사. VAT Node 1/1, layout placement 109개 위반 0, shared-ui 자체검사 통과. 기준 소스와 대조한 state-layout 공식 advisory에서 content sizing 신규 위반 0, source_section 고정 뷰포트 내부 변경 후보 1. shared-ui 전체 검사는 과거 Git 기준 객체 부재로 미확인.
+- UNIT/DIFF — 출력 금액과 운임, 신규/과거 합계 감지 및 서명, 대기 카드, 부모 간격과 버튼 Rect 검사 추가. Rust 도구 미설치로 실행 전. 계산 및 저장 코드 변경 없음.
+- ACTION / WINDOWS / VISUAL — NOT_VERIFIED. 대기에서 확정, 편집 및 재진입, 금액과 버튼 정렬, 명칭 변경과 창 크기, 클릭과 탭 전환 실화면 검증 필요. CI — 체크포인트 push 결과 별도 확인.
