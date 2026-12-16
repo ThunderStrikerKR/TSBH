@@ -3,7 +3,7 @@
   "policy": "AGENTS.md",
   "recordedAt": "2026-11-19",
   "recordedHead": "ecf0f95d4b253cd52637cc7d03a2d8b1d8b4489b",
-  "warning": "이 파일의 28개 feature 행은 과거 기능별 검증 증빙의 미완결 상태이며, 28개 미구현/오류를 뜻하지 않습니다. 2026-11-19 이후 현재 소스 기준 실작업 목록은 activeUnresolved를 확인하세요. 이번 정리에서 회귀테스트·Windows 실행 검증은 실시하지 않았습니다.",
+  "warning": "이 파일은 2026-12-17 동결된 역사적 증빙 보관소이며 현행 판정 원본이 아닙니다. 28개 feature 행과 activeUnresolved는 과거 검증 기록이고, 정리 결과는 cleanupDisposition에 기록했습니다. 현행 업무는 해당 업무의 최신 공식 추적표와 실제 운영 경로를 기준으로 판정하세요. 보안(i09/i10)과 주소 수집(ADDR-01F) 기록은 현행 승인 원본 확인 전까지 OPEN입니다.",
   "proofLevels": [
     "patch",
     "unit",
@@ -2781,7 +2781,7 @@
       ]
     }
   ],
-  "activeQueueIsAuthoritative": true,
+  "activeQueueIsAuthoritative": false,
   "activeQueueUpdatedAt": "2026-11-20",
   "currentRuntimeSource": {
     "inspectedHead": "ecf0f95d4b253cd52637cc7d03a2d8b1d8b4489b",
@@ -5993,6 +5993,650 @@
     "remaining": [
       "실제 정기 수집 예약 실행은 다음 회차 관측 필요; 수동 CI/dispatch는 실행하지 않음",
       "실제 개발 앱 설치·수상/관련지번 조회·재시작 상태 유지·설치 중 탭 이동은 developerAppAcceptance20261210에서 PASS. 운영 DB/운영 실행본 설치는 사용자 지시에 따라 미수행."
+    ]
+  },
+  "cleanupDisposition": {
+    "baseline": "331c901b3d0b212af001e558faeea57c26cb8ade",
+    "approvedAt": "2026-12-17",
+    "approval": "사용자 승인: React/TypeScript 동등성 검증 의무 폐지, 고아 테스트의 과거 의무 강제 조건 제거, 보안 기록은 승인 원본 확인 전까지 OPEN 유지",
+    "frozenAt": "2026-12-17",
+    "note": "원본 행과 역사적 판정은 보존한다. SUPERSEDED는 검증 성공이 아니라 의무 종료를 뜻한다. 이 파일은 현행 판정 원본이 아니다.",
+    "records": [
+      {
+        "source": "reviewOnlyNotProvenDefects",
+        "id": "0",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "입증된 결함으로 등록된 적 없음. 역사 자료로 유지하고 해결 건수에 넣지 않음"
+      },
+      {
+        "source": "reviewOnlyNotProvenDefects",
+        "id": "1",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "입증된 결함으로 등록된 적 없음. 역사 자료로 유지하고 해결 건수에 넣지 않음"
+      },
+      {
+        "source": "reviewOnlyNotProvenDefects",
+        "id": "2",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "입증된 결함으로 등록된 적 없음. 역사 자료로 유지하고 해결 건수에 넣지 않음"
+      },
+      {
+        "source": "reviewOnlyNotProvenDefects",
+        "id": "3",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "입증된 결함으로 등록된 적 없음. 역사 자료로 유지하고 해결 건수에 넣지 않음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261129-EGUI-ORDER-IMAGE-INBOX",
+        "scope": "current-requirement",
+        "disposition": "NOT_VERIFIED",
+        "reason": "현행 기능. 재시작 복구·취소 격리 검증 남음",
+        "reference": "orderImageLifecycleAudit20261201"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261119-01",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261119-01",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261119-02",
+        "scope": "legacy-build-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "TypeScript/Vite 빌드 기준 퇴역. 현행 빌드 무결성은 현행 CI 담당"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261119-03",
+        "scope": "current-requirement",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "설치·실행·SQLite 보존·ZIP 재실행 미확인",
+        "reference": "features/F28"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-KAKAO-CONNECT",
+        "scope": "current-requirement",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실제 원인 미확정, Windows 재검증 필요",
+        "reference": "issues/42"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-KAKAO-OWNER-FOCUS",
+        "scope": "current-requirement",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "Windows 실화면 재검증 필요",
+        "reference": "issues/42"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-WORKFLOW-BOARD",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-WORKFLOW-BOARD",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-SETTINGS-FOUR-TABS",
+        "scope": "current-requirement",
+        "disposition": "OPEN",
+        "reason": "PARTIAL. 폴더 감시 등 현행 요구 개별 확인 필요"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-PRODUCT-MANAGEMENT",
+        "scope": "current-requirement",
+        "disposition": "OPEN",
+        "reason": "PARTIAL. 목록·상세·가격 잔여",
+        "reference": "issues/64"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CATEGORY-MANAGEMENT",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CATEGORY-MANAGEMENT",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-MODEL-FAMILY-MANAGEMENT",
+        "scope": "recorded-evidence",
+        "disposition": "RESOLVED",
+        "reason": "당시 확인된 범위까지만 해결로 기록. 최신 SHA에 PASS 승계 없음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-LINK-01",
+        "scope": "current-requirement",
+        "disposition": "NOT_VERIFIED",
+        "reason": "실행 검증 남음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-AUTO-02",
+        "scope": "current-requirement",
+        "disposition": "NOT_VERIFIED",
+        "reason": "실행 검증 남음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-PANEL-LEVEL2-DARKEN",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-PANEL-LEVEL2-DARKEN",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-ALIAS-MANAGEMENT",
+        "scope": "recorded-evidence",
+        "disposition": "RESOLVED",
+        "reason": "당시 확인된 범위까지만 해결로 기록. 최신 SHA에 PASS 승계 없음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-MANAGEMENT-OUTER-GUTTERS",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-MANAGEMENT-OUTER-GUTTERS",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-BRAND-MANAGEMENT",
+        "scope": "recorded-evidence",
+        "disposition": "RESOLVED",
+        "reason": "당시 확인된 범위까지만 해결로 기록. 최신 SHA에 PASS 승계 없음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-MANAGER-UI-CLEANUP",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-MANAGER-UI-CLEANUP",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-LAYOUT-QUIET-UI",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-CLIENT-LAYOUT-QUIET-UI",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261120-EGUI-RESPONSIVENESS",
+        "scope": "recorded-evidence",
+        "disposition": "RESOLVED",
+        "reason": "당시 확인된 범위까지만 해결로 기록. 최신 SHA에 PASS 승계 없음"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261123-EGUI-LINKED-SELECTION-72",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React/CSS 재현 의무 종료. 남은 Windows 실화면 확인은 visual audits 증거로 관리"
+      },
+      {
+        "source": "activeUnresolved",
+        "id": "LIVE-20261123-EGUI-LINKED-SELECTION-72",
+        "scope": "windows-visual",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "실화면 증거는 항목별 visual audit에서 확인",
+        "reference": "docs/ui-visual-verification/audits"
+      },
+      {
+        "source": "features",
+        "id": "F01",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F02",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F03",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F04",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F05",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F06",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F07",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F08",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F09",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F10",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F11",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F12",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F13",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F14",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F15",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F16",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F17",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F18",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F19",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F20",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F21",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F22",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F23",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F24",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F25",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F26",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F27",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F28",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "역사적 기능 이전 기록으로 동결. React/TypeScript 동등성 의무 종료"
+      },
+      {
+        "source": "features",
+        "id": "F02",
+        "scope": "address-fragment-competition",
+        "disposition": "OPEN",
+        "reason": "현행 인식 엔진 재현 여부 대조 필요",
+        "reference": "docs/rust-migration/recognition-work-tracker.md"
+      },
+      {
+        "source": "features",
+        "id": "F02",
+        "scope": "blank-line-paragraph-boundary",
+        "disposition": "OPEN",
+        "reason": "현행 인식 엔진 대조 필요",
+        "reference": "docs/rust-migration/recognition-work-tracker.md"
+      },
+      {
+        "source": "features",
+        "id": "F06",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F08",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F09",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F10",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F11",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F28",
+        "scope": "user-action-chain-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "과거 동등성 의무 종료. 현재 비동기 역전·데이터 보존 위험은 업무별 추적에서 분리 관리"
+      },
+      {
+        "source": "features",
+        "id": "F12",
+        "scope": "legacy-ui-parity",
+        "disposition": "SUPERSEDED",
+        "reason": "React 원문 정정 화면 재현·미이식 의무 종료. 모달 미복원 결정 유지"
+      },
+      {
+        "source": "features",
+        "id": "F28",
+        "scope": "release-zip-rerun",
+        "disposition": "WINDOWS_NOT_VERIFIED",
+        "reason": "현행 배포 검증으로 통합",
+        "reference": "activeUnresolved/LIVE-20261119-03"
+      },
+      {
+        "source": "eguiAutomaticMessageEditor20261120",
+        "id": "eguiAutomaticMessageEditor20261120",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "eguiClientManualReassignment20261122",
+        "id": "eguiClientManualReassignment20261122",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "eguiUnifiedSingleSelectDropdowns20261122",
+        "id": "eguiUnifiedSingleSelectDropdowns20261122",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "eguiReceptionCachedQuoteSelectivePricing20261123",
+        "id": "eguiReceptionCachedQuoteSelectivePricing20261123",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "eguiClientChooserImmediateDismiss20261123",
+        "id": "eguiClientChooserImmediateDismiss20261123",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "eguiReceptionAsyncJobGateDedup20261123",
+        "id": "eguiReceptionAsyncJobGateDedup20261123",
+        "scope": "historical-record",
+        "disposition": "SUPERSEDED",
+        "reason": "완료 증빙으로 동결"
+      },
+      {
+        "source": "orderImageLifecycleAudit20261201",
+        "id": "orderImageLifecycleAudit20261201",
+        "scope": "order-image-lifecycle",
+        "disposition": "NOT_VERIFIED",
+        "reason": "발주 이미지 수신 항목과 함께 검증 남음",
+        "reference": "activeUnresolved/LIVE-20261129-EGUI-ORDER-IMAGE-INBOX"
+      },
+      {
+        "source": "orderImageLifecyclePerformance20261201",
+        "id": "orderImageLifecyclePerformance20261201",
+        "scope": "order-image-lifecycle",
+        "disposition": "NOT_VERIFIED",
+        "reason": "발주 이미지 수신 항목과 함께 검증 남음",
+        "reference": "activeUnresolved/LIVE-20261129-EGUI-ORDER-IMAGE-INBOX"
+      },
+      {
+        "source": "i09IntegrationScopeAudit20261201",
+        "id": "i09IntegrationScopeAudit20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i09RemainingSecurityPort20261201",
+        "id": "i09RemainingSecurityPort20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i09IntegratedCiFix20261201",
+        "id": "i09IntegratedCiFix20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i09CiFollowup20261201",
+        "id": "i09CiFollowup20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i10ChangedAccessAudit20261201",
+        "id": "i10ChangedAccessAudit20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i10BackupStructureAudit20261201",
+        "id": "i10BackupStructureAudit20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "i10ParallelPolicyIntegration20261201",
+        "id": "i10ParallelPolicyIntegration20261201",
+        "scope": "security-integration",
+        "disposition": "OPEN",
+        "reason": "현행 보안 승인 원본 확인 전까지 자동 종결·이관 완료 표시 금지",
+        "reference": "docs/development-branch-policy.md"
+      },
+      {
+        "source": "addressDataCollection20261210",
+        "id": "addressDataCollection20261210",
+        "scope": "address-data-collection",
+        "disposition": "OPEN",
+        "reason": "PARTIAL. 주소 화면은 address-ui-audit 연결, 정기 수집 예약 관측은 목적지 확인까지 이관 보류",
+        "reference": "docs/address-ui-audit/work-tracker.md"
+      }
     ]
   }
 }
