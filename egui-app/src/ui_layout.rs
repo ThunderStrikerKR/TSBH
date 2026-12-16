@@ -933,8 +933,16 @@ pub(crate) struct TagBlockEdit{
     pub remove:Option<String>,
 }
 pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
+    tag_block_editor_inner(ui,tags,input,hint,false)
+}
+
+pub(crate) fn fixed_tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
+    tag_block_editor_inner(ui,tags,input,hint,true)
+}
+
+fn tag_block_editor_inner(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str,fixed:bool)->TagBlockEdit{
     let mut remove=None;
-    fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,|ui|{
+    let mut render_tags=|ui:&mut Ui|{
         // Start-align fixed-height chips so the first sibling cannot be
         // repositioned when a later sibling expands the wrapping row.
         ui.scope_builder(egui::UiBuilder::new()
@@ -946,7 +954,12 @@ pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:
                 }
             }
         });
-    });
+    };
+    if fixed {
+        fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,render_tags);
+    }else if !tags.is_empty(){
+        render_tags(ui);
+    }
     let (changed,add)=ui.horizontal(|entry|{
         apply_spacing_role(entry,SpacingRole::Toolbar);
         let width=(entry.available_width()-theme::INPUT_HEIGHT*2.5-theme::SPACE_8).max(60.0);

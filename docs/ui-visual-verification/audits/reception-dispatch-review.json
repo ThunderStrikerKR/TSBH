@@ -8,8 +8,9 @@
     "egui-app/src/ui_layout.rs",
     "egui-app/src/main.rs",
     "egui-app/src/manual_workspace.rs",
-    "egui-app/src/preview_store.rs"
+    "egui-app/src/preview_store.rs",
+    "egui-app/src/client_manager.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "거래처 선택 반려 실화면 제보 후 수정. Windows 기본 및 작은 창에서 미지정 안내, 복수 출고지 운임, 태그 스크롤, 주소 승인 순서와 판매 설정 재검수 필요."
+  "reason": "설정의 주소와 하단 버튼 간격을 복구하고 거래처에만 태그 영역을 고정함. Windows 실화면에서 태그 추가와 삭제, 스크롤 검수 필요."
 }
