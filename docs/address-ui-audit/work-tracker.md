@@ -116,3 +116,10 @@
 | AS-12 | 독립 Rust 주소 데이터 테스트 3건 성공, 공통 검사 중 주소 변조 30건과 위치 3건 확인 | 자동 Native CI 및 제품 실화면 판정 대기 |
 
 구현 시점의 정적 근거는 위 원장과 함께 읽는다. 기존 행의 판정은 최초 조사 상태다. 데이터 이관과 운영 DB 변경은 수행하지 않았다.
+
+### AS-12·19 검증 회수 및 송하인 주소 회귀
+
+- PATCH [b6f2ce7](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/commit/b6f2ce73ece83d5c792e33a40da7dfe905a54b08). [최초 CI](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49720089496)에서 주소 상호작용 5건 통과, 좁은 화면 입력란과 하단 경계·입출고지 라벨 수·사업자 선택정보 입력 수 총 3건 실패.
+- 후속 main 9edfef5의 폭별 기본주소 2/3/4행 예약 및 설정 검사 수정과 a15a4a8의 공통 정적 검사 갱신을 확인했다. [Native CI 49747003245](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49747003245) 전체 성공. Windows 로그에서 위 3건 및 주소 상호작용 5건 통과를 각각 확인했다. 변경된 폭별 규격이 앞선 2행 고정 설명에 우선한다.
+- 후속 main 6b432c5의 [Native CI 49753177689](https://github.com/ThunderstrikerAsterism/7f3c9a82e6d14b50/actions/runs/49753177689)는 UI 컴파일·회귀 성공, 별도 접수 경계 테스트에서 validate_first_confirmation_senders 미노출로 E0425. 독립 테스트의 native_rules에 실제 운영 검증 함수를 테스트 의존성으로 연결하고, 동일 송하인 주소 허용 및 층수 변경 거부 사례 추가. 운영 로직 변경 없음.
+- VISUAL WINDOWS [검수 기록](../ui-visual-verification/audits/address-ui-as01-19.json)은 NOT_VERIFIED. 최초 UI 커밋에 빠진 별도 주소 검수표를 후속으로 추가했다. 제품 실행본과 실제 주소 자료, 엑셀·송장 왕복은 자동 테스트와 구별한다.

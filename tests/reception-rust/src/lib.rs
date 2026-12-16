@@ -1,5 +1,5 @@
-// The standalone harness compiles the same catalog membership source as
-// bando-data-access, without pulling SQLite into the boundary-only test crate.
+// Keep the isolated catalog fixtures. Sender validation uses the production
+// rule graph via a test-only dependency, without opening a database.
 #[cfg(test)]
 extern crate self as bando_data_access;
 #[cfg(test)]
@@ -36,9 +36,22 @@ fn safe(value:&Value)->Option<i64>{value.as_i64().filter(|n|(0..=9_007_199_254_7
 mod sales_channel_decision;
 #[cfg(test)]
 pub mod native_rules {
+    pub use production_data_access::native_rules::validate_first_confirmation_senders;
     pub use crate::sales_channel_decision::{reception_sales_channel_decision,is_current_order,validate_first_confirmation_terms};
 }
 // Exercise the exact Rust reception boundary used in the Windows Tauri app.
 #[cfg(test)]
 #[path = "../../../src-tauri/src/reception.rs"]
 mod reception;
+
+#[test]
+fn first_confirmation_rejects_a_changed_sender_address() {
+    use serde_json::json;
+    let client = json!({"id":"client","name":"합성 거래처","address":"세종대로 175 3층","postcode":"03172"});
+    let state = json!({"clients":[client.clone()]});
+    let draft = json!({"orderType":"AGENCY","clientId":"client","recipients":[],"senderReview":null});
+    let mut order = json!({"senderSnapshot":client});
+    native_rules::validate_first_confirmation_senders(&state,&order,&draft).unwrap();
+    order["senderSnapshot"]["address"] = json!("세종대로 175 4층");
+    assert!(native_rules::validate_first_confirmation_senders(&state,&order,&draft).is_err());
+}

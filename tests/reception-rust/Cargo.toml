@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 serde_json = "1"
+
+[dev-dependencies]
+# Use the production sender resolver, including frozen delivery snapshots.
+production-data-access = { package = "bando-data-access", path = "../../crates/bando-data-access" }
