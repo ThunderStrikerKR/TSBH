@@ -1,6 +1,6 @@
 # 별무리 — 구버전 운영 의존성 전수감사 업무추적표
 
-> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01·R-03 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
+> 작성일: 2026-12-16 · 조사 기준: `main` 3caa42fcd2cf3fb76e76bc0f7bc2850fa6fd60d1 · **상태: 1차 정적 파일 조회 완료 / 2단계 R-01~R-04 주요 호출·데이터 경로 확인, 나머지 원인 감사 진행 중**
 >
 > 범위: `crates/bando-data-access/src`, `egui-app/src`, `src-tauri/src` 아래 `.rs` 파일 **260개**. Git tree 경로 정렬 순서로 16개씩 조회. 기타 빌드·패키징·테스트·스크립트·문서는 260개 분모 밖이며 별도 의존성 확인이 필요하다.
 >
@@ -468,6 +468,54 @@
 
 **R-03 판정:** `legacyIds`가 신규 단가에 영향을 주는 실제 소스 호출 경로 **확인**. OCR 독립 가격 계산, 현행 Rust 가격 엔진, UI 캐시의 3곳을 단일 수정 단위로 관리해야 함. **과거 확정 가격 보존은 별도 안전 경계**. 운영 소스 수정 0건, DB 변경 0건, 테스트 실행 0건.
 
+## 2단계 5차 — R-04 구 운임 기준과 현행 운임 계산 (기준 `00dae11`)
+
+**조회 범위:** rules/amount_freight.rs, direct_shipment_policy.rs, direct_shipment_enabled.rs, shipping.rs, sales_channel_decision.rs, crates/bando-data-access/src/settings_commands.rs. LD-23/32 및 관련 LD-02/30 통합. 정적 호출 확인이며 운영 재현 미실시.
+
+### R-04-A — 실제 호출 및 조건
+
+- rules/pricing.rs:362 부근 finish_reception_quote → shipping::reception_recommend_for_client (shipping.rs:682) → reception_recommend (706) → recommend (394). current_order_terms(state,order,Null)로 정책 결정.
+- sales_channel_decision.rs:15–65: 선택 ID와 v2 행이 존재하면 현행 정책 검증, 잘못된 명시 선택은 오류. 해당 v2 행이 없으면 None. 확정 주문은 confirmationSnapshot/salesChannelTerms 우선, 현행 행인데 스냅샷이 없으면 오류.
+- shipping.rs:397–403: shipping 원장이 없고 current=None이면 initial_shipping() 사용. 현행 정책이면 빈 원장으로 처리하여 구 악기 운임을 상속하지 않는다. 별도의 구 배송그룹 fallback 후보.
+- shipping.rs:407–420: REGISTERED_TARIFF 및 실제 PARCEL 수취인 존재 시 tariffId로 등록 운임 조회. 신규는 selectable_amount_tariff, 확정/잠금은 registered_amount_tariff. 누락/비활성 신규 정책/버전 누락은 오류. 등록 운임의 ID가 legacy-direct-amount여도 **명시적으로 선택된 현행 등록 데이터 조회 자체는 구 상수 fallback과 다르다**.
+- shipping.rs:624–637: 등록 금액 운임이 있으면 apply_recipient_amount_freight(Some(tariff),Some(methods)) 및 amountTariff:id/version 기록. 그렇지 않고 current=None && direct_shipment_policy::enabled(order)이면 apply_base_freight.
+- direct_shipment_enabled.rs:4–7: enabled는 orderType=RETAIL && directShipmentVersion=1. confirmedAt 여부를 검사하지 않는다.
+- direct_shipment_policy.rs:27–75: apply_base_freight → apply_recipient_amount_freight(None,None) → automatic_fee → LEGACY_DIRECT_TARIFF. 수취인별 품목 소계 산출 가능, quickDelivery=false, 배송 bundle 존재, 모든 해당 출고지가 STORE/FACTORY인 경우 자동 적용. 80,000원 미만 3,000원, 이상 0원. 소계 불명은 null. 수취인당 1회 배분하고 도서산간 배수 적용. source=DIRECT_RETAIL. 등록 원장의 수정된 금액과 무관한 상수 사용.
+- **판정:** 현행 정책 미연결 신규 RETAIL 접수가 위 조건을 만족하면 구 상수 운임이 적용되는 호출 관계 확인. R-02 구 버튼의 ID 누락과 구조적으로 연결되나 실제 UI 재현은 미실시. 유효 v2 정책이 있으면 이 fallback은 차단됨.
+
+### R-04-B — 인도 및 청구 경계
+
+| 방식 | 현행 동작 |
+|---|---|
+| PARCEL + DELIVERY_GROUP | shipping.rs:440–445 그룹 운임, 등록 상품/출고지/유효 그룹 검증 |
+| PARCEL + REGISTERED_TARIFF | 수취인 소계 기준 명시 등록 운임, 선택 ID 및 버전 기록 |
+| QUICK | 그룹/금액 운임 제외, 직접 운임 확인; 수동 금액 적용 |
+| DIRECT_HANDOVER (및 기존 PICKUP 호환) | 기본 고객 운임 0, 명시 수동 청구 허용 |
+| 혼합 인도 | 실제 수취인 인도 방식별 판정; 비택배에 금액 운임 적용 금지 |
+
+shipping.rs:709–738: 수동 운임 우선, 비택배는 manual_freight, 택배는 applied_manual_freight. 659–703: 청구와 원가/추천 분리, 착불 020/거래처 면제 및 퀵 예외. 기존 도서산간 배수 1회 적용 보존. legacy_direct_payment에 따른 DIRECT_EXEMPT 표시는 별도 구 정책 의존 후보.
+
+### R-04-C — 이관 및 수정 지점 (미구현)
+
+1. shipping.rs:394–420,624–637: 신규 접수에 유효한 현행 정책을 필수화하고 구 직접발송 상수 fallback 및 원장 부재 시 initial_shipping 자동 상속 차단. R-02와 함께 수정. 과거 기록 읽기와 신규 견적 구분.
+2. direct_shipment_policy.rs:27–75: 신규 자동 운임은 명시 등록 AmountTariff만 사용. 공통 수취인 배분/도서산간 계산 유지. 상수는 필요한 일회성 이관 근거로만 격리.
+3. settings_commands.rs:186–255: 미사용 pending 구 직접발송 행이 있고 ID/동일 이름 운임이 없을 때 save_amount_tariff를 ID 없이 호출하여 기본 운임 등록. pending_legacy_candidate는 등록 운임이 상수와 정확히 같아야 자동 완성 가능. 이미 수정한 정상 현행 운임을 구 상수와 비교해 미완성으로 남기는 조건을 재검토. 일회성 이관에서 실제 기존 설정과 명시적 등록 정책 연결, 현행 수정값 우선, 중복 생성 금지.
+4. shipping.rs:793–801 및 amount_freight.rs:205–215: ID 없는 save_amount_tariff는 구 전용 저장 경로. 일반 현행 저장은 명시 tariffId 필수; 이관 전용 호출과 분리. 실제 UI 호출자 전수 확인 후 변경.
+5. amount_freight.rs:101–118,163–195: legacy-direct-amount ID 자체에 의한 영구 사용중/삭제·비활성 금지와 실제 참조/이력 보호를 구분. 구 ID 특례 제거 여부는 실제 참조와 이관 완료 확인 후 결정. 이력 삭제 허용으로 변경하지 않음.
+6. 보존: 등록 운임 ID/current/history/version, 확정 판매경로 스냅샷, 이미 승인된 배송 운임/청구/결산/회신/Excel, 백업/CAS. shipping.rs:1602–1625 테스트가 보여주듯 최초 운임 승인 전에는 동결된 선택 tariffId의 현재 버전을 사용하며 이미 승인된 금액은 별도 배송 승인 기록 소유. 주문 확정만으로 모든 운임 금액이 동결된다고 가정하지 않음.
+
+### R-04-D — 회귀 시나리오 (미실행)
+
+- 구 DB 이관 1회 및 재실행 멱등, 기존 등록 운임 수정값 보존, 이름/ID 충돌 시 임의 중복 금지.
+- 신규 RETAIL/directShipmentVersion=1인데 현행 정책 없음: 3,000원/무료 자동 계산 금지. 원장 누락 시 구 그룹 운임 상속 금지.
+- 현행 등록 운임 4,200원/100,000원 기준 예시에서 99,999원/100,000원/100,001원 경계 확인. 구 80,000원 상수 변경과 무관.
+- 명시 등록 legacy-direct-amount 행은 정상 현행 정책으로 사용 가능; 누락/비활성/버전 오류는 신규 견적 차단.
+- 택배·퀵·직접 인계 혼합, 복수 출고지 수취인당 1회 금액 운임, 수동 운임 0, 착불/면제, 도서산간 배수 1회 검증.
+- 최초 승인 전 동결 tariffId의 현재 버전 사용, 다른 판매경로 운임으로 바뀌지 않음. 승인 후 원장 금액/버전/결산 불변. 기존 frozen_channel_freight_tests 유지 및 강화.
+- 구 운임 등록/수정 UI와 startup 이관의 실제 호출자 및 승인 후 reconciliation 전체 추적은 후속 검증 필요.
+
+**판정:** 구 상수의 신규 접수 개입 조건 소스상 확인. 현행 등록 데이터와 구 상수는 별개. 운영 코드/DB 변경 0건, 테스트 미실행.
+
 ## 다음 실행 순서 및 종결 조건
 
 1. **260개 1차 정적 파일 조회 완료.** 이후 1~9차 고위험 파일을 포함해 호출 관계·실제 진입점을 재조회한다.
@@ -476,4 +524,4 @@
 4. **260/260 1차 정적 조회 완료**와 후보별 호출자·원인 검증 및 실제 수정 완료는 서로 별도 판정한다.
 5. PATCH/STATIC/UNIT/ACTION/CI/WINDOWS·VISUAL/운영 데이터 안전성을 독립 판정한다. 이 문서 작성만으로 검사 PASS·수정 완료를 선언하지 않는다.
 
-**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01·R-03 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
+**현재 판정: 1단계 260개 정적 파일 조회 완료(100%), 2단계 원인 7개 작업군 예비 통합, R-01~R-04 주요 호출부 확인, 전체 호출자 감사 미완료, 운영 의존성 제거 미착수, 실제 테스트 미실행.**
