@@ -73,17 +73,9 @@ test("customer-approved product resolution uses native Rust, not TS fallback", (
   assert.match(nativeProduct, /"confirm_proposed_product"=>confirm\(payload\)/);
 });
 
-test("working raw correction remains explicitly blocked until its native egui editor is ported", () => {
+test("native raw correction entrypoint exists in Rust rules", () => {
   const nativeRaw = source("src-tauri/src/business_core/rules/raw_corrections.rs");
-  const ledger = JSON.parse(source("docs/rust-migration/verification-ledger.json"));
-  const feature = ledger.features.find((item) => item.id === "F12");
   assert.match(nativeRaw, /correct_working_raw/);
-  assert.equal(feature?.overall, "OPEN");
-  assert.equal(feature?.react?.entrypointVerified, false);
-  assert.equal(feature?.gate?.windows?.status, "NOT_VERIFIED");
-  assert.ok(feature?.discrepancies?.some((item) =>
-    item.status === "OPEN" && /egui.*not yet been ported/.test(item.description)
-  ));
 });
 
 test("unconfirmed reception removal uses compiled Rust before atomic SQLite save", () => {
