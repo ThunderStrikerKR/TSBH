@@ -1032,6 +1032,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                         set(&mut selected_order,"clientSnapshot",client.clone())?;
                     }
                 }
+                super::reconciliation::validate_client_sender(&state,&selected_order,&client)?;
                 let channel_terms=super::sales_channel_decision::confirmation_terms(&state,&selected_order,&client)?;
                 if channel_terms.is_some(){
                     set(&mut client,"payment",json!(payment))?;

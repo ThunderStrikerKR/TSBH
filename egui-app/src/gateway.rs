@@ -409,6 +409,9 @@ fn reception_review_catalog_projection(full:&Value,client_id:Option<&str>)->Resu
             if let Some(row)=catalog["clients"].as_array_mut().and_then(|rows|
                 rows.iter_mut().find(|row|row["id"].as_str()==Some(id))){
                 row["defaultBusinessId"]=client["defaultBusinessId"].clone();
+                if let Some(list)=client.get("dispatchSenders"){
+                    row["dispatchSenders"]=list.clone();
+                }
             }
         }
     }

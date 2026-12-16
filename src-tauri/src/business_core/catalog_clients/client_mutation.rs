@@ -18,6 +18,21 @@ pub fn validate_client(state:&Value,client:&Value)->Result<(),String> {
     if !present(client,"phone") && !present(client,"mobile") {
         return Err("거래처 전화번호 또는 휴대폰 번호를 입력하세요.".into());
     }
+    if let Some(value)=client.get("dispatchSenders"){
+        let list=value.as_array().ok_or("송하인 목록 형식을 확인하세요.")?;
+        let mut ids=std::collections::HashSet::new();
+        for sender in list{
+            if !present(sender,"id") || !ids.insert(field(sender,"id")) ||
+                !present(sender,"name") || !present(sender,"address") ||
+                !(present(sender,"phone")||present(sender,"mobile")){
+                return Err("송하인마다 상호, 주소와 연락처를 입력하세요.".into());
+            }
+            let code=field(sender,"postcode").trim();
+            if !code.is_empty() && !(code.len()==5 && code.bytes().all(|b|b.is_ascii_digit())){
+                return Err("송하인 우편번호는 숫자 5자리로 입력하세요.".into());
+            }
+        }
+    }
     let account_id=field(client,"preferredAccountId");
     if !account_id.is_empty()
         && !state.pointer("/settings/accounts")
@@ -90,7 +105,11 @@ pub fn apply_client_workbook(state: &Value, preview: &Value) -> Result<Value, St
             let index = clients.iter().position(|c| field(c, "id") == id
                 && !present(c, "deletedAt"))
                 .ok_or("기존 거래처 정보를 확인할 수 없습니다.")?;
-            clients[index] = canonical;
+            let mut updated_client=canonical;
+            if let Some(existing)=clients[index].get("dispatchSenders"){
+                updated_client["dispatchSenders"]=existing.clone();
+            }
+            clients[index] = updated_client;
             updated += 1;
         }
     }

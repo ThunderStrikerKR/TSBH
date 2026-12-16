@@ -66,7 +66,9 @@ impl ReviewKey {
 #[derive(Default)]
 pub struct ReviewPanel {
     key:Option<ReviewKey>,
-    pending:crate::screen_refresh::ReadRefresh<(Vec<Value>,Result<(String,String),String>)>,
+    pending:crate::screen_refresh::ReadRefresh<(Vec<Value>,Result<(String,String),String>,Option<Vec<Value>>)>,
+    dispatch_senders:Option<Vec<Value>>,
+    dispatch_choice:Option<Value>,
     draft_message:Option<Result<(String,String),String>>,
     issues:Vec<Value>,
     action_indices:Vec<usize>,
@@ -78,6 +80,7 @@ pub struct ReviewPanel {
 #[derive(Debug)]
 pub enum Action {
     ToggleSender,
+    SelectDispatchSender(usize),
     OpenAliases(String),
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
@@ -94,6 +97,16 @@ pub enum Action {
 }
 impl ReviewPanel {
     pub fn clear(&mut self){*self=Self::default();}
+    pub fn select_dispatch_sender(&mut self,index:usize){
+        self.dispatch_choice=self.dispatch_senders.as_ref().and_then(|v|v.get(index)).cloned();
+    }
+    pub fn dispatch_choice_for(&self,source:&WorkingReception)->Option<Value>{
+        let key=self.key.as_ref()?;
+        if !self.ready()||key.id!=source.id||key.raw!=source.raw||key.client_id!=source.client_id||
+            key.order_type!=source.order_type||key.directory.0!=source.business_id||
+            key.directory.1!=source.sales_channel_id{return None;}
+        self.dispatch_choice.clone()
+    }
     fn replace_issues(&mut self,issues:Vec<Value>){
         self.action_indices.clear();
         self.fact_indices.clear();
@@ -146,6 +159,11 @@ impl ReviewPanel {
             let same_source=self.key.as_ref().is_some_and(|last|
                 last.id==key.id && last.raw==key.raw);
             if !same_source{self.replace_issues(Vec::new());}
+            if !self.key.as_ref().is_some_and(|last|same_source&&last.order_type==key.order_type&&
+                last.client_id==key.client_id&&last.directory==key.directory){
+                self.dispatch_choice=None;
+            }
+            self.dispatch_senders=None;
             self.error=None;
             self.ready=false;
             self.key=Some(key.clone());
@@ -154,7 +172,7 @@ impl ReviewPanel {
             let recognition_context=analysis.recognition.get("recognitionContext").cloned();
             let matched_name=analysis.matched_client_name.clone();
             self.draft_message=None;
-            self.pending.submit_required(ctx.clone(),move||->Result<(Vec<Value>,Result<(String,String),String>),String>{
+            self.pending.submit_required(ctx.clone(),move||->Result<(Vec<Value>,Result<(String,String),String>,Option<Vec<Value>>),String>{
                     let mut order=if direct{
                         manual_workspace::native_direct_order(gateway.as_ref(),&saved)?
                     }else{
@@ -219,6 +237,17 @@ impl ReviewPanel {
                             &&client["active"]!=false&&client["deletedAt"].is_null())
                         .map(|client|json!({"defaultBusinessId":client["defaultBusinessId"]}))
                         .unwrap_or(Value::Null);
+                    let channel=request["state"]["settings"]["salesChannels"].as_array().into_iter().flatten()
+                        .find(|c|saved.sales_channel_id.as_deref()==c["id"].as_str());
+                    let uses_client=channel.and_then(|c|c.pointer("/policy/sender")).and_then(Value::as_str)
+                        .is_none_or(|s|s=="RECOGNIZED_CLIENT");
+                    let parcel=order["recipients"].as_array().into_iter().flatten().any(|row|
+                        row["quickDelivery"]!=true && row["fulfillmentMethod"].as_str().is_none_or(|m|m=="PARCEL"));
+                    let choices=if saved.order_type=="AGENCY" && uses_client && parcel{
+                        request["state"]["clients"].as_array().into_iter().flatten()
+                            .find(|c|saved.client_id.as_deref().is_some_and(|id|c["id"].as_str()==Some(id)))
+                            .and_then(|c|c["dispatchSenders"].as_array()).cloned()
+                    }else{None};
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
@@ -270,11 +299,14 @@ impl ReviewPanel {
                             }
                         }
                     }
-                    Ok((issues,message))
+                    Ok((issues,message,choices))
             });
         }
         match self.pending.poll(){
-            Some(Ok((items,message)))=>{
+            Some(Ok((items,message,choices)))=>{
+                self.dispatch_choice=self.dispatch_choice.take().filter(|s|
+                    choices.as_ref().is_some_and(|list|list.len()>1&&list.contains(s)));
+                self.dispatch_senders=choices;
                 self.replace_issues(items);self.draft_message=Some(message);
                 self.pending.verified();self.ready=true;self.error=None;
             }
@@ -392,7 +424,29 @@ impl ReviewPanel {
         let body=ui.available_rect_before_wrap().intersect(ui.clip_rect());
         let sender=analysis.recognition.get("senderReview").filter(|r|
             r["spans"].as_array().is_some_and(|a|!a.is_empty()));
-        if actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
+        if let Some(list)=self.dispatch_senders.as_ref(){
+            let tone=ReviewTone::Info;
+            crate::card::review_issue_card(ui,tone,|content|{
+                let hint=match list.len(){
+                    0=>"거래처에 대리발송 송하인을 등록하세요.",
+                    1=>"등록된 송하인 한 명을 기본으로 사용합니다.",
+                    _=>"이번 발주에 사용할 송하인을 선택하세요.",
+                };
+                crate::card::review_message(content,tone,"대리발송 송하인",[hint]);
+                for (index,entry) in list.iter().enumerate(){
+                    let contact=if text(entry,"phone").is_empty(){text(entry,"mobile")}else{text(entry,"phone")};
+                    crate::card::review_detail_line(content,tone,&format!("{} / {} / {}",text(entry,"name"),contact,text(entry,"address")));
+                    if list.len()>1{
+                        let picked=self.dispatch_choice.as_ref()==Some(entry);
+                        if crate::button::review_action(content,if picked{"선택됨"}else{"이 송하인 사용"},
+                            ButtonRole::Standard,interactive&&!picked).clicked(){
+                            selected=Some(Action::SelectDispatchSender(index));
+                        }
+                    }
+                }
+            });
+        }
+        if self.dispatch_senders.is_none()&&actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
             if let Some(viewport)=review_empty_overlay_rect(body){
                 crate::status_notice::management_body_state_overlay(
                     ui,viewport,Some("확인할 내용 없음")

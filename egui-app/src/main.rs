@@ -3584,6 +3584,9 @@ impl BandoEgui {
             }
         }
         match action{
+            review_panel::Action::SelectDispatchSender(index)=>{
+                self.review_panel.select_dispatch_sender(index);
+            }
             review_panel::Action::ToggleSender=>{
                 let (client_id,mut review)=match self.sender_toggle_context(){
                     Ok((id,review))=>(id.to_owned(),review.clone()),
@@ -10166,6 +10169,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 "저장된 주문 상태를 갱신하고 있습니다. 갱신 후 주문을 확정하세요.");
             return;
         }
+        let dispatch_choice=self.review_panel.dispatch_choice_for(&source);
         let expected_quote=quote.clone();
         self.discard_advisory_workflow_read();
         let gateway=Arc::clone(&self.gateway);
@@ -10207,6 +10211,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     return Err("최종 주문 데이터가 현재 미확정 발주서와 일치하지 않습니다.".into());
                 }
                 native_order_change::attach_recognition_baseline(&mut order,&source);
+                if let Some(map)=order.as_object_mut(){
+                    map.remove("dispatchSenderChoice");
+                    if let Some(choice)=dispatch_choice{map.insert("dispatchSenderChoice".into(),choice);}
+                }
                 let args=serde_json::json!({
                     "groupId":worker_group_id,
                     "draft":order

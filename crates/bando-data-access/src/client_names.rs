@@ -56,6 +56,20 @@ pub fn normalized(client:&Value)->Value{
     next
 }
 
+/// Copy the previous working sender once. Never guess a separate physical address
+/// or resurrect a deliberately emptied list. Existing order snapshots stay frozen.
+pub fn seed_dispatch_sender(client:&mut Value)->bool{
+    let present=|k:&str|client[k].as_str().is_some_and(|v|!v.trim().is_empty());
+    if client.get("dispatchSenders").is_some() || !present("name") || !present("address")
+        || !(present("phone")||present("mobile")) {return false;}
+    let mut sender=json!({"id":"original"});
+    for key in ["name","address","phone","mobile","postcode"]{
+        sender[key]=json!(client[key].as_str().unwrap_or(""));
+    }
+    client["dispatchSenders"]=json!([sender]);
+    true
+}
+
 /// Only canonical v2 CLIENT rows are migrated. Creates a verified immutable
 /// SQLite backup before the first write and bumps the shared CAS revision
 /// once. On startup subsequent calls are strictly no-op, including no backup
@@ -88,7 +102,8 @@ fn migrate_v2_inner(conn:&mut Connection,backup_base:Option<&Path>)
         for entry in entries{
             let (id,old)=entry.map_err(|e|e.to_string())?;
             let mut client:Value=serde_json::from_str(&old).map_err(|e|e.to_string())?;
-            if normalize(&mut client){
+            let renamed=normalize(&mut client);
+            if seed_dispatch_sender(&mut client)||renamed{
                 let new=serde_json::to_string(&client).map_err(|e|e.to_string())?;
                 changes.push((id,old,new));
             }
@@ -223,6 +238,8 @@ mod tests{
             [],|r|r.get(0)).unwrap();
         let client:Value=serde_json::from_str(&text).unwrap();
         assert_eq!(client["name"],"테스트상사");
+        assert_eq!(client["dispatchSenders"][0]["name"],"테스트상사");
+        assert_eq!(client["dispatchSenders"][0]["address"],"서울");
         assert_eq!(client["shortNames"],"기존태그, 내부상호");
         assert!(client.get("displayName").is_none());
         let envelope:String=conn.query_row("SELECT payload FROM app_state WHERE id=1",

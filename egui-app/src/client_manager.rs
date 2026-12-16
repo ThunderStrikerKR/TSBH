@@ -231,11 +231,12 @@ impl ClientManager {
         self.state.get("clients").and_then(Value::as_array)
             .map(Vec::as_slice).unwrap_or(&[])
     }
-    fn begin(&mut self,client:Value) {
+    fn begin(&mut self,mut client:Value) {
         self.expected_client=self.clients().iter()
             .find(|row|field(row,"id")==field(&client,"id"))
             .cloned().unwrap_or(Value::Null);
         self.address_parts=crate::address_search_popup::AddressParts::restore(&client);
+        bando_data_access::client_names::seed_dispatch_sender(&mut client);
         self.original=Some(client.clone());
         self.draft=Some(client);
         self.error=None;
@@ -316,7 +317,8 @@ impl ClientManager {
     }
     fn mutate(&mut self,gateway:Arc<dyn BandoGateway>,ctx:&Context,action:&str) {
         if self.saving.is_some() || !self.editable(){return;}
-        let Some(client)=self.draft.clone() else {return};
+        let Some(mut client)=self.draft.clone() else {return};
+        if action=="upsert_client"{bando_data_access::client_names::seed_dispatch_sender(&mut client);}
         crate::floating_notice::dispatch_pointer(ctx,"clients.action");
         let expected=self.expected_client.clone();
         let (tx,rx)=mpsc::channel();
@@ -595,7 +597,7 @@ impl ClientManager {
         label_edit(ui,draft,"name","거래처명");
         self.search_tag_editor(ui,draft);
         crate::ui_primitives::section_divider(ui);
-        crate::ui_primitives::section_title(ui,"주소 / 전화번호");
+        crate::ui_primitives::section_title(ui,"실제 주소 / 전화번호");
         use crate::settings_view::settings_layout::{address_detail,address_value,FieldRow};
         use crate::address_search_popup::AddressParts;
         address_value(ui,"우편번호",FieldRow::WidePage,field(draft,"postcode"));
@@ -606,6 +608,46 @@ impl ClientManager {
         client_form_pair(ui,draft,
             |left,draft|label_edit(left,draft,"phone","전화번호"),
             |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
+        crate::ui_primitives::section_divider(ui);
+        crate::ui_primitives::section_title(ui,"대리발송 송하인");
+        let mut copy=false;
+        let mut blank=false;
+        ui.horizontal(|row|{
+            copy=crate::button::action(row,"거래처 정보 복사",crate::theme::ButtonRole::Standard,true).clicked();
+            blank=crate::button::action(row,"송하인 추가",crate::theme::ButtonRole::Standard,true).clicked();
+        });
+        if copy||blank{
+            let mut entry=json!({"id":new_id()});
+            if copy{
+                for key in ["name","postcode","address","phone","mobile"]{
+                    entry[key]=json!(field(draft,key));
+                }
+            }
+            if draft.get("dispatchSenders").is_none(){draft["dispatchSenders"]=json!([]);}
+            if let Some(list)=draft["dispatchSenders"].as_array_mut(){list.push(entry);}
+        }
+        if let Some(list)=draft.get_mut("dispatchSenders").and_then(Value::as_array_mut){
+            let mut remove=None;
+            for (index,sender) in list.iter_mut().enumerate(){
+                ui.push_id(field(sender,"id").to_owned(),|ui|{
+                    ui.horizontal(|row|{
+                        row.label(format!("송하인 {}",index+1));
+                        if crate::button::action(row,"삭제",crate::theme::ButtonRole::Quiet,true).clicked(){
+                            remove=Some(index);
+                        }
+                    });
+                    label_edit(ui,sender,"name","송하인명");
+                    label_edit(ui,sender,"postcode","우편번호");
+                    let before=field(sender,"address").to_owned();
+                    label_edit(ui,sender,"address","송하인 주소");
+                    if field(sender,"address")!=before{sender["postcode"]=json!("");}
+                    client_form_pair(ui,sender,
+                        |left,value|label_edit(left,value,"phone","전화번호"),
+                        |right,value|label_edit(right,value,"mobile","휴대폰번호"));
+                });
+            }
+            if let Some(index)=remove{list.remove(index);}
+        }
         crate::ui_primitives::section_divider(ui);
         crate::ui_primitives::section_title(ui,"거래 조건");
         client_form_pair(ui,draft,|ui,draft|client_tier_edit(ui,draft,&self.state["settings"]),client_payment_edit);

@@ -205,7 +205,56 @@ fn independent_sender(base:&Value)->Value{
     if let Some(obj)=result.as_object_mut(){obj.remove("displayName");}
     result
 }
+fn client_sender(order:&Value,base:&Value)->Option<Value>{
+    if str_field(order,"orderType")!="AGENCY"{return None;}
+    let list=base.get("dispatchSenders")?.as_array()?;
+    let selected=match list.as_slice(){
+        [only]=>only,
+        _=>{
+            let choice=field(order,"dispatchSenderChoice");
+            let Some(found)=list.iter().find(|s|*s==choice) else{return Some(json!({}));};
+            found
+        }
+    };
+    if !super::sender_profile::sender_complete(selected){return Some(json!({}));}
+    let mut identity=json!({});
+    for key in ["id","name","postcode","address","phone","mobile"]{
+        identity[key]=json!(str_field(selected,key));
+    }
+    Some(identity)
+}
+
+pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Result<(),String>{
+    if str_field(order,"orderType")!="AGENCY" || base.get("dispatchSenders").is_none(){return Ok(());}
+    if let Some(policy)=super::sales_channel_decision::current_reception_policy(state,order,base)?{
+        if !matches!(policy.sender,Some(super::sales_channel_policy::SenderPolicy::RecognizedClient)){return Ok(());}
+    }
+    let mut parcel=false;
+    for row in rows(field(order,"recipients")){
+        let uses_parcel=match super::sales_channel_decision::current_shipment_terms(state,order,base,row)?{
+            Some((_,method,_))=>method=="PARCEL",
+            None=>!flag(row,"quickDelivery"),
+        };
+        if uses_parcel && str_field(row,"senderId").is_empty() && str_field(order,"senderId").is_empty(){parcel=true;}
+    }
+    if !parcel{return Ok(());}
+    if rows(field(base,"dispatchSenders")).is_empty(){return Err("거래처에 대리발송 송하인을 등록하세요.".into());}
+    if !client_sender(order,base).as_ref().is_some_and(super::sender_profile::sender_complete){
+        return Err("이번 발주에 사용할 송하인을 선택하세요. 등록 정보가 변경되었다면 다시 선택하세요.".into());
+    }
+    Ok(())
+}
+
 pub(super) fn recognized_sender(order:&Value,base:&Value)->Option<Value>{
+    if let Some(sender)=client_sender(order,base){
+        // A manually selected identity is atomic. A single migrated sender
+        // is still the default for the existing raw sender recognition path.
+        if rows(field(base,"dispatchSenders")).len()!=1{return Some(sender);}
+        return Some(recognized_with_default(order,&sender).unwrap_or(sender));
+    }
+    recognized_with_default(order,base)
+}
+fn recognized_with_default(order:&Value,base:&Value)->Option<Value>{
     // Presence of this key marks a new native analysis. Null/released
     // must never fall through to parsing a rejected label again.
     order.get("senderReview")?;
@@ -1100,6 +1149,29 @@ fn reconcile_inner(payload:&Value,order_scope:Option<&str>,scoped_seed:Option<&s
 #[cfg(test)]
 mod retired_sender_name_tests{
     use super::*;
+    #[test]
+    fn client_sender_selection_is_required_scoped_and_frozen(){
+        let a=json!({"id":"a","name":"본점","address":"주소 A","phone":"02-1234"});
+        let b=json!({"id":"b","name":"지점","address":"주소 B","mobile":"010-1234-5678","postcode":"01234"});
+        let mut client=json!({"id":"c","address":"실주소","dispatchSenders":[a,b]});
+        let mut order=json!({"orderType":"AGENCY","clientId":"c","recipients":[{"id":"r"}]});
+        let state=json!({"clients":[client]});
+        assert!(validate_client_sender(&state,&order,&client).is_err());
+        order["dispatchSenderChoice"]=b.clone();
+        validate_client_sender(&state,&order,&client).unwrap();
+        let frozen=sender_for_confirmation(&state,&order);
+        assert_eq!(frozen["address"],"주소 B");
+        assert_eq!(frozen["phone"],"");
+        client["dispatchSenders"][1]["address"]=json!("수정");
+        assert!(validate_client_sender(&state,&order,&client).is_err());
+        assert_eq!(sender_for_export(&state,&order,&frozen),frozen);
+        client["dispatchSenders"]=json!([a]);
+        assert_eq!(recognized_sender(&order,&client).unwrap()["name"],"본점");
+        client["dispatchSenders"]=json!([]);
+        assert!(validate_client_sender(&state,&order,&client).is_err());
+        order["recipients"][0]["quickDelivery"]=json!(true);
+        validate_client_sender(&state,&order,&client).unwrap();
+    }
     #[test]
     fn recognized_sender_wins_over_dealer_and_released_sender_does_not_reappear(){
         let raw="송하인: 다른 상호";

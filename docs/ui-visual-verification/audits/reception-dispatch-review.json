@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "reception-dispatch-review",
-  "screen": "접수와 수동 분류, 거래처 검색 태그, 판매 경로 가격 선택, 주소 승인 순서",
+  "screen": "거래처 실제 주소와 대리발송 송하인 목록, 접수 송하인 선택",
   "files": [
     "egui-app/src/settings_view.rs",
     "egui-app/src/review_panel.rs",
@@ -10,8 +10,9 @@
     "egui-app/src/manual_workspace.rs",
     "egui-app/src/preview_store.rs",
     "egui-app/src/client_manager.rs",
-    "egui-app/src/ui_regressions.rs"
+    "egui-app/src/ui_regressions.rs",
+    "egui-app/src/gateway.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "공통 태그 스크롤과 좁은 주소 확인창의 줄바꿈 공간 수정. Windows 실화면 검수 필요."
+  "reason": "Windows에서 거래처 등록과 수정, 복수 송하인 선택, 확정 후 엑셀 대조 필요."
 }
