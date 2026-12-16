@@ -1,5 +1,5 @@
 //! One-time retirement of the legacy invoice sender-name override.
-//! Business client.name is the only current sender name. Legacy displayName
+//! Retired display names are separate from dispatch profiles. Legacy names
 //! values that differ from name become searchable shortNames (never history).
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::{json, Value};
@@ -108,7 +108,11 @@ fn migrate_v2_inner(conn:&mut Connection,backup_base:Option<&Path>)
             let (id,old)=entry.map_err(|e|e.to_string())?;
             let mut client:Value=serde_json::from_str(&old).map_err(|e|e.to_string())?;
             let renamed=normalize(&mut client);
-            if seed_dispatch_sender(&mut client)||renamed{
+            // A restore that already rewrites a legacy displayName can seed
+            // the profile atomically. Otherwise defer seeding to the next
+            // backed-up master migration to preserve the restore revision.
+            let seeded=(backup_base.is_some()||renamed)&&seed_dispatch_sender(&mut client);
+            if seeded||renamed{
                 let new=serde_json::to_string(&client).map_err(|e|e.to_string())?;
                 changes.push((id,old,new));
             }

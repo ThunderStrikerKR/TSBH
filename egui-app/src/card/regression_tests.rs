@@ -36,8 +36,8 @@ mod shared_review_card_contract_tests {
     #[test]
     fn reception_review_cards_use_shared_surface_frame(){
         let source=include_str!("../review_panel.rs");
-        // Sender, locality, inherited group and ordinary issue card.
-        assert_eq!(source.matches("crate::card::review_issue_card(").count(),4);
+        // Dispatch selection, recognition, locality, inherited group and ordinary issue card.
+        assert_eq!(source.matches("crate::card::review_issue_card(").count(),5);
         assert!(source.contains("crate::card::review_message("));
         assert!(!source.contains("Label::new(typography::review_title("));
         assert!(!source.contains("Label::new(typography::review_detail("));
