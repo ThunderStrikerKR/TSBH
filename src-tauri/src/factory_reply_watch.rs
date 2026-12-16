@@ -443,7 +443,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
-    fn native_matching_ignores_address_allows_correction_and_rejects_wrong_name_or_other_owner() {
+    fn native_matching_requires_recipient_evidence_and_rejects_other_waybill_owner() {
         let recipient = json!({
             "id":"r1","name":"김수취","address":"서울 테스트로 1",
             "phone":"010-2222-3333","mobile":"","actualFreight":null,
@@ -474,12 +474,15 @@ mod tests {
             validate_automatic_change(old,updated,"factory-reply-synthetic","factory.xlsx")
         };
         assert_eq!(validate(&before,&next).unwrap(),(1,0));
-        let mut mismatched = next.clone();
-        mismatched["factoryReplies"][0]["rows"][0]["address"] = json!("다른 주소");
-        mismatched["factoryReplies"][0]["rows"][0]["contacts"]=json!(["010-0000-0000"]);
-        assert_eq!(validate(&before,&mismatched).unwrap(),(1,0));
-        mismatched["factoryReplies"][0]["rows"][0]["name"]=json!("다른 수하인");
-        assert!(validate(&before,&mismatched).is_err());
+        for (key,value) in [
+            ("address",json!("다른 주소")),
+            ("contacts",json!(["010-0000-0000"])),
+            ("name",json!("다른 수하인")),
+        ]{
+            let mut mismatched = next.clone();
+            mismatched["factoryReplies"][0]["rows"][0][key] = value;
+            assert!(validate(&before,&mismatched).is_err(),"mismatched {key}");
+        }
         let mut conflicting = before.clone();
         conflicting["workflow"]["shipments"][0]["tracking"]["FACTORY"] =
             json!("009988776655");

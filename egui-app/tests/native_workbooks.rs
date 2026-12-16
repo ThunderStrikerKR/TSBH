@@ -140,6 +140,8 @@ fn factory_reply_accepts_cached_formula_values_without_executing_formulas(){
     let sheet=book.add_worksheet();
     sheet.write_string(0,0,"수하인명").unwrap();
     sheet.write_string(1,0,"김수취").unwrap();
+    sheet.write_string(1,2,"서울 종로구 10").unwrap();
+    sheet.write_string(1,3,"010-1234-5678").unwrap();
     sheet.write_formula(1,6,rust_xlsxwriter::Formula::new("=2000+2000").set_result("4000")).unwrap();
     sheet.write_formula(1,16,rust_xlsxwriter::Formula::new("=1234567890").set_result("1234567890")).unwrap();
     let bytes=book.save_to_buffer().unwrap();
@@ -149,6 +151,8 @@ fn factory_reply_accepts_cached_formula_values_without_executing_formulas(){
     let aggregate=&source["sourceRows"][0]["aggregateValues"];
     assert_eq!(aggregate.as_array().unwrap().len(),17);
     assert_eq!(aggregate[0],"김수취");
+    assert_eq!(aggregate[2],"서울 종로구 10");
+    assert_eq!(aggregate[3],"010-1234-5678");
     assert_eq!(aggregate[6],"4000");
     assert_eq!(aggregate[16],"1234567890");
     assert!(source["sourceRows"][0].get("sourceIssue").is_none());
@@ -156,6 +160,30 @@ fn factory_reply_accepts_cached_formula_values_without_executing_formulas(){
     assert_eq!(result["applied"],1);
     assert_eq!(result["held"],0);
 }
+
+#[test]
+fn factory_reply_workbook_with_incomplete_or_conflicting_identity_is_held(){
+    for (address,phone,mobile) in [
+        ("","010-1234-5678",""),
+        ("서울 종로구 10","",""),
+        ("서울 종로구 10","010-1234-5678","010-0000-0000"),
+    ]{
+        let mut book=Workbook::new();
+        let sheet=book.add_worksheet();
+        sheet.write_string(1,0,"김수취").unwrap();
+        for (col,value) in [(2,address),(3,phone),(4,mobile)]{
+            if !value.is_empty(){sheet.write_string(1,col,value).unwrap();}
+        }
+        sheet.write_number(1,6,4000.).unwrap();
+        sheet.write_string(1,16,"001234567890").unwrap();
+        let result=analyze(&book.save_to_buffer().unwrap());
+        assert_eq!(result["applied"],0);
+        assert_eq!(result["held"],1);
+        assert_eq!(result["rows"][0]["issueCode"],"NO_MATCH");
+        assert!(result["rows"][0]["issue"].as_str().unwrap().contains("C\u{c5f4}"));
+    }
+}
+
 #[test]
 fn factory_reply_numeric_waybill_precision_and_leading_zero_checks_remain(){
     for (number,format) in [(1234567890123456.,"General"),(1234567890.,"000000000000")]{
@@ -179,6 +207,8 @@ fn factory_reply_allows_unrelated_merged_cells_and_rows_above_old_limit(){
     let sheet=book.add_worksheet();
     sheet.merge_range(0,9,0,12,"참고", &rust_xlsxwriter::Format::new()).unwrap();
     sheet.write_string(1001,0,"김수취").unwrap();
+    sheet.write_string(1001,2,"서울 종로구 10").unwrap();
+    sheet.write_string(1001,3,"010-1234-5678").unwrap();
     sheet.write_number(1001,6,4000.).unwrap();
     sheet.write_string(1001,16,"001234567890").unwrap();
     let bytes=book.save_to_buffer().unwrap();
