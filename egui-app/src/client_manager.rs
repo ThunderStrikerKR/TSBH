@@ -886,7 +886,7 @@ impl ClientManager {
                         close=true;
                     }
                     let body_height=crate::popup::modal_editor_body_max_height(work_area.height());
-                    workspace.scroll_region("native-client-manager-fields",body_height,|body|{
+                    workspace.fixed_form_region("native-client-manager-fields",body_height,|body|{
                                 body.add_enabled_ui(editable && !busy,|form|{
                                     self.editor_fields(form,&mut draft);
                                 });

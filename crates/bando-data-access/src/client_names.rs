@@ -80,7 +80,13 @@ pub fn seed_dispatch_sender(client:&mut Value)->bool{
 /// once. On startup subsequent calls are strictly no-op, including no backup
 /// and no revision bump. Does not touch orders, audit rows or snapshots.
 pub fn migrate_v2(conn:&mut Connection,base:&Path)->Result<usize,String>{
-    migrate_v2_inner(conn,Some(base))
+    migrate_v2_inner(conn,Some(base),false)
+}
+
+/// Only the writable client master owns bulk seeding. Reopening a database
+/// after a freight or settings transaction must preserve its exact revision.
+pub fn migrate_client_master_v2(conn:&mut Connection,base:&Path)->Result<usize,String>{
+    migrate_v2_inner(conn,Some(base),true)
 }
 
 /// Backup restore already owns a verified pre-restore safety copy and rolls
@@ -89,9 +95,9 @@ pub fn migrate_v2(conn:&mut Connection,base:&Path)->Result<usize,String>{
 pub(crate) fn migrate_v2_with_verified_restore_backup(
     conn:&mut Connection
 )->Result<usize,String>{
-    migrate_v2_inner(conn,None)
+    migrate_v2_inner(conn,None,false)
 }
-fn migrate_v2_inner(conn:&mut Connection,backup_base:Option<&Path>)
+fn migrate_v2_inner(conn:&mut Connection,backup_base:Option<&Path>,seed_master:bool)
     ->Result<usize,String>{
     let version:i64=conn.query_row(
         "SELECT version FROM core_schema WHERE key='business-core'",
@@ -111,7 +117,7 @@ fn migrate_v2_inner(conn:&mut Connection,backup_base:Option<&Path>)
             // A restore that already rewrites a legacy displayName can seed
             // the profile atomically. Otherwise defer seeding to the next
             // backed-up master migration to preserve the restore revision.
-            let seeded=(backup_base.is_some()||renamed)&&seed_dispatch_sender(&mut client);
+            let seeded=(seed_master||renamed)&&seed_dispatch_sender(&mut client);
             if seeded||renamed{
                 let new=serde_json::to_string(&client).map_err(|e|e.to_string())?;
                 changes.push((id,old,new));
@@ -288,6 +294,16 @@ mod tests{
         assert_eq!(migrate_v2(&mut conn,&base).unwrap(),0);
         let backups=std::fs::read_dir(base.join("backups")).unwrap().count();
         assert_eq!(backups,3);
+        let mut without_list=restored.clone();
+        without_list.as_object_mut().unwrap().remove("dispatchSenders");
+        conn.execute("UPDATE core_clients SET payload=?1 WHERE id='c'",[without_list.to_string()]).unwrap();
+        assert_eq!(migrate_v2(&mut conn,&base).unwrap(),0);
+        assert_eq!(crate::recovery::get_snapshot(&conn).unwrap()["revision"],10);
+        assert_eq!(migrate_client_master_v2(&mut conn,&base).unwrap(),1);
+        assert_eq!(migrate_client_master_v2(&mut conn,&base).unwrap(),0);
+        let seeded=crate::recovery::get_snapshot(&conn).unwrap();
+        assert_eq!(seeded["revision"],11);
+        assert_eq!(seeded["clients"][0]["dispatchSenders"],client["dispatchSenders"]);
         drop(conn);
         std::fs::remove_dir_all(&base).unwrap();
     }

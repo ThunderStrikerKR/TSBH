@@ -31,7 +31,7 @@ pub fn load()->Result<Value,String>{
                 &path,OpenFlags::SQLITE_OPEN_READ_WRITE
             ).map_err(|e|e.to_string())?;
             let base=conn.backup_base(true)?.ok_or("거래처 백업 폴더를 확인할 수 없습니다.")?;
-            bando_data_access::client_names::migrate_v2(&mut conn,&base)?;
+            bando_data_access::client_names::migrate_client_master_v2(&mut conn,&base)?;
         }
         // Read directly from the same relational business DB as order pricing.
         let state=crate::business_state::load_catalog()?;
