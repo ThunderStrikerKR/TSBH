@@ -8,7 +8,7 @@
 - Windows Debug TEST: 명시적 TEST 프로필은 지정된 격리 테스트 DB만 사용한다. 신규 TEST DB가 필요한 경우 내장 시드에서 생성하며 운영 DB를 복제하지 않는다. 일반 Debug의 운영 DB 쓰기는 금지한다.
 - 업무별 쓰기 허용 환경변수와 Tauri helper EXE는 현행 egui 운영 저장의 전제 조건이 아니다. 이전의 별도 미확정 운영 작업본 제출 경로는 비활성 상태를 유지한다. 실제 주문 확정과 업무 변경은 승인된 native Rust 명령 및 공통 권한·revision·트랜잭션 경계로 처리한다.
 - 미확정 접수와 OCR 학습은 별도 preview DB를 사용한다. 업무 백업 경로는 검증된 연결의 소유권에 묶고 복원은 배타적 연결로 처리한다. Release HTTP 요청은 거부하며 로컬로 자동 전환하지 않는다.
-- 현행 배포 규칙: [Windows egui 배포 계약](../docs/windows-egui-release.md), [보안 릴리즈 게이트](../docs/security-v0.8.0-release-gate.md), [누적 검증표](../docs/rust-migration/verification-ledger.json). 아래 날짜별 구현 기록은 해당 시점의 역사적 자료이며 현재 실행 지침으로 사용하지 않는다.
+- 현행 배포 규칙: [Windows egui 배포 계약](../docs/windows-egui-release.md), [보안 릴리즈 게이트](../docs/security-v0.8.0-release-gate.md), [검증표 역사 보관소](../docs/rust-migration/verification-ledger.json)(2026-12-17 동결, 현행 판정 원본 아님). 아래 날짜별 구현 기록은 해당 시점의 역사적 자료이며 현재 실행 지침으로 사용하지 않는다.
 
 ---
 
