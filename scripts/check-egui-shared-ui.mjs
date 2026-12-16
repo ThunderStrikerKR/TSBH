@@ -4640,7 +4640,7 @@ const addressDetailOwners=[
   [
     "ui_layout.rs",
     "search_detail_geometry",
-    "{ let button_width = search_action_width ( ctx , & ctx . style ( ) ) ; let content_width = crate :: scrollbar :: fixed_form_content_width ( ( modal_width - 2.0 * theme :: MODAL_MASTER_CONTENT_INSET ) . max ( 1.0 ) ) ; let stacked = search_action_stacked ( content_width , button_width ) ; let ( primary_line , secondary_line ) = typography :: address_detail_line_heights ( ) ; let height = search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) + theme :: SPACE_8 + 2.0 * primary_line + theme :: SPACE_8 + theme :: INPUT_HEIGHT + 2.0 * theme :: SPACE_4 + 2.0 * secondary_line ; ( height , button_width ) }"
+    "{ let button_width = search_action_width ( ctx , & ctx . style ( ) ) ; let content_width = crate :: scrollbar :: fixed_form_content_width ( ( modal_width - 2.0 * theme :: MODAL_MASTER_CONTENT_INSET ) . max ( 1.0 ) ) ; let stacked = search_action_stacked ( content_width , button_width ) ; let ( primary_line , secondary_line ) = typography :: address_detail_line_heights ( ) ; let lines = if content_width < 240.0 { 4.0 } else if content_width < 400.0 { 3.0 } else { 2.0 } ; let height = search_action_height ( theme :: ACTION_STANDARD_HEIGHT , stacked ) + theme :: SPACE_8 + lines * primary_line + theme :: SPACE_8 + theme :: INPUT_HEIGHT + 2.0 * theme :: SPACE_4 + 2.0 * secondary_line ; ( height , button_width ) }"
   ],
   [
     "ui_layout.rs",
@@ -4787,8 +4787,8 @@ const addressDetailMutations=[
   ],
   [
     "ui_layout.rs","search_detail_geometry",
-    "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +2.0*primary_line",
-    "0.0+theme::SPACE_8\n        +2.0*primary_line"
+    "search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)+theme::SPACE_8\n        +lines*primary_line",
+    "0.0+theme::SPACE_8\n        +lines*primary_line"
   ],
   [
     "ui_layout.rs","search_detail_form",
