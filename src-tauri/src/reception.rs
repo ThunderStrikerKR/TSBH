@@ -133,6 +133,7 @@ fn valid_new_order(order: &Value, next: &Value) -> Result<(), String> {
                 .ok_or("확정 주문의 거래처를 확인하세요.")?
         }else{&order["clientSnapshot"]};
         bando_data_access::native_rules::validate_first_confirmation_terms(next,order,&draft,party)?;
+        bando_data_access::native_rules::validate_first_confirmation_senders(next,order,&draft)?;
     }
     if b2b{
         let client=list(next,"clients").iter().find(|c|c["id"]==order["clientId"])
@@ -190,7 +191,8 @@ pub(crate) fn validate_reception(previous: &Value, next: &Value) -> Result<(), S
                 if ["businessId","businessName","salesChannelId"].iter().any(|key|old[*key]!=order[*key]){
                     return Err("확정된 주문의 사업자 및 판매 경로는 변경할 수 없습니다.".into());
                 }
-                if old["orderType"] != order["orderType"] || old["senderSnapshot"] != order["senderSnapshot"] {
+                if old["orderType"] != order["orderType"] || old["senderSnapshot"] != order["senderSnapshot"]
+                    || old.get("senderSnapshotsByRecipient") != order.get("senderSnapshotsByRecipient") {
                     return Err("확정된 주문의 주문 유형과 송하인은 변경할 수 없습니다.".into());
                 }
             }

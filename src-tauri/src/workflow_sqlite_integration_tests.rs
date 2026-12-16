@@ -1580,6 +1580,14 @@ fn receipt_lifecycle_sqlite(transaction:Option<&str>,method:&str,dealer_delivery
     })).expect("first-stage confirmation and audit must validate");
 
     if current{
+        for field in ["senderSnapshot","senderSnapshotsByRecipient"]{
+            let mut invalid=confirmed.clone();
+            invalid["orders"][0][field]=json!({"name":"불일치 송하인"});
+            let error=write_snapshot(&mut conn,invalid,saved["revision"].as_u64().unwrap(),true)
+                .expect_err("sender mismatch must roll back the entire confirmation");
+            assert!(error.contains("송하인"),"{field}: {error}");
+            assert_eq!(get_snapshot(&conn).unwrap(),saved);
+        }
         // The writer must independently reject a missing frozen policy.
         for wrong in ["missing","method","payment"]{
             let mut invalid=confirmed.clone();

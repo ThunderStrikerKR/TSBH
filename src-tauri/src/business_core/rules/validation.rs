@@ -650,6 +650,19 @@ pub(super) fn retail_issues(order:&Value,state:&Value)->Vec<String>{
     let mut seen=HashSet::new();
     issues.into_iter().filter(|issue|seen.insert(issue.clone())).collect()
 }
+/// Shared by the editor and the independent SQLite admission check.
+pub fn validate_first_confirmation_senders(state:&Value,order:&Value,draft:&Value)->Result<(),String>{
+    let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,draft);
+    if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
+        return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());
+    }
+    let expected_sender=snapshot_sender(draft,state);
+    if field(order,"senderSnapshot")!=&expected_sender{
+        return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
+    }
+    Ok(())
+}
+
 fn snapshot_sender(order:&Value,state:&Value)->Value{
     // Validate the decision independently of the submitted senderSnapshot.
     super::reconciliation::sender_for_confirmation(state,order)
@@ -707,14 +720,7 @@ pub(super) fn validate_reception(before: &Value, state: &Value) -> Result<(),Str
         draft["pricesLocked"]=serde_json::json!(false);
         let party=super::workflow::party(state,&draft).unwrap_or(&Value::Null);
         let expected_terms=super::sales_channel_decision::validate_first_confirmation_terms(state,order,&draft,party)?;
-        let expected_delivery=super::reconciliation::delivery_sender_snapshots(state,&draft);
-        if order.get("senderSnapshotsByRecipient")!=expected_delivery.as_ref(){
-            return Err("최초 확정된 배송별 송하인 정보가 일치하지 않습니다.".into());
-        }
-        let expected_sender=snapshot_sender(&draft,state);
-        if field(order,"senderSnapshot")!=&expected_sender{
-            return Err("주문 유형에 맞는 송하인 스냅샷을 확인하세요.".into());
-        }
+        validate_first_confirmation_senders(state,order,&draft)?;
         if order_type=="RETAIL"{
             let mut expected=super::reconciliation::directory_company_party(state,&draft).unwrap_or_else(||
                 if super::direct_shipment_policy::enabled(order){super::reconciliation::company_client(state)}else{company_party(state)});

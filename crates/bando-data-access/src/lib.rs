@@ -58,7 +58,7 @@ pub mod native_rules {
         scope_reception_edit_ids, scope_manual_model_ids, manual_amount,
         applied_manual_freight, valid_quick_phone, queue_dispatch_mode, official_remote_locality,
         reception_dispatch_basis, resolve_reception_dispatch,
-        resolve_reception_sales_channel, validate_first_confirmation_terms,
+        resolve_reception_sales_channel, validate_first_confirmation_terms, validate_first_confirmation_senders,
     };
     pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
     pub use super::rules::sales_channel_decision::{reception_sales_channel_decision,is_current_order};

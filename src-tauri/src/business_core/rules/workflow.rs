@@ -1046,6 +1046,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let order=&mut state["orders"][oi];
                 if let Some(snapshots)=delivery_senders{
                     set(order,"senderSnapshotsByRecipient",snapshots)?;
+                }else if let Some(map)=order.as_object_mut(){
+                    map.remove("senderSnapshotsByRecipient");
                 }
                 // Preserve the explicit staff-to-source product selection
                 // before capturing the immutable first-receipt snapshot.
