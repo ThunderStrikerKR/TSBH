@@ -356,7 +356,7 @@ impl DailySettlementManager{
                 self.order_cache.invalidate();self.payment_cache.invalidate();
                 self.error=None;
             }
-            Some(Ok(_))=>self.error=Some("조회한 결산 날짜가 요청 날짜와 일치하지 않습니다.".into()),
+            Some(Ok(_))=>self.error=Some("선택한 날짜와 다른 결산 내역입니다.\n날짜를 확인하고 다시 조회해 주세요.".into()),
             Some(Err(error))=>self.error=Some(error),
             None=>{}
         }

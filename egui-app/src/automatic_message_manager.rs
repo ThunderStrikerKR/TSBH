@@ -512,7 +512,7 @@ impl AutomaticMessageManager {
                     // The saved draft stays intact after validation/CAS errors.
                 },
                 Err(mpsc::TryRecvError::Disconnected)=>{
-                    self.error=Some("자동 메시지 저장 연결이 중단되었습니다.".into());
+                    self.error=Some("자동 메시지 저장 여부를 확인할 수 없습니다.\n저장된 내용을 먼저 확인해 주세요.".into());
                     self.saving=None;self.after_save=None;
                 },
                 Err(mpsc::TryRecvError::Empty)=>{}

@@ -863,7 +863,7 @@ impl OrderHistoryManager {
         let outcome=match result {
             Some(Ok(answer))=>Some(answer),
             Some(Err(TryRecvError::Disconnected))=>
-                Some(Err("사용자 메모 저장 연결이 중단되었습니다.".into())),
+                Some(Err("사용자 메모 저장 여부를 확인할 수 없습니다.\n저장된 내용을 먼저 확인해 주세요.".into())),
             _=>None
         };
         if let Some(answer)=outcome {

@@ -300,11 +300,11 @@ fn copy_error_message(source:&str,label:&str,failure:CopyFailure)->String{
         CopyFailure::Missing|CopyFailure::NotPrepared=>{
             let guidance=if source=="reception.automatic.copy"{"안내 메시지가 화면에 표시되는지 확인한 뒤"}
                 else{"화면에 복사할 내용이 있는지 확인한 뒤"};
-            format!("{label} 내용을 준비하지 못했습니다. {guidance} {retry}")
+            format!("{label} 복사 준비가 끝나지 않았습니다.\n{guidance} {retry}")
         }
-        CopyFailure::Occupied=>format!("다른 프로그램이 클립보드를 사용 중이라 {label} 내용을 복사하지 못했습니다. 잠시 뒤 {retry}"),
-        CopyFailure::Unsupported=>format!("현재 환경에서 클립보드를 사용할 수 없습니다. 클립보드를 지원하는 환경에서 다시 시도해 주세요."),
-        CopyFailure::Other=>format!("{label} 내용을 클립보드에 복사하지 못했습니다. {retry}"),
+        CopyFailure::Occupied=>format!("클립보드가 사용 중이라 {label} 복사에 실패했습니다.\n잠시 후 {retry}"),
+        CopyFailure::Unsupported=>format!("현재 환경에서는 클립보드를 사용할 수 없습니다."),
+        CopyFailure::Other=>format!("{label} 복사에 실패했습니다.\n{retry}"),
     }
 }
 

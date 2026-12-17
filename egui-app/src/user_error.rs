@@ -30,9 +30,9 @@ fn technical(raw:&str)->bool{
         "appdata"|"debug"|"release"|"localhost"|"cas"|"sha256")){
         return true;
     }
-    if ["리비전","스냅샷","트랜잭션","마이그레이션","스키마","직렬화","역직렬화",
+    if ["식별자","저장 도우미","작업본 리비전","리비전","스냅샷","트랜잭션","마이그레이션","스키마","직렬화","역직렬화",
         "게이트웨이","롤백","개발자 모드","개발용 db","내부 id","배정 id","파일 시스템 오류",
-        "접수 id","주문 묶음 id","발송 건 id","배송 건 id","스냅샷","운임 계산 필드",
+        "접수 id","거래처 id","상품 id","주문 id","발주서 id","판매경로 id","송하인 id","주문 묶음 id","발송 건 id","배송 건 id","스냅샷","운임 계산 필드",
         "authorityrevision","recipientid","shipmentid","workingsource",
         "database is locked","database is busy","sqlite_busy","sqlite_locked","database disk image","constraint failed","no such table",
         "no such column","permission denied","access is denied","os error",
@@ -48,6 +48,18 @@ fn technical(raw:&str)->bool{
 }
 fn fallback(context:&str)->&'static str{
     if context=="clipboard.copy"{"클립보드에 기록하지 못했습니다. 다시 시도해 주세요."}
+    else if context.starts_with("aliases."){"별칭을 저장하지 못했습니다. 입력한 별칭을 확인해 주세요."}
+    else if context.starts_with("brands."){"브랜드 정보를 처리하지 못했습니다. 브랜드 이름과 별칭을 확인해 주세요."}
+    else if context.starts_with("category."){"분류를 옮기지 못했습니다. 이동할 위치를 확인해 주세요."}
+    else if context.starts_with("reception.folder"){"발주 이미지를 처리하지 못했습니다. 수신 폴더와 파일을 확인해 주세요."}
+    else if context=="manual_workspace_error"{"입력 내용을 처리하지 못했습니다. 입력한 상품과 배송 정보를 확인해 주세요."}
+    else if context=="workflow_board_read_error"{"최신 주문 상태를 불러오지 못했습니다. 잠시 후 주문을 다시 확인해 주세요."}
+    else if context.starts_with("reception.client_chooser"){"거래처를 불러오지 못했습니다. 잠시 후 다시 검색해 주세요."}
+    else if context.starts_with("clients.auto."){"자동 메시지 설정을 처리하지 못했습니다. 저장된 설정을 확인해 주세요."}
+    else if context.starts_with("products.model."){"모델군 정보를 처리하지 못했습니다. 모델군을 다시 조회해 주세요."}
+    else if context=="ocr_learning_error"||context.starts_with("reception.ocr_learning"){"이미지 인식 수정 내용을 기록하지 못했습니다. 수정한 내용을 확인해 주세요."}
+    else if context.starts_with("settings.business.lookup"){"사업자 정보를 조회하지 못했습니다. 사업자등록번호를 확인하고 다시 조회해 주세요."}
+    else if context.starts_with("settings.backup"){"백업 결과를 확인할 수 없습니다. 저장 위치와 백업 파일을 확인해 주세요."}
     else if context.starts_with("reception.preview"){"주문 미리보기를 불러오지 못했습니다. 주문을 다시 선택해 주세요."}
     else if context=="reception.workflow.autosave"{"발주서 변경사항을 자동저장하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("reception.workflow.read"){"최신 주문 상태를 불러오지 못했습니다. 주문 상태를 다시 확인해 주세요."}
@@ -57,6 +69,7 @@ fn fallback(context:&str)->&'static str{
     else if context.starts_with("reception.manual"){"수동 분류를 처리하지 못했습니다. 입력 내용을 확인하고 다시 시도해 주세요."}
     else if context.starts_with("reception.item")||context.starts_with("reception.product"){"상품 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("reception"){"발주서를 처리하지 못했습니다. 다시 시도해 주세요."}
+    else if context=="products.excel.error"||context=="clients.excel.error"{"엑셀 작업을 완료하지 못했습니다. 파일과 처리 내역을 확인해 주세요."}
     else if context.starts_with("excel.reply"){"공장 회신을 처리하지 못했습니다. 회신 파일을 확인해 주세요."}
     else if context.starts_with("excel"){"엑셀 작업을 완료하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("product"){"상품 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
@@ -161,6 +174,25 @@ mod tests{
         assert!(!mixed.contains("ID"));
     }
 
+    #[test]
+    fn toast_errors_explain_the_task_without_internal_keys(){
+        for (source,subject) in [
+            ("workflow_board_read_error","최신 주문"),("ocr_learning_error","이미지 인식"),
+            ("manual_workspace_error","입력"),("products.model.status","모델군"),
+            ("clients.auto.error","자동 메시지"),("reception.client_chooser.error","거래처"),
+            ("aliases.save.error","별칭"),("brands.save.error","브랜드"),
+            ("category.folder.move.error","분류"),("reception.folder","수신 폴더"),
+            ("reception.ocr_learning","이미지 인식"),("settings.business.lookup","사업자"),
+            ("settings.backup","백업"),("products.excel.error","엑셀"),("clients.excel.error","엑셀"),
+        ]{
+            let shown=display(source,"상품 ID를 확인할 수 없습니다.");
+            assert!(shown.contains(subject)&&shown.contains("주세요"),"{source}: {shown}");
+            assert!(!shown.contains("ID"));
+        }
+        let mixed=display("reception.workflow","발주서는 삭제했지만 이미지를 돌려놓지 못했습니다.\nSQLite: database is locked");
+        assert!(mixed.starts_with("발주서는 삭제했지만"));
+        assert!(!mixed.contains("SQLite"));
+    }
     #[test]
     fn raw_debug_and_path_details_are_not_echoed(){
         for raw in ["{\"secret\":\"내부 자료\"}","panic: backtrace\n내부 자료","파일 접근 실패 C:\\Users\\name\\data.sqlite",

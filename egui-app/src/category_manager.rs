@@ -474,7 +474,7 @@ impl CategoryManager {
         if op==Operation::Add&&!can_add_child(cats,catalog,&current.id){return;}
         if op==Operation::Delete &&
             (direct_link_count(catalog,&current.id)>0||!children(cats,&current.id).is_empty()){
-            self.error=Some("연결 상품이나 하위 분류가 있는 경우 먼저 소속을 정리하세요.".into());
+            self.error=Some("연결된 상품이나 하위 분류를 먼저 다른 분류로 옮겨 주세요.".into());
             return;
         }
         if !self.editor || self.expected_scope.is_none(){
@@ -965,7 +965,7 @@ impl CategoryManager {
             category_tree::paint_drag_preview(ui);
             if let Some(request)=self.folder_drop.take(){
                 self.folder_confirmation=folder_confirmation(cats,catalog,request);
-                if self.folder_confirmation.is_none(){self.error=Some("이동할 수 없는 분류입니다.".into());}
+                if self.folder_confirmation.is_none(){self.error=Some("이 분류는 이동할 수 없습니다. 다른 분류를 선택해 주세요.".into());}
                 ui.ctx().request_repaint();
             }
         }

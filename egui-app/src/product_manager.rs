@@ -419,11 +419,11 @@ impl QueuedPriceWrite {
         let mut parts=key.splitn(3,':');
         let (Some(product_id),Some(variant_id),Some(tier))=
             (parts.next(),parts.next(),parts.next())else{
-            return Err("가격 셀 식별자를 확인할 수 없습니다.".into());
+            return Err("수정할 가격을 찾을 수 없습니다.\n상품과 가격을 다시 선택해 주세요.".into());
         };
         if product_id.is_empty()||variant_id.is_empty()
             ||!bando_data_access::price_tiers::IDS.contains(&tier){
-            return Err("가격 셀 식별자를 확인할 수 없습니다.".into());
+            return Err("수정할 가격을 찾을 수 없습니다.\n상품과 가격을 다시 선택해 주세요.".into());
         }
         let value=draft.parse()?;
         Ok(Self{key:key.to_owned(),data:json!({
@@ -816,7 +816,7 @@ impl ProductManager {
         }
         if action=="set_price"{
             let Some(price_key)=key.as_deref()else{
-                self.error=Some("가격 셀 식별자를 확인할 수 없습니다.".into());
+                self.error=Some("수정할 가격을 찾을 수 없습니다.\n상품과 가격을 다시 선택해 주세요.".into());
                 return;
             };
             if self.price_cell_busy(price_key){return;}
@@ -853,7 +853,7 @@ impl ProductManager {
                 self.price_write_queue.clear();
                 self.price_mode_exit_requested=false;
             }
-            self.error=Some("최신 상품 정보를 확인할 수 없습니다.".into());
+            self.error=Some("최신 상품 정보를 불러오지 못했습니다. 다시 조회해 주세요.".into());
             return;
         };
         if !self.gateway.product_write_enabled(){
@@ -868,7 +868,7 @@ impl ProductManager {
             let Some(update)=PriceUpdate::from_payload(&data)else{
                 self.price_write_queue.clear();
                 self.price_mode_exit_requested=false;
-                self.error=Some("가격 저장 정보를 확인할 수 없습니다.".into());
+                self.error=Some("가격 저장 여부를 확인할 수 없습니다. 상품을 다시 조회해 주세요.".into());
                 return;
             };
             Some(update)
@@ -1022,7 +1022,7 @@ impl ProductManager {
                     self.price_write_queue.clear();
                     self.price_mode_exit_requested=false;
                 }
-                let message="상품 저장 도우미 응답이 중단됐습니다. 재조회 후 확인하세요.".to_owned();
+                let message="상품 저장 여부를 확인할 수 없습니다.\n상품을 다시 조회해 주세요.".to_owned();
                 if brand_write{self.brands.on_failed(message.clone());}
                 self.error=Some(message);
             }

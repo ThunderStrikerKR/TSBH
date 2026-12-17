@@ -78,7 +78,7 @@ fn apply_selected_address(gateway:&dyn BandoGateway,mut payload:Value,selection:
         return Err("확정된 주문은 주소를 수정할 수 없습니다.".into());
     }
     if payload["action"]!="set_manual_recipient_field"||payload["cell"]["field"]!="address"{
-        return Err("주소 선택 대상이 일치하지 않습니다.".into());
+        return Err("주소를 입력할 대상이 바뀌었습니다. 주소를 다시 선택해 주세요.".into());
     }
     let rid=text(&payload["cell"],"recipientId").to_owned();
     let address=text(selection,"normalizedAddress");
@@ -104,7 +104,7 @@ fn apply_selected_address(gateway:&dyn BandoGateway,mut payload:Value,selection:
     let row=result["model"]["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|text(r,"id")==rid))
         .ok_or("수정한 수취인 정보가 없습니다.")?;
     if text(row,"address")!=address||text(row,"postcode")!=code{
-        return Err("주소 선택 결과가 일치하지 않습니다.".into());
+        return Err("선택한 주소를 적용할 수 없습니다. 주소를 다시 검색해 주세요.".into());
     }
     if !code.is_empty(){
         row["officialAddress"]=official.clone();
@@ -1704,10 +1704,10 @@ impl ManualWorkspace {
                 self.receiver=None;
             }
             Some(Err(mpsc::TryRecvError::Disconnected))=>{
-                self.error=Some("수동 분류 작업이 중단되었습니다.".into());
+                self.error=Some("수동 분류가 중단됐습니다. 입력 내용을 확인해 주세요.".into());
                 if self.detail_write_pending{
                     if let Some(detail)=self.item_detail.as_mut(){
-                        detail.report_error("수동 분류 작업이 중단되었습니다.".into());
+                        detail.report_error("수동 분류가 중단됐습니다. 입력 내용을 확인해 주세요.".into());
                     }
                     self.detail_write_pending=false;
                 }

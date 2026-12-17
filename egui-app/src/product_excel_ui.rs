@@ -189,7 +189,7 @@ impl ProductExcelUi {
             }
             Some(Err(TryRecvError::Disconnected))=>{
                 self.job=None;
-                self.error=Some(format!("{} Excel 응답이 중단됐습니다. 다시 조회하세요.",self.entity()));
+                self.error=Some(format!("{} 엑셀 작업 결과를 확인할 수 없습니다.\n다시 조회해 주세요.",self.entity()));
             }
             // The Excel worker wakes egui as soon as the channel is ready.
             Some(Err(TryRecvError::Empty))=>{},

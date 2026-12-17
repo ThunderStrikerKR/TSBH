@@ -922,7 +922,7 @@ impl FreightManager {
                             }
                         }
                     }else{
-                        self.error=Some("운임 저장 후 최신 상태를 확인하지 못했습니다.".into());
+                        self.error=Some("운임은 저장했지만 화면을 갱신하지 못했습니다.\n운임을 다시 조회해 주세요.".into());
                     }
                     self.write_receiver=None;
                 }
@@ -940,7 +940,7 @@ impl FreightManager {
                     }
                 }
                 Err(TryRecvError::Disconnected)=>{
-                    self.error=Some("운임 저장 작업이 중단되었습니다. 데이터 재조회를 확인하세요.".into());
+                    self.error=Some("운임 저장 여부를 확인할 수 없습니다.\n운임을 다시 조회해 주세요.".into());
                     self.write_receiver=None;
                     self.write_action=None;
                     self.saving_for_tab=false;
@@ -957,7 +957,7 @@ impl FreightManager {
         crate::floating_notice::dispatch_pointer(&ctx,"freight.action");
         let Some(revision)=self.state.as_ref()
             .and_then(|s|s["revision"].as_u64()) else {
-                self.error=Some("최신 운임 정보를 확인할 수 없습니다.".into());
+                self.error=Some("최신 운임을 불러오지 못했습니다. 다시 조회해 주세요.".into());
                 return;
             };
         if let Some(state)=self.state.as_ref(){

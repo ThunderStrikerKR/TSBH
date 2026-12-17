@@ -308,7 +308,7 @@ impl ClientManager {
                 self.error=Some(error);self.saving=None;
             },
             Some(Err(mpsc::TryRecvError::Disconnected))=>{
-                self.error=Some("거래처 저장 연결이 중단되었습니다.".into());
+                self.error=Some("거래처 저장 여부를 확인할 수 없습니다.\n저장된 내용을 먼저 확인해 주세요.".into());
                 self.saving=None;
             },
             _=>{},

@@ -589,7 +589,7 @@ impl BusinessModal{
             }
         };
         if !crate::business_registration_service::key_available(){
-            floating_notice::publish(ctx,"settings.business.lookup",Tone::Error,"국세청 조회 연결이 준비되지 않았습니다.");
+            floating_notice::publish(ctx,"settings.business.lookup",Tone::Error,"국세청 정보를 조회할 수 없습니다. 잠시 후 다시 시도해 주세요.");
             return;
         }
         self.lookup_error=None;
@@ -609,7 +609,7 @@ impl BusinessModal{
             Err(error)=>self.lookup_notice(ctx,Tone::Error,error),
             Ok(info)=>{
                 if info["registrationNo"].as_str()!=Some(self.number_key.as_str()){
-                    self.lookup_notice(ctx,Tone::Error,"국세청 조회 대상이 현재 사업자와 일치하지 않습니다.");
+                    self.lookup_notice(ctx,Tone::Error,"조회한 사업자가 다릅니다.\n사업자등록번호를 확인하고 다시 조회해 주세요.");
                     self.notice_origin=None;
                     return;
                 }
@@ -639,7 +639,7 @@ impl BusinessModal{
                             .filter_map(|v|v.as_str().map(str::to_owned)).collect();
                         self.reveal_optional_errors(ctx);
                         if result=="matched"{
-                            self.lookup_notice(ctx,Tone::Success,"사업자 등록정보 확인 완료");
+                            self.lookup_notice(ctx,Tone::Success,"사업자 등록정보를 확인했습니다.");
                         }else if let Some(error)=info["diagnosticError"].as_str(){
                             let message=if self.mismatch_fields.is_empty(){
                                 format!("등록정보 불일치. 항목별 확인 실패: {error}")
@@ -1003,7 +1003,7 @@ impl SettingsView{
                 }
                 Err(mpsc::TryRecvError::Disconnected)=>{
                     self.saving=None;
-                    self.error=Some("설정 저장 연결이 중단되었습니다.".into());
+                    self.error=Some("설정 저장 여부를 확인할 수 없습니다.\n저장된 내용을 먼저 확인해 주세요.".into());
                     self.switch_after_save=false;
                 }
                 Err(mpsc::TryRecvError::Empty)=>{}
@@ -1137,13 +1137,13 @@ impl SettingsView{
     }
     fn open_folder(&mut self,path:&str){
         if !std::path::Path::new(path).is_dir(){
-            self.error=Some("설정된 보관함 폴더를 찾을 수 없습니다.".into());
+            self.error=Some("보관함 폴더를 찾을 수 없습니다. 폴더를 다시 선택해 주세요.".into());
             return;
         }
         #[cfg(target_os="windows")]
         {
             if open::that(path).is_err(){
-                self.error=Some("보관함 폴더를 열 수 없습니다.".into());
+                self.error=Some("보관함 폴더를 열 수 없습니다. 폴더 위치와 접근 권한을 확인해 주세요.".into());
             }
         }
         #[cfg(not(target_os="windows"))]
@@ -1305,7 +1305,7 @@ impl SettingsView{
         if let Some(rx)=modal.pending.as_ref(){
             let result=match rx.try_recv(){
                 Ok(result)=>Some(result),
-                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("작업 연결이 중단되었습니다.".into())),
+                Err(mpsc::TryRecvError::Disconnected)=>Some(Err("작업 결과를 확인할 수 없습니다. 처리 내역을 먼저 확인해 주세요.".into())),
                 Err(mpsc::TryRecvError::Empty)=>None,
             };
             if let Some(result)=result{
@@ -2493,10 +2493,10 @@ impl SettingsView{
                 Ok(())=>{
                     ui_effects::set_level(ui.ctx(),next);
                     crate::floating_notice::publish(ui.ctx(),"settings.action",
-                        crate::floating_notice::Tone::Success,"UI 이펙트 수준을 저장했습니다.");
+                        crate::floating_notice::Tone::Success,"화면 효과 설정을 저장했습니다.");
                 }
                 Err(error)=>crate::floating_notice::publish(ui.ctx(),"settings.action",
-                    crate::floating_notice::Tone::Error,format!("UI 이펙트 설정 저장 실패: {error}")),
+                    crate::floating_notice::Tone::Error,format!("화면 효과 설정을 저장하지 못했습니다.\n{error}")),
             }
         }
     }

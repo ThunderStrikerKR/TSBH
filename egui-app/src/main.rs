@@ -1861,7 +1861,7 @@ impl BandoEgui {
     fn source_snapshot(&mut self)->Result<WorkingSource,String>{
         if let Some(active_id) = self.active_id.as_deref() {
             let Some(active) = self.drafts.iter_mut().find(|item| item.id == active_id) else {
-                return Err("활성 발주서를 찾을 수 없습니다.".to_owned());
+                return Err("작업할 발주서를 찾을 수 없습니다. 발주서를 다시 선택해 주세요.".to_owned());
             };
             if source_autosave::update_draft_source(
                 active,&self.raw_source,self.order_type.as_str()
@@ -1914,7 +1914,7 @@ impl BandoEgui {
                 self.source_save_error = Some(error);
             }
         } else {
-            self.source_save_error = Some("격리 원문 저장소가 초기화되지 않았습니다.".to_owned());
+            self.source_save_error = Some("발주서 저장을 시작할 수 없습니다.\n창을 닫기 전에 원문을 따로 복사해 주세요.".to_owned());
         }
     }
 
@@ -1924,12 +1924,12 @@ impl BandoEgui {
     fn queue_source_text_edit(&mut self){
         self.source_save_error=None;
         let Some(active_id)=self.active_id.as_deref() else{
-            self.source_save_error=Some("활성 발주서를 찾을 수 없습니다.".into());
+            self.source_save_error=Some("작업할 발주서를 찾을 수 없습니다. 발주서를 다시 선택해 주세요.".into());
             return;
         };
         let Some(row)=self.drafts.iter_mut().find(|row|row.id==active_id)
         else{
-            self.source_save_error=Some("활성 발주서를 찾을 수 없습니다.".into());
+            self.source_save_error=Some("작업할 발주서를 찾을 수 없습니다. 발주서를 다시 선택해 주세요.".into());
             return;
         };
         if source_autosave::update_draft_source(
@@ -1950,7 +1950,7 @@ impl BandoEgui {
             }
         }else{
             self.source_save_error=Some(
-                "격리 원문 저장소가 초기화되지 않았습니다.".into()
+                "발주서 저장을 시작할 수 없습니다.\n창을 닫기 전에 원문을 따로 복사해 주세요.".into()
             );
         }
     }
@@ -2293,7 +2293,7 @@ impl BandoEgui {
                 }
                 Ok(Some(snapshot))=>{
                     if !self.finish_confirmed_draft_handoff(&snapshot,ctx){
-                        self.workflow_error=Some("주문은 저장됐지만 확정 화면 갱신을 완료하지 못했습니다.".into());
+                        self.workflow_error=Some("주문은 저장했지만 화면을 갱신하지 못했습니다.\n주문 내역에서 결과를 확인해 주세요.".into());
                         self.workflow_read_error=self.workflow_error.clone();
                         self.workflow_read.require();
                         ctx.request_repaint();
@@ -2315,7 +2315,7 @@ impl BandoEgui {
                         }else{
                             floating_notice::publish(ctx,"reception.workflow",
                                 floating_notice::Tone::Validation,
-                                "운임 저장 후 업무 단계가 변경됐습니다. 현재 단계를 다시 확인하세요.");
+                                "운임을 저장한 뒤 주문 단계가 바뀌었습니다.\n현재 주문 단계를 확인해 주세요.");
                         }
                     }else if let Some(id)=self.workflow_freight_guidance.take(){
                         if self.page==Page::Reception && self.workflow_freight_editor.is_none(){
@@ -2756,7 +2756,7 @@ impl BandoEgui {
                 if pending.sender_reclassification {
                     floating_notice::publish(ctx,"reception.sender_review",
                         floating_notice::Tone::Validation,
-                        "발주서 또는 접수 상태가 변경되어 송하인 분류 변경을 적용하지 않았습니다.");
+                        "접수 내용이 바뀌어 송하인 분류를 적용하지 못했습니다.\n발주서를 확인하고 다시 분류해 주세요.");
                 }
                 return;
             }
@@ -2879,14 +2879,14 @@ impl BandoEgui {
         self.working_sync_error=None;
         if !self.gateway.working_commit_enabled() {
             self.working_sync_error=Some(
-                "운영 작업본 저장 도우미와 명시적 허용 설정이 필요합니다.".into()
+                "현재 환경에서는 발주서 초안 저장을 사용할 수 없습니다.\n창을 닫기 전에 내용을 따로 보관해 주세요.".into()
             );
             return;
         }
         if self.working_sync.is_some() || self.client_change.is_some() ||
             self.inline_change.is_some() || self.inline_editor.as_ref()
                 .is_some_and(|edit|edit.text!=edit.original) {
-            self.working_sync_error=Some("진행 중인 셀 수정을 확정한 후 저장하세요.".into());
+            self.working_sync_error=Some("입력 중인 내용을 확정한 뒤 저장해 주세요.".into());
             return;
         }
         let Some(source)=self.active_id.as_deref()
@@ -2910,7 +2910,7 @@ impl BandoEgui {
                 !=Some(source.order_type.as_str()) ||
                quote.get("clientId").and_then(serde_json::Value::as_str)
                 !=Some(client_id.as_str()) {
-                self.working_sync_error=Some("발주서 또는 거래처의 계산 근거가 달라졌습니다.".into());
+                self.working_sync_error=Some("발주서나 거래처 정보가 바뀌었습니다. 금액을 다시 계산해 주세요.".into());
                 return;
             }
             let Some(revision)=quote.get("authorityRevision")
@@ -3004,7 +3004,7 @@ impl BandoEgui {
                         row.id==pending.order_id
                     ) else {
                         self.working_sync_error=Some(
-                            "운영 작업본은 저장됐으나 현재 발주서가 목록에 없습니다. 다시 불러오세요.".into()
+                            "초안은 저장했지만 발주서가 목록에 없습니다. 목록을 다시 불러와 주세요.".into()
                         );
                         return;
                     };
@@ -3050,13 +3050,13 @@ impl BandoEgui {
                     row.working_synced=same_input && row.pricing_preview.is_some();
                     if !same_input {
                         self.working_sync_error=Some(
-                            "운영 작업본은 저장됐지만 이후 수정한 내용은 반영되지 않았습니다.".into()
+                            "초안을 저장한 뒤 수정한 내용이 남아 있습니다.\n수정 내용을 확인하고 다시 저장해 주세요.".into()
                         );
                     }
                     self.queue_source_save();
                 }
                 Err(error)=>{
-                    self.working_sync_error=Some(format!("운영 작업본 저장 실패: {error}"));
+                    self.working_sync_error=Some(format!("발주서 초안을 저장하지 못했습니다.\n{error}"));
                 }
             }
         }
@@ -4559,14 +4559,14 @@ impl BandoEgui {
         if self.active_id.as_deref()!=Some(pending.order_id.as_str()) ||
             self.raw_source!=pending.raw{
             let message=
-                "편집 중 다른 발주서로 이동하여 이전 셀 수정 결과를 적용하지 않았습니다.";
+                "다른 발주서로 이동해 수정 내용을 적용하지 않았습니다.\n이전 발주서에서 내용을 확인해 주세요.";
             self.source_save_error=Some(message.into());
             if confirm_order_id.is_some(){
                 self.pending_draft_confirmation=None;
                 self.pending_stage_display=None;
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Error,
-                    format!("셀 저장이 취소되어 주문 확정을 중단했습니다. {message}")
+                    format!("입력 내용 저장이 취소되어 주문을 확정하지 않았습니다.\n{message}")
                 );
             }
             ctx.request_repaint();
@@ -4648,7 +4648,7 @@ impl BandoEgui {
                 }
             },
             Err(error)=>{
-                self.source_save_error=Some(format!("셀 수정 실패: {error}"));
+                self.source_save_error=Some(format!("입력 내용을 수정하지 못했습니다.\n{error}"));
                 if matches!(pending.target.field,"product"|"removeItem")
                     && self.item_editor.as_ref().is_some_and(|dialog|
                         dialog.is_same_target(
@@ -4665,8 +4665,8 @@ impl BandoEgui {
                 }else if let Some(mut editor)=pending.editor{
                     if guided{self.guided_inline_target=Some(editor.target.clone());}
                     let message=if confirm_order_id.is_some(){
-                        format!("셀 수정에 실패해 주문 확정을 중단했습니다. {error}")
-                    }else{format!("셀 수정 실패: {error}")};
+                        format!("입력 내용을 수정하지 못해 주문을 확정하지 않았습니다.\n{error}")
+                    }else{format!("입력 내용을 수정하지 못했습니다.\n{error}")};
                     self.inline_validation_focus=Some((editor.target.clone(),message));
                     editor.focus_next=true;
                     self.inline_editor=Some(editor);
@@ -4692,7 +4692,7 @@ impl BandoEgui {
                 if self.inline_validation_focus.is_none(){
                     floating_notice::publish(
                         ctx,"reception.workflow",floating_notice::Tone::Error,
-                        format!("셀 수정에 실패해 주문 확정을 중단했습니다. {error}")
+                        format!("입력 내용을 수정하지 못해 주문을 확정하지 않았습니다.\n{error}")
                     );
                 }
             }else{
@@ -5273,7 +5273,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     self.pending_clipboard_clear=None;
                     self.autosave_failed=true;
                     floating_notice::publish(ctx,"reception.workflow.autosave",floating_notice::Tone::Error,
-                        "발주서 작업 내용을 자동 저장하지 못했습니다. 앱을 닫기 전에 발주서 원문을 따로 복사해 두세요.");
+                        "발주서를 자동으로 저장하지 못했습니다.\n창을 닫기 전에 원문과 수정 내용을 따로 보관해 주세요.");
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{
                     self.finish_pending_draft_delete(&id,result,ctx);
@@ -5529,7 +5529,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let result=match received {
             Some(Ok(value))=>Some(value),
             Some(Err(mpsc::TryRecvError::Disconnected))=>
-                Some(Err("거래처 자동 연결이 중단되었습니다.".into())),
+                Some(Err("거래처를 자동으로 찾지 못했습니다. 거래처를 직접 선택해 주세요.".into())),
             _=>None,
         };
         let Some(result)=result else {
@@ -5617,7 +5617,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.analysis_receiver = None;
             self.analysis_running_key=None;
             self.analysis_pending = false;
-            self.analysis_error = Some("발주서 분석이 중단되었습니다.".to_owned());
+            self.analysis_error = Some("발주서 분석이 중단됐습니다. 원문을 확인하고 다시 시도해 주세요.".to_owned());
             return;
         }
         if let Some(Ok((request, result))) = complete {
@@ -6201,11 +6201,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.ocr_processing_preview=None;
                 self.capture_route=None;
                 self.clipboard_chat = None;
-                self.finish_folder_intake(Some("이미지 접수 작업이 중단되었습니다.".into()));
+                self.finish_folder_intake(Some("이미지 접수가 중단됐습니다. 접수 목록에서 처리 여부를 확인해 주세요.".into()));
                 if self.clipboard_cancel.swap(false, Ordering::AcqRel) {
                     return;
                 }
-                self.clipboard_error = Some("클립보드 접수 작업이 중단되었습니다.".into());
+                self.clipboard_error = Some("클립보드 접수가 중단됐습니다. 접수 목록에서 처리 여부를 확인해 주세요.".into());
                 // Keep the approved header notification affordance; no
                 // automatic floating alert on failure.
             }
@@ -10378,9 +10378,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             );
             if save_is_running{
                 let message=if pending_id==order_id{
-                    "셀 저장 중입니다. 완료되면 주문 확정을 자동으로 이어갑니다."
+                    "입력 내용을 저장하고 있습니다.\n저장이 끝나면 주문 확정을 이어갑니다."
                 }else{
-                    "다른 발주서의 셀 저장이 진행 중입니다."
+                    "다른 발주서를 저장하고 있습니다. 잠시 후 다시 시도해 주세요."
                 };
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Info,message
@@ -10396,7 +10396,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.pending_draft_confirmation=Some(order_id.to_owned());
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Info,
-                    "셀 저장 중입니다. 완료되면 주문 확정을 자동으로 이어갑니다."
+                    "입력 내용을 저장하고 있습니다.\n저장이 끝나면 주문 확정을 이어갑니다."
                 );
                 ctx.request_repaint();
                 return;
@@ -10411,7 +10411,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             if self.inline_change.is_some(){
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Info,
-                    "셀 저장 중입니다. 완료되면 주문 확정을 자동으로 이어갑니다."
+                    "입력 내용을 저장하고 있습니다.\n저장이 끝나면 주문 확정을 이어갑니다."
                 );
                 ctx.request_repaint();
                 return;
@@ -10423,7 +10423,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if self.inline_validation_focus.is_none(){
                     floating_notice::publish(
                         ctx,"reception.workflow",floating_notice::Tone::Error,
-                        format!("셀 저장에 실패해 주문 확정을 중단했습니다. {error}")
+                        format!("입력 내용을 저장하지 못해 주문을 확정하지 않았습니다.\n{error}")
                     );
                 }
                 ctx.request_repaint();
@@ -10433,7 +10433,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.pending_draft_confirmation=None;
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Error,
-                    "현재 셀 입력을 저장하지 못했습니다. 입력 내용을 확인한 뒤 다시 시도하세요."
+                    "수정한 내용을 저장하지 못했습니다.\n입력 내용을 확인하고 다시 시도해 주세요."
                 );
                 ctx.request_repaint();
                 return;
@@ -10682,7 +10682,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if !ids.is_empty(){
                         if let Err(error)=folder_image_inbox::archive_paid(&ids){
                             floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
-                                format!("업무 처리 완료 · 이미지 보관 실패: {error}"));
+                                format!("주문 처리는 끝났지만 이미지를 보관하지 못했습니다.\n{error}"));
                         }
                     }
                 }
@@ -10947,14 +10947,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     self.restore_failed_workflow_freight();
                 }
                 self.workflow_last_fetch=None;
-                self.workflow_error=Some("주문 변경 처리 도중 작업이 중단되었습니다.".into());
+                self.workflow_error=Some("주문 변경 여부를 확인할 수 없습니다.\n다시 처리하기 전에 주문 상태를 확인해 주세요.".into());
                 if action=="confirm_reception"{
                     self.restore_failed_stage_target(&group_id,ctx);
                 }
                 floating_notice::publish_from(
                     ctx,"reception.workflow",floating_notice::Tone::Error,
-                    if action=="record_message_copy"{"복사는 완료됐지만 업무 이력 저장이 중단되었습니다."}
-                    else{"주문 변경 처리 도중 작업이 중단되었습니다."},notice_origin.as_ref()
+                    if action=="record_message_copy"{"복사는 완료했지만 기록이 저장됐는지 확인할 수 없습니다.\n주문 내역을 확인해 주세요."}
+                    else{"주문 변경 여부를 확인할 수 없습니다.\n다시 처리하기 전에 주문 상태를 확인해 주세요."},notice_origin.as_ref()
                 );
             }
             Err(mpsc::TryRecvError::Empty)=>{}
@@ -10981,13 +10981,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let queued=self.source_snapshot().and_then(|source|{
             self.source_autosave.as_ref()
-                .ok_or_else(||"격리 원문 저장소가 초기화되지 않았습니다.".to_owned())?
+                .ok_or_else(||"발주서 저장을 시작할 수 없습니다.\n창을 닫기 전에 원문을 따로 복사해 주세요.".to_owned())?
                 .queue_delete(source,id.to_owned())
         });
         if let Err(error)=queued{
             self.source_save_error=Some(error.clone());
             floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
-                format!("발주서 삭제 저장 실패: {error}"));
+                format!("발주서 삭제 내용을 저장하지 못했습니다.\n{error}"));
             return false;
         }
         // The draft remains visible and intact while the worker commits.
@@ -11004,7 +11004,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if let Err(error)=result{
             self.source_save_error=Some(error.clone());
             floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
-                format!("발주서 삭제 저장 실패: {error}"));
+                format!("발주서 삭제 내용을 저장하지 못했습니다.\n{error}"));
             return;
         }
         let image_key=self.drafts.iter().find(|row|row.id==id).and_then(|row|row.folder_image_key.clone());
@@ -11017,7 +11017,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             std::thread::spawn(move||{
                 if let Err(error)=folder_image_inbox::return_deleted(&order_id,&key){
                     floating_notice::publish(&context,"reception.folder",floating_notice::Tone::Error,
-                        format!("발주서 삭제 완료 · 이미지 반환 실패: {error}"));
+                        format!("발주서는 삭제했지만 이미지를 돌려놓지 못했습니다.\n{error}"));
                 }
                 context.request_repaint();
             });

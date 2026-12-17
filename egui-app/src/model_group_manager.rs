@@ -158,7 +158,7 @@ impl ModelGroupManager {
             }
             Some(Err(TryRecvError::Disconnected))=>{
                 self.write=None;self.after_save=None;
-                self.status="모델군 저장 응답을 확인할 수 없습니다. 재조회가 필요합니다.".into();None
+                self.status="모델군 저장 여부를 확인할 수 없습니다.\n모델군을 다시 조회해 주세요.".into();None
             }
             // The write worker calls ctx.request_repaint() immediately after
             // sending its result. No 100ms polling frames are required.

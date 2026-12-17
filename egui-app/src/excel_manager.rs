@@ -665,7 +665,7 @@ impl ExcelManager{
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 }else{
-                    self.notice=Some("요청한 Excel 작업을 처리했습니다.".into());
+                    self.notice=Some("엑셀 작업을 마쳤습니다.".into());
                 }
             },
             Some(Ok(Err(error)))=>{
@@ -673,7 +673,7 @@ impl ExcelManager{
                 self.operation_name=None;
             },
             Some(Err(TryRecvError::Disconnected))=>{
-                self.error=Some("Excel 작업 연결이 중단되었습니다.".into());
+                self.error=Some("엑셀 작업 결과를 확인할 수 없습니다.\n다시 실행하기 전에 처리 내역을 확인해 주세요.".into());
                 self.operation=None;self.operation_name=None;
             },
             _=>{}
