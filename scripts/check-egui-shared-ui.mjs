@@ -1977,7 +1977,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ['crate::card::record_heading(card,text("title"),text("at"));card.horizontal(|row|{row.with_layout(',1]
     ],
     "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",13],["typography::review_title(",0],["typography::review_detail(",0]],
-    "review_panel.rs:address_advisory_card":[["card::review_address_lead(",1],["card::review_detail_line(",5],["card::review_address_candidate(",1],["typography::review_title(",0],["typography::review_detail(",0]],
+    "review_panel.rs:address_advisory_card":[["card::review_address_lead(",1],["card::review_detail_line(",3],["card::review_address_candidate_heading(",1],["card::review_address_candidate(",1],["card::review_address_shared_lot(",1],["typography::review_title(",0],["typography::review_detail(",0]],
     "review_panel.rs:show_with_client_actions":[["card::review_message(",3],["card::review_detail_line(",4],["typography::review_title(",1],["typography::review_detail(",0]]
   };
   for(const [scope,patterns] of Object.entries(recordPatterns)){
@@ -2464,9 +2464,9 @@ export function designTokenViolations(source,file){
   const code=productionTokens(source).map(t=>t.v).join(" ");
   const required={
     "theme.rs":[
-      "INTERACTION_BLUE_TINT : Color32 = Color32 :: from_rgba_unmultiplied_const ( 112 , 180 , 255 , 20 )",
+      "INTERACTION_BLUE_TINT : Color32 = accent_with_alpha ( BLUE_RGB , 20 )",
       "MANUAL_ASSIGNMENT_TINT : Color32 = INTERACTION_BLUE_TINT",
-      "BUTTON_HOVER_TINT : Color32 = Color32 :: from_rgba_unmultiplied_const ( 112 , 180 , 255 , 66 )",
+      "BUTTON_HOVER_TINT : Color32 = accent_with_alpha ( BLUE_RGB , 66 )",
       "BUTTON_HOVER_LIGHT_BG : Color32 = Color32 :: from_rgb ( 143 , 197 , 255 )",
       "BUTTON_HOVER_BORDER_WIDTH : f32 = 2.0",
       "RECIPIENT_PHONE_COLUMN_GAP : f32 = SPACE_8",

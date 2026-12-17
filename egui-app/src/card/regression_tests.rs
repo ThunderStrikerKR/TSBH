@@ -34,6 +34,41 @@ mod shared_review_card_contract_tests {
     use super::*;
 
     #[test]
+    fn delivery_selectors_have_equal_frame_edges_and_text_size(){
+        use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
+        let rect=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(640.0,320.0));
+        let ctx=test_context();
+        let name="검증 수취인";
+        begin_component_geometry();
+        let output=ctx.run(egui::RawInput{screen_rect:Some(rect),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                reception_section_with_delivery_state(ui,"배송 정보",0.0,true,|right|{
+                    crate::navigation::reception_recipient_navigator(right,name,0,1,true);
+                },|body|{body.label("Delivery body");});
+            });
+        });
+        let frames=finish_component_geometry(rect).into_iter().filter(|s|s.role=="segmented frame")
+            .map(|s|s.rect).collect::<Vec<_>>();
+        assert_eq!(frames.len(),2);
+        for frame in &frames{assert!((frame.height()-theme::SECTION_HEADER_HEIGHT).abs()<=0.5,"{frames:?}");}
+        assert!((frames[0].top()-frames[1].top()).abs()<=0.5,"{frames:?}");
+        assert!((frames[0].bottom()-frames[1].bottom()).abs()<=0.5,"{frames:?}");
+        fn sizes(shape:&egui::Shape,label:&str,out:&mut Vec<f32>){
+            match shape{
+                egui::Shape::Text(text) if text.galley.text()==label=>
+                    out.extend(text.galley.job.sections.iter().map(|s|s.format.font_id.size)),
+                egui::Shape::Vec(children)=>for child in children{sizes(child,label,out);},
+                _=>{},
+            }
+        }
+        for label in ["수취인 정보","송하인 정보",name,"1/1"]{
+            let mut ink=Vec::new();
+            for clipped in &output.shapes{sizes(&clipped.shape,label,&mut ink);}
+            assert!(!ink.is_empty()&&ink.iter().all(|size|*size==crate::typography::FONT_JOINED_SELECTOR),"{label}: {ink:?}");
+        }
+    }
+
+    #[test]
     fn reception_review_cards_use_shared_surface_frame(){
         let source=include_str!("../review_panel.rs");
         // Dispatch selection, recognition, locality, inherited group and ordinary issue card.

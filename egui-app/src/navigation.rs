@@ -141,14 +141,14 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
             let display=if name.trim().is_empty(){fallback.as_str()}else{name};
             let natural_width=segments.painter().layout_no_wrap(
                 display.to_owned(),
-                egui::FontId::proportional(typography::FONT_BODY),
+                egui::FontId::proportional(typography::FONT_JOINED_SELECTOR),
                 theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
             ).size().x;
             let content_width=(name_width-2.0*theme::SPACE_8).max(0.0);
             let clipped=natural_width>content_width;
             let label=segments.shared_add_sized(
                 Vec2::new(name_width,inner.height()),
-                truncated_label_for_explicit_tooltip(typography::body(display))
+                truncated_label_for_explicit_tooltip(typography::body(display).size(typography::FONT_JOINED_SELECTOR))
                     .halign(Align::Center)
                     .sense(if clipped{Sense::click()}else{Sense::hover()})
             );
@@ -174,7 +174,7 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
                 Vec2::new(count_width,inner.height()),
                 egui::Label::new(typography::field_label(
                     &format!("{}/{}",current+1,total)
-                )).halign(Align::Center)
+                ).size(typography::FONT_JOINED_SELECTOR)).halign(Align::Center)
             );
             paint_navigation_vertical_rules(segments,inner,[
                 inner.left()+arrow_width,

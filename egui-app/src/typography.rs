@@ -45,6 +45,7 @@ pub const FONT_MANAGEMENT_TAB: f32 = 16.0;
 /// Visual hierarchy of freight KPI cards: prominent value, supporting caption.
 pub const FONT_PRIMARY_ACTION: f32 = 14.0;
 pub const FONT_STANDARD_ACTION: f32 = 13.0;
+pub(crate) const FONT_JOINED_SELECTOR: f32 = 15.0;
 pub const WORKFLOW_VAT_FONT_SIZE:f32=10.0;
 const INPUT_VERTICAL_PADDING:i8=2;
 const INPUT_TEXT_OPTICAL_SHIFT_Y:i8=-1;

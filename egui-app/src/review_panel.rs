@@ -984,8 +984,7 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
                 crate::card::review_detail_line(details,tone,"도로명주소: 도로명과 건물번호가 없습니다.");
                 crate::card::review_detail_line(details,tone,"지번주소: 번지(지번)가 없습니다.");
                 if let Some(suggestions)=review["suggestions"].as_array().filter(|list|!list.is_empty()){
-                    details.add_space(crate::theme::SPACE_4);
-                    crate::card::review_detail_line(details,tone,"주소 후보 (미확정)");
+                    crate::card::review_address_candidate_heading(details,suggestions.len());
                     let shared_lot=text(&suggestions[0],"jibun");
                     let display_shared_lot=suggestions.len()>1 && !shared_lot.is_empty()
                         && suggestions.iter().all(|entry|text(entry,"jibun")==shared_lot);
@@ -993,12 +992,11 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
                         let road=text(candidate,"road");
                         let lot=text(candidate,"jibun");
                         let postcode=text(candidate,"postcode");
-                        let line=if postcode.is_empty(){road.to_owned()}else{format!("({postcode}) {road}")};
                         let lot_line=if display_shared_lot || lot.is_empty(){String::new()}else{format!("지번 {lot}")};
-                        crate::card::review_address_candidate(details,&line,&lot_line);
+                        crate::card::review_address_candidate(details,postcode,road,&lot_line);
                     }
                     if display_shared_lot{
-                        crate::card::review_detail_line(details,tone,&format!("공통 지번 {shared_lot}"));
+                        crate::card::review_address_shared_lot(details,shared_lot);
                     }
                 }
             }
@@ -1343,8 +1341,25 @@ mod tests {
                 assert!(ink.right()<=clip.right()+1.0,"{label} is clipped");
                 ink
             };
-            let first=rect("(12345) Candidate road 168");
-            let second=rect("(12345) Candidate road 170");
+            let title=rect("주소 후보");
+            let count=rect("2건");
+            let badge=rect("배송지 미확정");
+            let first=rect("Candidate road 168");
+            let second=rect("Candidate road 170");
+            assert!(rect("지번주소: 번지(지번)가 없습니다.").bottom()<title.top());
+            assert!(title.right()<count.left() && count.right()<badge.left());
+            assert!((title.center().y-badge.center().y).abs()<2.0);
+            assert!(badge.bottom()<first.top());
+            let mut postcodes=crate::ui_test_support::painted_text_rects(&output,"(12345)");
+            assert_eq!(postcodes.len(),2);
+            postcodes.sort_by(|a,b|a.0.top().total_cmp(&b.0.top()));
+            for ((postal,clip),road) in postcodes.into_iter().zip([first,second]){
+                assert!(postal.right()<=clip.right()+1.0);
+                assert!(postal.left()<=road.left()+1.0 && postal.top()<=road.top()+2.0);
+                if width>=600.0{
+                    assert!(postal.right()<road.left(),"{postal:?} vs {road:?}");
+                }
+            }
             assert!(first.bottom()<second.top());
             assert!(second.bottom()<rect("공통 지번 Shared lot 694").top());
         }

@@ -191,13 +191,58 @@ pub(crate) fn review_issue_card(ui: &mut Ui, tone: ReviewTone, add_contents: imp
     });
 }
 
+/// The candidate count describes the list; the non-interactive badge describes
+/// the shipping address. Keep the two on one row when the review pane fits them.
+pub(crate) fn review_address_candidate_heading(ui: &mut Ui, count: usize) {
+    crate::ui_primitives::section_divider(ui);
+    let count=format!("{count}건");
+    let heading=|ui:&mut Ui|{
+        ui.add(egui::Label::new(typography::subsection_heading("주소 후보")));
+        ui.add(egui::Label::new(typography::caption(&count).color(theme::review_address_support_ink())));
+    };
+    let badge=|ui:&mut Ui|{
+        let palette=theme::review_address_status_surface();
+        bordered_surface(palette.fill,palette.border,5)
+            .inner_margin(egui::Margin::symmetric(8,2)).show(ui,|content|{
+                content.add(egui::Label::new(typography::caption("배송지 미확정")
+                    .strong().color(ReviewTone::Action.review_card_palette().2)).wrap());
+            });
+    };
+    if ui.available_width()>=216.0{
+        ui.horizontal(|row|{
+            heading(row);
+            row.with_layout(Layout::right_to_left(Align::Center),badge);
+        });
+    }else{
+        ui.horizontal_wrapped(heading);
+        badge(ui);
+    }
+}
+
+pub(crate) fn review_address_shared_lot(ui:&mut Ui, lot:&str){
+    ui.add(egui::Label::new(typography::caption(&format!("공통 지번 {lot}"))
+        .color(theme::review_address_support_ink())).wrap());
+}
+
 /// Address evidence stays visually separate from the main warning.
-pub(crate) fn review_address_candidate(ui: &mut Ui, title: &str, metadata: &str) {
-    bordered_surface(theme::REVIEW_ADDRESS_CANDIDATE_SURFACE, theme::REVIEW_ADDRESS_CANDIDATE_BORDER, CONTROL_RADIUS)
+pub(crate) fn review_address_candidate(ui: &mut Ui, postcode:&str, title: &str, metadata: &str) {
+    let palette=theme::review_address_candidate_surface();
+    bordered_surface(palette.fill,palette.border,CONTROL_RADIUS)
         .inner_margin(egui::Margin::symmetric(9,6)).show(ui,|content|{
             let width=content.available_width().max(0.0);
             content.apply_shared_width(CardWidthPolicy::FillAvailable,width);
-            record_heading(content,title,metadata);
+            if postcode.is_empty(){
+                record_heading(content,title,metadata);
+            }else{
+                content.horizontal(|row|{
+                    row.add(egui::Label::new(typography::caption(&format!("({postcode})"))
+                        .color(theme::review_address_support_ink())));
+                    row.add(egui::Label::new(typography::subsection_heading(title)).wrap());
+                });
+                if !metadata.is_empty(){
+                    content.add(egui::Label::new(typography::caption(metadata)).wrap());
+                }
+            }
         });
 }
 

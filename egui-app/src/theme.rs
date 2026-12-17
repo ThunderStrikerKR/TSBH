@@ -103,8 +103,23 @@ pub const fn text_ink(role:TextRole,state:TextState)->Color32{
         TextState::Complete=>ReviewTone::Complete.text_color(),
     }
 }
-const SELECTION: Color32 = Color32::from_rgb(112, 180, 255);
-const INTERACTION_BLUE_TINT:Color32=Color32::from_rgba_unmultiplied_const(112,180,255,20);
+// Base accents are shared app-wide. A card uses a quiet fill, while focus,
+// selection and linked previews use the same hue at higher contrast.
+const AMBER_RGB: [u8;3]=[245,158,11];
+const BLUE_RGB: [u8;3]=[117,181,255];
+const fn accent_with_alpha([r,g,b]:[u8;3],alpha:u8)->Color32{
+    Color32::from_rgba_unmultiplied_const(r,g,b,alpha)
+}
+const AMBER_CARD:Color32=Color32::from_rgb(37,33,25);
+const AMBER_EDGE_QUIET:Color32=Color32::from_rgb(123,98,62);
+const AMBER_CARD_INK:Color32=Color32::from_rgb(255,215,151);
+const AMBER_BODY_INK:Color32=Color32::from_rgb(233,224,208);
+const BLUE_CARD:Color32=Color32::from_rgb(25,33,41);
+const BLUE_EDGE_QUIET:Color32=Color32::from_rgb(62,98,123);
+const BLUE_CARD_INK:Color32=Color32::from_rgb(160,205,255);
+const BLUE_BODY_INK:Color32=Color32::from_rgb(208,224,233);
+const SELECTION:Color32=accent_with_alpha(BLUE_RGB,255);
+const INTERACTION_BLUE_TINT:Color32=accent_with_alpha(BLUE_RGB,20);
 const SOURCE_BLOCK_FILL:Color32=Color32::from_rgb(66,66,66);
 const SOURCE_CONTEXT_FILL:Color32=Color32::from_rgb(73,73,73);
 const MANUAL_ASSIGNMENT_TINT:Color32=INTERACTION_BLUE_TINT;
@@ -115,13 +130,13 @@ const BUTTON_HOVER_BG:Color32=Color32::from_rgb(47,62,74);
 const ACTIVE_NAVIGATION_BG:Color32=Color32::from_rgb(41,72,92);
 const NAVIGATION_REST_TEXT:Color32=Color32::from_gray(204);
 // Strong pointer feedback belongs to controls, not the subdued table/sort tint.
-const BUTTON_HOVER_TINT:Color32=Color32::from_rgba_unmultiplied_const(112,180,255,66);
+const BUTTON_HOVER_TINT:Color32=accent_with_alpha(BLUE_RGB,66);
 const BUTTON_HOVER_LIGHT_BG:Color32=Color32::from_rgb(143,197,255);
 const BUTTON_HOVER_LIGHT_BORDER:Color32=Color32::from_rgb(35,103,174);
 pub const BUTTON_HOVER_BORDER_WIDTH:f32=2.0;
 const LINKED_PREVIEW_BG:Color32=Color32::from_rgb(23,67,109);
 const LINKED_PREVIEW_TEXT:Color32=Color32::from_rgb(234,244,255);
-const LINKED_PREVIEW_BORDER:Color32=Color32::from_rgb(117,181,255);
+const LINKED_PREVIEW_BORDER:Color32=SELECTION;
 pub const LINKED_PREVIEW_BORDER_WIDTH:f32=2.0;
 const REQUIRED_REVIEW_TEXT:Color32=ORANGE_EMPHASIS_TEXT;
 const REQUIRED_REVIEW_BORDER:Color32=SELECTED_ORDER;
@@ -155,10 +170,10 @@ const CATEGORY_EXPLORER_SEPARATOR_INK:Color32=Color32::from_gray(110);
 pub const CATEGORY_EXPLORER_OMITTED_WIDTH:f32=36.0;
 pub const CATEGORY_EXPLORER_APPLY_WIDTH:f32=70.0;
 // React workflow.css and receipt-layout.css amber palette; paint only.
-const SELECTED_ORDER: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
+const SELECTED_ORDER:Color32=accent_with_alpha(AMBER_RGB,255); // #F59E0B
 const ORANGE_EMPHASIS_BG: Color32 = Color32::from_rgb(59, 43, 27); // #3B2B1B
-// Orange confirmation surfaces share a single palette regardless of
-// whether the trigger is a persistent review card or a one-touch hover.
+// Dense amber surface for in-control selection and one-touch feedback.
+// Persistent cards use the quieter amber card tier.
 const ORANGE_EMPHASIS_TEXT:Color32=Color32::from_rgb(255,228,188);
 // Checkbox marks are neutral; row/option selection retains its independent orange palette.
 const CHECKBOX_CHECKED_BG:Color32=RAISED;
@@ -168,7 +183,7 @@ const ONE_TOUCH_BG:Color32=ORANGE_EMPHASIS_BG;
 const ONE_TOUCH_TEXT:Color32=ORANGE_EMPHASIS_TEXT;
 const ONE_TOUCH_BORDER:Color32=SELECTED_ORDER;
 pub const ONE_TOUCH_BORDER_WIDTH:f32=2.0;
-const ONE_TOUCH_TINT:Color32=Color32::from_rgba_unmultiplied_const(245,158,11,18);
+const ONE_TOUCH_TINT:Color32=accent_with_alpha(AMBER_RGB,18);
 // Approved selected shipment row: a single rounded surface, not an
 // added left stripe. The enclosing order card retains its own accent.
 const WORKFLOW_SELECTED_ROW_TEXT:Color32=Color32::from_rgb(244,214,162);
@@ -182,8 +197,8 @@ pub fn workflow_selected_row_fill() -> Color32 {
 // the same 6pt rhythm. Long dealer text cannot move any control.
 // Nested order cards use the internal-content tier; no second lower surface.
 const WORKFLOW_CARD_BG: Color32 = INPUT;
-const WORKFLOW_SELECTED_BG:Color32=Color32::from_rgb(47,37,27);
-const WORKFLOW_PREVIEW_BG:Color32=Color32::from_rgb(29,40,50);
+const WORKFLOW_SELECTED_BG:Color32=AMBER_CARD;
+const WORKFLOW_PREVIEW_BG:Color32=BLUE_CARD;
 const WORKFLOW_CARD_BORDER: Color32 = DIVIDER;
 pub const WORKFLOW_CARD_PADDING_X: f32 = SPACE_6;
 pub const WORKFLOW_CARD_PADDING_Y: f32 = SPACE_8;
@@ -1203,8 +1218,15 @@ pub enum ReviewTone {
     Complete,
 }
 
-pub(crate) const REVIEW_ADDRESS_CANDIDATE_SURFACE: Color32 = Color32::from_rgb(27,25,22);
-pub(crate) const REVIEW_ADDRESS_CANDIDATE_BORDER: Color32 = Color32::from_rgb(73,64,54);
+pub(crate) const fn review_address_candidate_surface()->SurfacePalette{
+    SurfacePalette{fill:Color32::from_rgb(27,25,22),border:Color32::from_rgb(73,64,54)}
+}
+pub(crate) const fn review_address_status_surface()->SurfacePalette{
+    SurfacePalette{fill:Color32::from_rgb(51,39,25),border:AMBER_EDGE_QUIET}
+}
+pub(crate) const fn review_address_support_ink()->Color32{
+    Color32::from_rgb(183,172,154)
+}
 
 impl ReviewTone {
     pub const fn palette(self) -> (Color32, Color32, Color32, Color32) {
@@ -1216,7 +1238,7 @@ impl ReviewTone {
             ),
             Self::Info => (
                 Color32::from_rgb(25, 45, 64), Color32::from_rgb(88, 152, 218),
-                Color32::from_rgb(160, 205, 255), Color32::from_rgb(144, 172, 199),
+                BLUE_CARD_INK, Color32::from_rgb(144, 172, 199),
             ),
             Self::Error => (
                 ERROR_BG, ERROR_BORDER,
@@ -1233,14 +1255,8 @@ impl ReviewTone {
     /// Information cards use the same subdued contrast in a cool blue.
     pub(crate) const fn review_card_palette(self) -> (Color32, Color32, Color32, Color32) {
         match self {
-            Self::Action => (
-                Color32::from_rgb(37, 33, 25), Color32::from_rgb(123, 98, 62),
-                Color32::from_rgb(255, 215, 151), Color32::from_rgb(233, 224, 208),
-            ),
-            Self::Info => (
-                Color32::from_rgb(25, 33, 41), Color32::from_rgb(62, 98, 123),
-                Color32::from_rgb(160, 205, 255), Color32::from_rgb(208, 224, 233),
-            ),
+            Self::Action => (AMBER_CARD, AMBER_EDGE_QUIET, AMBER_CARD_INK, AMBER_BODY_INK),
+            Self::Info => (BLUE_CARD, BLUE_EDGE_QUIET, BLUE_CARD_INK, BLUE_BODY_INK),
             _ => self.palette(),
         }
     }
@@ -1647,10 +1663,27 @@ pub(crate) const fn primary_action_colors()->(Color32,Color32) {
 mod final_color_role_tests {
     use super::*;
     #[test]
+    fn review_and_workflow_share_card_fills_but_keep_status_edges_distinct(){
+        let action=ReviewTone::Action.review_card_palette();
+        let info=ReviewTone::Info.review_card_palette();
+        let selected=workflow_card_palette(true,false);
+        let preview=workflow_card_palette(false,true);
+        assert_eq!(selected.fill,action.0);
+        assert_eq!(preview.fill,info.0);
+        assert_ne!(selected.fill,preview.fill);
+        assert_ne!(selected.border,action.1);
+        assert_ne!(preview.border,info.1);
+        assert_eq!(selected.border,one_touch_palette().border);
+        assert_eq!(preview.border,linked_preview_palette().border);
+        assert_eq!(preview.border,border_ink(BorderRole::Focus));
+        assert_eq!(review_address_status_surface().border,action.1);
+    }
+
+    #[test]
     fn interaction_and_message_roles_preserve_the_existing_palette() {
         let hover=hover_palette();
         assert_eq!(hover.row_fill,Color32::from_rgb(47,62,74));
-        assert_eq!(hover.overlay,Color32::from_rgba_unmultiplied_const(112,180,255,66));
+        assert_eq!(hover.overlay,Color32::from_rgba_unmultiplied_const(117,181,255,66));
         assert_eq!(hover.light_fill,Color32::from_rgb(143,197,255));
         assert_eq!(hover.light_border,Color32::from_rgb(35,103,174));
         let selected=selected_palette();
@@ -1659,7 +1692,7 @@ mod final_color_role_tests {
         let required=required_input_palette();
         assert_eq!(required.fill,Color32::from_rgba_unmultiplied_const(199,107,107,18));
         assert_eq!(required.border,Color32::from_rgb(199,107,107));
-        assert_eq!(drop_target_tint(),Color32::from_rgba_unmultiplied_const(112,180,255,20));
+        assert_eq!(drop_target_tint(),Color32::from_rgba_unmultiplied_const(117,181,255,20));
         assert_eq!(message_ink(MessageInkRole::Success),Color32::from_rgb(169,218,181));
         assert_eq!(message_ink(MessageInkRole::Danger),Color32::from_rgb(255,180,180));
         assert_eq!(message_ink(MessageInkRole::Error),Color32::from_rgb(240,160,160));

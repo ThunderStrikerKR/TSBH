@@ -672,7 +672,7 @@ fn bordered_choice(
             // Fit the fixed delivery header without native text padding
             // taking space from the four input rows beneath it.
             ui.spacing_mut().button_padding.y=0.0;
-            theme::SECTION_HEADER_HEIGHT-theme::SPACE_4
+            theme::SECTION_HEADER_HEIGHT
         }else{theme::ACTION_STANDARD_HEIGHT};
         let fill=if selected{theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Selected).fill}else{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill};
         let stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,
@@ -684,7 +684,7 @@ fn bordered_choice(
             None=>{}
         }
         let mut button=egui::Button::new(typography::action_label(
-            label,typography::FONT_STANDARD_ACTION,false,
+            label,typography::FONT_JOINED_SELECTOR,false,
             if selected{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)}
         )).min_size(Vec2::new(min_width,height))
          .corner_radius(corners);
@@ -708,21 +708,21 @@ mod shared_action_style_tests{
 
     #[test]
     fn blue_pointer_hover_and_keyboard_focus_have_independent_paint(){
-        let hover_border=Stroke::new(BUTTON_HOVER_BORDER_WIDTH,Color32::from_rgb(112,180,255));
+        let hover_border=Stroke::new(BUTTON_HOVER_BORDER_WIDTH,Color32::from_rgb(117,181,255));
         let focus_border=hover_border;
         assert_ne!(Color32::from_rgb(143,197,255),Color32::WHITE);
         assert_eq!(Color32::from_rgb(143,197,255),Color32::from_rgb(143,197,255));
         assert_eq!(button_hover_palette(false,false),(None,None));
-        assert_eq!(button_hover_palette(true,false),(Some(Color32::from_rgba_unmultiplied_const(112,180,255,66)),Some(hover_border)));
+        assert_eq!(button_hover_palette(true,false),(Some(Color32::from_rgba_unmultiplied_const(117,181,255,66)),Some(hover_border)));
         assert_eq!(button_hover_palette(false,true),(None,Some(focus_border)));
-        assert_eq!(button_hover_palette(true,true),(Some(Color32::from_rgba_unmultiplied_const(112,180,255,66)),Some(focus_border)));
+        assert_eq!(button_hover_palette(true,true),(Some(Color32::from_rgba_unmultiplied_const(117,181,255,66)),Some(focus_border)));
         let ctx=egui::Context::default();
         theme::install(&ctx);
         let style=ctx.style();
         assert_eq!(style.visuals.widgets.hovered.bg_fill,Color32::from_rgb(47,62,74));
         assert_eq!(style.visuals.widgets.hovered.weak_bg_fill,Color32::from_rgb(47,62,74));
         assert_eq!(style.visuals.widgets.hovered.bg_stroke,
-            Stroke::new(BUTTON_HOVER_BORDER_WIDTH,Color32::from_rgb(112,180,255)));
+            Stroke::new(BUTTON_HOVER_BORDER_WIDTH,Color32::from_rgb(117,181,255)));
         assert_eq!(style.visuals.widgets.hovered.expansion,0.0);
     }
 
