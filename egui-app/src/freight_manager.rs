@@ -930,7 +930,7 @@ impl FreightManager {
                     let conflict=error.contains("다른 작업에서 데이터가 수정되었습니다.")||
                         (matches!(self.write_action.as_deref(),Some("save_amount_tariff"|"create_amount_tariff"|"set_amount_tariff_active"|"delete_amount_tariff"))&&error.contains("운임 기준 또는 배송 그룹 구성이 변경되었습니다."));
                     self.error=Some(if conflict {
-                        "다른 작업에서 운임 데이터가 수정되었습니다. 최신 값을 다시 불러옵니다. 현재 입력은 보존됩니다. 변경을 취소한 뒤 최신 기준에서 다시 편집하세요.".into()
+                        "운임 책정 기준이 변경되었습니다.\n편집을 취소한 후 다시 시도해 주세요.".into()
                     }else{error});
                     self.write_receiver=None;
                     self.write_action=None;
