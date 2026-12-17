@@ -186,6 +186,15 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     if !decision.is_null(){basis["salesChannelDecision"]=decision;}
     if let Some(policy)=policy{
         basis["salesChannelPolicy"]=policy.clone();
+        // Refresh only drafts whose old route-first result can differ.
+        // A matching default or a retail quote needs no upgrade recheck.
+        if !crate::gateway::rules::is_direct_shipment(order){
+            if let Some(default)=client["defaultApplyVat"].as_bool(){
+                if policy["vat"]["enabled"].as_bool().is_some_and(|enabled|enabled!=default){
+                    basis["clientVatTakesPriority"]=json!(true);
+                }
+            }
+        }
         if policy["freight"]["kind"]=="REGISTERED_TARIFF"{
             let id=text(&policy["freight"],"tariffId");
             basis["salesChannelAmountTariff"]=list(shipping,"amountTariffs").iter().find(|r|text(r,"id")==id)
@@ -202,6 +211,21 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]
+    fn old_route_first_quote_is_stale_only_when_registered_client_vat_differs(){
+        let state=json!({"settings":{"salesChannels":[{"id":"channel",
+            "policy":{"version":2,"vat":{"enabled":false,"rateBps":1000}}}]}});
+        let order=json!({"orderType":"AGENCY","salesChannelId":"channel"});
+        let client=json!({"id":"client","defaultApplyVat":true});
+        let new=snapshot(&state,&client,&order);
+        let mut old=new.clone();
+        assert_eq!(old.as_object_mut().unwrap().remove("clientVatTakesPriority"),Some(json!(true)));
+        assert_ne!(old,new);
+        let aligned=json!({"id":"client","defaultApplyVat":false});
+        assert!(snapshot(&state,&aligned,&order).get("clientVatTakesPriority").is_none());
+        assert!(snapshot(&state,&json!({"id":"client"}),&order).get("clientVatTakesPriority").is_none());
+    }
     #[test]
     fn unrelated_master_changes_do_not_invalidate_receipt_basis(){
         let state=json!({

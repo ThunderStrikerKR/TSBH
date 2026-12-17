@@ -341,7 +341,12 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
         set(&mut order,"clientSnapshot",party)?;
     }
     if let Some(policy)=current.as_ref(){
-        set(&mut order,"applyVat",json!(policy.vat.enabled))?;
+        // Only a selected trading partner owns this toggle. The synthetic
+        // direct/retail party must continue to use the channel's default.
+        let apply_vat=(!super::direct_shipment_policy::enabled(&order))
+            .then(||field(client,"defaultApplyVat").as_bool()).flatten()
+            .unwrap_or(policy.vat.enabled);
+        set(&mut order,"applyVat",json!(apply_vat))?;
         for row in order["recipients"].as_array_mut().ok_or("수취인 목록 오류")?{
             // A mixed channel preserves the employee's per-delivery choice.
             // A fixed policy still owns the existing quick flag.
@@ -355,7 +360,7 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
                     set(row,"freightCode",json!("010"))?;
                 }
             }
-            set(row,"vatDefault",json!(policy.vat.enabled))?;
+            set(row,"vatDefault",json!(apply_vat))?;
             // The existing VAT editor sets vatOverride and vatRateBps
             // together. Preserve that employee decision.
             if field(row,"vatOverride").as_bool().is_none()||field(row,"vatRateBps").is_null(){
@@ -1068,10 +1073,40 @@ mod current_channel_freight_vat_tests{
         assert_eq!(reception_vat_coverage(&json!({})),None);
     }
     #[test]
+    fn selected_client_vat_precedes_channel_and_manual_choice_precedes_both(){
+        let mut state=state();
+        let mut order=order();
+        let mut client=json!({"id":"c1","tier":"wholesale","defaultApplyVat":false});
+        let quote=|s:&Value,o:&Value,c:&Value|reception_quote(&json!({"state":s,"order":o,"client":c}));
+        let off=quote(&state,&order,&client).unwrap();
+        assert_eq!(off["order"]["applyVat"],false);
+        assert_eq!(off["order"]["recipients"][0]["vatDefault"],false);
+        assert_eq!(off["totals"]["vat"],0);
+
+        let vat_policy=&mut state["settings"]["salesChannels"][0]["policy"]["vat"];
+        vat_policy["enabled"]=json!(false);
+        vat_policy["rateBps"]=json!(1000);
+        client["defaultApplyVat"]=json!(true);
+        let on=quote(&state,&order,&client).unwrap();
+        assert_eq!(on["order"]["applyVat"],true);
+        assert_eq!(on["order"]["recipients"][0]["vatDefault"],true);
+        assert_eq!(on["totals"]["vat"],4420);
+        assert_eq!(on["totals"]["total"],48620);
+
+        order["recipients"][0]["vatOverride"]=json!(false);
+        order["recipients"][0]["vatRateBps"]=json!(2000);
+        let manual=quote(&state,&order,&client).unwrap();
+        assert_eq!(manual["order"]["recipients"][0]["vatOverride"],false);
+        assert_eq!(manual["order"]["recipients"][0]["vatRateBps"],2000);
+        assert_eq!(manual["totals"]["vat"],0);
+        order["pricesLocked"]=json!(true);
+        assert!(quote(&state,&order,&client).is_err());
+    }
+    #[test]
     fn selected_amount_tariff_and_vat_feed_common_quote(){
         let mut state=state();
         let mut order=order();
-        let client=json!({"id":"c1","tier":"wholesale","shippingFeeExcluded":true,"defaultApplyVat":false});
+        let client=json!({"id":"c1","tier":"wholesale","shippingFeeExcluded":true});
         let quote=|s:&Value,o:&Value|reception_quote(&json!({"state":s,"order":o,"client":client}));
         let first=quote(&state,&order).unwrap();
         assert_eq!(first["totals"]["subtotal"],40000);
