@@ -3567,3 +3567,9 @@ ui/popup-workflow-audit-67 354fd176fea44ae5e704756148430644354bdaed
 - 두 수취인 중 첫 품목 추천/일반 선택 시 manual_draft의 set_manual_product가 상품 연결을 해제하고 수량 연결을 남긴다. manual_structure의 삭제도 연결을 제거한다. egui manual_workspace의 apply_inline_with_selection이 편집 전 순서를 preview_manual과 Applied에 전달해 검증 실패.
 - 편집 전 기록은 유지하고 접수 및 수동 분류에서 응답 모델과 순서를 함께 검사한다. 상품 추가와 수량 확정의 중간 단계에도 순서를 전달한다. 저장 및 이력 복원과 원문 무결성 검사는 유지한다.
 - inline_recognition_identity_tests에 두 배송 건의 추천/교체/삭제/수량과 빈 순서, 누락, 중복, 잘못된 키 검사 추가. 자동 Native CI 결과는 해당 커밋 실행 기준, Windows 실화면 저장 및 재열기 미검증.
+
+#### 344차 인계 — 상품 선택 저장 실패 검증 회수 (2026-12-17 KST)
+- PATCH: abbfff539ae2af2bdd7bae3a05f4011b5f71ef6b. 기존 set_manual_product/구조 reducer가 반환한 model과 assignmentOrder를 같은 snapshot으로 검증한다. main.rs의 apply_manual_event가 변경 후 순서를 manual_model 및 reception_edit_event에 전달한 후 queue_source_save를 호출하는 현행 경로 재대조. 원문 무결성·이력·기존 저장 검사 완화 없음. 설정 화면의 재구성 자체는 이 오류의 직접 호출 원인이 아니다.
+- UNIT/ACTION: Native CI 49966082733, job 154012715056의 실제 cargo test inline_recognition_identity_tests 로그에서 inline_product_changes_keep_reducer_link_order, updated_links_distinguish_empty_missing_and_invalid_order, inline_edit_persists_order_scoped_recipient_and_item_ids 3건 모두 ok. 두 배송 건의 추천 선택/일반 상품 교체/삭제/수량 수정, 다른 배송 건과 수량의 보존, 편집 전·후 순서, 빈/잘못된 순서 검증 통과. 이 실행은 Event::Applied까지의 소스/동작 증거이며 실화면에서 DB 저장·재실행 성공의 대체가 아님.
+- CI: abbfff53의 전체 Native CI는 미완료이며 기존 unused-code 두 job 실패/egui-contract 취소. 후속 482862316b885553ddf552ff52d091b9f8188320의 Native CI 49966638535에서는 output/SQLite 설정 전환, layout, navigation, Windows/Ubuntu unused-code, terminology, performance, category-assignment-contract, design-ownership 완료 성공, interaction/compile 진행 중 및 integration-release-build 건너뜀(조회 시점). 보안 history 49966638522 및 dependency 49966638502 success. 최신 전체 CI/배포 PASS로 승계하지 않음.
+- WINDOWS/실사용: 두 배송 건의 추천 상품 선택 후 다른 상품/수량/원문 연결, 자동 저장 및 앱 재실행 후 동일 상태를 확인해야 함. PATCH/UNIT 범위 확인 완료, 전체 실환경 종결 및 배포 BLOCKED. 추가 운영 소스·운영 DB 수정/수동 CI/새 브랜치 없음.

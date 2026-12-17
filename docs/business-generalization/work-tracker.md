@@ -2725,3 +2725,8 @@
 - 153103144248 독립 출력과 통합 dispatcher 통과(통합 631 통과, 기존 ignored 3). 혼합 명칭, 두 형식 합계 파싱, 복사 이력, 선불/착불 4개 신규 검사 통과. 153103145296 Windows wrapped_actions_keep_both_gaps_independent_of_parent 최초 세로 4pt에서 8pt 기준 통과. 부모 간격 0/13pt, 버튼 1/3/4개 및 비활성 포함.
 - 실패 153103144478 review_panel.rs:1046 기존 출고지 미확정 출력과 발송지 미확정 기대값 불일치. 153103145296 workflow_sqlite_integration_tests.rs:1048 기존 이관 경로 salesChannels[3].active 실제 true / 기대 false. 두 영역은 업무 변경 범위 밖으로 보존. 검사 완화 없음.
 - 대기 라벨 전용 테스트는 실행 로그 미확인. Windows 실사용 대기→확정, 수정 및 재진입, 카드 정렬, 판매경로 이름 및 너비 변경과 클릭, 탭 전환은 NOT_VERIFIED.
+
+#### 344차 인계 — E4/E5 실행 증거 회수 (2026-12-17 KST)
+- 기준 482862316b885553ddf552ff52d091b9f8188320. E5의 등록 상품군 식별 및 기존 raw catalog 불변성은 345차의 공통 category_assignment::validate_product_catalog_identity/validate_category_transition 경계로 이미 보완되었으며 별도 저장 경로를 만들지 않음.
+- UNIT/CI: Native CI 49966638535, job 154014560353에서 독립 출력 33 passed, 통합 Rust dispatcher 637 passed/3 기존 ignored, 생산 SQLite 설정 전환/과거 영수증 보호 단계 15 passed 및 validation_transitions::tests::product_and_price_reject_bad_candidate ok. category-assignment-contract job 154014561079은 277 Rust 파일 대상 위반 0(정적 검사). 신규/기존 상품군의 실제 SQLite 저장·Windows 조작 시나리오를 모두 검증한 것으로 확대하지 않음.
+- E4: 기존 REM-04 이관 책임과 historical catalog/등록 근거 및 구 양식의 한정적 호환은 유지. 범용화 미완료를 이유로 구 규칙 일괄 폐지/신규 업종 하드코딩/동등성 검사 재도입 없음. E4 STATIC_PARTIAL, E5 PATCH/UNIT 일부 확인. 접수 상품 선택 실패 별도 원문 연결 순서 수정 및 실행 근거는 recognition-work-tracker의 344차 인계 기록 참조. 전체 Native CI/실화면/배포는 아직 종결하지 않음. 순수 증거 갱신 [skip ci], 운영 코드/운영 DB/새 브랜치/수동 CI 변경 없음.
