@@ -5107,7 +5107,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 source_autosave::SaveStatus::Failed(error) => {
                     self.pending_clipboard_clear=None;
                     self.autosave_failed=true;
-                    floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
+                    floating_notice::publish(ctx,"reception.workflow.autosave",floating_notice::Tone::Error,
                         format!("발주서 자동저장 실패: {error}"));
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{

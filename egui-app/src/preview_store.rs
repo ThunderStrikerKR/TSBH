@@ -5084,7 +5084,7 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         }
         if let Some(price)=&draft.pricing_preview {
             let keys=["sourceRaw","orderId","orderType","clientId","authorityRevision",
-                "status","shippingFee","shippingVersion","vatAmount",
+                "status","shippingFee","shippingVersion","vatAmount","vatCoverage",
                 "subtotal","total","pendingRecipients","notified","paid","linePrices","freightLines","pricingBasis"];
             let map=price.as_object()
                 .ok_or("Rust 가격 계산 결과는 JSON 객체여야 합니다.")?;
@@ -5096,6 +5096,10 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
                price.get("authorityRevision").and_then(Value::as_u64).is_none() ||
                price.get("linePrices").and_then(Value::as_array).is_none() {
                 return Err("Rust 주문 가격 근거가 원문 또는 거래처와 일치하지 않습니다.".into());
+            }
+            if price.get("vatCoverage").is_some_and(|coverage|
+                !coverage.is_null()&&!matches!(coverage.as_str(),Some("ALL"|"MIXED"|"NONE"))){
+                return Err("부가세 표시값이 올바르지 않습니다.".into());
             }
             if let Some(basis)=price.get("pricingBasis").filter(|value|!value.is_null()){
                 if !basis.is_object() ||
@@ -5429,7 +5433,7 @@ mod cached_reception_roundtrip_tests {
         quote["pricingBasis"]=crate::pricing_basis::snapshot(
             &json!({}),&json!({"id":"c1","tier":"wholesale"}),&recognized
         );
-        assert_eq!(quote["pricingBasis"]["schema"],5);
+        assert_eq!(quote["pricingBasis"]["schema"],crate::pricing_basis::SCHEMA_VERSION);
         let cache=json!({
             "reference":[{"remote":null,"remoteError":null,
                 "itemPrices":[{"retail":6000,"error":null}]}],
@@ -5454,10 +5458,16 @@ mod cached_reception_roundtrip_tests {
             active_id:Some("order-1".into()),drafts:vec![draft]
         };
         let mut invalid=source.clone();
-        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]["schema"]=json!(6);
+        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]["schema"]=json!(u64::MAX);
         assert!(store.save_source(&invalid).is_err());
-        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]=json!({"schema":5});
+        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]=
+            json!({"schema":crate::pricing_basis::SCHEMA_VERSION});
         assert!(store.save_source(&invalid).is_err());
+        for coverage in [json!("UNKNOWN"),json!(true)]{
+            let mut invalid=source.clone();
+            invalid.drafts[0].pricing_preview.as_mut().unwrap()["vatCoverage"]=coverage;
+            assert!(store.save_source(&invalid).is_err());
+        }
         assert_eq!(store.save_source(&source).unwrap(),1);
         let loaded=store.load_source().unwrap();
         assert_eq!(loaded.revision,1);
@@ -5466,6 +5476,29 @@ mod cached_reception_roundtrip_tests {
         assert_eq!(loaded.drafts[0].analysis_evidence.as_ref(),Some(&recognized));
         assert_eq!(loaded.drafts[0].analysis_view.as_ref(),Some(&cache));
         assert_eq!(loaded.drafts[0].client_id.as_deref(),Some("c1"));
+
+        let mut changed=loaded;
+        let draft=&mut changed.drafts[0];
+        draft.client_id=Some("c2".into());
+        let quote=draft.pricing_preview.as_mut().unwrap();
+        quote["clientId"]=json!("c2");
+        quote["pricingBasis"]=crate::pricing_basis::snapshot(
+            &json!({}),&json!({"id":"c2","tier":"retail"}),&recognized
+        );
+        for (coverage, expected_revision) in [
+            (json!("MIXED"),2),(json!("ALL"),3),(json!("NONE"),4),(Value::Null,5)
+        ]{
+            changed.drafts[0].pricing_preview.as_mut().unwrap()["vatCoverage"]=coverage.clone();
+            assert_eq!(store.save_source(&changed).unwrap(),expected_revision);
+            changed=store.load_source().unwrap();
+            assert_eq!(changed.revision,expected_revision);
+            assert_eq!(changed.drafts[0].client_id.as_deref(),Some("c2"));
+            let quote=changed.drafts[0].pricing_preview.as_ref().unwrap();
+            assert_eq!(quote.get("vatCoverage"),Some(&coverage));
+            assert_eq!(quote["clientId"],"c2");
+            assert_eq!(changed.drafts[0].analysis_evidence.as_ref(),Some(&recognized));
+            assert_eq!(changed.drafts[0].analysis_view.as_ref(),Some(&cache));
+        }
         drop(store);
         std::fs::remove_file(path).ok();
     }
