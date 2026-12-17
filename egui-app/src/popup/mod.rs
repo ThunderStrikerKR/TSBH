@@ -779,8 +779,12 @@ impl ModalMasterNotice {
             .into_galley(ui,Some(egui::TextWrapMode::Wrap),width,egui::TextStyle::Body);
         Self{text}
     }
+    fn line_band_height(&self)->f32{
+        let glyph_height=if self.text.mesh_bounds.is_positive(){self.text.mesh_bounds.height()}else{0.0};
+        self.text.size().y.max(glyph_height).ceil()
+    }
     pub(crate) fn reserve(&self)->f32{
-        self.text.size().y.ceil()+2.0*Self::PADDING-theme::MODAL_MASTER_WORKSPACE_GAP
+        self.line_band_height()+2.0*Self::PADDING-theme::MODAL_MASTER_WORKSPACE_GAP
     }
     pub(crate) fn layout(&self,bounds:Rect)->ModalMasterLayout{
         modal_master_layout(bounds,theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
@@ -790,7 +794,7 @@ impl ModalMasterNotice {
         let inset=theme::MODAL_MASTER_CONTENT_INSET;
         let top=layout.workspace.bottom()+Self::PADDING;
         let text=Rect::from_min_size(egui::pos2(layout.footer.left()+inset,top),
-            egui::vec2((layout.footer.width()-2.0*inset).max(1.0),self.text.size().y.ceil()));
+            egui::vec2((layout.footer.width()-2.0*inset).max(1.0),self.line_band_height()));
         let footer=Rect::from_min_max(egui::pos2(layout.footer.left(),text.bottom()+Self::PADDING),
             layout.footer.max);
         (text,footer)
@@ -806,8 +810,11 @@ pub(crate) fn modal_master_footer_in_rect(
     let (text,rect)=notice.rects(layout);
     let rect=crate::ui_layout::geometry::aligned_rect(rect);
     let ink=ui.visuals().text_color();
-    let pos=egui::pos2(text.right()-notice.text.size().x,
-        text.center().y-notice.text.size().y*0.5);
+    // The font line box includes asymmetric ascender/descender space.
+    // Center the actual glyphs vertically while preserving right alignment.
+    let visible=notice.text.mesh_bounds;
+    let glyph_center_y=if visible.is_positive(){visible.center().y}else{notice.text.size().y*0.5};
+    let pos=egui::pos2(text.right()-notice.text.size().x,text.center().y-glyph_center_y);
     ui.painter().with_shared_clip(text).galley(pos,notice.text.clone(),ink);
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("modal master footer notice",text,ui.clip_rect(),None);

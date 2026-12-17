@@ -211,6 +211,19 @@ mod modal_safe_position_tests {
                         assert!(footer.contains_rect(response.rect));
                         assert!(actions.clip_rect().contains_rect(response.rect));
                     });
+                    let pos=ui.ctx().graphics(|graphics|{
+                        graphics.get(ui.layer_id()).and_then(|list|{
+                            list.all_entries().find_map(|entry|match &entry.shape {
+                                egui::Shape::Text(shape) if std::sync::Arc::ptr_eq(&shape.galley,&notice.text)=>Some(shape.pos),
+                                _=>None,
+                            })
+                        })
+                    }).expect("shared footer paints the notice");
+                    let glyphs=notice.text.mesh_bounds.translate(pos.to_vec2());
+                    let above_ink=glyphs.top()-layout.workspace.bottom();
+                    let below_ink=footer.top()-glyphs.bottom();
+                    assert!((above_ink-below_ink).abs()<=0.5,"visible glyph gaps: {above_ink} / {below_ink}");
+                    assert!(glyphs.top()>=text.top()-0.5 && glyphs.bottom()<=text.bottom()+0.5);
                 }
             });
         });
