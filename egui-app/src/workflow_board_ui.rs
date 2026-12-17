@@ -4,9 +4,7 @@ use crate::ui_layout::geometry::SharedUiClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use eframe::egui::{self, Id, Pos2, Rect, Ui, Vec2};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
-use std::time::Instant;
-#[cfg(test)]
-use std::time::Duration;
+use std::time::{Duration,Instant};
 use crate::{preview_store::WorkingReception, theme};
 use std::collections::{HashMap,HashSet};
 use crate::workflow_board::{BoardSnapshot, GroupRow, ShipmentRow};
@@ -55,6 +53,7 @@ impl PreviewTrigger{
 pub struct BoardUi {
     pub selection:Option<Selection>,
     pub folded:Option<String>,
+    stage_deadlines:HashMap<String,Instant>,
     // Canonical slot identity is unchanged when a draft becomes group:<id>.
     card_order:Vec<String>,
     normal_order:Vec<String>,
@@ -86,7 +85,20 @@ pub enum Event {
     ManagePending(String),
     DeletePending(String),
 }
+const WORKFLOW_STAGE_COOLDOWN:Duration=Duration::from_secs(2);
+
 impl BoardUi{
+    pub(crate) fn start_stage_cooldown(&mut self,group_id:String,ctx:&egui::Context){
+        self.start_stage_cooldown_at(group_id,Instant::now());
+        ctx.request_repaint_after(WORKFLOW_STAGE_COOLDOWN);
+    }
+    fn start_stage_cooldown_at(&mut self,group_id:String,now:Instant){
+        self.stage_deadlines.retain(|_,deadline|*deadline>now);
+        self.stage_deadlines.insert(group_id,now+WORKFLOW_STAGE_COOLDOWN);
+    }
+    pub(crate) fn stage_ready_at(&self,group_id:&str,now:Instant)->bool{
+        self.stage_deadlines.get(group_id).is_none_or(|deadline|now>=*deadline)
+    }
     pub fn stop_preview(&mut self){
         self.preview_pending=None;
         self.preview_active=None;
@@ -347,7 +359,7 @@ fn row(
 }
 fn group_frame(
     ui:&mut Ui,group:&GroupRow,selected:Option<&Selection>,
-    open:bool,in_preview:bool,previewed_id:Option<&str>,writable:bool,
+    open:bool,in_preview:bool,previewed_id:Option<&str>,writable:bool,stage_ready:bool,
     freight_stage_group:Option<&str>,linked_selection:Option<(&str,&str)>,
     trigger:&mut Option<PreviewTrigger>,hovered_row:&mut Option<String>,stage_emphasis:bool,
     previews_allowed:bool
@@ -384,7 +396,8 @@ fn group_frame(
             Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
                 else{stage_name(group.step,group.needs_notice,group.shipments.first()
                     .and_then(|ship|ship.recipient["_stage4Action"].as_str()))}),
-            (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,can_undo,in_preview
+            stage_ready && (writable || freight_stage_group==Some(group.id.as_str())) &&
+                !group.transferred,can_undo,in_preview
         );
         if advance_clicked{event=Some(Event::AdvanceGroup(group.id.clone()));}
         if undo_clicked{event=Some(Event::UndoGroup(group.id.clone()));}
@@ -737,6 +750,7 @@ pub fn show(
     allow_pending_hover_switch:bool,
     active_recipient_id:Option<&str>,linked_selection:Option<(&str,&str)>
 )->Option<Event>{
+    let stage_time=Instant::now();
     // Prevent implicit vertical item spacing from doubling the explicit
     // WORKFLOW_CARD_GAP between order bundles. This is scoped to the list
     // inside its own ScrollArea; workflow_card restores internal spacing.
@@ -783,7 +797,7 @@ pub fn show(
             }
             let mut ignored_row=None;
             if let Some(value)=group_frame(ui,group,current,open,false,None,
-                writable,freight_stage_group,linked_selection,&mut trigger,&mut ignored_row,
+                writable,state.stage_ready_at(&group.id,stage_time),freight_stage_group,linked_selection,&mut trigger,&mut ignored_row,
                 state.active_stage_preview()==Some(group.id.as_str()),previews_allowed){
                 match value{
                     Event::ToggleGroup(id)=>{
@@ -818,7 +832,7 @@ pub fn show(
                 ui.available_width()));
         }
         if let Some(value)=pending_frame(
-            ui,draft,selected,open,false,writable,name,
+            ui,draft,selected,open,false,writable && state.stage_ready_at(&format!("group:{}",draft.id),stage_time),name,
             if selected{active_recipient_id}else{None},
             state.pending_visible.as_ref(),
             linked_selection,
@@ -848,7 +862,7 @@ pub fn show(
             overlay_ui.use_owner_pane_clip(pane_clip);
             overlay_ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             overlay_event=pending_frame(
-                overlay_ui,draft,false,true,true,writable,name,None,
+                overlay_ui,draft,false,true,true,writable && state.stage_ready_at(&format!("group:{}",draft.id),stage_time),name,None,
                 state.pending_visible.as_ref(),linked_selection,&mut overlay_hover,&mut overlay_trigger,previews_allowed
             );
         });
@@ -890,7 +904,7 @@ pub fn show(
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             overlay_event=group_frame(
                 ui,group,current,true,true,state.preview_shipment.as_deref(),
-                writable,freight_stage_group,linked_selection,&mut overlay_trigger,&mut hovered_row,
+                writable,state.stage_ready_at(&group.id,stage_time),freight_stage_group,linked_selection,&mut overlay_trigger,&mut hovered_row,
                 state.active_stage_preview()==Some(group.id.as_str()),previews_allowed
             );
         });
@@ -971,6 +985,18 @@ mod shipment_list_tests {
         }
     }
     #[test]
+    fn workflow_stage_cooldown_ends_at_two_seconds_and_only_affects_the_same_order(){
+        let now=Instant::now();
+        let mut state=BoardUi::default();
+        state.start_stage_cooldown_at("group:first".into(),now);
+        let ready=|id,millis|state.stage_ready_at(id,now+Duration::from_millis(millis));
+        assert!(!ready("group:first",0));
+        assert!(!ready("group:first",1999));
+        assert!(ready("group:first",2000));
+        assert!(ready("group:second",0));
+    }
+
+    #[test]
     fn actual_workflow_card_rows_require_pointer_click_for_selection(){
         use crate::ui_test_support::{test_context,begin_component_geometry,finish_component_geometry};
         use serde_json::json;
@@ -990,6 +1016,37 @@ mod shipment_list_tests {
             automatic_payment_issues:vec![],issues:vec![],
         };
         let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,650.0));
+        // A locked stage is a real disabled control, even when there is a
+        // freight edit that would normally leave the advance action available.
+        for (in_preview,stage_ready,writable) in [
+            (false,false,true),(true,false,true),(false,false,false),(false,true,true)
+        ]{
+            let ctx=test_context();
+            let draw=|events|{
+                let mut event=None;
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        event=group_frame(ui,&group,None,false,in_preview,None,writable,stage_ready,
+                            Some(group.id.as_str()),None,&mut None,&mut None,false,true);
+                    });
+                });
+                event
+            };
+            assert!(draw(vec![]).is_none());
+            let stage=ctx.read_response(workflow_widget_id("workflow-stage-button",&group.id,in_preview)).unwrap();
+            assert_eq!(stage.sense.senses_click(),stage_ready);
+            let pos=stage.rect.center();
+            let pointer=|pressed|egui::Event::PointerButton{
+                pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE
+            };
+            assert!(draw(vec![egui::Event::PointerMoved(pos),pointer(true)]).is_none());
+            let event=draw(vec![pointer(false)]);
+            if stage_ready{
+                assert!(matches!(event,Some(Event::AdvanceGroup(id)) if id==group.id));
+            }else{
+                assert!(event.is_none(),"disabled stage cannot dispatch or select the card");
+            }
+        }
         // Confirmed base/preview, pending analysis, analyzed recipient,
         // analysis pending in the hover clone, stale and zero-recipient results, empty.
         for case in 0..8{
@@ -1021,7 +1078,7 @@ mod shipment_list_tests {
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(390.0);
                         event=if case<2{
-                            group_frame(ui,&group,None,true,case==1,None,true,None,None,
+                            group_frame(ui,&group,None,true,case==1,None,true,true,None,None,
                                 &mut None,&mut hovered_row,false,true)
                         }else{
                             pending_frame(ui,&draft,false,true,case==4,true,"합성 거래처",None,None,None,

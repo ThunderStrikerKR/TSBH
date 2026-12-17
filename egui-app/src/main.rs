@@ -1422,7 +1422,6 @@ struct BandoEgui {
     pending_stage_display:Option<workflow_board_ui::PendingTarget>,
     // React's original stage safety rule: repeated stage taps within 2s
     // must not silently advance the same group twice.
-    workflow_stage_deadlines: HashMap<String, Instant>,
     workflow_dialog: Option<WorkflowDialog>,
     workflow_manage_target: String,
     workflow_manage_ack: bool,
@@ -1575,7 +1574,6 @@ impl BandoEgui {
             pending_draft_confirmation:None,
             committed_draft_handoff:None,
             pending_stage_display:None,
-            workflow_stage_deadlines: HashMap::new(),
             workflow_dialog: None,
             workflow_manage_target: String::new(),
             workflow_manage_ack: false,
@@ -10459,6 +10457,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// stale quote: submit the cell, wait for its native reducer result, then
     /// continue through start_draft_confirmation().
     fn request_draft_confirmation(&mut self,order_id:&str,ctx:&egui::Context){
+        if !self.workflow_stage_ready(&format!("group:{order_id}")){return;}
         if self.pending_draft_delete.as_ref().is_some_and(|(id,_)|id==order_id){
             floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Info,
                 "발주서 삭제를 저장하고 있습니다.");
@@ -10546,6 +10545,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// overlays the full Rust Order and commits confirmation + workflow in one
     /// revision-checked SQLite transaction.
     fn start_draft_confirmation(&mut self,order_id:&str,ctx:&egui::Context){
+        let group_id=format!("group:{order_id}");
+        if !self.workflow_stage_ready(&group_id){return;}
         match self.pending_card_job_admission(ReceptionJob::WorkflowAction,order_id){
             JobAdmission::Conflict(blocker)=>{
                 floating_notice::publish(
@@ -10597,15 +10598,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
                 "현재 발주서의 금액을 확인할 수 없습니다. 거래처 또는 판매 경로를 다시 선택하세요."
-            );
-            return;
-        }
-        let group_id=format!("group:{}",source.id);
-        if self.workflow_stage_deadlines.get(&group_id)
-            .is_some_and(|deadline|Instant::now()<*deadline){
-            floating_notice::publish(
-                ctx,"reception.workflow",floating_notice::Tone::Error,
-                "주문 확인 직후입니다. 잠시 후 다시 진행하세요."
             );
             return;
         }
@@ -10708,6 +10700,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         target_group_id:Option<&str>,ack:bool,extra:serde_json::Value,
         ctx:&egui::Context
     ){
+        if matches!(action,"advance_group"|"confirm_group_payment"|"process_group")
+            && !self.workflow_stage_ready(group_id){return;}
         if let JobAdmission::Conflict(blocker)=self.reception_job_admission(
             ReceptionJob::WorkflowAction,false
         ){
@@ -10721,15 +10715,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
                 "주문 변경을 허용한 기존 Tauri 업무 DB가 필요합니다."
-            );
-            return;
-        }
-        if matches!(action,"advance_group"|"confirm_group_payment"|"process_group")
-            && self.workflow_stage_deadlines.get(group_id)
-                .is_some_and(|deadline|Instant::now()<*deadline){
-            floating_notice::publish(
-                ctx,"reception.workflow",floating_notice::Tone::Error,
-                "단계 변경 직후입니다. 잠시 후 다시 진행하세요."
             );
             return;
         }
@@ -10930,10 +10915,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     "advance_group"|"confirm_group_payment"|"process_group"|
                     "confirm_reception"
                 ){
-                    self.workflow_stage_deadlines.insert(
-                        group_id.clone(),Instant::now()+Duration::from_secs(2)
-                    );
-                    ctx.request_repaint_after(Duration::from_secs(2));
+                    self.workflow_ui.start_stage_cooldown(group_id.clone(),ctx);
                 }
                 // Keep the previous selection until the verified projection
                 // arrives, even for deletion/regrouping. Reconcile by stable ID.
@@ -11399,7 +11381,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 let external=self.workflow_snapshot.as_ref().and_then(|board|board.groups.iter()
                     .find(|g|g.id==id)).and_then(|g|g.external_payment_amount());
                 let title=if payment_choice||external.is_some(){"결제 확인"}else{"계좌 안내 완료 확인"};
-                let stage_ready=self.workflow_stage_deadlines.get(&id).is_none_or(|deadline|Instant::now()>=*deadline);
+                let stage_ready=self.workflow_stage_ready(&id);
                 crate::popup::show_decision_window(ctx,title,"egui-workflow-payment-confirm",work_area,|ui|{
                     crate::popup::decision_workspace(ui,|decision|{
                         close=decision.header(title,"돌아가기",self.workflow_action.is_none()
@@ -11427,7 +11409,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 if crate::button::action(buttons,"입금 대기",ButtonRole::Standard,!busy).clicked(){close=true;}
                             }else if crate::button::action(
                                 buttons,if external.is_some(){"계좌 안내 완료"}else{"전달 완료로 처리"},if external.is_some(){ButtonRole::Standard}else{ButtonRole::Primary},
-                                writable && !busy
+                                writable && !busy && stage_ready
                             ).clicked(){
                                 command=Some((
                                     "advance_group".into(),id.clone(),
@@ -11535,8 +11517,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
+    fn workflow_stage_ready(&self,group_id:&str)->bool{
+        self.workflow_ui.stage_ready_at(group_id,Instant::now())
+    }
+
     fn advance_workflow_group(&mut self,id:&str,ctx:&egui::Context){
-        if !self.workflow_mutation_ready(){return;}
+        if !self.workflow_stage_ready(id) || !self.workflow_mutation_ready(){return;}
         if self.focus_first_missing_workflow_freight(id,ctx){return;}
         let Some(group)=self.workflow_snapshot.as_ref()
             .and_then(|board|board.groups.iter().find(|group|group.id==id))
@@ -11631,6 +11617,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.workflow_dialog=Some(WorkflowDialog::DeleteGroup(id));
             }
             Some(workflow_board_ui::Event::AdvanceGroup(id))=>{
+                if !self.workflow_stage_ready(&id){return;}
                 self.retain_workflow_stage_target(&id);
                 let editing=self.workflow_freight_editor.as_ref()
                     .or(self.submitted_workflow_freight.as_ref())
@@ -13085,6 +13072,8 @@ mod client_chooser_async_handoff_tests {
 #[cfg(test)]
 mod reception_workflow_admission_integration_tests {
     use super::*;
+
+
 
     fn draft(id:&str)->WorkingReception {
         WorkingReception {
