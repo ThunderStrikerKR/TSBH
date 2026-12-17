@@ -43,7 +43,7 @@ mod reception_cod_selector_tests {
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(width);
                         amount=reception_freight_row_controls(ui,"운임",
-                            Some(3000),Some(false),true,collect_visible,true,false).amount_rect;
+                            Some(3000),Some(false),true,collect_visible,true,false,Default::default()).amount_rect;
                     });
                 });
                 let cod=crate::ui_test_support::painted_text_rects(&output,"선불");
@@ -163,7 +163,14 @@ mod management_dropdown_unification_tests {
                 "{name} still contains a screen-local native ComboBox");
             let shared=source.matches("management_dropdown(").count()
                 +source.matches("management_status_dropdown(").count()
-                +source.matches("management_dropdown_values(").count();
+                +source.matches("management_dropdown_values(").count()
+                +if name=="client_manager"{
+                    // Client forms use the shared field wrapper around the same dropdown.
+                    let owner=include_str!("../settings_layout.rs").split_once("fn form_selection_controls").unwrap().1
+                        .split_once("fn form_checkbox_controls").unwrap().0;
+                    assert!(owner.contains("crate::dropdown::management_dropdown("));
+                    source.matches("settings_layout::form_selection_controls(").count()
+                }else{0};
             assert!(shared>=minimum,
                 "{name} lost a shared single-select call");
         }

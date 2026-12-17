@@ -3813,11 +3813,14 @@ impl BandoEgui {
                 let field=link_key.as_deref()
                     .and_then(|key|key.rsplit_once(':').map(|(_,field)|field))
                     .unwrap_or(if item_id.is_some(){"product"}else{"name"});
-                if kind=="SALE_STATUS"{
+                let model_review=review_panel::notice::model_resolution_kind(&kind);
+                if kind=="SALE_STATUS"||model_review{
                     if let Some(id)=item_id.as_deref(){
                         self.open_item_editor(&recipient_id,id,ctx);
-                        if let Some(editor)=self.item_editor.as_mut(){
-                            editor.open_search(Arc::clone(&self.gateway),ctx);
+                        if let Some(editor)=self.item_editor.as_mut()
+                            .filter(|editor|editor.recipient_id==recipient_id && editor.item_id==id){
+                            if model_review{editor.open_review_picker(Arc::clone(&self.gateway),ctx);}
+                            else{editor.open_search(Arc::clone(&self.gateway),ctx);}
                             return;
                         }
                     }
@@ -3855,9 +3858,7 @@ impl BandoEgui {
                     }
                 }
                 let manual=matches!(kind.as_str(),
-                    "ITEM"|"OPTION"|
-                    "MODEL"|"MODEL_CHOICE"|"ALIAS_CONFLICT"|
-                    "CATEGORY_CONFLICT"|"QUANTITY_LINK"|"MODEL_CONFIRM");
+                    "ITEM"|"OPTION"|"QUANTITY_LINK");
                 if manual{
                     let direct=self.active_id.as_deref()
                         .and_then(|id|self.drafts.iter().find(|row|row.id==id))
@@ -8986,7 +8987,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             && self.workflow_freight_editor.is_none()
                                             && self.confirmed_cell.is_none();
                                         crate::composite_reception::reception_delivery_grid(contents,|contents|{
-                                            for origin in &origins{
+                                            let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
+                                                .or_else(||current_method.filter(|_|ship.recipient["_quickDeliveryEditable"]!=true).map(|_|&[][..]))
+                                                .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
+                                            let options=crate::composite_reception::DeliveryOptions{
+                                                quick:Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true))),
+                                                methods,remote:remote_origin.as_ref().map(|_|(Some(remote_checked),controls_editable&&ship.recipient["quickDelivery"]!=true)),
+                                            };
+                                            let mut delivery=crate::composite_reception::DeliveryChange::default();
+                                            if origins.is_empty(){
+                                                delivery=crate::composite_reception::reception_delivery_options_only(contents,options);
+                                            }
+                                            for (index,origin) in origins.iter().enumerate(){
                                                 let label=if origins.len()==1{"운임".to_owned()}
                                                     else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))};
                                                 let amount=ship.display_charges.get(origin)
@@ -9003,8 +9015,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                         e.origin.as_str()==origin.as_str());
                                                 let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                     contents,&label,amount,collect_visible.then_some(ship.collect),
-                                                    amount_editable,collect_visible,controls_editable,(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
+                                                    amount_editable,collect_visible,controls_editable,(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true),
+                                                    if index==0{options}else{Default::default()}
                                                 );
+                                                if index==0{delivery=freight_actions.delivery;}
                                                 if freight_actions.amount_clicked{
                                                     workflow_freight_open=Some((
                                                         ship.id.clone(),origin.clone(),
@@ -9059,14 +9073,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                             let origin=ship.recipient.get("dispatchOrigin")
                                                 .and_then(serde_json::Value::as_str);
-                                            let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
-                                                .or_else(||current_method.filter(|_|ship.recipient["_quickDeliveryEditable"]!=true).map(|_|&[][..]))
-                                                .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
-                                            let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
-                                                contents,origin,origin_editable,
-                                                Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true))),methods,
-                                                remote_origin.as_ref().map(|_|(Some(remote_checked),controls_editable&&ship.recipient["quickDelivery"]!=true))
-                                            );
+                                            let next_origin=crate::composite_reception::reception_item_origin_action_editable(contents,origin,origin_editable);
+                                            let crate::composite_reception::DeliveryChange{quick,method,remote_clicked:remote_changed}=delivery;
                                             if let (true,Some(origin))=(remote_changed,remote_origin){
                                                 workflow_freight_option=Some((origin,serde_json::json!({"remoteChecked":!remote_checked})));
                                             }
@@ -9451,12 +9459,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                         fee,
                                                         collect_visible.then_some(collect),
                                                         false,collect_visible,false,
-                                                        indexed_freight_exempt(quote_index.as_deref(),row)
+                                                        indexed_freight_exempt(quote_index.as_deref(),row),
+                                                        crate::composite_reception::DeliveryOptions{
+                                                            quick:current_method.is_none().then_some((row["quickDelivery"]==true,false)),
+                                                            methods:current_method.map(|method|(&[][..],method,false)),
+                                                            remote:parcel_controls.then_some((remote,false)),
+                                                        }
                                                     );
-                                                    crate::composite_reception::reception_origin_and_method(
-                                                        contents,origin,false,current_method.is_none().then_some((row["quickDelivery"]==true,false)),
-                                                        current_method.map(|method|(&[][..],method,false)),
-                                                        parcel_controls.then_some((remote,false)));
+                                                    crate::composite_reception::reception_item_origin_action_editable(contents,origin,false);
                                                 });
                                             }
                                 }
@@ -9959,12 +9969,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         // Adding products belongs to the section header,
                                         // not to the scrollable freight and item content.
                                         let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
+                                            let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
+                                                .zip(current_method).map(|(methods,current)|(methods,current,editable));
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 items_ui,"운임",line_fee,cod,
                                                 editable&&!uses_item_origins(recipient),collect_visible,editable,
                                                 (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                     self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
-                                                    self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
+                                                    self.order_type==OrderType::Retail,recipient["quickDelivery"]==true),
+                                                crate::composite_reception::DeliveryOptions{
+                                                    quick:Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),
+                                                    methods,remote:parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)),
+                                                }
                                             );
                                             if freight_actions.amount_clicked{
                                                 inline_open=Some((
@@ -10009,11 +10025,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     inline_commit=true;
                                                 }
                                             }
-                                            let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
-                                                .zip(current_method).map(|(methods,current)|(methods,current,editable));
-                                            crate::composite_reception::reception_origin_and_method(
-                                                items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),methods,
-                                                parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)))
+                                            let next_origin=crate::composite_reception::reception_item_origin_action_editable(items_ui,origin,editable);
+                                            (next_origin,freight_actions.delivery.quick,freight_actions.delivery.method,freight_actions.delivery.remote_clicked)
                                         });
                                         if remote_changed{
                                             inline_command=Some((

@@ -722,12 +722,13 @@ mod reception_state_layout_invariance_tests{
                     ("amount",cells.amount.rect)]);
                 ui.add_space(theme::SPACE_8);
                 let freight=reception_freight_row_controls(
-                    ui,"운임",Some(3000),Some(false),editable,true,editable,false
+                    ui,"운임",Some(3000),Some(false),editable,true,editable,false,
+                    crate::composite_reception::DeliveryOptions{quick:Some((false,editable)),remote:Some((Some(false),editable)),..Default::default()}
                 );
                 rects.push(("freight amount",freight.amount_rect.expect("freight amount slot")));
                 ui.add_space(theme::SPACE_8);
                 let origin=ui.cursor().top();
-                crate::composite_reception::reception_origin_and_method(ui,Some("FACTORY"),editable,Some((false,editable)),None,Some((Some(false),editable)));
+                crate::composite_reception::reception_item_origin_action_editable(ui,Some("FACTORY"),editable);
                 rects.push(("origin row",Rect::from_min_max(
                     egui::pos2(ui.min_rect().left(),origin),
                     egui::pos2(ui.min_rect().right(),ui.cursor().top())

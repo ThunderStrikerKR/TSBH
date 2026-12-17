@@ -4275,7 +4275,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     expect(render,"reception_section_with_header(",3);
     for(const [ui,title] of [["source_ui","발주 원문"],["sheet","배송 정보"],["sheet","품목 및 운임"]])
       expect(render,"crate::card::reception_section_with_header("+ui+","+JSON.stringify(title)+",");
-    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_origin_and_method(","reception_recipient_navigator_with_feedback("]);
+    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_item_origin_action_editable(","reception_recipient_navigator_with_feedback("]);
     for(const shared of ["crate::table::inline(","reception_item_row(","reception_item_numeric_editor(","reception_freight_row_controls(","show_selection_modal("]){
       expect(intake,shared);expect(manual,shared);
     }

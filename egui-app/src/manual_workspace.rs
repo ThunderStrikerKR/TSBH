@@ -2852,12 +2852,18 @@ impl ManualWorkspace {
                                                             let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                             let remote_ready=remote_value.is_some()&&parcel_controls;
                                                             crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
+                                                                let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
+                                                                    .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
                                                                 let freight=crate::composite_reception::reception_freight_row_controls(
                                                                     items_ui,"운임",
                                                                     crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                     collect_visible.then_some(code=="020"),
                                                                     can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,
-                                                                    (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
+                                                                    (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true),
+                                                                    crate::composite_reception::DeliveryOptions{
+                                                                        quick:Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),
+                                                                        methods,remote:parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)),
+                                                                    }
                                                                 );
                                                                 if freight.amount_clicked {
                                                                     self.queue_cell_selection(
@@ -2896,11 +2902,8 @@ impl ManualWorkspace {
                                                                     ));
                                                                 }
                                                                 let origin=text(row,"dispatchOrigin");
-                                                                let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
-                                                                    .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
-                                                                let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
-                                                                    items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods,
-                                                                    parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)));
+                                                                let next_origin=crate::composite_reception::reception_item_origin_action_editable(items_ui,Some(origin),can_mutate);
+                                                                let crate::composite_reception::DeliveryChange{quick,method,remote_clicked:remote_changed}=freight.delivery;
                                                                 if remote_changed {
                                                                     chosen=Some(("set_manual_delivery_option".into(),
                                                                         json!({"cell":{"recipientId":rid,"field":"remoteDelivery"},"value":!remote})));
@@ -4079,7 +4082,7 @@ mod manual_workspace_modal_routing_tests {
             "the shared fixed viewport owns the right card scroll and body height");
         assert!(layout.contains("reception_freight_row_controls("),
             "freight controls must use the Reception component in the scroll");
-        assert!(layout.contains("reception_origin_and_method("),
+        assert!(layout.contains("reception_item_origin_action_editable("),
             "dispatch origin must stay inside the product/freight card");
         assert!(layout.contains("self.selected_field==\"shippingCharge\""),
             "freight direct editing must remain accessible");
@@ -4110,7 +4113,7 @@ mod manual_workspace_modal_routing_tests {
             "reception_item_row(",
             "reception_item_header_action(",
             "reception_freight_row_controls(",
-            "reception_origin_and_method(",
+            "reception_item_origin_action_editable(",
             "reception_recipient_navigator_with_feedback("
         ] {
             assert!(render.contains(common),"{common} is not reused");

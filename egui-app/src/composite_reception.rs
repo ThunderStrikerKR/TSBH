@@ -452,9 +452,27 @@ pub struct ReceptionFreightEdit {
     pub amount_clicked:bool,
     pub amount_click_pos:Option<egui::Pos2>,
     pub collect_clicked:bool,
+    pub delivery:DeliveryChange,
 }
 
-// Common label column for freight, delivery options, and dispatch origin.
+#[derive(Clone,Copy,Default)]
+pub(crate) struct DeliveryOptions<'a>{
+    pub quick:Option<(bool,bool)>,
+    pub methods:Option<(&'a [serde_json::Value],&'a str,bool)>,
+    pub remote:Option<(Option<bool>,bool)>,
+}
+impl DeliveryOptions<'_>{
+    fn minimum_width(self)->f32{
+        let primary=if self.methods.is_some(){120.0}else if self.quick.is_some(){80.0}else{0.0};
+        primary+self.remote.map_or(0.0,|_|94.0)+if primary>0.0&&self.remote.is_some(){theme::SPACING}else{0.0}
+    }
+}
+#[derive(Default)]
+pub(crate) struct DeliveryChange{
+    pub quick:Option<bool>,pub method:Option<String>,pub remote_clicked:bool,
+}
+
+// Common label column for freight and dispatch origin.
 const DELIVERY_LABEL_WIDTH:f32=84.0;
 
 pub(crate) fn reception_delivery_grid<R>(ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R)->R{
@@ -483,13 +501,16 @@ impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
 }
 pub fn reception_freight_row_controls(
     ui:&mut Ui,label:&str,amount:Option<i64>,collect:Option<bool>,
-    amount_editable:bool,collect_visible:bool,collect_editable:bool,state:impl Into<FreightRowState>
+    amount_editable:bool,collect_visible:bool,collect_editable:bool,state:impl Into<FreightRowState>,
+    options:DeliveryOptions<'_>,
 )->ReceptionFreightEdit{
     let FreightRowState{exempt,required,editing,editable_exempt,quick}=state.into();
     let mut clicked=false;
     let mut amount_click_pos=None;
     let mut collect_clicked=false;
     let mut amount_rect=None;
+    let mut delivery=DeliveryChange::default();
+    let mut needs_option_line=false;
     let mut amount_text=amount
         .map(money_edit_text)
         .unwrap_or_else(||RECEPTION_MONEY_PENDING.to_owned());
@@ -526,7 +547,12 @@ pub fn reception_freight_row_controls(
             let (changed,_)=reception_cod_dropdown(slot,collect,(collect_visible&&collect_editable,review));
             collect_clicked=collect_visible&&changed;
         });
+        if options.minimum_width()>0.0{
+            needs_option_line=line.available_size_before_wrap().x<options.minimum_width();
+            if !needs_option_line{delivery=delivery_option_controls(line,options);}
+        }
     });
+    if needs_option_line{delivery=reception_delivery_options_only(ui,options);}
     if let Some(rect)=amount_rect{
         crate::one_touch::reveal_target(ui,crate::one_touch::Stage::Freight,rect);
     }
@@ -534,55 +560,53 @@ pub fn reception_freight_row_controls(
     if let Some(rect)=amount_rect{crate::ui_test_support::record("freight amount",rect);}
     ReceptionFreightEdit {
         amount_rect,amount_clicked:clicked,amount_click_pos,
-        collect_clicked,
+        collect_clicked,delivery,
     }
 }
 
 
-/// Render shared delivery options and the origin row. A missing option is hidden;
-/// a present option can remain visibly disabled while a write is pending.
-pub(crate) fn reception_origin_and_method(
-    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>,
-    methods:Option<(&[serde_json::Value],&str,bool)>,remote:Option<(Option<bool>,bool)>
-)->(Option<String>,Option<bool>,Option<String>,bool){
+/// The ordinary inline row owns both freight and its options. On a genuinely
+/// narrow pane keep the options reachable on an unlabeled continuation line.
+pub(crate) fn reception_delivery_options_only(ui:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
+    if options.minimum_width()<=0.0{return DeliveryChange::default();}
+    crate::popup::worksheet_labeled_grid_row(ui,"",DELIVERY_LABEL_WIDTH,|bar|delivery_option_controls(bar,options))
+}
+
+fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
+    let DeliveryOptions{quick,methods,remote}=options;
     let mut quick_change=None;
     let mut method_change=None;
     let mut remote_clicked=false;
-    if remote.is_some()||methods.is_some()||quick.is_some(){
-        crate::popup::worksheet_labeled_grid_row(ui,"배송 옵션",DELIVERY_LABEL_WIDTH,|bar|{
-            if let Some((methods,current,enabled))=methods{
-                let mut selected=current.to_owned();
-                let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
-                if methods.len()<=1{
-                    bar.label(typography::caption(caption));
-                }else{
-                    let width=bar.available_width().min(115.0).max(1.0);
-                    crate::dropdown::management_dropdown(bar,caption,width,enabled,|menu|{
-                        for code in methods.iter().filter_map(|m|m.as_str()){
-                            if let Some(label)=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(code){
-                                crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
-                            }
-                        }
-                    });
-                    if selected!=current{method_change=Some(selected);}
+    if let Some((methods,current,enabled))=methods{
+        let mut selected=current.to_owned();
+        let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
+        if methods.len()<=1{
+            bar.label(typography::caption(caption));
+        }else{
+            let width=bar.available_width().min(115.0).max(1.0);
+            crate::dropdown::management_dropdown(bar,caption,width,enabled,|menu|{
+                for code in methods.iter().filter_map(|m|m.as_str()){
+                    if let Some(label)=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(code){
+                        crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
+                    }
                 }
-            }else if let Some((mut checked,enabled))=quick{
-                let response=checkbox(bar,&mut checked,"퀵 배송",enabled);
-                if response.changed(){quick_change=Some(checked);}
-                #[cfg(test)]
-                crate::ui_test_support::record("quick option",response.rect);
-            }
-            if let Some((checked,enabled))=remote{
-                let mut value=checked.unwrap_or(false);
-                let response=checkbox(bar,&mut value,"도서/산간",enabled&&checked.is_some());
-                remote_clicked=response.changed();
-                #[cfg(test)]
-                crate::ui_test_support::record("remote option",response.rect);
-            }
-        });
+            });
+            if selected!=current{method_change=Some(selected);}
+        }
+    }else if let Some((mut checked,enabled))=quick{
+        let response=checkbox(bar,&mut checked,"퀵 배송",enabled);
+        if response.changed(){quick_change=Some(checked);}
+        #[cfg(test)]
+        crate::ui_test_support::record("quick option",response.rect);
     }
-    let origin=reception_item_origin_action_editable(ui,dispatch_origin,editable);
-    (origin,quick_change,method_change,remote_clicked)
+    if let Some((checked,enabled))=remote{
+        let mut value=checked.unwrap_or(false);
+        let response=checkbox(bar,&mut value,"도서/산간",enabled&&checked.is_some());
+        remote_clicked=response.changed();
+        #[cfg(test)]
+        crate::ui_test_support::record("remote option",response.rect);
+    }
+    DeliveryChange{quick:quick_change,method:method_change,remote_clicked}
 }
 
 pub fn reception_item_origin_action_editable(ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool)->Option<String>{
@@ -720,7 +744,7 @@ mod delivery_layout_tests{
 
     #[test]
     fn delivery_labels_share_a_grid_and_checkbox_states_are_independent(){
-        for width in [310.0,420.0,760.0]{
+        for width in [310.0,420.0,590.0,760.0]{
             let ctx=test_context();
             let paint=|events:Vec<Event>|{
                 let mut results=(None,None,None,false);
@@ -734,8 +758,10 @@ mod delivery_layout_tests{
                         // Deliberately set a mismatched parent gap; the form owns its rhythm.
                         ui.spacing_mut().item_spacing.y=theme::SPACE_2;
                         results=reception_delivery_grid(ui,|ui|{
-                            reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false);
-                            reception_origin_and_method(ui,Some("FACTORY"),true,Some((false,true)),None,Some((Some(false),true)))
+                            let freight=reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false,
+                                DeliveryOptions{quick:Some((false,true)),remote:Some((Some(false),true)),..Default::default()});
+                            let origin=reception_item_origin_action_editable(ui,Some("FACTORY"),true);
+                            (origin,freight.delivery.quick,freight.delivery.method,freight.delivery.remote_clicked)
                         });
                         samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
                     });
@@ -749,20 +775,27 @@ mod delivery_layout_tests{
             let dividers=rects("editor grid divider");
             let labels=rects("form label");
             assert_eq!(dividers.len(),1,"one continuous rule at width {width}");
-            assert_eq!(labels.len(),3);
+            assert_eq!(labels.len(),if width>=590.0{2}else{3});
             let spacing=theme::INPUT_HEIGHT+theme::SPACING;
             assert!(labels.windows(2).all(|pair|(pair[1].center().y-pair[0].center().y-spacing).abs()<1.0));
             assert!((dividers[0].top()-labels[0].top()).abs()<1.0);
-            assert!((dividers[0].bottom()-labels[2].bottom()).abs()<1.0);
+            assert!((dividers[0].bottom()-labels.last().unwrap().bottom()).abs()<1.0);
             let get=|name|samples.iter().find(|s|s.0==name).unwrap().1;
             let price=get("freight amount");
             let remote=get("remote option");
             let quick=get("quick option");
             let origin=get("dispatch button");
-            assert!((price.left()-quick.left()).abs()<1.0);
+            if width>=590.0{
+                assert!((price.center().y-quick.center().y).abs()<1.0);
+                assert!(quick.left()>price.right());
+            }else{
+                assert!(price.bottom()<=quick.top());
+                assert!((price.left()-quick.left()).abs()<1.0);
+            }
+            assert!(remote.right()<width);
             assert!(dividers[0].right()<price.left());
             assert!((price.left()-origin.left()).abs()<1.0);
-            assert!(price.bottom()<=remote.top()&&remote.bottom()<=origin.top());
+            assert!(remote.bottom()<=origin.top());
             assert!((remote.center().y-quick.center().y).abs()<1.0&&quick.right()<remote.left());
             let segments:Vec<_>=samples.iter().filter(|s|s.0=="dispatch button").map(|s|s.1).collect();
             assert_eq!(segments.len(),2);

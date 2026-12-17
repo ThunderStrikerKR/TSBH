@@ -58,6 +58,7 @@ pub struct ItemEditor{
     initial:Value,
     initial_price:Option<i64>,
     manual_draft:bool,
+    review_picker:bool,
     replacement:Option<Value>,
     search:Option<ProductManager>,
     original_catalog_product:Option<Value>,
@@ -78,7 +79,7 @@ impl ItemEditor{
         Self{
             order_id,source_raw,recipient_id,item_id,client_id,
             initial:item,initial_price:price,manual_draft:false,replacement:None,
-            search:None,original_catalog_product:None,
+            search:None,original_catalog_product:None,review_picker:false,
             photo_read:Default::default(),photo_requested:false,
             photos:ProductImageCache::default(),
             confirm_delete:false,delete_only:false,confirm_discard:false,
@@ -92,8 +93,13 @@ impl ItemEditor{
         self.manual_draft &&
             (field(&self.initial,"productId").is_empty() || field(&self.initial,"variantId").is_empty())
     }
+    fn standalone_picker(&self)->bool{self.review_picker||self.direct_manual_search()}
+    pub(crate) fn open_review_picker(&mut self,gateway:Arc<dyn BandoGateway>,ctx:&Context){
+        self.review_picker=true;
+        self.open_search(gateway,ctx);
+    }
     pub fn top_window_id(&self)->&'static str{
-        if !self.delete_only && (self.direct_manual_search() || self.search.is_some()){
+        if !self.delete_only && (self.standalone_picker() || self.search.is_some()){
             "native-manual-product-search"
         }
         else if self.confirm_delete || self.delete_only{"reception-item-delete-confirm"}
@@ -102,7 +108,7 @@ impl ItemEditor{
     }
     pub fn escape(&mut self,busy:bool)->Option<Event>{
         if busy{return None;}
-        if !self.delete_only && self.direct_manual_search(){
+        if !self.delete_only && self.standalone_picker(){
             self.search=None;
             return Some(Event::Closed);
         }
@@ -133,7 +139,10 @@ impl ItemEditor{
             || variants.and_then(|v|v.first())
                 .map(|v|field(v,"id"))
                 !=Some(field(&self.initial,"variantId"));
-        valid_variant && (quantity || self.manual_draft) && product_changed
+        // In issue review, choosing the catalog identity is independent of
+        // the quantity decision and can reaffirm a provisional match.
+        valid_variant && (quantity || self.manual_draft || self.review_picker)
+            && (product_changed || self.review_picker)
     }
     fn close(&mut self)->Option<Event>{
         if self.replacement.is_some(){
@@ -228,7 +237,7 @@ impl ItemEditor{
         // An unresolved draft has no confirmed catalog detail to inspect.
         // Reuse the common picker and return the same Apply event directly;
         // retain it until the native action succeeds (or the user cancels).
-        if self.direct_manual_search(){
+        if self.standalone_picker(){
             if self.search.is_none(){self.open_search(Arc::clone(&gateway),ctx);}
             let (cancelled,product)={
                 let search=self.search.as_mut().expect("manual product picker");
@@ -533,6 +542,26 @@ mod tests{
         assert!(editor.can_apply());
         editor.replacement=Some(json!({"id":"p2","requiresOption":true,"variants":[{"id":"v2"}]}));
         assert!(!editor.can_apply());
+    }
+    #[test]
+    fn review_product_selection_uses_standalone_picker_and_keeps_quantity_independent(){
+        use crate::ui_test_support::{test_context,PopupGeometryGateway};
+        let ctx=test_context();
+        let gateway:Arc<dyn BandoGateway>=Arc::new(PopupGeometryGateway{writable:true});
+        let mut editor=dialog();
+        editor.initial["quantity"]=Value::Null;
+        editor.initial["quantityConfirmed"]=json!(false);
+        let original=editor.initial.clone();
+        editor.open_review_picker(gateway,&ctx);
+        assert!(editor.standalone_picker());
+        assert_eq!(editor.top_window_id(),"native-manual-product-search");
+        assert!(editor.search.is_some());
+        editor.replacement=Some(json!({"id":"p1","variants":[{"id":"v1"}]}));
+        assert!(editor.can_apply());
+        editor.replacement=Some(json!({"id":"p1","variants":[{"id":"v1"},{"id":"v2"}]}));
+        assert!(!editor.can_apply());
+        assert!(matches!(editor.escape(false),Some(Event::Closed)));
+        assert_eq!(editor.initial,original);
     }
     #[test]
     fn unresolved_manual_product_enters_search_without_detail_and_escape_closes(){
