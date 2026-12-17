@@ -34,6 +34,7 @@ fn technical(raw:&str)->bool{
         "게이트웨이","롤백","개발자 모드","개발용 db","내부 id","배정 id","파일 시스템 오류",
         "접수 id","거래처 id","상품 id","주문 id","발주서 id","판매경로 id","송하인 id","주문 묶음 id","발송 건 id","배송 건 id","스냅샷","운임 계산 필드",
         "authorityrevision","recipientid","shipmentid","workingsource",
+        "회신 원본 id","파일 해시","폴더 리디렉션","절대 경로여야",
         "database is locked","database is busy","sqlite_busy","sqlite_locked","database disk image","constraint failed","no such table",
         "no such column","permission denied","access is denied","os error",
         "thread '","failed to","connection refused","unexpected eof","syntax error",
@@ -55,10 +56,12 @@ fn fallback(context:&str)->&'static str{
     else if context=="manual_workspace_error"{"입력 내용을 처리하지 못했습니다. 입력한 상품과 배송 정보를 확인해 주세요."}
     else if context=="workflow_board_read_error"{"최신 주문 상태를 불러오지 못했습니다. 잠시 후 주문을 다시 확인해 주세요."}
     else if context.starts_with("reception.client_chooser"){"거래처를 불러오지 못했습니다. 잠시 후 다시 검색해 주세요."}
-    else if context.starts_with("clients.auto."){"자동 메시지 설정을 처리하지 못했습니다. 저장된 설정을 확인해 주세요."}
-    else if context.starts_with("products.model."){"모델군 정보를 처리하지 못했습니다. 모델군을 다시 조회해 주세요."}
+    else if context.starts_with("clients.automatic.message"){"자동 메시지 설정을 처리하지 못했습니다. 저장된 설정을 확인해 주세요."}
+    else if context.starts_with("products.model"){"모델군 정보를 처리하지 못했습니다. 모델군을 다시 조회해 주세요."}
     else if context=="ocr_learning_error"||context.starts_with("reception.ocr_learning"){"이미지 인식 수정 내용을 기록하지 못했습니다. 수정한 내용을 확인해 주세요."}
     else if context.starts_with("settings.business.lookup"){"사업자 정보를 조회하지 못했습니다. 사업자등록번호를 확인하고 다시 조회해 주세요."}
+    else if context.starts_with("settings.business.apply"){"사업자 정보를 저장하지 못했습니다. 상호와 사업자등록번호를 확인해 주세요."}
+    else if context.starts_with("settings.channel.apply"){"판매 경로를 저장하지 못했습니다. 선택한 사업자와 판매 설정을 확인해 주세요."}
     else if context.starts_with("settings.backup"){"백업 결과를 확인할 수 없습니다. 저장 위치와 백업 파일을 확인해 주세요."}
     else if context.starts_with("reception.preview"){"주문 미리보기를 불러오지 못했습니다. 주문을 다시 선택해 주세요."}
     else if context=="reception.workflow.autosave"{"발주서 변경사항을 자동저장하지 못했습니다. 다시 시도해 주세요."}
@@ -69,9 +72,11 @@ fn fallback(context:&str)->&'static str{
     else if context.starts_with("reception.manual"){"수동 분류를 처리하지 못했습니다. 입력 내용을 확인하고 다시 시도해 주세요."}
     else if context.starts_with("reception.item")||context.starts_with("reception.product"){"상품 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("reception"){"발주서를 처리하지 못했습니다. 다시 시도해 주세요."}
-    else if context=="products.excel.error"||context=="clients.excel.error"{"엑셀 작업을 완료하지 못했습니다. 파일과 처리 내역을 확인해 주세요."}
+    else if context=="products.excel"||context=="clients.excel"{"엑셀 작업을 완료하지 못했습니다. 파일과 처리 내역을 확인해 주세요."}
     else if context.starts_with("excel.reply"){"공장 회신을 처리하지 못했습니다. 회신 파일을 확인해 주세요."}
     else if context.starts_with("excel"){"엑셀 작업을 완료하지 못했습니다. 다시 시도해 주세요."}
+    else if context.starts_with("products.price"){"상품 가격 작업을 완료하지 못했습니다. 상품을 다시 조회해 저장된 가격을 확인해 주세요."}
+    else if context.starts_with("history.quick-phone"){"기사 연락처를 저장하지 못했습니다. 연락처를 확인하고 다시 저장해 주세요."}
     else if context.starts_with("product"){"상품 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("client"){"거래처 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
     else if context.starts_with("freight"){"운임 정보를 처리하지 못했습니다. 다시 시도해 주세요."}
@@ -82,7 +87,9 @@ fn fallback(context:&str)->&'static str{
 }
 fn translated(context:&str,raw:&str)->&'static str{
     let lower=raw.to_ascii_lowercase();
-    if context=="reception.workflow.autosave" && ["접수 id","운임 계산 필드"].iter().any(|term|lower.contains(term)){
+    if context.starts_with("excel.reply") && ["폴더 리디렉션","절대 경로여야"].iter().any(|term|raw.contains(term)){
+        "공장 회신 폴더를 열 수 없습니다. 설정에서 회신 수신 폴더를 다시 선택해 주세요."
+    }else if context=="reception.workflow.autosave" && ["접수 id","운임 계산 필드"].iter().any(|term|lower.contains(term)){
         "발주서 초안을 자동으로 저장하지 못했습니다. 창을 닫기 전에 발주 원문과 수정 내용을 따로 보관해 주세요."
     }else if ["revision","리비전","cas"].iter().any(|term|lower.contains(term))&&
        ["충돌","변경","불일치","stale","conflict","mismatch"].iter().any(|term|lower.contains(term)){
@@ -98,6 +105,10 @@ fn translated(context:&str,raw:&str)->&'static str{
     }else{fallback(context)}
 }
 pub fn display<'a>(context:&str,raw:&'a str)->Cow<'a,str>{
+    if context.starts_with("excel.reply") && raw.starts_with("회신 DB 저장 완료, 보관함 복사 실패:"){
+        diagnostic(context,raw);
+        return Cow::Borrowed("공장 회신은 반영했지만 원본을 보관함에 복사하지 못했습니다. 회신 파일은 그대로 두고 보관함 폴더를 확인해 주세요.");
+    }
     if !technical(raw)&&!raw.lines().any(technical){return Cow::Borrowed(raw);}
     diagnostic(context,raw);
     let lower=raw.to_ascii_lowercase();
@@ -178,12 +189,14 @@ mod tests{
     fn toast_errors_explain_the_task_without_internal_keys(){
         for (source,subject) in [
             ("workflow_board_read_error","최신 주문"),("ocr_learning_error","이미지 인식"),
-            ("manual_workspace_error","입력"),("products.model.status","모델군"),
-            ("clients.auto.error","자동 메시지"),("reception.client_chooser.error","거래처"),
-            ("aliases.save.error","별칭"),("brands.save.error","브랜드"),
-            ("category.folder.move.error","분류"),("reception.folder","수신 폴더"),
+            ("manual_workspace_error","입력"),("products.model","모델군"),
+            ("clients.automatic.message","자동 메시지"),("reception.client_chooser","거래처"),
+            ("aliases.save","별칭"),("brands.save","브랜드"),
+            ("category.folder.move","분류"),("reception.folder","수신 폴더"),
             ("reception.ocr_learning","이미지 인식"),("settings.business.lookup","사업자"),
-            ("settings.backup","백업"),("products.excel.error","엑셀"),("clients.excel.error","엑셀"),
+            ("settings.business.apply","사업자"),("settings.channel.apply","판매 경로"),
+            ("products.price","상품 가격"),("history.quick-phone.save","기사 연락처"),
+            ("settings.backup","백업"),("products.excel","엑셀"),("clients.excel","엑셀"),
         ]{
             let shown=display(source,"상품 ID를 확인할 수 없습니다.");
             assert!(shown.contains(subject)&&shown.contains("주세요"),"{source}: {shown}");
@@ -192,6 +205,23 @@ mod tests{
         let mixed=display("reception.workflow","발주서는 삭제했지만 이미지를 돌려놓지 못했습니다.\nSQLite: database is locked");
         assert!(mixed.starts_with("발주서는 삭제했지만"));
         assert!(!mixed.contains("SQLite"));
+    }
+    #[test]
+    fn factory_reply_archive_warning_keeps_the_successful_import(){
+        let shown=display("excel.reply","회신 DB 저장 완료, 보관함 복사 실패: permission denied");
+        assert!(shown.contains("회신은 반영")&&shown.contains("보관함 폴더"));
+        assert!(!shown.contains("DB")&&!shown.contains("permission"));
+        for raw in ["회신 원본 ID 불일치","회신 원본 파일 해시 불일치"]{
+            assert_eq!(display("excel.reply",raw).as_ref(),"공장 회신을 처리하지 못했습니다. 회신 파일을 확인해 주세요.");
+        }
+    }
+    #[test]
+    fn reply_folder_diagnostics_point_to_folder_settings(){
+        for raw in ["출고지 회신 폴더 리디렉션 금지","공장 회신 폴더는 절대 경로여야 합니다."]{
+            let shown=display("excel.reply",raw);
+            assert!(shown.contains("설정에서 회신 수신 폴더"));
+            assert!(!shown.contains("절대 경로")&&!shown.contains("리디렉션"));
+        }
     }
     #[test]
     fn raw_debug_and_path_details_are_not_echoed(){

@@ -158,9 +158,9 @@ impl ProductExcelUi {
                         }else{saved_message(&path)});
                         match folder{
                             Some(Ok(()))=>ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
-                            Some(Err(reason))=>self.error=Some(format!(
-                                "상품 Excel은 저장됐지만 폴더를 열지 못했습니다: {reason}"
-                            )),
+                            Some(Err(_))=>self.error=Some(
+                                "엑셀 파일은 저장했지만 폴더를 열지 못했습니다. 파일 탐색기에서 저장한 폴더를 열어 주세요.".into()
+                            ),
                             None=>{}
                         }
                     }
@@ -590,6 +590,11 @@ mod tests {
                 .any(|command|matches!(command,egui::ViewportCommand::Minimized(true))));
             assert_eq!(minimized,should_minimize);
             assert_eq!(ui.error.is_some(),should_warn);
+            if should_warn{
+                let message=ui.error.as_deref().unwrap();
+                assert!(message.contains("파일은 저장")&&message.contains("파일 탐색기"));
+                assert!(!message.contains("synthetic folder failure"));
+            }
             assert!(ui.notice.as_deref().unwrap().contains("synthetic.xlsx"));
         }
     }

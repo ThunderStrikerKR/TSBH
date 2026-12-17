@@ -4682,12 +4682,12 @@ impl BandoEgui {
                     // A non-text command has no editor to restore. The last
                     // committed delivery state remains visible and retryable.
                     let action=match pending.target.field{
-                        "product"=>"상품 선택","removeItem"=>"상품 삭제",
-                        "quantity"=>"수량 변경","shippingCharge"=>"운임 변경",
-                        _=>"접수 내용 변경"
+                        "product"=>"상품을 바꾸지 못했습니다.","removeItem"=>"상품을 삭제하지 못했습니다.",
+                        "quantity"=>"수량을 바꾸지 못했습니다.","shippingCharge"=>"운임을 바꾸지 못했습니다.",
+                        _=>"접수 내용을 바꾸지 못했습니다."
                     };
                     floating_notice::publish(ctx,"reception.workflow",
-                        floating_notice::Tone::Error,format!("{action} 실패: {error}"));
+                        floating_notice::Tone::Error,format!("{action}\n{error}"));
                 }
             }
         }
