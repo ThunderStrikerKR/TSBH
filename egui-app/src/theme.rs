@@ -344,22 +344,20 @@ const RECEPTION_KEYCAP_SIDE:Color32 = Color32::from_rgb(34,34,34);
 const RECEPTION_KEYCAP_EDGE:Color32 = Color32::from_rgb(112,112,112);
 const RECEPTION_KEYCAP_HIGHLIGHT:Color32 = Color32::from_rgb(150,150,150);
 const RECEPTION_KEYCAP_BOTTOM_HIGHLIGHT:Color32 = Color32::from_rgb(70,70,70);
-// React recipient detail grid: full-width rows and paired contact cells.
-// Three-character labels (휴대폰/메시지) fit with a compact 56pt column.
-// All recipient rows share this left-aligned label width.
-pub const RECIPIENT_LABEL_WIDTH: f32 = 56.0;
+// Delivery detail grid: full-width rows and paired contact cells.
+// The address label column stays aligned with the first contact input.
+pub const RECIPIENT_LABEL_WIDTH: f32 = 64.0;
 pub(crate) fn reception_delivery_tabs_compact_width()->f32{
     RECEPTION_RECIPIENT_NAV_WIDTH+220.0
 }
+pub const RECIPIENT_MOBILE_LABEL_WIDTH: f32 = 46.0;
 pub const RECIPIENT_PHONE_LABEL_WIDTH: f32 = 32.0;
 pub const RECIPIENT_LABEL_GAP: f32 = SPACE_8;
-pub const RECIPIENT_ROW_GAP: f32 = SPACE_8;
+pub const RECIPIENT_ROW_GAP: f32 = SPACING;
 pub const RECIPIENT_PHONE_COLUMN_GAP: f32 = SPACE_8;
-// Minimum phone widths accommodate an 11-digit mobile and shorter landline.
-// Both fields grow proportionally to fill the available row instead of leaving
-// a dead zone to the right. Shared label/input alignment is preserved.
 pub const RECIPIENT_MOBILE_INPUT_WIDTH: f32 = 150.0;
-pub const RECIPIENT_PHONE_INPUT_WIDTH: f32 = 120.0;
+pub const RECIPIENT_CONTACT_NUMBER_WIDTH: f32 = 140.0;
+pub const RECIPIENT_CONTACT_NAME_MIN_WIDTH: f32 = 80.0;
 pub const PANEL_GAP: f32 = SPACE_6;
 // Kakao dock toolbar: one compact row (2pt vertical gap around 22pt controls).
 // Only its body rect is passed to the Win32 dock.

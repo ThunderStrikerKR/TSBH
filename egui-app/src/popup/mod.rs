@@ -1672,6 +1672,25 @@ pub(crate) fn worksheet_labeled_grid_row<R>(
     }
 }
 
+/// A secondary label/input pair in an already horizontal worksheet row.
+/// Use the ordinary form label, spacing and divider, without starting a new row.
+pub(crate) fn worksheet_inline_labeled_width(label_width:f32,control_width:f32)->f32{
+    label_width+theme::MODAL_FORM_GRID_GAP+control_width
+}
+
+pub(crate) fn worksheet_inline_labeled_control<R>(
+    line:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+)->R{
+    let spacing=line.spacing().item_spacing.x;
+    line.spacing_mut().item_spacing.x=theme::MODAL_FORM_GRID_GAP;
+    let rect=form_field_label_sized(line,label,label_width).rect;
+    line.spacing_mut().item_spacing.x=spacing;
+    let result=control(line);
+    let bounds=Rect::from_min_max(rect.right_top(),rect.right_bottom());
+    paint_modal_grid_dividers(line,&[ModalGridRun{bounds,clip:line.clip_rect(),next_y:rect.bottom()}]);
+    result
+}
+
 fn render_modal_labeled_row<'a,R>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,grid:Option<ModalGrid>,
     control:impl FnOnce(&mut Ui)->R)->R{
     let start_y=ui.cursor().top();

@@ -184,67 +184,66 @@ fn reception_recipient_emphasis<'a>(
     }else if editor_owns{edit.frame(false)}else{edit}
 }
 
-/// Shared contact row geometry for both parties.
-fn delivery_widths(available:f32)->(f32,f32,f32,f32,f32){
-    let label=theme::RECIPIENT_LABEL_WIDTH.max(64.0);
-    let fixed=label+theme::RECIPIENT_LABEL_WIDTH+theme::RECIPIENT_PHONE_LABEL_WIDTH
-        +3.0*theme::RECIPIENT_LABEL_GAP+2.0*theme::RECIPIENT_PHONE_COLUMN_GAP;
-    let width=available.max(fixed+96.0+theme::RECIPIENT_MOBILE_INPUT_WIDTH+theme::RECIPIENT_PHONE_INPUT_WIDTH);
-    let budget=width-fixed;
-    let mobile=(budget*0.33).max(theme::RECIPIENT_MOBILE_INPUT_WIDTH);
-    let phone=(budget*0.30).max(theme::RECIPIENT_PHONE_INPUT_WIDTH);
-    (label,width,budget-mobile-phone,mobile,phone)
+/// Both party tabs use the same contact order, column budget and label grid.
+/// Reserve enough space for complete phone numbers before giving the remainder
+/// to the name. On very narrow cards only the contact controls scroll.
+fn delivery_contact_row<R>(
+    ui:&mut Ui,id:&str,mut control:impl FnMut(&mut Ui,usize,f32)->R,
+)->[R;3]{
+    use crate::popup::{worksheet_inline_labeled_control,worksheet_inline_labeled_width,worksheet_labeled_grid_row};
+    worksheet_labeled_grid_row(ui,"이름",theme::RECIPIENT_LABEL_WIDTH,|line|{
+        let number_width=theme::RECIPIENT_CONTACT_NUMBER_WIDTH;
+        let contacts=worksheet_inline_labeled_width(theme::RECIPIENT_MOBILE_LABEL_WIDTH,number_width)
+            +worksheet_inline_labeled_width(theme::RECIPIENT_PHONE_LABEL_WIDTH,number_width)
+            +2.0*theme::RECIPIENT_PHONE_COLUMN_GAP;
+        let width=line.available_width().max(contacts+theme::RECIPIENT_CONTACT_NAME_MIN_WIDTH);
+        contact_row_viewport(line,id,|pane|{
+            pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+            pane.horizontal(|line|{
+                line.spacing_mut().item_spacing.x=theme::RECIPIENT_PHONE_COLUMN_GAP;
+                let name=control(line,0,width-contacts);
+                let mobile=worksheet_inline_labeled_control(line,"휴대폰",theme::RECIPIENT_MOBILE_LABEL_WIDTH,
+                    |field|control(field,2,number_width));
+                let phone=worksheet_inline_labeled_control(line,"전화",theme::RECIPIENT_PHONE_LABEL_WIDTH,
+                    |field|control(field,3,number_width));
+                [name,mobile,phone]
+            }).inner
+        })
+    })
 }
+
 use serde_json::Value as Party;
 pub(crate) fn sender_fields(ui:&mut Ui,value:&mut Party,base:&mut String,parts:&mut Option<String>,
     source:&str,editing:bool,editable:bool,parcel:bool,available:bool,custom:bool)
     ->(Option<Party>,bool,bool,bool){
+        use crate::popup::{worksheet_labeled_grid,worksheet_labeled_grid_row};
         let mut search=false;
         let mut save=None;
         let enabled=editing&&editable;
         let mut start=false;
         let mut discard=false;
-        ui.scope(|body|{
-            body.spacing_mut().item_spacing.y=theme::RECIPIENT_ROW_GAP;
-            let label=|line:&mut Ui,text:&str,width:f32|{
-                let (rect,_)=line.shared_allocate_exact_size(Vec2::new(width,theme::INPUT_HEIGHT),Sense::hover());
-                let galley=typography::field_label_galley(line,text);
-                line.painter().with_shared_clip(rect).galley(egui::pos2(rect.left(),rect.center().y-galley.size().y/2.0),galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-            };
-            let (w,width,name,mobile,phone)=delivery_widths(body.available_width());
-            let gap=theme::RECIPIENT_LABEL_GAP;
-            contact_row_viewport(body,"sender-contact-row",|contacts|{
-                contacts.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
-                contacts.horizontal(|line|{
-                    line.spacing_mut().item_spacing.x=gap;
-                    for (key,title,lw,fw) in [("name","이름",w,name),("mobile","휴대폰",theme::RECIPIENT_LABEL_WIDTH,mobile),("phone","전화",theme::RECIPIENT_PHONE_LABEL_WIDTH,phone)]{
-                        
-                        label(line,title,lw);
-                        let mut text=value[key].as_str().unwrap_or_default().to_owned();
-                        if crate::input::compact_text_field(line,&mut text,fw,enabled).changed(){value[key]=Party::String(text);}
-                    }
-                });
+        let w=theme::RECIPIENT_LABEL_WIDTH;
+        let gap=theme::RECIPIENT_LABEL_GAP;
+        worksheet_labeled_grid(ui,w,|body|{
+            delivery_contact_row(body,"sender-contact-row",|line,index,width|{
+                let key=match index{0=>"name",2=>"mobile",_=>"phone"};
+                let mut text=value[key].as_str().unwrap_or_default().to_owned();
+                if crate::input::compact_text_field(line,&mut text,width,enabled).changed(){value[key]=Party::String(text);}
             });
-            body.horizontal(|line|{
-                line.spacing_mut().item_spacing.x=gap;
-                label(line,"기본주소",w);
+            worksheet_labeled_grid_row(body,"기본주소",w,|line|{
                 let bw=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
                 crate::input::compact_text_field(line,base,(line.available_width()-gap-bw).max(1.0),false);
                 if crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled&&cfg!(windows),bw).clicked(){
                     search=true;
                 }
             });
-            body.horizontal(|line|{
-                line.spacing_mut().item_spacing.x=gap;
-                label(line,"상세주소",w);
+            worksheet_labeled_grid_row(body,"상세주소",w,|line|{
                 let mut empty=String::new();
                 let has=parts.is_some();
                 let detail=parts.as_mut().unwrap_or(&mut empty);
                 crate::input::compact_text_field(line,detail,line.available_width(),enabled&&has);
             });
-            body.horizontal(|line|{
-                line.spacing_mut().item_spacing.x=gap;
-                label(line,"적용 기준",w);
+            worksheet_labeled_grid_row(body,"적용 기준",w,|line|{
                 line.label(typography::caption(if editing{"현재 건 수정"}else{source}));
                 if editable&&parcel{
                     line.with_layout(Layout::right_to_left(Align::Center),|right|{
@@ -277,95 +276,45 @@ pub fn reception_recipient_fields(
 ) -> [Response; 5] {
     reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0
 }
+
+fn recipient_read_field(ui:&mut Ui,value:&mut String,width:f32,index:usize,
+    active:crate::highlight::FieldHighlights<5>,
+)->Response{
+    let role=active.recipient_read_role(index,crate::one_touch::recipient(ui,index));
+    let edit=reception_recipient_emphasis(ui,value,width,matches!(index,2|3),role,active.recipient_editor_owns(index));
+    let display=allocate_singleline_field(ui,Vec2::new(width,theme::INPUT_HEIGHT),edit.interactive(false),None);
+    let hit=reception_recipient_value_hit(ui,&display);
+    if let Some(role)=role{crate::highlight::field_outline(ui,hit.rect,role);}
+    hit
+}
+
 pub(crate) fn reception_recipient_fields_with_search(
     ui:&mut Ui,name:&mut String,address:&mut String,mobile:&mut String,phone:&mut String,note:&mut String,
     active:impl Into<crate::highlight::FieldHighlights<5>>,binding:Option<(Option<(String,String)>,bool)>,
 )->([Response;5],bool){
+    use crate::popup::{worksheet_labeled_grid,worksheet_labeled_grid_row};
     let (parts,enabled)=binding.unwrap_or_default();
     let (mut base,mut detail)=parts.unwrap_or_else(||(address.clone(),String::new()));
-    let search=Some(enabled);
     let active=active.into();
     let mut search_clicked=false;
-    fn label_cell(ui: &mut Ui, text: &str, width: f32) -> Response {
-        let (rect, response) = ui.shared_allocate_exact_size(
-            Vec2::new(width, theme::INPUT_HEIGHT), Sense::hover(),
-        );
-        let galley = typography::field_label_galley(ui, text);
-        ui.painter().with_shared_clip(rect).galley(
-            egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0),
-            galley, theme::text_ink(theme::TextRole::Label,theme::TextState::Normal),
-        );
-        response
-    }
-
-    fn row(ui: &mut Ui, label: &str, value: &mut String, active: crate::highlight::FieldHighlights<5>,index:usize,search:Option<bool>,clicked:&mut bool) -> Response {
-        ui.horizontal(|line| {
-            line.spacing_mut().item_spacing.x = theme::RECIPIENT_LABEL_GAP;
-            label_cell(line, label, theme::RECIPIENT_LABEL_WIDTH.max(64.0));
-            let budget=line.available_width();
+    let label_width=theme::RECIPIENT_LABEL_WIDTH;
+    let responses=worksheet_labeled_grid(ui,label_width,|fields|{
+        let [name,mobile,phone]=delivery_contact_row(fields,"recipient-contact-row",|line,index,width|{
+            let value=match index{0=>&mut *name,2=>&mut *mobile,_=>&mut *phone};
+            recipient_read_field(line,value,width,index,active)
+        });
+        worksheet_labeled_grid_row(fields,"기본주소",label_width,|line|{
             let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
-            let width=if search.is_some(){(budget-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0)}else{budget.max(1.0)};
-            let role=active.recipient_read_role(index,crate::one_touch::recipient(line,index));
-            let edit=reception_recipient_emphasis(line,value,width,false,role,active.recipient_editor_owns(index));
-            let display=allocate_singleline_field(
-                line,Vec2::new(width, theme::INPUT_HEIGHT),edit.interactive(false),None,
-            );
-            let hit=reception_recipient_value_hit(line,&display);
-            if let Some(role)=role{crate::highlight::field_outline(line,hit.rect,role);}
-            if let Some(enabled)=search{
-                *clicked=crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled,button_width).clicked();
-            }
-            hit
-        }).inner
-    }
-
-    let responses=ui.scope(|fields| {
-        fields.spacing_mut().item_spacing.y = theme::RECIPIENT_ROW_GAP;
-        let (label_width,row_width,name_width,mobile_width,phone_width)=delivery_widths(fields.available_width());
-        let (name_response,mobile_response, phone_response) = contact_row_viewport(fields,"recipient-contact-row",|contacts| {
-                contacts.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,row_width);
-                contacts.horizontal(|line| {
-                    line.spacing_mut().item_spacing.y = 0.0;
-                    line.spacing_mut().item_spacing.x =
-                        theme::RECIPIENT_LABEL_GAP;
-                    label_cell(line,"이름",label_width);
-                let role=active.recipient_read_role(0,crate::one_touch::recipient(line,0));
-                let edit=reception_recipient_emphasis(line,name,name_width,false,role,active.recipient_editor_owns(0));
-                let display=allocate_singleline_field(line,Vec2::new(name_width,theme::INPUT_HEIGHT),edit.interactive(false),None);
-                let name_input=reception_recipient_value_hit(line,&display);
-                if let Some(role)=role{crate::highlight::field_outline(line,name_input.rect,role);}
-                label_cell(line, "휴대폰", theme::RECIPIENT_LABEL_WIDTH);
-                    let role=active.recipient_read_role(2,crate::one_touch::recipient(line,2));
-                    let edit=reception_recipient_emphasis(line,mobile,mobile_width,true,role,active.recipient_editor_owns(2));
-                    let mobile_display=allocate_singleline_field(
-                        line,Vec2::new(mobile_width,theme::INPUT_HEIGHT),edit.interactive(false),None,
-                    );
-                    let mobile_input=reception_recipient_value_hit(line,&mobile_display);
-                    if let Some(role)=role{crate::highlight::field_outline(line,mobile_input.rect,role);}
-                    // Only the gap between the TWO contact groups is 8pt.
-                    line.spacing_mut().item_spacing.x =
-                        theme::RECIPIENT_PHONE_COLUMN_GAP;
-                    label_cell(line, "전화", theme::RECIPIENT_PHONE_LABEL_WIDTH);
-                    line.spacing_mut().item_spacing.x =
-                        theme::RECIPIENT_LABEL_GAP;
-                    let role=active.recipient_read_role(3,crate::one_touch::recipient(line,3));
-                    let edit=reception_recipient_emphasis(line,phone,phone_width,true,role,active.recipient_editor_owns(3));
-                    let phone_display=allocate_singleline_field(
-                        line,Vec2::new(phone_width,theme::INPUT_HEIGHT),edit.interactive(false),None,
-                    );
-                    let phone_input=reception_recipient_value_hit(line,&phone_display);
-                    if let Some(role)=role{crate::highlight::field_outline(line,phone_input.rect,role);}
-                    (name_input,mobile_input,phone_input)
-                }).inner
-            });
-        let _base=row(fields,"기본주소",&mut base,active,1,search,&mut search_clicked);
-        let address_response=row(fields,"상세주소",&mut detail,active,1,None,&mut search_clicked);
-        let note_response = row(fields, "메시지", note, active,4,None,&mut search_clicked);
-        [
-            name_response, address_response,
-            mobile_response, phone_response, note_response,
-        ]
-    }).inner;
+            let width=(line.available_width()-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0);
+            recipient_read_field(line,&mut base,width,1,active);
+            search_clicked=crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled,button_width).clicked();
+        });
+        let address=worksheet_labeled_grid_row(fields,"상세주소",label_width,|line|
+            recipient_read_field(line,&mut detail,line.available_width().max(1.0),1,active));
+        let note=worksheet_labeled_grid_row(fields,"메시지",label_width,|line|
+            recipient_read_field(line,note,line.available_width().max(1.0),4,active));
+        [name,address,mobile,phone,note]
+    });
     #[cfg(test)]
     for (name,response) in ["recipient name","recipient address","recipient mobile","recipient phone","recipient note"].into_iter().zip(responses.iter()){
         crate::ui_test_support::record(name,response.rect);
@@ -679,6 +628,47 @@ mod delivery_layout_tests{
     use crate::ui_test_support::{test_context,painted_text_rects,TRACE};
     use egui::{CentralPanel,PointerButton,Event,Modifiers,RawInput};
     use serde_json::json;
+
+    #[test]
+    fn delivery_contacts_show_complete_numbers_with_shared_rules(){
+        for width in [615.0,760.0]{
+            let ctx=test_context();
+            for sender in [false,true]{
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,460.0));
+                crate::ui_test_support::begin_component_geometry();
+                let drawn=ctx.run(RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    CentralPanel::default().show(ctx,|ui|{
+                        let mut name="합성 테스트".to_owned();
+                        let mut mobile="010-1111-2222".to_owned();
+                        let mut phone="010-3333-4444".to_owned();
+                        let mut base="가상로 1".to_owned();
+                        let mut detail=Some("2층".to_owned());
+                        if sender{
+                            let mut value=json!({"name":name,"mobile":mobile,"phone":phone,"address":base});
+                            sender_fields(ui,&mut value,&mut base,&mut detail,"테스트",false,true,true,true,false);
+                        }else{
+                            reception_recipient_fields_with_search(
+                                ui,&mut name,&mut base,&mut mobile,&mut phone,&mut "가상 메시지".into(),[false;5],
+                                Some((Some(("가상로 1".into(),"2층".into())),true)));
+                        }
+                    });
+                });
+                let traced=crate::ui_test_support::finish_component_geometry(screen);
+                let rules=traced.iter().filter(|x|x.role=="editor grid divider").map(|x|x.rect).collect::<Vec<_>>();
+                let labels=traced.iter().filter(|x|x.role=="form label").map(|x|x.rect).collect::<Vec<_>>();
+                assert_eq!(rules.len(),3,"{width} sender={sender}: {rules:?}");
+                assert_eq!(labels.len(),6);
+                let main=rules.iter().max_by(|a,b|a.height().total_cmp(&b.height())).unwrap();
+                assert!(main.height()>theme::INPUT_HEIGHT*3.0);
+                assert_eq!(rules.iter().filter(|r|(r.height()-theme::INPUT_HEIGHT).abs()<1.0).count(),2);
+                for text in ["010-1111-2222","010-3333-4444","휴대폰","전화","기본주소"]{
+                    let rects=painted_text_rects(&drawn,text);
+                    assert!(rects.iter().any(|(r,clip)|r.left()>=clip.left()-0.5&&r.right()<=clip.right()+0.5),
+                        "{text} is clipped at {width}, sender={sender}: {rects:?}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn delivery_labels_share_a_grid_and_checkbox_states_are_independent(){

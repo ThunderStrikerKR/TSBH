@@ -4285,7 +4285,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     }
     for(const v of [render,intake])
       required(v,["quote.item(item_id)","item_editor::product_click_intent("]);
-    required(owner,["reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0",")->([Response;5],bool){","[name_response,address_response,mobile_response,phone_response,note_response,]","(responses,search_clicked)"]);
+    required(owner,["reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0",")->([Response;5],bool){","[name,address,mobile,phone,note]","(responses,search_clicked)"]);
     required(render,["map(crate::indexed_quote)","crate::indexed_billable_freight(",'field!="product" && self.cell_editor_open()',"self.focus_editor=!blur_commit","reception_item_delete_confirmation(","selected_cell_editor_on_rect("]);
     required(intake,["map(indexed_quote)","indexed_billable_freight("]);
     required(manual,["ItemEditor::new(","crate::input::reception_numeric_edit_finished(","add_selected_manual_product(service.as_ref()","ReadOperation::CalculateReceptionQuote"]);
@@ -4595,12 +4595,15 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["edit.frame(false).text_color(ink)",1],
     ["if let Some(role)=role{crate::highlight::field_outline(ui,cell,role);}",1]
   ]);
-  check("composite_reception.rs","row",[
-    ["active.recipient_read_role(index,crate::one_touch::recipient(line,index))",1],
+  check("composite_reception.rs","recipient_read_field",[
+    ["active.recipient_read_role(index,crate::one_touch::recipient(ui,index))",1],
     ["active.recipient_editor_owns(index)",1]
   ]);
+  check("composite_reception.rs","delivery_contact_row",[
+    ["worksheet_inline_labeled_control(",2],["worksheet_labeled_grid_row(",1]
+  ]);
   check("composite_reception.rs","reception_recipient_fields_with_search",[
-    ["active.recipient_read_role(",3],["active.recipient_editor_owns(",3],
+    ["recipient_read_field(",4],["delivery_contact_row(",1],["worksheet_labeled_grid(",1],
     ["active.role(",0],["active.editor_owns(",0]
   ]);
   check("main.rs","details_and_freight",[
