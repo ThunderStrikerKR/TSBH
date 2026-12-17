@@ -932,7 +932,7 @@ mod shared_selection_interaction_tests {
                     }
                 }
                 let (mut strips,mut active)=(0,0);
-                let expected_fill=if kind==0{theme::linked_preview_palette().fill}else{egui::Color32::from_rgb(41,72,92)};
+                let expected_fill=egui::Color32::from_rgb(41,72,92);
                 for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,union,buttons[selected],expected_fill,&mut strips,&mut active);}
                 assert_eq!(strips,1,"one resting shared navigation strip");
                 assert_eq!(active,1,"selected tab must paint without a resting border");

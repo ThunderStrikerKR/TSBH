@@ -977,7 +977,7 @@ pub(crate) fn button_visual(
         ButtonRole::Ghost => (ACTION_PRIMARY_HEIGHT, Color32::TRANSPARENT, if enabled {SECONDARY} else {DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::Danger => (ACTION_STANDARD_HEIGHT, DANGER_ACTION_BG, ERROR_TEXT, Stroke::new(FRAME_STROKE_WIDTH,DANGER_ACTION_BORDER)),
         ButtonRole::Navigation => (NAV_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
-        ButtonRole::ActiveNavigation => (NAV_HEIGHT, linked_preview_palette().fill, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ActiveNavigation => (NAV_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ActiveManagementTab => (MANAGEMENT_TAB_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::KakaoControl => (KAKAO_CONTROL_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
@@ -1661,12 +1661,12 @@ pub(crate) const fn primary_action_colors()->(Color32,Color32) {
 mod final_color_role_tests {
     use super::*;
     #[test]
-    fn only_active_main_navigation_uses_the_linked_highlight_fill(){
+    fn navigation_selection_keeps_its_own_fill(){
         let visual=|role|button_visual(role,VisualState::Normal,false);
-        assert_eq!(visual(ButtonRole::ActiveNavigation).1,linked_preview_palette().fill);
+        assert_eq!(visual(ButtonRole::ActiveNavigation).1,ACTIVE_NAVIGATION_BG);
         assert_eq!(visual(ButtonRole::Navigation).1,RAISED);
         assert_eq!(visual(ButtonRole::ActiveManagementTab).1,ACTIVE_NAVIGATION_BG);
-        assert_ne!(visual(ButtonRole::ActiveManagementTab).1,visual(ButtonRole::ActiveNavigation).1);
+        assert_ne!(visual(ButtonRole::ActiveNavigation).1,linked_preview_palette().fill);
     }
     #[test]
     fn review_and_workflow_share_card_fills_and_edges_for_both_tones(){

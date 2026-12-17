@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 # Sampled active top-level navigation background, not a management subtab.
-$MainNavigationActiveRgb = '23,67,109'
+$MainNavigationActiveRgb = '41,72,92'
 # APPDATA/LOCALAPPDATA are intentionally isolated by the Rust fixture.
 # Use framework cryptography directly; do not depend on PowerShell module discovery.
 function Get-EvidenceSha256([string]$Path) {
