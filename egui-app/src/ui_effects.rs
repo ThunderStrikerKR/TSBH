@@ -44,8 +44,10 @@ pub(crate) fn cached_paint_scale_key(ui:&egui::Ui)->u32{
 // Distinct approved timing profiles, not a single universal hover delay.
 pub(crate) const SOURCE_LINK_ENTER:Duration=Duration::from_millis(50);
 pub(crate) const SOURCE_LINK_EXIT:Duration=Duration::from_millis(150);
-pub(crate) const ORDER_PREVIEW_ENTER:Duration=Duration::from_millis(250);
-pub(crate) const ORDER_PREVIEW_EXIT:Duration=Duration::from_millis(250);
+pub(crate) const ORDER_PREVIEW_ENTER:Duration=Duration::from_millis(400);
+pub(crate) const ORDER_PREVIEW_EXIT:Duration=Duration::from_millis(150);
+// Draft recipient highlighting is independent of opening the entire card.
+pub(crate) const DRAFT_RECIPIENT_HOVER:Duration=Duration::from_millis(250);
 pub(crate) const ORDER_ROW_ENTER:Duration=Duration::from_millis(100);
 pub(crate) const ORDER_ROW_EXIT:Duration=Duration::from_millis(150);
 pub(crate) const NAVIGATION_FEEDBACK_SECONDS:f64=0.7;

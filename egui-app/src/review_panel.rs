@@ -345,6 +345,19 @@ impl ReviewPanel {
         source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,business_revision:Option<u64>){
         self.refresh_inner(ctx,gateway,source,analysis,business_revision,false);
     }
+    fn applicable_to(source:&WorkingReception)->bool{
+        (source.raw.trim().is_empty() && source.manual_model.as_ref()
+            .is_some_and(|saved|text(saved,"mode")=="DIRECT"))
+        || (source.analysis_raw.as_deref()==Some(source.raw.as_str())&&source.analysis_evidence.is_some())
+    }
+    /// A view may first publish when its review is ready, failed, or does
+    /// not apply. Do not accept a result for a former draft/revision.
+    pub(crate) fn settled_for(&self,source:&WorkingReception,analysis:&ReceptionAnalysis,
+        business_revision:Option<u64>)->bool{
+        !Self::applicable_to(source)||
+            ((self.ready()||self.error.is_some())&&self.key.as_ref().is_some_and(|key|
+                key.matches(source,analysis)&&key.business_revision==business_revision))
+    }
     fn refresh_inner(
         &mut self,ctx:&egui::Context,gateway:Arc<dyn BandoGateway>,
         source:Option<&WorkingReception>,analysis:Option<&ReceptionAnalysis>,business_revision:Option<u64>,render_message:bool,
@@ -354,8 +367,7 @@ impl ReviewPanel {
         };
         let direct=source.raw.trim().is_empty() && source.manual_model.as_ref()
             .is_some_and(|saved|text(saved,"mode")=="DIRECT");
-        if !direct && (source.analysis_raw.as_deref()!=Some(source.raw.as_str())
-            ||source.analysis_evidence.is_none()){
+        if !Self::applicable_to(source){
             self.clear();return;
         }
         if !self.key.as_ref().is_some_and(|key|key.matches(source,analysis)&&key.business_revision==business_revision){

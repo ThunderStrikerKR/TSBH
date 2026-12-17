@@ -1386,6 +1386,9 @@ struct BandoEgui {
     analysis_error: Option<String>,
     selected_recipient: usize,
     requested_recipient_focus:Option<(String,String)>,
+    // A click may change the editing owner before its content is displayable.
+    // Only the unified content viewport observes this handoff.
+    reception_switch_target:Option<String>,
     source_hover: Option<source_highlight::LinkKey>,
     link_hover: source_highlight::HoverState,
     workflow_snapshot: Option<Arc<workflow_board::BoardSnapshot>>,
@@ -1547,6 +1550,7 @@ impl BandoEgui {
             analysis_error: None,
             selected_recipient: 0,
             requested_recipient_focus:None,
+            reception_switch_target:None,
             source_hover: None,
             link_hover: source_highlight::HoverState::default(),
             workflow_snapshot: None,
@@ -2537,6 +2541,7 @@ impl BandoEgui {
         self.item_editor=None;
         self.product_picker=None;
         self.reset_folder_selection(ctx);
+        self.reception_switch_target=Some(item.id.clone());
         self.active_id = Some(item.id);
         self.requested_recipient_focus=None;
         self.raw_source = item.raw;
@@ -2547,11 +2552,12 @@ impl BandoEgui {
         self.clear_source_analysis();
         if self.restore_cached_analysis(){
             self.start_pricing_basis_check(ctx);
-        }else if !self.raw_source.trim().is_empty() {
-            self.analysis_due_at = Some(Instant::now() + Duration::from_millis(250));
-            ctx.request_repaint_after(Duration::from_millis(260));
+        }else if !self.raw_source.trim().is_empty(){
+            // This is navigation, not typing: there is nothing to debounce.
+            self.analysis_due_at=Some(Instant::now());
         }
         self.queue_source_save();
+        ctx.request_repaint();
     }
 
     /// Bind only an OS-verified KakaoTalk chat to the ACTIVE unconfirmed
@@ -7195,8 +7201,34 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some()||self.sender_panel.searching()
     }
 
+    /// Resolve the switch once before painting either document column. Jobs
+    /// keep their existing source/revision guards and may fail independently;
+    /// a terminal failure becomes part of the same visible order, not a hang.
+    fn reception_switch_waiting(&mut self,ctx:&egui::Context)->bool{
+        let Some(target)=self.reception_switch_target.as_deref() else{return false;};
+        let source=self.active_id.as_deref().filter(|id|*id==target)
+            .and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .filter(|_|self.workflow_ui.selection.is_none());
+        if let Some(source)=source{
+            let analysis_unfinished=self.analysis_pending||self.analysis_due_at.is_some();
+            let quote_unfinished=self.auto_client_change.is_some()||
+                self.client_change.is_some()||self.pricing_basis_check.is_some()||
+                self.pricing_basis_due.as_deref()==Some(target)||
+                self.unapplied_auto_client_target().is_some();
+            let review_unfinished=self.analysis.as_ref().is_some_and(|analysis|
+                !self.review_panel.settled_for(source,analysis,self.reception_metadata_revision));
+            if analysis_unfinished||quote_unfinished||review_unfinished{return true;}
+        }
+        self.reception_switch_target=None;
+        // Same-order recipient navigation retains its slide. An order
+        // handoff must not replay stale recipient/price paint separately.
+        ui_effects::reset_recipient_slide(ctx);
+        false
+    }
+
     fn reception(&mut self, ctx: &egui::Context) {
-        if self.reception_modal_open() || !overlay::background_preview_allowed(ctx){
+        let switching=self.reception_switch_waiting(ctx);
+        if switching || self.reception_modal_open() || !overlay::background_preview_allowed(ctx){
             self.workflow_ui.stop_preview();
         }
         egui::CentralPanel::default()
@@ -7236,10 +7268,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     crate::ui_layout::geometry::set_fixed_height(pane,rect.height());
                                     match index {
                                         0 => self.kakao_pane(pane),
-                                        1 => self.source_and_message(pane),
+                                        1 => self.source_and_message(pane,switching),
                                         2 => {
                                             one_touch::set(pane.ctx(),one_touch::Stage::None,false);
-                                            self.details_and_freight(pane);
+                                            self.details_and_freight(pane,switching);
                                             one_touch::set(pane.ctx(),one_touch::Stage::None,false);
                                         },
                                         _ => self.orders_pane(pane),
@@ -7344,7 +7376,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             });
     }
 
-    fn source_and_message(&mut self, ui: &mut Ui) {
+    fn source_and_message(&mut self, ui: &mut Ui, switching:bool) {
         let height = ui.available_height().max(1.0);
         let width = ui.available_width();
         let (source_height, message_height) = self.layout.vertical_heights(height);
@@ -7370,7 +7402,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 child.restrict_shared_clip(source_rect);
                 child.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,source_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(child,source_rect.height());
-                self.source_section(child, source_height);
+                if switching{
+                    Self::section_with_header(child,"발주 원문",source_height,|header|{
+                        let _=crate::button::action(header,"+ 새 주문",ButtonRole::Emphasized,false);
+                    },|_|{});
+                }else{
+                    self.source_section(child, source_height);
+                }
             },
         );
 
@@ -7410,7 +7448,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 child.restrict_shared_clip(message_rect);
                 child.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,message_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(child,message_rect.height());
-                self.message_section(child, message_height);
+                if switching{
+                    Self::section(child,"복사용 자동 메시지",message_height,|_|{});
+                }else{
+                    self.message_section(child, message_height);
+                }
             },
         );
     }
@@ -8653,7 +8695,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
-    fn details_and_freight(&mut self, ui: &mut Ui) {
+    fn details_and_freight(&mut self, ui: &mut Ui, switching:bool) {
         let visible_index=self.visible_recipient_index();
         let full_height = ui.available_height();
         // Keep the current default allocation and fixed total. The two
@@ -8731,6 +8773,29 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.layout.reset_detail_pair(index, full_height);
                 let _ = self.layout.save();
             }
+        }
+
+        if switching{
+            // Keep the same dock chrome and splitters. Never run an
+            // order-specific render closure while the switch is unready.
+            for (title,rect,waiting) in [
+                ("확인할 내용",review_rect,true),("배송 정보",recipient_rect,false),
+                ("품목 및 운임",bottom_rect,false),("발주서 합계",summary_rect,false)
+            ]{
+                ui.scope_builder(UiBuilder::new().id_salt(("reception-waiting",title))
+                    .aligned_max_rect(rect).layout(Layout::top_down(Align::Min)),|pane|{
+                    pane.restrict_shared_clip(rect);
+                    pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,rect.width());
+                    crate::ui_layout::geometry::set_fixed_height(pane,rect.height());
+                    Self::section(pane,title,rect.height(),|body|{
+                        if waiting{
+                            crate::status_notice::management_body_state_overlay(
+                                body,body.available_rect_before_wrap(),Some("발주서를 불러오는 중입니다."));
+                        }
+                    });
+                });
+            }
+            return;
         }
 
         let slide_allowed=self.inline_editor.is_none()&&self.inline_change.is_none()
@@ -10300,7 +10365,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // A recognized field with no source evidence must not flash blue as
         // though a corresponding token were found in the original document.
         // Source and recipient/item panes share 50ms enter / 150ms exit;
-        // working-order overlay previews deliberately retain 250ms timing.
+        // working-order overlays use their independent preview thresholds.
         let source_matches=self.active_id.as_deref()
             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
             .is_some_and(|row|
@@ -11538,6 +11603,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         freight_stage_group,
                         // Hover navigation must never switch the active receipt
                         // while a staff edit, dialog or pending write is open.
+                        self.reception_switch_target.is_none() &&
                         !reception_modal_open && self.workflow_action.is_none() &&
                         !self.workflow_read.required() && self.pending_draft_confirmation.is_none() &&
                         self.inline_editor.is_none() && self.inline_change.is_none() &&
@@ -13038,6 +13104,96 @@ mod reception_workflow_admission_integration_tests {
         app.raw_source="원문".into();
         app
     }
+    #[test]
+    fn reception_switch_publishes_both_content_columns_in_one_frame(){
+        use crate::ui_test_support::{test_context,painted_text_rects};
+        struct ReviewFixture{
+            started: mpsc::Sender<()>,
+            finish_message: std::sync::Mutex<mpsc::Receiver<()>>,
+        }
+        impl gateway::BandoGateway for ReviewFixture{
+            fn load_catalog(&self)->Result<serde_json::Value,String>{Ok(serde_json::json!({}))}
+            fn load_working_source(&self)->Result<WorkingSource,String>{Err("fixture".into())}
+            fn save_working_source(&self,_source:&WorkingSource)->Result<u64,String>{Err("fixture".into())}
+            fn load_settings(&self)->Result<serde_json::Value,String>{Ok(serde_json::json!({"settings":{}}))}
+            fn execute(&self,op:gateway::ReadOperation,_:serde_json::Value)->Result<serde_json::Value,String>{
+                use gateway::ReadOperation::*;
+                match op{
+                    NewReception=>Ok(serde_json::json!({"order":{}})),
+                    OrderIssuesWithActions=>Ok(serde_json::json!({"issues":[]})),
+                    RenderAutomaticRequest=>{
+                        self.started.send(()).map_err(|e|e.to_string())?;
+                        self.finish_message.lock().unwrap().recv_timeout(Duration::from_secs(2))
+                            .map_err(|e|e.to_string())?;
+                        Ok(serde_json::json!({"requestText":"Atomic message fixture"}))
+                    }
+                    _=>Err("fixture".into()),
+                }
+            }
+        }
+        let (started,started_rx)=mpsc::channel();
+        let (finish_tx,finish_message)=mpsc::channel();
+        let ctx=test_context();
+        let mut app=app();
+        app.page=Page::Reception;
+        app.gateway=Arc::new(ReviewFixture{started,finish_message:std::sync::Mutex::new(finish_message)});
+        app.source_editing=true;
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1700.0,960.0));
+        let draw=|app:&mut BandoEgui,waiting:bool,ready_message:bool|{
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},
+                |ctx|app.reception(ctx));
+            let has=|text|!painted_text_rects(&output,text).is_empty();
+            assert_eq!(has("발주서를 불러오는 중입니다."),waiting);
+            for title in ["발주 원문","복사용 자동 메시지","확인할 내용","배송 정보",
+                "품목 및 운임","발주서 합계","처리 중인 주문"]{
+                assert!(has(title),"missing stable section {title}");
+            }
+            assert_eq!(has("부가세 설정"),!waiting);
+            assert_eq!(has("원문"),!waiting);
+            assert_eq!(has("Atomic message fixture"),ready_message);
+        };
+        draw(&mut app,false,false);
+        app.select_reception("draft-2",&ctx);
+        assert_eq!(app.active_id.as_deref(),Some("draft-2"));
+        draw(&mut app,true,false); // Cache miss: the original source must not flash.
+        let row=&mut app.drafts[1];
+        row.analysis_raw=Some(row.raw.clone());
+        row.analysis_evidence=Some(serde_json::json!({"recipients":[],"candidates":[]}));
+        row.analysis_view=Some(serde_json::json!({"reference":[],"clientCandidates":[],"directoryCount":0}));
+        row.client_match=Some(serde_json::json!({"source":"ERROR"}));
+        assert!(app.restore_cached_analysis());
+        draw(&mut app,true,false); // Recognition by itself is not a complete view.
+        app.review_panel.refresh(&ctx,Arc::clone(&app.gateway),Some(&app.drafts[1]),
+            app.analysis.as_ref(),app.reception_metadata_revision);
+        started_rx.recv_timeout(Duration::from_secs(2)).expect("automatic message job started");
+        draw(&mut app,true,false); // Issues are available, but the message is still pending.
+        finish_tx.send(()).unwrap();
+        for _ in 0..250{
+            let row=&app.drafts[1];
+            app.review_panel.refresh(&ctx,Arc::clone(&app.gateway),Some(row),
+                app.analysis.as_ref(),app.reception_metadata_revision);
+            if app.review_panel.settled_for(row,app.analysis.as_ref().unwrap(),app.reception_metadata_revision){
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.review_panel.settled_for(&app.drafts[1],app.analysis.as_ref().unwrap(),
+            app.reception_metadata_revision));
+        assert!(app.review_panel.ready());
+        draw(&mut app,false,true); // All content, including the message, publishes together.
+        assert!(app.reception_switch_target.is_none());
+
+        app.drafts.push(draft("draft-3"));
+        app.select_reception("draft-1",&ctx);
+        app.select_reception("draft-3",&ctx);
+        draw(&mut app,true,false);
+        app.analysis_due_at=None;
+        app.analysis_error=Some("synthetic terminal analysis error".into());
+        draw(&mut app,false,false); // A terminal backend error also releases the gate.
+        assert_eq!(app.active_id.as_deref(),Some("draft-3"));
+        assert_eq!(app.drafts.len(),3);
+    }
+
     struct DeleteGateway{fail:bool}
     impl gateway::BandoGateway for DeleteGateway{
         fn load_catalog(&self)->Result<serde_json::Value,String>{Err("fixture".into())}

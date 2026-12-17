@@ -15,7 +15,7 @@ use crate::composite_workflow::{workflow_widget_id,WorkflowShipmentTarget};
 
 use crate::ui_effects::{ORDER_PREVIEW_ENTER as HOVER_ENTER,ORDER_PREVIEW_EXIT as HOVER_EXIT,
     ORDER_PREVIEW_ENTER as PENDING_ORDER_HOVER_ENTER,ORDER_PREVIEW_EXIT as PENDING_ORDER_HOVER_EXIT,
-    ORDER_ROW_ENTER,ORDER_ROW_EXIT};
+    DRAFT_RECIPIENT_HOVER,ORDER_ROW_ENTER,ORDER_ROW_EXIT};
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Selection {
     pub group_id:String,
@@ -163,8 +163,7 @@ impl BoardUi{
     ){
         self.update_pending_order_hover_at(incoming,committed,ctx,Instant::now());
     }
-    // Only the clock is injected for deterministic 249/250ms transition
-    // tests; the user-facing hit targets and production delay are unchanged.
+    // The injected clock verifies the separate card and recipient deadlines.
     fn update_pending_order_hover_at(
         &mut self,incoming:Option<PendingTarget>,committed:Option<&PendingTarget>,
         ctx:&egui::Context,now:Instant
@@ -206,32 +205,36 @@ impl BoardUi{
                     ctx.request_repaint();
                 }
             }
+            let delay=if candidate.recipient_id.is_some(){DRAFT_RECIPIENT_HOVER}
+                else{PENDING_ORDER_HOVER_ENTER};
             match &self.pending_order_hover{
                 Some((pending,at)) if pending==&candidate &&
-                    now.duration_since(*at)>=PENDING_ORDER_HOVER_ENTER=>{
+                    now.duration_since(*at)>=delay=>{
                     self.pending_visible=Some(candidate);
                     self.pending_order_hover=None;
                     ctx.request_repaint();
                 }
-                Some((pending,_)) if pending==&candidate=>{
-                    ctx.request_repaint_after(PENDING_ORDER_HOVER_ENTER);
+                Some((pending,at)) if pending==&candidate=>{
+                    ctx.request_repaint_after(delay.saturating_sub(now.duration_since(*at)));
                 }
                 _=>{
                     self.pending_order_hover=Some((candidate,now));
-                    ctx.request_repaint_after(PENDING_ORDER_HOVER_ENTER);
+                    ctx.request_repaint_after(delay);
                 }
             }
         }else{
             self.pending_order_hover=None;
-            if self.pending_visible.is_some(){
-                let until=*self.pending_release
-                    .get_or_insert(now+PENDING_ORDER_HOVER_EXIT);
+            if let Some(visible)=self.pending_visible.as_ref(){
+                let row_only=visible.recipient_id.is_some() &&
+                    committed.is_some_and(|current|current.order_id==visible.order_id);
+                let delay=if row_only{DRAFT_RECIPIENT_HOVER}else{PENDING_ORDER_HOVER_EXIT};
+                let until=*self.pending_release.get_or_insert(now+delay);
                 if now>=until{
                     self.pending_visible=None;
                     self.pending_release=None;
                     ctx.request_repaint();
                 }else{
-                    ctx.request_repaint_after(PENDING_ORDER_HOVER_EXIT);
+                    ctx.request_repaint_after(until-now);
                 }
             }
         }
@@ -281,8 +284,8 @@ impl BoardUi{
                         self.preview_shipment=None;
                         ctx.request_repaint();
                 }
-                Some((pending,_)) if pending==&group=>{
-                    ctx.request_repaint_after(HOVER_ENTER);
+                Some((pending,at)) if pending==&group=>{
+                    ctx.request_repaint_after(HOVER_ENTER.saturating_sub(now.duration_since(*at)));
                 }
                 _=>{
                     self.preview_pending=Some((group,now));
@@ -1316,7 +1319,7 @@ mod pending_hover_navigation_tests{
         let title=PreviewTrigger::ConfirmedTitle("group:a".into());
         let stage=PreviewTrigger::ConfirmedStage("group:a".into());
         board.update_hover_at(Some(title.clone()),&ctx,start);
-        board.update_hover_at(Some(title.clone()),&ctx,start+Duration::from_millis(249));
+        board.update_hover_at(Some(title.clone()),&ctx,start+HOVER_ENTER-Duration::from_millis(1));
         assert!(board.active_preview().is_none());
         board.update_hover_at(Some(title),&ctx,start+HOVER_ENTER);
         assert_eq!(board.active_preview(),Some("group:a"));
@@ -1342,16 +1345,19 @@ mod pending_hover_navigation_tests{
         let committed=PendingTarget::order("another");
         let start=Instant::now();
         board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,start);
+        board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,
+            start+PENDING_ORDER_HOVER_ENTER-Duration::from_millis(1));
+        assert!(board.pending_preview().is_none());
         board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,start+PENDING_ORDER_HOVER_ENTER);
         let mut enter=start+PENDING_ORDER_HOVER_ENTER+Duration::from_millis(1);
         for target in [first,second]{
-            for elapsed in [Duration::ZERO,PENDING_ORDER_HOVER_ENTER-Duration::from_millis(1)]{
+            for elapsed in [Duration::ZERO,DRAFT_RECIPIENT_HOVER-Duration::from_millis(1)]{
                 board.update_pending_order_hover_at(Some(target.clone()),Some(&committed),&ctx,enter+elapsed);
                 assert_eq!(board.pending_preview(),Some(&title),"the card survives entry; stale row highlight does not");
             }
-            board.update_pending_order_hover_at(Some(target.clone()),Some(&committed),&ctx,enter+PENDING_ORDER_HOVER_ENTER);
+            board.update_pending_order_hover_at(Some(target.clone()),Some(&committed),&ctx,enter+DRAFT_RECIPIENT_HOVER);
             assert_eq!(board.pending_preview(),Some(&target));
-            enter+=PENDING_ORDER_HOVER_ENTER+Duration::from_millis(1);
+            enter+=DRAFT_RECIPIENT_HOVER+Duration::from_millis(1);
         }
         board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,enter);
         assert_eq!(board.pending_preview(),Some(&title),"moving back to the same title keeps the overlay");
@@ -1422,8 +1428,11 @@ mod pending_hover_navigation_tests{
         board.pending_release=Some(Instant::now()-Duration::from_millis(1));
         board.update_pending_order_hover(None,Some(&committed),&ctx);
         assert!(board.pending_preview().is_none());
-        assert_eq!(PENDING_ORDER_HOVER_ENTER,Duration::from_millis(250));
-        assert_eq!(PENDING_ORDER_HOVER_EXIT,Duration::from_millis(250));
+        assert_eq!(PENDING_ORDER_HOVER_ENTER,Duration::from_millis(400));
+        assert_eq!(PENDING_ORDER_HOVER_EXIT,Duration::from_millis(150));
+        assert_eq!(DRAFT_RECIPIENT_HOVER,Duration::from_millis(250));
+        assert_eq!(ORDER_ROW_ENTER,Duration::from_millis(100));
+        assert_eq!(ORDER_ROW_EXIT,Duration::from_millis(150));
     }
     #[test]
     fn leaving_card_and_overlay_expires_pending_preview_without_committing_selection(){
@@ -1465,7 +1474,7 @@ mod pending_hover_navigation_tests{
         let other=PendingTarget::recipient("order-a","pyo");
         // A different recipient has an ordinary temporary preview.
         board.pending_order_hover=Some((
-            other.clone(),Instant::now()-PENDING_ORDER_HOVER_ENTER
+            other.clone(),Instant::now()-DRAFT_RECIPIENT_HOVER
         ));
         board.update_pending_order_hover(Some(other.clone()),Some(&committed),&ctx);
         assert_eq!(board.pending_preview(),Some(&other));
@@ -1478,7 +1487,7 @@ mod pending_hover_navigation_tests{
             Some(&committed)
         );
         board.pending_order_hover=Some((
-            committed.clone(),Instant::now()-PENDING_ORDER_HOVER_ENTER
+            committed.clone(),Instant::now()-DRAFT_RECIPIENT_HOVER
         ));
         board.update_pending_order_hover(Some(committed.clone()),Some(&committed),&ctx);
         assert_eq!(board.pending_preview(),Some(&committed));
@@ -1509,7 +1518,7 @@ mod pending_hover_navigation_tests{
         assert_eq!(board.pending_order_hover.as_ref().map(|(target,_)|target),
             Some(&selected));
         board.pending_order_hover=Some((
-            selected.clone(),Instant::now()-PENDING_ORDER_HOVER_ENTER
+            selected.clone(),Instant::now()-DRAFT_RECIPIENT_HOVER
         ));
         board.update_pending_order_hover(Some(selected.clone()),Some(&selected),&ctx);
         assert_eq!(board.pending_preview(),Some(&selected));
@@ -1536,7 +1545,7 @@ mod pending_hover_navigation_tests{
         }
         // Only the stable final target is allowed to enter after 250ms.
         board.pending_order_hover=Some((
-            other.clone(),Instant::now()-PENDING_ORDER_HOVER_ENTER
+            other.clone(),Instant::now()-DRAFT_RECIPIENT_HOVER
         ));
         board.update_pending_order_hover(Some(other.clone()),Some(&committed),&ctx);
         assert_eq!(board.pending_preview(),Some(&other));
@@ -1596,7 +1605,7 @@ mod pending_hover_navigation_tests{
     }
 
     #[test]
-    fn deterministic_rapid_hover_respects_each_250ms_boundary_and_keeps_click(){
+    fn draft_recipient_hover_keeps_its_250ms_boundary_independent_of_card_opening(){
         let ctx=egui::Context::default();
         let mut board=BoardUi::default();
         let selected=PendingTarget::recipient("order","kim");
