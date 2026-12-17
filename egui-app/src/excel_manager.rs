@@ -642,7 +642,7 @@ impl ExcelManager{
                     self.selected.clear();
                     if result["folderWarning"]==true{
                         self.notice=Some(
-                            "Excel 파일과 출력 이력을 저장했습니다. 폴더만 열지 못했습니다. ‘엑셀 작성 이력’에서 ‘파일 열기’를 눌러 주세요.".into()
+                            "엑셀 파일은 저장했지만 폴더를 열 수 없습니다.\n엑셀 작성 이력에서 파일을 열어 주세요.".into()
                         );
                     }
                     // A committed export must not be reported as failed due to a later read.
@@ -1646,8 +1646,8 @@ mod table_state_tests {
                 "projectionError":"개인 경로: C:\\Users\\private","folderWarning":true}))).unwrap();
             let _=ctx.run(Default::default(),|ctx|manager.poll(ctx));
             let notice=manager.notice.as_deref().unwrap();
-            assert!(notice.contains("Excel 파일과 출력 이력을 저장했습니다"));
-            assert!(notice.contains("‘엑셀 작성 이력’에서 ‘파일 열기’"));
+            assert_eq!(notice.lines().next(),Some("엑셀 파일은 저장했지만 폴더를 열 수 없습니다."));
+            assert_eq!(notice,"엑셀 파일은 저장했지만 폴더를 열 수 없습니다.\n엑셀 작성 이력에서 파일을 열어 주세요.");
             assert!(!notice.contains("private"));
             assert!(manager.error.is_none());
             assert!(manager.refresh_job.required());

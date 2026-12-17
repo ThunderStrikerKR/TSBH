@@ -10545,7 +10545,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if !confirmable_reception_quote(&source,fresh_quote) ||
                     prepared.client_id!=target_id ||
                     fresh_quote["authorityRevision"].as_u64()<expected_quote["authorityRevision"].as_u64(){
-                    return Err("최신 주문 정보를 확인하지 못해 확정하지 않았습니다. 잠시 후 이 주문 카드에서 ‘주문 확인 완료’를 다시 눌러 주세요.".into());
+                    return Err("최신 주문 정보를 확인할 수 없어 확정을 보류했습니다.\n잠시 후 ‘주문 확인 완료’를 다시 눌러 주세요.".into());
                 }
                 let Some(expected_revision)=reception_confirmation_revision(&source,&expected_quote,fresh_quote) else{
                     return Ok(WorkflowActionOutcome::ReviewFreshQuote{
