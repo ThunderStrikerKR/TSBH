@@ -631,14 +631,14 @@ mod delivery_layout_tests{
 
     #[test]
     fn delivery_contacts_show_complete_numbers_with_shared_rules(){
-        for width in [615.0,760.0]{
+        for width in [609.0,615.0,760.0]{
             let ctx=test_context();
             for sender in [false,true]{
                 let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,460.0));
                 crate::ui_test_support::begin_component_geometry();
                 let drawn=ctx.run(RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                     CentralPanel::default().show(ctx,|ui|{
-                        let mut name="합성 테스트".to_owned();
+                        let mut name="팔렬고등학교".to_owned();
                         let mut mobile="010-1111-2222".to_owned();
                         let mut phone="010-3333-4444".to_owned();
                         let mut base="가상로 1".to_owned();
@@ -661,7 +661,7 @@ mod delivery_layout_tests{
                 let main=rules.iter().max_by(|a,b|a.height().total_cmp(&b.height())).unwrap();
                 assert!(main.height()>theme::INPUT_HEIGHT*3.0);
                 assert_eq!(rules.iter().filter(|r|(r.height()-theme::INPUT_HEIGHT).abs()<1.0).count(),2);
-                for text in ["010-1111-2222","010-3333-4444","휴대폰","전화","기본주소"]{
+                for text in ["팔렬고등학교","010-1111-2222","010-3333-4444","휴대폰","전화","기본주소","상세주소",if sender{"적용 기준"}else{"메시지"}]{
                     let rects=painted_text_rects(&drawn,text);
                     assert!(rects.iter().any(|(r,clip)|r.left()>=clip.left()-0.5&&r.right()<=clip.right()+0.5),
                         "{text} is clipped at {width}, sender={sender}: {rects:?}");
