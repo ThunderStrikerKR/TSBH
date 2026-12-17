@@ -1203,6 +1203,9 @@ pub enum ReviewTone {
     Complete,
 }
 
+pub(crate) const REVIEW_ADDRESS_CANDIDATE_SURFACE: Color32 = Color32::from_rgb(27,25,22);
+pub(crate) const REVIEW_ADDRESS_CANDIDATE_BORDER: Color32 = Color32::from_rgb(73,64,54);
+
 impl ReviewTone {
     pub const fn palette(self) -> (Color32, Color32, Color32, Color32) {
         // Background, border, primary text, secondary text.
@@ -1223,6 +1226,22 @@ impl ReviewTone {
                 Color32::from_rgb(29, 53, 38), Color32::from_rgb(89, 167, 117),
                 Color32::from_rgb(155, 221, 176), Color32::from_rgb(153, 197, 167),
             ),
+        }
+    }
+
+    /// Reception card colors sampled from the approved HTML for action cards.
+    /// Information cards use the same subdued contrast in a cool blue.
+    pub(crate) const fn review_card_palette(self) -> (Color32, Color32, Color32, Color32) {
+        match self {
+            Self::Action => (
+                Color32::from_rgb(37, 33, 25), Color32::from_rgb(123, 98, 62),
+                Color32::from_rgb(255, 215, 151), Color32::from_rgb(233, 224, 208),
+            ),
+            Self::Info => (
+                Color32::from_rgb(25, 33, 41), Color32::from_rgb(62, 98, 123),
+                Color32::from_rgb(160, 205, 255), Color32::from_rgb(208, 224, 233),
+            ),
+            _ => self.palette(),
         }
     }
 

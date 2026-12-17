@@ -963,11 +963,11 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
     enabled:bool,selected:&mut Option<Action>){
     let rid=text(issue,"recipientId");
     let (title,reason)=address_advisory_summary(review);
-    crate::card::review_message(ui,tone,title,[reason]);
+    crate::card::review_address_lead(ui,tone,title,reason);
     let original=original_address_query(review);
     let search=crate::address_search::original_search_url(&original);
     ui.horizontal_wrapped(|buttons|{
-        if crate::button::review_action(buttons,"원문 주소로 검색",ButtonRole::Quiet,enabled&&search.is_some())
+        if crate::button::action(buttons,"원문 주소로 검색",ButtonRole::Standard,enabled&&search.is_some())
             .clicked(){
             if let Some(url)=search{buttons.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));}
         }
@@ -975,7 +975,7 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
             *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),request:inquiry_request(issue),cancel});
         }
     });
-    crate::ui_primitives::soft_divider(ui);
+    crate::ui_primitives::section_divider(ui);
     crate::button::collapsing_header("주소 분석 보기")
         .id_salt(("address-advisory",text(issue,"orderId"),rid,&original))
         .default_open(false).show(ui,|details|{
@@ -984,19 +984,18 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
                 crate::card::review_detail_line(details,tone,"도로명주소: 도로명과 건물번호가 없습니다.");
                 crate::card::review_detail_line(details,tone,"지번주소: 번지(지번)가 없습니다.");
                 if let Some(suggestions)=review["suggestions"].as_array().filter(|list|!list.is_empty()){
-                    crate::ui_primitives::soft_divider(details);
+                    details.add_space(crate::theme::SPACE_4);
                     crate::card::review_detail_line(details,tone,"주소 후보 (미확정)");
                     let shared_lot=text(&suggestions[0],"jibun");
                     let display_shared_lot=suggestions.len()>1 && !shared_lot.is_empty()
                         && suggestions.iter().all(|entry|text(entry,"jibun")==shared_lot);
-                    for (index,candidate) in suggestions.iter().enumerate(){
-                        if index!=0{crate::ui_primitives::soft_divider(details);}
+                    for candidate in suggestions{
                         let road=text(candidate,"road");
                         let lot=text(candidate,"jibun");
                         let postcode=text(candidate,"postcode");
                         let line=if postcode.is_empty(){road.to_owned()}else{format!("({postcode}) {road}")};
                         let lot_line=if display_shared_lot || lot.is_empty(){String::new()}else{format!("지번 {lot}")};
-                        crate::card::record_heading(details,&line,&lot_line);
+                        crate::card::review_address_candidate(details,&line,&lot_line);
                     }
                     if display_shared_lot{
                         crate::card::review_detail_line(details,tone,&format!("공통 지번 {shared_lot}"));

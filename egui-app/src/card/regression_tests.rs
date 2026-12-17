@@ -49,19 +49,28 @@ mod shared_review_card_contract_tests {
     }
 
     #[test]
-    fn review_action_and_info_share_neutral_surface_without_changing_error_cards(){
-        let action=review_issue_frame(theme::ReviewTone::Action);
-        let info=review_issue_frame(theme::ReviewTone::Info);
-        let neutral=theme::role_surface_frame(
-            theme::SurfaceRole::Summary,theme::VisualState::Normal,theme::CONTROL_RADIUS);
-        for frame in [action,info]{
-            assert_eq!(frame.fill,neutral.fill);
-            assert_eq!(frame.stroke.color,neutral.stroke.color);
+    fn review_action_and_info_render_mockup_surfaces_without_changing_error_cards(){
+        use theme::ReviewTone::{Action,Complete,Error,Info};
+        let ctx=test_context();
+        let output=ctx.run(egui::RawInput::default(),|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                review_issue_card(ui,Action,|ui|review_message(ui,Action,"Freight",["Details"]));
+                review_issue_card(ui,Info,|ui|review_message(ui,Info,"Sender",["Details"]));
+            });
+        });
+        for (fill,edge) in [
+            (Color32::from_rgb(37,33,25),Color32::from_rgb(123,98,62)),
+            (Color32::from_rgb(25,33,41),Color32::from_rgb(62,98,123)),
+        ] {
+            assert!(output.shapes.iter().any(|clipped|
+                matches!(&clipped.shape,egui::Shape::Rect(rect)
+                    if rect.fill==fill && rect.stroke.color==edge)),
+                "missing review card fill {fill:?} and border {edge:?}");
         }
-        assert_ne!(theme::ReviewTone::Action.text_color(),theme::ReviewTone::Info.text_color());
-        let error=review_issue_frame(theme::ReviewTone::Error);
-        assert_eq!(error.fill,theme::ReviewTone::Error.palette().0);
-        assert_eq!(error.stroke.color,theme::ReviewTone::Error.palette().1);
+        for tone in [Error,Complete] {
+            let frame=review_issue_frame(tone);
+            assert_eq!((frame.fill,frame.stroke.color),(tone.palette().0,tone.palette().1));
+        }
     }
 
     #[test]

@@ -15,10 +15,7 @@ const compact = new Map(Object.entries({
   "order_history_detail.rs:payment_panel:ui":1,
   "category_dropdown.rs:menu_body:menu":1,
   "category_dropdown.rs:explorer_body:menu":1, // existing picker divider moved into shared body
-  "navigation.rs:date_calendar:calendar":1,
-  // Separate the expandable address analysis and its read-only candidate rows.
-  "review_panel.rs:address_advisory_card:ui":1,
-  "review_panel.rs:address_advisory_card:details":2
+  "navigation.rs:date_calendar:calendar":1
 }));
 const scrollConstructors = ["vertical","horizontal","both","new","neither"];
 const headerScreens = new Set(["product_manager.rs","excel_manager.rs",
@@ -1980,7 +1977,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ['crate::card::record_heading(card,text("title"),text("at"));card.horizontal(|row|{row.with_layout(',1]
     ],
     "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",13],["typography::review_title(",0],["typography::review_detail(",0]],
-    "review_panel.rs:address_advisory_card":[["card::review_message(",1],["card::review_detail_line(",5],["card::record_heading(",1],["typography::review_title(",0],["typography::review_detail(",0]],
+    "review_panel.rs:address_advisory_card":[["card::review_address_lead(",1],["card::review_detail_line(",5],["card::review_address_candidate(",1],["typography::review_title(",0],["typography::review_detail(",0]],
     "review_panel.rs:show_with_client_actions":[["card::review_message(",3],["card::review_detail_line(",4],["typography::review_title(",1],["typography::review_detail(",0]]
   };
   for(const [scope,patterns] of Object.entries(recordPatterns)){

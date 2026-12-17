@@ -793,7 +793,7 @@ pub fn floating_notice_text(text:&str)->RichText{
 
 pub fn review_title(text:&str,tone:crate::theme::ReviewTone)->RichText{
     use crate::theme::ReviewTone;
-    let title = body(text).strong().color(tone.text_color());
+    let title = body(text).strong().color(tone.review_card_palette().2);
     match tone {
         ReviewTone::Action | ReviewTone::Info => title.size(FONT_FLOATING_NOTICE),
         _ => title,
@@ -802,7 +802,7 @@ pub fn review_title(text:&str,tone:crate::theme::ReviewTone)->RichText{
 pub fn review_detail(text:&str,tone:crate::theme::ReviewTone)->RichText{
     use crate::theme::ReviewTone;
     match tone {
-        ReviewTone::Action | ReviewTone::Info => caption(text),
+        ReviewTone::Action | ReviewTone::Info => body(text).color(tone.review_card_palette().3),
         _ => caption(text).color(tone.detail_color()),
     }
 }

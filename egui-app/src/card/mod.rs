@@ -172,15 +172,13 @@ pub(crate) fn freight_summary_frame() -> Frame {
 }
 
 pub(crate) fn review_issue_frame(tone: ReviewTone) -> Frame {
-    let frame = match tone {
+    let (background, border, _, _) = tone.review_card_palette();
+    let frame = bordered_surface(background, border, CONTROL_RADIUS);
+    match tone {
         ReviewTone::Action | ReviewTone::Info =>
-            role_surface_frame(SurfaceRole::Summary, VisualState::Normal, CONTROL_RADIUS),
-        _ => {
-            let (background, border, _, _) = tone.palette();
-            bordered_surface(background, border, CONTROL_RADIUS)
-        }
-    };
-    frame.inner_margin(egui::Margin::same(SPACE_8 as i8))
+            frame.inner_margin(egui::Margin::symmetric(14,13)),
+        _ => frame.inner_margin(egui::Margin::same(SPACE_8 as i8)),
+    }
 }
 
 /// Fill the available row width rather than sizing the notice to its text.
@@ -191,6 +189,21 @@ pub(crate) fn review_issue_card(ui: &mut Ui, tone: ReviewTone, add_contents: imp
         content.apply_shared_width(CardWidthPolicy::FillAvailable,width);
         add_contents(content);
     });
+}
+
+/// Address evidence stays visually separate from the main warning.
+pub(crate) fn review_address_candidate(ui: &mut Ui, title: &str, metadata: &str) {
+    bordered_surface(theme::REVIEW_ADDRESS_CANDIDATE_SURFACE, theme::REVIEW_ADDRESS_CANDIDATE_BORDER, CONTROL_RADIUS)
+        .inner_margin(egui::Margin::symmetric(9,6)).show(ui,|content|{
+            let width=content.available_width().max(0.0);
+            content.apply_shared_width(CardWidthPolicy::FillAvailable,width);
+            record_heading(content,title,metadata);
+        });
+}
+
+pub(crate) fn review_address_lead(ui: &mut Ui, tone: ReviewTone, title: &str, reason: &str) {
+    ui.add(egui::Label::new(typography::review_title(title,tone).size(20.0)).wrap());
+    review_detail_line(ui,tone,reason);
 }
 
 /// A record identity must remain readable independently of its metadata
