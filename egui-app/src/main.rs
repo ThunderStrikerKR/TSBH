@@ -364,7 +364,12 @@ struct PendingWorkflowAction {
     group_id: String,
     action: String,
     notice_origin:Option<floating_notice::Anchor>,
-    receiver: Receiver<Result<serde_json::Value,String>>,
+    receiver: Receiver<Result<WorkflowActionOutcome,String>>,
+}
+
+enum WorkflowActionOutcome {
+    Committed(serde_json::Value),
+    ReviewFreshQuote { expected: serde_json::Value, fresh: serde_json::Value },
 }
 
 /// Local editor for a confirmed workflow shipment. It is intentionally
@@ -787,6 +792,28 @@ fn confirmation_revision(expected:&serde_json::Value,fresh:&serde_json::Value)->
     let (a,b)=(expected.as_object()?,fresh.as_object()?);
     (revision>=previous && a.len()==b.len() && a.iter().all(|(key,value)|
         key=="authorityRevision" || b.get(key)==Some(value))).then_some(revision)
+}
+
+// Persisted drafts omit senderPreview. Restore only that missing projection
+// for the exact same parcel recipient; compare all other quote data strictly.
+fn reception_confirmation_revision(
+    source:&WorkingReception,expected:&serde_json::Value,fresh:&serde_json::Value
+)->Option<u64>{
+    if !restored_sender_quote_needs_refresh(source,expected){
+        return confirmation_revision(expected,fresh);
+    }
+    let mut completed=expected.clone();
+    for (old,current) in completed.get_mut("freightLines")?.as_array_mut()?
+        .iter_mut().zip(fresh.get("freightLines")?.as_array()?.iter()){
+        if old["recipientId"].as_str().is_some() &&
+            old["recipientId"]==current["recipientId"] &&
+            current["fulfillmentMethod"]=="PARCEL" && old.get("senderPreview").is_none(){
+            if let (Some(line),Some(sender))=(old.as_object_mut(),current.get("senderPreview")){
+                line.insert("senderPreview".into(),sender.clone());
+            }
+        }
+    }
+    confirmation_revision(&completed,fresh)
 }
 
 #[cfg(test)]
@@ -1796,11 +1823,17 @@ impl BandoEgui {
                 row.analysis_view=Some(analysis.cached_view());
             }
         }
+        // The confirmed shipment can be visibly selected with no working
+        // editor. A durable snapshot still needs a restart draft when other
+        // receipts remain. Do not switch the live selection to that draft.
+        let restart_draft=if self.active_id.is_none() && self.raw_source.is_empty(){
+            self.drafts.last()
+        }else{None};
         Ok(WorkingSource {
-            raw: self.raw_source.clone(),
-            order_type: self.order_type.as_str().to_owned(),
+            raw: restart_draft.map_or_else(||self.raw_source.clone(),|row|row.raw.clone()),
+            order_type: restart_draft.map_or_else(||self.order_type.as_str().to_owned(),|row|row.order_type.clone()),
             revision: 0, // The serialized autosave worker owns the latest revision.
-            active_id: self.active_id.clone(),
+            active_id: restart_draft.map(|row|row.id.clone()).or_else(||self.active_id.clone()),
             drafts: self.drafts.clone(),
         })
     }
@@ -5123,11 +5156,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                     }
                 }
-                source_autosave::SaveStatus::Failed(error) => {
+                source_autosave::SaveStatus::Failed(_) => {
                     self.pending_clipboard_clear=None;
                     self.autosave_failed=true;
                     floating_notice::publish(ctx,"reception.workflow.autosave",floating_notice::Tone::Error,
-                        format!("발주서 자동저장 실패: {error}"));
+                        "발주서 작업 내용을 자동 저장하지 못했습니다. 앱을 닫기 전에 발주서 원문을 따로 복사해 두세요.");
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{
                     self.finish_pending_draft_delete(&id,result,ctx);
@@ -10386,7 +10419,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             receiver
         });
         std::thread::spawn(move||{
-            let result=(||->Result<serde_json::Value,String>{
+            let result=(||->Result<WorkflowActionOutcome,String>{
                 // Re-run the same native dealer recognition and shipment-aware
                 // quote at approval time. A changed master revision or changed
                 // line/freight result must never confirm the stale screen.
@@ -10395,10 +10428,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 )?;
                 let fresh_quote=prepared.pricing_preview.as_ref()
                     .ok_or("운영 거래처 기준의 가격 계산 결과가 없습니다.")?;
-                let Some(expected_revision)=confirmation_revision(&expected_quote,fresh_quote)
-                    .filter(|_|confirmable_reception_quote(&source,fresh_quote) &&
-                        prepared.client_id==target_id) else{
-                    return Err("계산 기준이 변경되었습니다. 거래처 또는 판매 경로를 다시 선택해 최신 금액을 확인하세요.".into());
+                if !confirmable_reception_quote(&source,fresh_quote) ||
+                    prepared.client_id!=target_id ||
+                    fresh_quote["authorityRevision"].as_u64()<expected_quote["authorityRevision"].as_u64(){
+                    return Err("최신 주문 정보를 확인하지 못해 확정하지 않았습니다. 잠시 후 이 주문 카드에서 ‘주문 확인 완료’를 다시 눌러 주세요.".into());
+                }
+                let Some(expected_revision)=reception_confirmation_revision(&source,&expected_quote,fresh_quote) else{
+                    return Ok(WorkflowActionOutcome::ReviewFreshQuote{
+                        expected:expected_quote,fresh:fresh_quote.clone()
+                    });
                 };
                 let mut order=prepared.order
                     .ok_or("확정할 주문 정보를 확인할 수 없습니다.")?;
@@ -10423,7 +10461,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 });
                 gateway.mutate_workflow(
                     expected_revision,"advance_group",args
-                )
+                ).map(WorkflowActionOutcome::Committed)
             })();
             let _=sender.send(result);
             context.request_repaint();
@@ -10525,7 +10563,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let ids=if matches!(operation.as_str(),"confirm_group_payment"|"advance_group"|"process_group"){
                         folder_image_inbox::paid_order_ids(&saved,&group_id)
                     }else{Vec::new()};
-                    let _=sender.send(Ok(saved));
+                    let _=sender.send(Ok(WorkflowActionOutcome::Committed(saved)));
                     context.request_repaint();
                     if !ids.is_empty(){
                         if let Err(error)=folder_image_inbox::archive_paid(&ids){
@@ -10611,7 +10649,29 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         ));
         let Some((group_id,action,notice_origin,result))=outcome else{return;};
         match result{
-            Ok(Ok(mut saved))=>{
+            Ok(Ok(WorkflowActionOutcome::ReviewFreshQuote{expected,fresh}))=>{
+                self.workflow_action=None;
+                self.pending_stage_display=None;
+                if let Some(row)=self.drafts.iter_mut().find(|row|
+                    group_id.strip_prefix("group:")==Some(row.id.as_str()) &&
+                    row.pricing_preview.as_ref()==Some(&expected) &&
+                    confirmable_reception_quote(row,&fresh)){
+                    let changes=match (expected["total"].as_i64(),fresh["total"].as_i64()){
+                        (Some(before),Some(after)) if before!=after=>format!(
+                            "주문 금액이 {}에서 {}으로 바뀌었습니다.",
+                            crate::display_format::display_won(before),crate::display_format::display_won(after)),
+                        _=>"주문 계산이나 배송 정보가 바뀌었습니다.".to_owned(),
+                    };
+                    row.pricing_preview=Some(fresh);
+                    row.working_synced=false;
+                    self.queue_source_save();
+                    floating_notice::publish_from(ctx,"reception.workflow",floating_notice::Tone::Info,
+                        format!("{changes} 아직 확정하지 않았습니다. 카드에서 새 내용을 확인한 뒤 ‘주문 확인 완료’를 다시 눌러 주세요."),
+                        notice_origin.as_ref());
+                }
+                ctx.request_repaint();
+            }
+            Ok(Ok(WorkflowActionOutcome::Committed(mut saved)))=>{
                 self.workflow_action=None;
                 // Only a committed local freight confirmation or edit of a
                 // previously financially reviewed group may request the choice.
@@ -13791,7 +13851,7 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{
             group_id:id.into(),action:"delete_group".into(),notice_origin:None,receiver:rx
         });
-        tx.send(Ok(serde_json::json!({}))).unwrap();
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert!(app.workflow_dialog.is_none());
         assert!(app.workflow_read.required());
@@ -13814,7 +13874,7 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{
             group_id:id.into(),action:"advance_group".into(),notice_origin:None,receiver:rx
         });
-        tx.send(Ok(serde_json::json!({}))).unwrap();
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert!(app.workflow_dialog.is_none());
     }
@@ -13830,10 +13890,10 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{
             group_id:id.into(),action:"advance_group".into(),notice_origin:None,receiver:rx
         });
-        tx.send(Ok(serde_json::json!({"workflow":{"shipments":[
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({"workflow":{"shipments":[
             {"groupId":id,"step":2,"transferred":false},
             {"groupId":id,"step":0,"legacyArchived":true}
-        ]}}))).unwrap();
+        ]}})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert_eq!(app.pending_payment_choice.as_deref(),Some(id));
         app.open_pending_payment_choice();
@@ -13864,7 +13924,7 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{
             group_id:id.into(),action:"edit_confirmed_recipient".into(),notice_origin:None,receiver:rx
         });
-        tx.send(Ok(serde_json::json!({}))).unwrap();
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert_eq!(app.pending_payment_choice.as_deref(),Some(id));
         app.open_pending_payment_choice();
@@ -13933,6 +13993,69 @@ mod reception_workflow_admission_integration_tests {
         assert!(app.workflow_ui.selection.is_none());
     }
 
+    fn saved_card_quote(row:&mut WorkingReception)->serde_json::Value{
+        use serde_json::json;
+        row.client_id=Some("client".into());
+        row.analysis_raw=Some(row.raw.clone());
+        row.analysis_evidence=Some(json!({"recipients":[{"id":"r1"}]}));
+        json!({
+            "orderId":row.id,"sourceRaw":row.raw,"orderType":row.order_type,
+            "clientId":"client","authorityRevision":9,"total":10000,
+            "linePrices":[],"pendingRecipients":[],
+            "freightLines":[{"recipientId":"r1","fulfillmentMethod":"PARCEL","amount":4000}]
+        })
+    }
+
+    #[test]
+    fn saved_card_confirmation_reconciles_only_omitted_sender_without_opening_draft(){
+        use serde_json::json;
+        let mut row=draft("draft-2");
+        let expected=saved_card_quote(&mut row);
+        let mut fresh=expected.clone();
+        fresh["authorityRevision"]=json!(10);
+        fresh["freightLines"][0]["senderPreview"]=json!({"name":"Test sender"});
+        assert!(confirmable_reception_quote(&row,&fresh));
+        assert_eq!(reception_confirmation_revision(&row,&expected,&fresh),Some(10));
+        let mut changed=fresh.clone();
+        changed["freightLines"][0]["senderPreview"]["name"]=json!("Another sender");
+        assert_eq!(reception_confirmation_revision(&row,&fresh,&changed),None);
+        for (field,value) in [("amount",json!(4600)),("recipientId",json!("other")),
+            ("fulfillmentMethod",json!("QUICK"))]{
+            let mut changed=fresh.clone();
+            changed["freightLines"][0][field]=value;
+            assert_eq!(reception_confirmation_revision(&row,&expected,&changed),None);
+        }
+        fresh["total"]=json!(10600);
+        assert_eq!(reception_confirmation_revision(&row,&expected,&fresh),None);
+    }
+
+    #[test]
+    fn saved_card_confirmation_refreshes_changed_quote_without_switching_or_committing(){
+        use serde_json::json;
+        let mut app=app();
+        let ctx=egui::Context::default();
+        let expected=saved_card_quote(&mut app.drafts[1]);
+        app.drafts[1].pricing_preview=Some(expected.clone());
+        let mut fresh=expected.clone();
+        fresh["authorityRevision"]=json!(10);
+        fresh["total"]=json!(11000);
+        app.pending_stage_display=Some(workflow_board_ui::PendingTarget{
+            order_id:"draft-2".into(),recipient_id:Some("r1".into())
+        });
+        let (tx,rx)=mpsc::channel();
+        app.workflow_action=Some(PendingWorkflowAction{group_id:"group:draft-2".into(),
+            action:"confirm_reception".into(),notice_origin:None,receiver:rx});
+        tx.send(Ok(WorkflowActionOutcome::ReviewFreshQuote{
+            expected,fresh:fresh.clone()
+        })).unwrap();
+        app.poll_workflow_action(&ctx);
+        assert_eq!(app.active_id.as_deref(),Some("draft-1"));
+        assert_eq!(app.drafts[1].pricing_preview.as_ref(),Some(&fresh));
+        assert!(app.pending_stage_display.is_none());
+        assert!(app.committed_draft_handoff.is_none());
+        assert!(app.workflow_action.is_none());
+    }
+
     #[test]
     fn nonactive_draft_stage_click_survives_preview_clear_and_handoff(){
         let mut app=app();
@@ -13946,7 +14069,7 @@ mod reception_workflow_admission_integration_tests {
             action:"confirm_reception".into(),notice_origin:None,receiver:rx});
         app.workflow_ui.stop_preview();
         assert_eq!(app.pending_stage_target().map(|t|t.order_id.as_str()),Some("draft-1"));
-        tx.send(Ok(serde_json::json!({}))).unwrap();
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert_eq!(app.pending_stage_target().map(|t|t.order_id.as_str()),Some("draft-1"));
         assert!(app.finish_confirmed_draft_handoff(&stage_test_board(),&ctx));
@@ -13975,7 +14098,7 @@ mod reception_workflow_admission_integration_tests {
         let (tx,rx)=mpsc::channel();
         app.workflow_action=Some(PendingWorkflowAction{group_id:"group:draft-1".into(),
             action:"confirm_reception".into(),notice_origin:None,receiver:rx});
-        tx.send(Ok(serde_json::json!({}))).unwrap();
+        tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
         assert_eq!(app.drafts.len(),2);
         assert_eq!(app.active_id.as_deref(),Some("draft-1"));
@@ -13990,6 +14113,42 @@ mod reception_workflow_admission_integration_tests {
         assert!(app.active_id.is_none());
         assert_eq!(app.workflow_ui.selection.as_ref().unwrap().shipment_id,"s1");
         assert!(app.confirming_order().is_none());
+    }
+
+    #[test]
+    fn confirmation_autosave_restores_last_survivor_without_switching_the_visible_order(){
+        for (raw,kind) in [("남은 테스트 발주서","DEALER"),("","RETAIL")]{
+            let mut app=app();
+            app.drafts.push(draft("draft-3"));
+            app.drafts[2].raw=raw.into();
+            app.drafts[2].order_type=kind.into();
+            app.committed_draft_handoff=Some("group:draft-1".into());
+            let ctx=egui::Context::default();
+            assert!(app.finish_confirmed_draft_handoff(&stage_test_board(),&ctx));
+
+            let saved=app.source_snapshot().unwrap();
+            assert_eq!(saved.active_id.as_deref(),Some("draft-3"));
+            assert_eq!(saved.raw,raw);
+            assert_eq!(saved.order_type,kind);
+            assert!(app.active_id.is_none()&&app.raw_source.is_empty());
+            assert_eq!(app.workflow_ui.selection.as_ref().unwrap().shipment_id,"s1");
+
+            // Exercise the production restart reader/validator using only an
+            // in-memory database with synthetic receipts.
+            let db=rusqlite::Connection::open_in_memory().unwrap();
+            db.execute_batch("CREATE TABLE working_source(id INTEGER PRIMARY KEY,raw TEXT,order_type TEXT,
+                revision INTEGER,active_id TEXT,drafts_json TEXT);").unwrap();
+            let drafts=saved.drafts.iter().map(|row|serde_json::json!({
+                "id":row.id,"raw":row.raw,"orderType":row.order_type,
+            })).collect::<Vec<_>>();
+            db.execute("INSERT INTO working_source VALUES (1,?1,?2,1,?3,?4)",
+                rusqlite::params![saved.raw,saved.order_type,saved.active_id,serde_json::to_string(&drafts).unwrap()]).unwrap();
+            let restored=preview_store::PreviewStore::read_source(&db).unwrap();
+            assert_eq!(restored.active_id.as_deref(),Some("draft-3"));
+            assert_eq!(restored.raw,raw);
+            assert_eq!(restored.order_type,kind);
+            assert_eq!(restored.drafts.iter().map(|row|row.id.as_str()).collect::<Vec<_>>(),vec!["draft-2","draft-3"]);
+        }
     }
 
     #[test]
