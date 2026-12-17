@@ -955,6 +955,19 @@ fn updated_assignment_order(result:&Value,previous:&Value)->Result<Vec<String>,S
     Ok(keys)
 }
 
+// Missing legacy order is unambiguous only with zero or one binding.
+pub(crate) fn restored_assignment_order(saved:&Value)->Result<Vec<String>,String>{
+    if saved.get("assignmentOrder").is_some(){
+        return updated_assignment_order(saved,&Value::Null);
+    }
+    let links=saved.pointer("/model/assignments").and_then(Value::as_object)
+        .ok_or("저장된 원문 연결 정보를 확인할 수 없습니다.")?;
+    if links.len()>1{
+        return Err("원문 연결 순서가 누락되어 여러 연결의 순서를 복원할 수 없습니다.".into());
+    }
+    updated_assignment_order(saved,&json!(links.keys().collect::<Vec<_>>()))
+}
+
 pub fn apply_inline(
     gateway:&dyn BandoGateway,source:&WorkingReception,change:&InlineRequest
 )->Result<Event,String>{
@@ -982,30 +995,19 @@ pub(crate) fn apply_inline_with_selection(
             .ok_or("현재 발주서 분석 결과가 없습니다.")?;
         native_order(gateway,source,evidence)?
     };
-    let previous=source.manual_model.as_ref();
-    // A complete persisted worksheet is already the native edit model.
-    // Initialization is needed only for new drafts or incomplete legacy
-    // snapshots. The existing ID scoping and reducer validation still run.
-    let initialized=if previous.is_some_and(|saved|
-        saved.get("model").is_some_and(Value::is_object) &&
-        saved.get("assignmentOrder").is_some_and(Value::is_array)){
-        Value::Null
+    let initial;
+    let snapshot=if let Some(saved)=source.manual_model.as_ref(){
+        saved
     }else{
-        rule(gateway,json!({
-            "action":"initial_manual","order":&order,
-            "assignmentOrder":previous.and_then(|v|v.get("assignmentOrder"))
-                .cloned().unwrap_or_else(||json!([]))
-        }))?
+        initial=rule(gateway,json!({
+            "action":"initial_manual","order":&order,"assignmentOrder":[]
+        }))?;
+        &initial
     };
-    let mut model=previous.and_then(|v|v.get("model")).filter(|v|v.is_object())
-        .cloned().or_else(||initialized.get("model").cloned())
+    let keys=restored_assignment_order(snapshot)?;
+    let mut model=snapshot.get("model").filter(|v|v.is_object()).cloned()
         .ok_or("수취인 편집 작업본이 없습니다.")?;
-    // Old saved drafts may still contain provisional IDs. Normalize the rows
-    // and their assignment targets before the reducer can write them back.
     scope_manual_model_ids(&source.id,&mut model)?;
-    let keys=previous.and_then(|v|v.get("assignmentOrder"))
-        .or_else(||initialized.get("assignmentOrder"))
-        .and_then(Value::as_array).cloned().unwrap_or_default();
     let mut audit_before=json!({"model":&model,"assignmentOrder":&keys});
     let mut cell=json!({"recipientId":change.recipient_id,"field":change.field});
     if let Some(item)=change.item_id.as_deref(){cell["itemId"]=json!(item);}
@@ -1449,8 +1451,7 @@ impl ManualWorkspace {
                     let initial=rule(service.as_ref(),json!({
                         "action":"initial_manual","order":order,
                         "assignmentOrder":row.manual_model.as_ref()
-                            .and_then(|saved|saved.get("assignmentOrder"))
-                            .and_then(Value::as_array).cloned().unwrap_or_default()
+                            .map(restored_assignment_order).transpose()?.unwrap_or_default()
                     }))?;
                     let model=initial.get("model").filter(|v|v.is_object())
                         .ok_or("수동 분류를 준비하지 못했습니다.")?.clone();
@@ -4673,6 +4674,22 @@ mod inline_recognition_identity_tests{
         result["model"]["assignments"]=json!({});
         result["assignmentOrder"]=json!([]);
         assert!(updated_assignment_order(&result,&previous).unwrap().is_empty());
+    }
+
+    #[test]
+    fn legacy_binding_order_never_guesses_or_repairs_explicit_corruption(){
+        let mut saved=json!({"model":{"assignments":{}}});
+        assert!(restored_assignment_order(&saved).unwrap().is_empty());
+        saved["model"]["assignments"]["b"]=json!({});
+        assert_eq!(restored_assignment_order(&saved).unwrap(),["b"]);
+        saved["model"]["assignments"]["a"]=json!({});
+        assert!(restored_assignment_order(&saved).is_err());
+        for invalid in [json!([]),Value::Null,json!(["a","a"]),json!(["x","a"])]{
+            saved["assignmentOrder"]=invalid;
+            assert!(restored_assignment_order(&saved).is_err());
+        }
+        saved["assignmentOrder"]=json!(["b","a"]);
+        assert_eq!(restored_assignment_order(&saved).unwrap(),["b","a"]);
     }
 
     #[test]

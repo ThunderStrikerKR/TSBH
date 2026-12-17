@@ -1261,6 +1261,7 @@ struct BandoEgui {
     pricing_basis_due: Option<String>,
     working_sync: Option<PendingWorkingSync>,
     working_sync_error: Option<String>,
+    autosave_failed:bool,
     analysis: Option<reception_service::ReceptionAnalysis>,
     review_panel: review_panel::ReviewPanel,
     pending_review_panel:review_panel::ReviewPanel,
@@ -1415,6 +1416,7 @@ impl BandoEgui {
             pricing_basis_due: None,
             working_sync: None,
             working_sync_error: None,
+            autosave_failed:false,
             analysis: None,
             review_panel: review_panel::ReviewPanel::default(),
             pending_review_panel:review_panel::ReviewPanel::default(),
@@ -2462,12 +2464,7 @@ impl BandoEgui {
                 row.analysis_view=Some(serde_json::json!({"recognition":recognition}));
             }
         }
-        if reprice_selection.is_none() &&
-           row.client_id.as_deref() == Some(client_id) &&
-           row.client_selection.as_deref()==Some("MANUAL") &&
-           row.pricing_preview.as_ref().is_some_and(complete_reception_quote) {
-            return; // Same dealer with an already complete native quote.
-        }
+        // An explicit retry must refresh even a complete but stale quote.
         let direct_input=row.raw.trim().is_empty() &&
             row.manual_model.as_ref().is_some_and(|saved|
                 saved.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT")
@@ -3399,12 +3396,18 @@ impl BandoEgui {
     fn poll_input_guidance(&mut self,ctx:&egui::Context){
         let Some((order_id,raw,error,origin))=self.pending_input_guidance.clone()else{return;};
         if self.page!=Page::Reception || self.active_id.as_deref()!=Some(order_id.as_str())
-            || self.raw_source!=raw || self.inline_editor.is_some() || self.inline_change.is_some()
-            || self.workflow_ui.selection.is_some() || self.manual_workspace.is_some()
+            || self.raw_source!=raw || self.workflow_ui.selection.is_some(){
+            self.pending_input_guidance=None;return;
+        }
+        if self.inline_editor.is_some() || self.inline_change.is_some() || self.manual_workspace.is_some()
             || self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.item_editor.is_some()
             || self.product_picker.is_some() || self.vat_dialog.is_some()
             || self.workflow_dialog.is_some(){
-            self.pending_input_guidance=None;return;
+            self.pending_input_guidance=None;
+            if let Some(error)=error{
+                floating_notice::publish_from(ctx,"reception.workflow",floating_notice::Tone::Error,error,origin.as_ref());
+            }
+            return;
         }
         let targets=self.drafts.iter().find(|row|row.id==order_id)
             .zip(self.analysis.as_ref())
@@ -3925,6 +3928,13 @@ impl BandoEgui {
     /// manual-classification dialog and edits made inside reception cells.
     /// This is where immutable first recognition, before/after snapshots and
     /// the native (read-only) quote are stored.
+    fn report_quote_failure(ctx:&egui::Context,error:Option<String>){
+        if let Some(reason)=error{
+            floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
+                format!("{reason} 거래처 또는 판매 경로를 다시 선택하세요."));
+        }
+    }
+
     fn apply_manual_event(
         &mut self,event:manual_workspace::Event,ctx:&egui::Context
     ){
@@ -3995,7 +4005,7 @@ impl BandoEgui {
                     self.direct_source_entry=false;
                     self.clear_source_analysis();
                     self.restore_direct_manual_view();
-                    self.working_sync_error=quote_error;
+            Self::report_quote_failure(ctx,quote_error);
                     self.source_save_error=None;
                     self.queue_source_save();
                     self.start_remote_recheck(ctx);
@@ -4046,11 +4056,7 @@ impl BandoEgui {
                         });
                         row.working_synced=false;
                     }
-                    if let Some(error)=quote_error {
-                        self.working_sync_error=Some(error);
-                    }else{
-                        self.working_sync_error=None;
-                    }
+                    Self::report_quote_failure(ctx,quote_error);
                     if let Some(analysis)=self.analysis.as_mut() {
                         analysis.apply_edited_recipients(&self.raw_source,recips);
                     }
@@ -4388,8 +4394,15 @@ impl BandoEgui {
         }
         match result {
             Ok(event)=>{
+                let quote_failed=matches!(&event,manual_workspace::Event::Applied{quote_error:Some(_),..});
                 self.source_save_error=None;
                 self.apply_manual_event(event,ctx);
+                if quote_failed && confirm_order_id.is_some() && self.source_save_error.is_none(){
+                    self.pending_draft_confirmation=None;
+                    self.pending_stage_display=None;
+                    ctx.request_repaint();
+                    return;
+                }
                 if continue_guidance && self.source_save_error.is_none() && self.page==Page::Reception{
                     self.pending_input_guidance=Some((pending.order_id.clone(),pending.raw.clone(),None,None));
                 }
@@ -4480,8 +4493,13 @@ impl BandoEgui {
                 }else{
                     // A non-text command has no editor to restore. The last
                     // committed delivery state remains visible and retryable.
+                    let action=match pending.target.field{
+                        "product"=>"상품 선택","removeItem"=>"상품 삭제",
+                        "quantity"=>"수량 변경","shippingCharge"=>"운임 변경",
+                        _=>"접수 내용 변경"
+                    };
                     floating_notice::publish(ctx,"reception.workflow",
-                        floating_notice::Tone::Error,format!("변경 저장 실패: {error}"));
+                        floating_notice::Tone::Error,format!("{action} 실패: {error}"));
                 }
             }
         }
@@ -4845,15 +4863,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // A modal must never remain interactive during asynchronous pricing.
         self.client_chooser=None;
         ctx.request_repaint();
-        let complete=self.active_id.as_deref()
-            .and_then(|active|self.drafts.iter().find(|row|row.id==active))
-            .is_some_and(|row|
-                row.client_id.as_deref()==Some(client_id) &&
-                row.pricing_preview.as_ref().is_some_and(complete_reception_quote)
-            );
-        if !complete {
-            self.apply_manual_client(client_id,ctx);
-        }
+        self.apply_manual_client(client_id,ctx);
     }
 
     fn show_client_chooser(&mut self, ctx: &egui::Context, work_area:Rect) {
@@ -5034,7 +5044,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             match event {
                 source_autosave::SaveStatus::Saved{revision,active_id,raw,order_type}=>{
                     let _=revision;
-                    self.source_save_error=None;
+                    // A background acknowledgment cannot dismiss a newer editor error.
+                    self.autosave_failed=false;
                     let saved_import=self.pending_clipboard_clear.as_ref()
                         .is_some_and(|pending|
                             active_id.as_deref()==Some(pending.order_id.as_str())
@@ -5056,9 +5067,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     }
                 }
                 source_autosave::SaveStatus::Failed(error) => {
-                    // The order was NOT stored. Keep the clipboard unchanged.
                     self.pending_clipboard_clear=None;
-                    self.source_save_error=Some(error);
+                    self.autosave_failed=true;
+                    floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
+                        format!("발주서 자동저장 실패: {error}"));
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{
                     self.finish_pending_draft_delete(&id,result,ctx);
@@ -5548,7 +5560,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&self.inbox_folder_loaded&&self.inbox_folder_error.is_none()&&self.inbox_folder_path.is_some()
             &&self.folder_retry_target.is_some()&&self.folder_retry_target==self.folder_target()
             &&self.workflow_ui.selection.is_none()&&!self.source_editing&&!self.direct_source_entry
-            &&self.raw_source.trim().is_empty()&&self.source_save_error.is_none()
+            &&self.raw_source.trim().is_empty()&&self.source_save_error.is_none()&&!self.autosave_failed
             &&!self.reception_metadata_read.pending()&&!self.workflow_read.required()
             &&!self.clipboard_busy&&self.folder_inflight.is_none()&&!self.reception_modal_open()
             &&matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start)
@@ -7207,7 +7219,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let Some(row)=self.active_id.as_deref().and_then(|id|
             self.drafts.iter_mut().find(|row|row.id==id))else{return;};
         if row.business_id.as_deref()==Some(business_id.as_str())
-            &&row.sales_channel_id==sales_channel_id{return;}
+            &&row.sales_channel_id==sales_channel_id{
+            if let Some(client)=row.client_id.clone(){
+                let selection=row.client_selection.clone();
+                self.apply_client_with_selection(&client,ctx,selection);
+            }
+            return;
+        }
         row.business_id=Some(business_id);
         row.sales_channel_id=sales_channel_id;
         row.pricing_preview=None;
@@ -10200,19 +10218,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             return;
         };
         let Some(quote)=source.pricing_preview.as_ref() else{
-            floating_notice::publish(
-                ctx,"reception.workflow",floating_notice::Tone::Error,
-                "거래처의 품목·운임 계산이 완료된 뒤 주문을 확정할 수 있습니다."
-            );
+            floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Error,
+                "계산 결과가 없습니다. 거래처 또는 판매 경로를 다시 선택해 금액을 확인하세요.");
             return;
         };
-        if !confirmable_reception_quote(&source,quote){
-            floating_notice::publish(
-                ctx,"reception.workflow",floating_notice::Tone::Error,
-                "현재 발주서의 금액을 확인할 수 없습니다. 거래처를 다시 선택해 계산하세요."
-            );
-            return;
-        }
         let Some(expected_revision)=quote.get("authorityRevision")
             .and_then(serde_json::Value::as_u64) else{
             floating_notice::publish(
@@ -10221,6 +10230,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             );
             return;
         };
+        if !confirmable_reception_quote(&source,quote){
+            floating_notice::publish(
+                ctx,"reception.workflow",floating_notice::Tone::Error,
+                "현재 발주서의 금액을 확인할 수 없습니다. 거래처 또는 판매 경로를 다시 선택하세요."
+            );
+            return;
+        }
         let group_id=format!("group:{}",source.id);
         if self.workflow_stage_deadlines.get(&group_id)
             .is_some_and(|deadline|Instant::now()<*deadline){
@@ -10262,7 +10278,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if !confirmable_reception_quote(&source,fresh_quote) ||
                     fresh_quote!=&expected_quote ||
                     prepared.client_id!=target_id{
-                    return Err("거래처·상품·운임 기준 또는 계산 결과가 변경되었습니다. 거래처를 다시 선택해 최신 금액을 확인하세요.".into());
+                    return Err("계산 기준이 변경되었습니다. 거래처 또는 판매 경로를 다시 선택해 최신 금액을 확인하세요.".into());
                 }
                 let mut order=prepared.order
                     .ok_or("확정할 주문 정보를 확인할 수 없습니다.")?;
@@ -12370,6 +12386,26 @@ mod client_chooser_async_handoff_tests {
     }
 
     #[test]
+    fn same_client_refresh_still_requires_revision(){
+        let ctx=egui::Context::default();
+        let gate=Arc::new((Mutex::new(true),Condvar::new()));
+        let mut app=create_app(Arc::new(GatedGateway{gate,fail:true}),&ctx);
+        let mut quote=json!({"orderId":"draft-1","sourceRaw":"첫 발주 원문",
+            "orderType":"AGENCY","clientId":"old","linePrices":[{"amount":0}],
+            "freightLines":[],"pendingRecipients":[]});
+        assert!(complete_reception_quote(&quote));
+        assert!(!confirmable_reception_quote(&app.drafts[0],&quote));
+        quote["authorityRevision"]=json!(9);
+        assert!(confirmable_reception_quote(&app.drafts[0],&quote));
+        app.drafts[0].pricing_preview=Some(quote.clone());
+        app.accept_client_chooser_selection("old",true,&ctx);
+        assert!(app.client_change.is_some());
+        poll_until_done(&mut app,&ctx);
+        assert_eq!(app.drafts[0].pricing_preview.as_ref(),Some(&quote));
+        assert!(app.source_save_error.is_some());
+    }
+
+    #[test]
     fn verified_click_closes_chooser_before_calculation_and_blocks_reopening(){
         let ctx=egui::Context::default();
         let gate=Arc::new((Mutex::new(false),Condvar::new()));
@@ -12653,6 +12689,23 @@ mod reception_workflow_admission_integration_tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("draft delete worker did not acknowledge");
+    }
+    #[test]
+    fn autosave_ack_preserves_newer_cell_error(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        enable_delete_worker(&mut app,&ctx,false);
+        app.autosave_failed=true;
+        app.raw_source="수정한 원문".into();
+        app.queue_source_save();
+        app.source_save_error=Some("수량 오류".into());
+        for _ in 0..500{
+            app.poll_source_saves(&ctx);
+            if !app.autosave_failed{break;}
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.autosave_failed);
+        assert_eq!(app.source_save_error.as_deref(),Some("수량 오류"));
     }
     #[test]
     fn failed_delete_preserves_active_draft_and_does_not_retry_on_autosave(){
