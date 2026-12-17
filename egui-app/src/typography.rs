@@ -780,13 +780,15 @@ pub fn ocr_progress_title(text:&str)->RichText{
     RichText::new(text).size(FONT_OCR_PROGRESS_TITLE).strong().color(text_ink(TextRole::Value,TextState::Normal))
 }
 
+const FONT_FLOATING_NOTICE:f32=16.0;
+
 /// Measurement and rendering share the same notice size and font family.
 pub fn floating_notice_font()->FontId{
-    FontId::proportional(FONT_FIELD_LABEL)
+    FontId::proportional(FONT_FLOATING_NOTICE)
 }
 
 pub fn floating_notice_text(text:&str)->RichText{
-    RichText::new(text).size(FONT_FIELD_LABEL).color(text_ink(TextRole::Value,TextState::Normal))
+    RichText::new(text).size(FONT_FLOATING_NOTICE).color(text_ink(TextRole::Value,TextState::Normal))
 }
 
 pub fn review_title(text:&str,tone:crate::theme::ReviewTone)->RichText{
@@ -803,7 +805,7 @@ mod extracted_text_role_tests{
     #[test]
     fn extracted_painter_fonts_keep_existing_metrics(){
         assert_eq!(product_image_placeholder_font(),FontId::proportional(14.0));
-        assert_eq!(floating_notice_font(),FontId::proportional(FONT_FIELD_LABEL));
+        assert_eq!(floating_notice_font(),FontId::proportional(16.0));
         assert_eq!(FONT_OCR_PROGRESS_TITLE,28.0);
         assert_eq!(FONT_RECEPTION_SOURCE_TEXT,16.0);
         assert_eq!(DATA_NUMERIC_GLYPH_OFFSET_Y,2.5);

@@ -10,15 +10,19 @@ use crate::ui_layout::geometry::UiWidthPolicyExt;
 use eframe::egui::{
     self, Context, Id, Pos2, Rect, Response, Sense, Stroke, Vec2,
 };
-use crate::{theme, typography};
+use crate::{theme, typography, ui_effects::{self, EffectLevel}};
 
 const NOTICE_ID: &str = "bando-shared-floating-notice";
-const MAX_WIDTH: f32 = 320.0;
+const MAX_WIDTH: f32 = 366.0;
+const MIN_HEIGHT: f32 = 86.0;
+const APPEAR_SECONDS: f64 = 0.5;
+const FADE_OUT_SECONDS: f64 = 0.25;
+const APPEAR_LIFT: f32 = 8.0;
 const SCREEN_MARGIN: f32 = 10.0;
 const ANCHOR_GAP: f32 = theme::SPACE_8;
-const FLOATING_NOTICE_PADDING_X: i8 = theme::SPACE_12 as i8;
-const FLOATING_NOTICE_PADDING_Y: i8 = theme::SPACE_8 as i8;
-const FLOATING_NOTICE_ICON_SIZE: f32 = 16.0;
+const FLOATING_NOTICE_PADDING_X: i8 = 18;
+const FLOATING_NOTICE_PADDING_Y: i8 = theme::SPACE_16 as i8;
+const FLOATING_NOTICE_ICON_SIZE: f32 = 22.0;
 const FLOATING_NOTICE_CLOSE_HIT_SIZE: f32 = 20.0;
 const FLOATING_NOTICE_POINTER_HALF_WIDTH: f32 = 6.0;
 const FLOATING_NOTICE_POINTER_HEIGHT: f32 = 7.0;
@@ -53,7 +57,8 @@ struct Notice {
     at: Pos2,
     below: Pos2,
     kind: AnchorKind,
-    created: Instant,
+    shown_at: Option<f64>,
+    dismissed_at: Option<f64>,
 }
 
 #[derive(Clone,Copy)]
@@ -254,9 +259,9 @@ pub fn publish_from(ctx:&Context,source:&'static str,tone:Tone,
         let owner=anchor.and_then(|a|a.owner);
         let (at,below,kind)=anchor.map(|a|(a.at,a.below,a.kind)).unwrap_or((fallback_anchor,fallback_anchor,AnchorKind::Section));
         if state.active.as_ref().is_some_and(|n|
-            n.source==source && n.tone==tone && n.message==message && n.at==at && n.owner==owner){return;}
+            n.source==source && n.tone==tone && n.message==message && n.at==at && n.owner==owner && n.dismissed_at.is_none()){return;}
         state.active = Some(Notice {
-            owner,message, tone, source, at, below, kind, created: Instant::now(),
+            owner,message, tone, source, at, below, kind, shown_at:None,dismissed_at:None,
         });
     });
     ctx.request_repaint();
@@ -373,7 +378,7 @@ fn measured_notice(
         + theme::FRAME_STROKE_WIDTH * 2.0;
     let max_height = (screen.height() - SCREEN_MARGIN * 2.0
         - FLOATING_NOTICE_POINTER_HEIGHT).max(1.0);
-    (Vec2::new(width, desired_height.min(max_height)), galley, content_height)
+    (Vec2::new(width, desired_height.max(MIN_HEIGHT).min(max_height)), galley, content_height)
 }
 
 #[cfg(test)]
@@ -400,7 +405,7 @@ fn placement_element(anchor:Pos2,below:Pos2,size:Vec2,screen:Rect,_kind:AnchorKi
     (Pos2::new(x,y),above)
 }
 
-// Fixed 16pt vector glyphs: never use font-dependent ✓/!/i characters.
+// Fixed vector glyphs: never use font-dependent ?/!/i characters.
 // Align to the first text row, not the middle of a multi-line explanation.
 fn paint_status_icon(painter: &egui::Painter, center: Pos2, tone: Tone) {
     let ink = match tone {
@@ -408,32 +413,34 @@ fn paint_status_icon(painter: &egui::Painter, center: Pos2, tone: Tone) {
         Tone::Info => theme::icon_ink(theme::IconRole::Secondary,theme::VisualState::Normal),
         Tone::Validation | Tone::Error => theme::message_ink(theme::MessageInkRole::Danger),
     };
-    let stroke = Stroke::new(1.5_f32, ink);
-    painter.circle_stroke(center,6.5,stroke);
+    let scale=FLOATING_NOTICE_ICON_SIZE/16.0;
+    let at=|x,y|center+Vec2::new(x,y)*scale;
+    let stroke = Stroke::new(1.5*scale, ink);
+    painter.circle_stroke(center,6.5*scale,stroke);
     match tone {
         Tone::Success => {
             painter.line_segment([
-                center + Vec2::new(-3.1,0.0),
-                center + Vec2::new(-0.7,2.4),
+                at(-3.1,0.0),
+                at(-0.7,2.4),
             ],stroke);
             painter.line_segment([
-                center + Vec2::new(-0.7,2.4),
-                center + Vec2::new(3.5,-2.7),
+                at(-0.7,2.4),
+                at(3.5,-2.7),
             ],stroke);
         }
         Tone::Info => {
-            painter.circle_filled(center + Vec2::new(0.0,-2.6),0.9,ink);
+            painter.circle_filled(at(0.0,-2.6),0.9*scale,ink);
             painter.line_segment([
-                center + Vec2::new(0.0,0.1),
-                center + Vec2::new(0.0,3.6),
+                at(0.0,0.1),
+                at(0.0,3.6),
             ],stroke);
         }
         Tone::Validation | Tone::Error => {
             painter.line_segment([
-                center + Vec2::new(0.0,-3.4),
-                center + Vec2::new(0.0,1.0),
+                at(0.0,-3.4),
+                at(0.0,1.0),
             ],stroke);
-            painter.circle_filled(center + Vec2::new(0.0,3.7),0.9,ink);
+            painter.circle_filled(at(0.0,3.7),0.9*scale,ink);
         }
     }
 }
@@ -447,10 +454,9 @@ fn paint_tail(
     let half = FLOATING_NOTICE_POINTER_HALF_WIDTH;
     let height = FLOATING_NOTICE_POINTER_HEIGHT;
     let radius = f32::from(theme::CONTROL_RADIUS);
-    let tail_x = anchor.x.clamp(
-        rect.left() + radius + half + 2.0,
-        rect.right() - radius - half - 2.0,
-    );
+    let inset=radius+half+2.0;
+    if rect.width()<inset*2.0{return;}
+    let tail_x = anchor.x.clamp(rect.left()+inset,rect.right()-inset);
     let base_y = if above { rect.bottom() - 0.5 } else { rect.top() + 0.5 };
     let tip_y = if above { rect.bottom() + height } else { rect.top() - height };
     // If the screen forced the box to overlap its source, omit the pointer
@@ -487,24 +493,52 @@ fn paint_close(painter: &egui::Painter, center: Pos2) {
     ],ink);
 }
 
+/// A notice lives for its existing readable duration after the entrance.
+struct NoticeFrame {
+    alpha: f32,
+    scale: f32,
+    can_interact: bool,
+    repaint_after: Option<Duration>,
+}
+
+fn notice_frame(now:f64,start:f64,hold:Option<Duration>,dismissed_at:Option<f64>,
+    effects:EffectLevel)->Option<NoticeFrame>{
+    let entrance=if effects==EffectLevel::Off{0.0}else{APPEAR_SECONDS};
+    let exit=if effects==EffectLevel::Off{0.0}else{FADE_OUT_SECONDS};
+    let exit_start=dismissed_at.or_else(||hold.map(|hold|start+entrance+hold.as_secs_f64()));
+    if let Some(at)=exit_start{
+        if now>=at{
+            let t=ui_effects::progress(now,at,exit);
+            return (t<1.0).then_some(NoticeFrame{
+                alpha:(1.0-t).powi(2),scale:1.0,can_interact:false,repaint_after:Some(Duration::ZERO)
+            });
+        }
+    }
+    let t=ui_effects::progress(now,start,entrance);
+    let eased=ui_effects::ease_out_cubic(t);
+    let scale=if effects==EffectLevel::Normal{0.5+0.5*eased}else{1.0};
+    Some(NoticeFrame{alpha:eased,scale,can_interact:t>=1.0,
+        repaint_after:if t<1.0{Some(Duration::ZERO)}
+            else{exit_start.map(|at|Duration::from_secs_f64((at-now).max(0.0)))}})
+}
+
 /// Top-layer overlay, measured by the same font/layout used for painting.
 /// The popup reserves no size in the underlying fixed/virtualized tables.
 pub fn show(ctx: &Context) {
-    let active = with_state(ctx, |state| {
-        if state.active.as_ref().is_some_and(|n| {
-            let ttl=notice_ttl(n.source,n.tone);
-            ttl.is_some_and(|duration| n.created.elapsed() >= duration)
-        }) {
-            state.active = None;
-        }
-        state.active.clone()
+    let now=ctx.input(|input|input.time);
+    let effects=ui_effects::level(ctx);
+    let Some(owner)=with_state(ctx,|s|s.active.as_ref().map(|n|n.owner)) else{return;};
+    let visible=crate::overlay::notice_visible(ctx,owner);
+    let state=with_state(ctx,|s|{
+        let n=s.active.as_mut()?;
+        let started=if visible{*n.shown_at.get_or_insert(now)}else{n.shown_at?};
+        let frame=notice_frame(now,started,notice_ttl(n.source,n.tone),n.dismissed_at,effects);
+        if let Some(frame)=frame{Some((n.clone(),frame))}
+        else{s.active=None;None}
     });
-    let Some(active) = active else { return };
-    if let Some(ttl)=notice_ttl(active.source,active.tone){
-        ctx.request_repaint_after(ttl.saturating_sub(active.created.elapsed()));
-    }
-
-    if !crate::overlay::notice_visible(ctx,active.owner){return;}
+    let Some((active,frame))=state else{return;};
+    if !visible{return;}
+    if let Some(delay)=frame.repaint_after{ctx.request_repaint_after(delay);}
 
     // Preserve original notice identity for sync/clear and deduplication.
     let display=if matches!(active.tone,Tone::Error|Tone::Validation){
@@ -518,11 +552,13 @@ pub fn show(ctx: &Context) {
     let pad_x = f32::from(FLOATING_NOTICE_PADDING_X);
     let pad_y = f32::from(FLOATING_NOTICE_PADDING_Y);
     let mut close = false;
-    crate::overlay::area(Id::new(NOTICE_ID).with("bubble"),crate::overlay::AreaRole::Notice)
+    let drawn=crate::overlay::area(Id::new(NOTICE_ID).with("bubble"),crate::overlay::AreaRole::Notice)
         .fixed_pos(at)
         .movable(false)
-        .interactable(active.tone==Tone::Error || galley.size().y > size.y-2.0*pad_y)
+        .fade_in(false)
+        .interactable(frame.can_interact && (active.tone==Tone::Error || galley.size().y > size.y-2.0*pad_y))
         .show(ctx, |ui| {
+            ui.multiply_opacity(frame.alpha);
             let (rect, _) = ui.shared_allocate_exact_size(size,Sense::hover());
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry("notice",rect,ui.clip_rect(),None);
@@ -544,9 +580,7 @@ pub fn show(ctx: &Context) {
             // is stable even when egui has wrapped a long message.
             let first_row_height = galley.size().y /
                 galley.rows.len().max(1) as f32;
-            let first_center = rect.top() + pad_y + first_row_height.max(
-                FLOATING_NOTICE_ICON_SIZE
-            )/2.0;
+            let first_center = rect.top() + pad_y + first_row_height.max(FLOATING_NOTICE_ICON_SIZE)/2.0;
             paint_status_icon(&painter,Pos2::new(
                 rect.left()+pad_x + FLOATING_NOTICE_ICON_SIZE/2.0,
                 first_center
@@ -606,17 +640,68 @@ pub fn show(ctx: &Context) {
                 remember_response(ui.ctx(),&response);
                 crate::highlight::action_hover(ui,&response,crate::highlight::Geometry::Compact,false);
                 paint_close(&painter,center);
-                close=response.clicked();
+                close=frame.can_interact && response.clicked();
             }
+            rect
         });
-    if close {
-        with_state(ctx,|state|state.active=None);
+    if frame.scale<1.0{
+        let rect=drawn.inner;
+        let pivot=if above{rect.center_bottom()}else{rect.center_top()};
+        let max_lift=if above{
+            (screen.bottom()-rect.bottom()-FLOATING_NOTICE_POINTER_HEIGHT).max(0.0)
+        }else{(screen.bottom()-rect.bottom()).max(0.0)};
+        let lift=(2.0*(1.0-frame.scale)*APPEAR_LIFT).min(max_lift);
+        let translation=pivot.to_vec2()*(1.0-frame.scale)+Vec2::new(0.0,lift);
+        // Transform only the notice paint, not the base layout or its hitboxes.
+        ctx.transform_layer_shapes(drawn.response.layer_id,
+            egui::emath::TSTransform::new(translation,frame.scale));
+    }
+    if close{
+        with_state(ctx,|state|{
+            if effects==EffectLevel::Off{state.active=None;}
+            else if let Some(n)=state.active.as_mut(){n.dismissed_at=Some(now);}
+        });
+        ctx.request_repaint();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn notice_motion_grows_only_on_entry_and_fades_at_full_size(){
+        let start=2.0;
+        let hold=Some(Duration::from_secs(3));
+        let sample=|t|notice_frame(t,start,hold,None,EffectLevel::Normal);
+        let first=sample(start).unwrap();
+        assert_eq!((first.alpha,first.scale,first.can_interact),(0.0,0.5,false));
+        let growing=sample(2.25).unwrap();
+        assert!(growing.scale>0.5&&growing.scale<1.0);
+        assert!(growing.alpha>0.0&&growing.alpha<1.0);
+        let settled=sample(2.5).unwrap();
+        assert_eq!((settled.alpha,settled.scale,settled.can_interact),(1.0,1.0,true));
+        assert_eq!(settled.repaint_after,Some(Duration::from_secs(3)));
+        let leaving=sample(5.625).unwrap();
+        assert_eq!(leaving.scale,1.0);
+        assert!(leaving.alpha>0.0&&leaving.alpha<1.0&&!leaving.can_interact);
+        assert!(sample(5.75).is_none());
+    }
+
+    #[test]
+    fn persistent_error_keeps_its_lifetime_and_motion_preferences_apply(){
+        let sample=|now,dismissed,effects|notice_frame(now,1.0,None,dismissed,effects);
+        let resting=sample(70.0,None,EffectLevel::Normal).unwrap();
+        assert!(resting.can_interact&&resting.repaint_after.is_none());
+        assert!(sample(70.125,Some(70.0),EffectLevel::Normal).unwrap().alpha<1.0);
+        assert!(sample(70.25,Some(70.0),EffectLevel::Normal).is_none());
+        let simple=sample(1.2,None,EffectLevel::Simple).unwrap();
+        assert_eq!(simple.scale,1.0);
+        assert!(simple.alpha<1.0);
+        let off=sample(1.0,None,EffectLevel::Off).unwrap();
+        assert_eq!((off.alpha,off.scale,off.can_interact),(1.0,1.0,true));
+        assert!(sample(70.0,Some(70.0),EffectLevel::Off).is_none());
+    }
+
     #[test]
     fn explicit_origin_survives_section_repaint_and_later_action(){
         let ctx=Context::default();
@@ -757,6 +842,40 @@ mod shared_floating_notice_rendered_geometry_tests{
         assert_rect_inside,assert_geometry_value};
 
     #[test]
+    fn rendered_notice_uses_the_same_motion_for_body_and_text(){
+        let ctx=test_context();
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,450.0));
+        let label="Notice motion probe";
+        let ink=theme::surface_palette(theme::SurfaceRole::Notice,theme::VisualState::Normal).fill;
+        let render=|t|ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(t),..Default::default()},|ctx|{
+            begin_page(ctx,"motion");
+            if t==1.0{
+                record(ctx,"motion",Pos2::new(300.0,250.0),AnchorKind::Section);
+                publish(ctx,"motion",Tone::Info,label);
+            }
+            show(ctx);
+        });
+        let read=|out:&egui::FullOutput|{
+            let text=painted_text_rects(out,label).into_iter().next().unwrap().0;
+            out.shapes.iter().filter_map(|entry|match &entry.shape{
+                egui::Shape::Rect(r) if r.rect.contains(text.center()) && r.rect.height()>=MIN_HEIGHT/2.0
+                    && r.fill.a()>0 => Some((r.rect,r.fill.a(),text)),
+                _=>None
+            }).max_by_key(|(_,alpha,_)|*alpha).expect("painted notice body")
+        };
+        let _=render(1.0);
+        let (grow,grow_alpha,grow_text)=read(&render(1.15));
+        let (rest,rest_alpha,rest_text)=read(&render(1.5));
+        let (fade,fade_alpha,fade_text)=read(&render(4.625));
+        assert!(grow.width()<rest.width()&&grow_text.width()<rest_text.width());
+        assert!(grow_alpha<rest_alpha&&fade_alpha<rest_alpha);
+        assert_eq!(rest_alpha,ink.a());
+        assert_rect_geometry("stationary fade body",rest,fade,0.1);
+        assert_rect_geometry("stationary fade text",rest_text,fade_text,0.1);
+        assert!(painted_text_rects(&render(4.75),label).is_empty());
+    }
+
+    #[test]
     fn actual_notice_paint_stays_within_screen_without_moving_underlying_controls(){
         for width in [480.0,800.0]{
             let ctx=test_context();
@@ -765,8 +884,7 @@ mod shared_floating_notice_rendered_geometry_tests{
             for message in [None,Some("저장 완료"),Some("배송 정보 확인이 필요합니다. 변경된 정보를 확인해 주세요."),None]{
                 let mut geometry=None;
                 let mut last=None;
-                // Area visibility fades in using egui's frame clock. Measure
-                // the settled palette, not an intermediate alpha sample.
+                // Allow the notice to finish its entrance before measuring.
                 for _ in 0..12{
                     let time=ctx.input(|input|input.time)+0.1;
                     last=Some(ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(time),
@@ -776,8 +894,10 @@ mod shared_floating_notice_rendered_geometry_tests{
                             let next=ui.shared_allocate_exact_size(Vec2::new(80.0,20.0),Sense::hover()).0;
                             geometry=Some((action.rect,next));
                             if let Some(text)=message{
-                                action_rect(ctx,"geometry.notice",action.rect);
-                                publish(ctx,"geometry.notice",Tone::Info,text);
+                                if with_state(ctx,|s|s.active.as_ref().is_none_or(|n|n.message!=text)){
+                                    action_rect(ctx,"geometry.notice",action.rect);
+                                    publish(ctx,"geometry.notice",Tone::Info,text);
+                                }
                             }else{
                                 with_state(ctx,|s|s.active=None);
                             }
