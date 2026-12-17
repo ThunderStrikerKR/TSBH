@@ -19,7 +19,7 @@ pub(crate) fn address_number(value:&str)->Option<(&'static str,regex::Captures<'
     static LOT:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
     let bounded=|m:regex::Match<'_>|value[m.end()..].chars().next()
         .is_none_or(|c|c.is_whitespace()||matches!(c,'('|')'|'['|']'|','|';'|'；'|'|'|'#'|'@'));
-    let road=ROAD.get_or_init(||Regex::new(r"(?:^|[\s,:：])([가-힣A-Za-z0-9·.\-]+(?:대로|로|길))\s*(?:(?:지하|공중|수상)\s*)?([0-9]+(?:-[0-9]+)?)")
+    let road=ROAD.get_or_init(||Regex::new(r"(?:^|[\s,:：])([가-힣A-Za-z0-9·.\-]+(?:대로|로|길)(?:[ \t]+[0-9]+(?:번길|길))?)\s*(?:(?:지하|공중|수상)\s*)?([0-9]+(?:-[0-9]+)?)")
         .expect("road number"));
     let road_match=road.captures_iter(value).find(|c|bounded(c.get(2).expect("number")));
     // An earlier numbered lot is a distinct base, not a prefix of a
@@ -84,6 +84,20 @@ pub(crate) fn detail_unit_text(text:&str)->bool{
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn road_number_accepts_a_space_before_a_numbered_side_street(){
+        for road in ["소래로 41번길","소래로41번길","소래로 41길"]{
+            let (kind,status,parts)=address_info(&format!("경기 김포시 대곶면 {road} 66-73"));
+            assert_eq!(kind,"ROAD");
+            assert_eq!(status,"COMPLETE");
+            assert_eq!(parts["road"],road);
+            assert_eq!(parts["building"],"66-73");
+            assert!(parts.get("detail").is_none());
+        }
+        for incomplete in ["경기 김포시 대곶면 소래로 41번길","경기 김포시 대곶면 소래로 41길"]{
+            assert_eq!(address_format(incomplete),"UNKNOWN");
+        }
+    }
     #[test]
     fn address_extension_respects_word_boundaries_and_spacing() {
         assert!(extends("서울시 가상로  20", "서울시 가상로 20 301호"));

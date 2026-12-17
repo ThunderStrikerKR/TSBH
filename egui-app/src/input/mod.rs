@@ -640,10 +640,15 @@ pub(crate) fn money_edit_text(amount:i64)->String{
 
 // Reception money uses a fixed gap, independent of the numeric glyphs.
 pub(crate) const RECEPTION_MONEY_UNIT_GAP:f32=theme::SPACE_4;
+const RECEPTION_ITEM_MONEY_UNIT_INSET:f32=theme::SPACE_4;
 pub(crate) const RECEPTION_MONEY_PENDING:&str="—";
 
 pub(crate) fn money_unit_left(right:f32,right_inset:f32,unit_width:f32)->f32{
     right-right_inset-unit_width
+}
+
+fn money_value_margin_width(unit_width:f32,right_inset:f32,unit_gap:f32)->i8{
+    (unit_width+right_inset+unit_gap).ceil().clamp(0.0,127.0) as i8
 }
 
 fn money_unit_margin(
@@ -651,7 +656,7 @@ fn money_unit_margin(
     mut margin:egui::Margin
 )->(egui::Margin,std::sync::Arc<egui::Galley>){
     let galley=ui.painter().layout_no_wrap(unit.to_owned(),font,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
-    margin.right=(galley.size().x+right_inset+unit_gap).ceil().clamp(0.0,127.0) as i8;
+    margin.right=money_value_margin_width(galley.size().x,right_inset,unit_gap);
     margin.top=2;
     margin.bottom=2;
     (margin,galley)
@@ -1176,11 +1181,15 @@ pub(crate) fn reception_inline_cell_editor(
     click_at:Option<egui::Pos2>
 )->Response{
     let rect=cell.shrink2(egui::vec2(theme::SPACE_4,theme::SPACE_2));
-    let font=egui::FontId::proportional(typography::FONT_RECEPTION_RECIPIENT_TEXT);
+    let font=egui::FontId::proportional(typography::FONT_RECEPTION_ITEM_TEXT);
+    let mut margin=typography::reception_cell_text_margin();
+    // Keep the existing field inset, but anchor the first glyph at the
+    // same cell + 8pt as the read-only product label.
+    margin.left=theme::SPACE_4 as i8;
+    margin.right=theme::SPACE_4 as i8;
     reception_text_editor_at_click(
         ui,rect,
-        singleline_editor(value,font,rect.width(),
-            Align::LEFT,typography::reception_cell_text_margin()),
+        singleline_editor(value,font,rect.width(),Align::LEFT,margin),
         request_focus,click_at
     )
 }
@@ -1192,9 +1201,49 @@ fn reception_money_inline_cell_editor(
     click_at:Option<egui::Pos2>,required:bool
 )->Response{
     reception_money_editor_at_rect(
-        ui,cell.shrink2(egui::vec2(theme::SPACE_4,theme::SPACE_2)),
-        value,request_focus,click_at,required.then_some(crate::highlight::Role::RequiredInput)
+        ui,reception_item_amount_rect(cell),value,request_focus,click_at,
+        (required.then_some(crate::highlight::Role::RequiredInput),true)
     )
+}
+
+fn reception_item_amount_rect(cell:Rect)->Rect{
+    crate::ui_layout::geometry::aligned_rect(cell.shrink2(egui::vec2(0.0,theme::SPACE_2)))
+}
+
+fn reception_item_quantity_rect(cell:Rect)->Rect{
+    crate::ui_layout::geometry::aligned_rect(cell.shrink2(egui::vec2(theme::SPACE_2,theme::SPACE_2)))
+}
+
+fn reception_item_quantity_unit_rect(inner:Rect,unit_width:f32)->Rect{
+    let right=inner.right()-theme::FRAME_STROKE_WIDTH;
+    Rect::from_min_max(egui::pos2(right-unit_width,inner.top()),
+        egui::pos2(right,inner.bottom()))
+}
+
+/// Passive numbers and their permanent suffix use the native editor's
+/// logical anchors. This never allocates a widget or touches the draft.
+pub(crate) fn reception_item_numeric_text_slots(
+    cell:Rect,kind:ReceptionNumericCell,unit_width:f32
+)->(Rect,Rect){
+    match kind{
+        ReceptionNumericCell::Money=>{
+            let rect=reception_item_amount_rect(cell);
+            let inset=RECEPTION_ITEM_MONEY_UNIT_INSET;
+            let right=rect.right()-inset;
+            let number_right=rect.right()-f32::from(money_value_margin_width(unit_width,inset,0.0));
+            (Rect::from_min_max(rect.min,egui::pos2(number_right,rect.bottom())),
+             Rect::from_min_max(egui::pos2(right-unit_width,rect.top()),
+                 egui::pos2(right,rect.bottom())))
+        }
+        ReceptionNumericCell::Quantity=>{
+            let inner=reception_item_quantity_rect(cell).shrink(theme::FRAME_STROKE_WIDTH);
+            let unit=reception_item_quantity_unit_rect(inner,unit_width);
+            let number=crate::ui_layout::geometry::aligned_rect(Rect::from_min_max(
+                egui::pos2(inner.left()+RECEPTION_QUANTITY_ARROW_WIDTH+theme::SPACE_2,inner.top()),
+                egui::pos2(unit.left(),inner.bottom())));
+            (number,unit)
+        }
+    }
 }
 
 fn reception_money_font()->egui::FontId{
@@ -1205,16 +1254,20 @@ fn reception_money_font()->egui::FontId{
 
 fn reception_money_editor_at_rect(
     ui:&mut Ui,rect:Rect,value:&mut String,request_focus:bool,
-    click_at:Option<egui::Pos2>,role:Option<crate::highlight::Role>
+    click_at:Option<egui::Pos2>,style:(Option<crate::highlight::Role>,bool)
 )->Response{
+    let (role,item)=style;
     // The preformatted draft is also the comparison baseline in both
     // callers. Normalize raw initial values for direct component reuse.
     if let Some(formatted)=formatted_money_input(value){*value=formatted;}
     let before=value.clone();
-    let inset=theme::SPACE_8;
+    // Freight retains its approved separate suffix. Item cells match
+    // the compact table display without inserting a space on focus.
+    let inset=if item{RECEPTION_ITEM_MONEY_UNIT_INSET}else{theme::SPACE_8};
+    let gap=if item{0.0}else{RECEPTION_MONEY_UNIT_GAP};
     let (edit,unit_galley)=money_text_edit_with_unit(
         ui,value,reception_money_font(),rect.width(),"원",inset,
-        RECEPTION_MONEY_UNIT_GAP,typography::reception_cell_text_margin()
+        gap,typography::reception_cell_text_margin()
     );
     if let Some(role)=role{crate::highlight::field_background(ui,rect,role,true);}
     let edit=if role.is_some(){edit.frame(false)}else{edit};
@@ -1275,19 +1328,20 @@ pub(crate) fn reception_freight_inline_cell_editor(
     ui:&mut Ui,cell:Rect,value:&mut String,request_focus:bool,
     click_at:Option<egui::Pos2>
 )->Response{
-    reception_money_editor_at_rect(ui,cell,value,request_focus,click_at,None)
+    reception_money_editor_at_rect(ui,cell,value,request_focus,click_at,(None,false))
 }
 pub(crate) fn reception_freight_inline_cell_editor_emphasized(
     ui:&mut Ui,cell:Rect,value:&mut String,request_focus:bool,
     click_at:Option<egui::Pos2>,role:Option<crate::highlight::Role>
 )->Response{
-    reception_money_editor_at_rect(ui,cell,value,request_focus,click_at,role)
+    reception_money_editor_at_rect(ui,cell,value,request_focus,click_at,(role,false))
 }
 
 /// Quantity uses the shared date-selector frame and segment buttons.
 /// Only the numeric draft is editable; the fixed suffix never enters the
 /// native quantity parser or changes when the cell gains focus.
 const RECEPTION_QUANTITY_MAX:i64=9_007_199_254_740_991;
+const RECEPTION_QUANTITY_ARROW_WIDTH:f32=16.0;
 
 fn reception_quantity_step(value:&str,delta:i64)->Option<String>{
     let count=value.trim().replace(',',"").parse::<i64>().ok();
@@ -1308,7 +1362,7 @@ fn reception_quantity_editor(
     ui:&mut Ui,cell:Rect,value:&mut String,request_focus:bool,
     click_at:Option<egui::Pos2>,maximum:i64,required:bool
 )->ReceptionQuantityEditorResponse{
-    let rect=cell.shrink2(egui::vec2(theme::SPACE_2,theme::SPACE_2));
+    let rect=reception_item_quantity_rect(cell);
     let mut placed=navigation_segment_child(
         ui,"reception-quantity-editor",rect,Layout::top_down(Align::Min)
     );
@@ -1322,19 +1376,14 @@ fn reception_quantity_editor(
     let (_, (input,step_interaction))=date_navigation_segmented_surface_with_state(
         &mut placed,"quantity-stepper",rect.size(),required.then_some(crate::highlight::Role::RequiredInput),|segments,inner|{
             // Left arrow pair; right-aligned value and permanent unit.
-            let arrow_width=16.0;
-            let unit_width=segments.painter().layout_no_wrap(
-                "개".to_owned(),font.clone(),theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
-            ).size().x;
+            let unit_ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+            let unit=segments.painter().layout_no_wrap("개".into(),font.clone(),unit_ink);
             // Leave clearance for the rounded outer focus stroke.
             let arrow_rect=Rect::from_min_max(
                 inner.min+egui::vec2(1.0,1.0),
-                egui::pos2(inner.left()+arrow_width,inner.bottom()-1.0)
+                egui::pos2(inner.left()+RECEPTION_QUANTITY_ARROW_WIDTH,inner.bottom()-1.0)
             );
-            let unit_rect=Rect::from_min_max(
-                egui::pos2(inner.right()-unit_width-2.0,inner.top()),
-                egui::pos2(inner.right()-2.0,inner.bottom())
-            );
+            let unit_rect=reception_item_quantity_unit_rect(inner,unit.size().x);
             let input_rect=Rect::from_min_max(
                 egui::pos2(arrow_rect.right()+2.0,inner.top()),
                 egui::pos2(unit_rect.left(),inner.bottom()));
@@ -1347,9 +1396,9 @@ fn reception_quantity_editor(
                     Align::RIGHT,egui::Margin::ZERO).frame(false),
                 request_focus,click_at
             );
-            segments.painter().with_shared_clip(unit_rect).text(
-                unit_rect.center(),egui::Align2::CENTER_CENTER,"개",font.clone(),theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
-            );
+            segments.painter().with_shared_clip(unit_rect).galley(
+                egui::pos2(unit_rect.left(),unit_rect.center().y-unit.size().y/2.0),unit,unit_ink);
+
             let mut clicked=false;
             let half=arrow_rect.height()/2.0;
             for (index,next,up) in [

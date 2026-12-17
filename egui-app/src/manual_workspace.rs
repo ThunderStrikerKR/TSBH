@@ -519,7 +519,7 @@ fn manual_cell_targets(model:&Value)->Vec<ManualCellTarget>{
 
 /// Rendered worksheet geometry. Source-assignment destinations are kept
 /// separate: freight is keyboard-editable but is not a source drop target.
-fn manual_worksheet_cells(model:&Value)
+fn manual_worksheet_cells(model:&Value,freight_editable:bool)
     ->Vec<(ManualCellTarget,CellNavigationCell)>{
     let mut cells=Vec::new();
     for (shipment,row) in list(model,"rows").iter().enumerate(){
@@ -542,16 +542,31 @@ fn manual_worksheet_cells(model:&Value)
                 push(Some(text(item,"id").to_owned()),field,4+index,column);
             }
         }
-        if text(row,"freightCode")!="020" || row["quickDelivery"]==true{
+        if freight_editable && !crate::uses_item_origins(row) &&
+            (text(row,"freightCode")!="020" || row["quickDelivery"]==true){
             push(None,"shippingCharge",4+items.len(),2);
         }
     }
     cells
 }
+#[cfg(test)]
+#[test]
+fn merchant_stage_blocks_manual_worksheet_freight_keyboard_but_keeps_recipient_fields(){
+    let model=json!({"rows":[{"id":"r","freightCode":"010","items":[]}]});
+    let freight=|allow|manual_worksheet_cells(&model,allow).iter().any(|(target,_)|target.field=="shippingCharge");
+    for kind in ["AGENCY","DEALER"]{
+        assert!(!freight(manual_freight_allowed(kind,None)));
+        assert!(!freight(manual_freight_allowed(kind,Some(" "))));
+        assert!(freight(manual_freight_allowed(kind,Some("client"))));
+    }
+    assert!(freight(manual_freight_allowed("RETAIL",None)));
+    assert!(manual_worksheet_cells(&model,false).iter().any(|(target,_)|target.field=="note"));
+}
+
 fn manual_navigation_target(
-    model:&Value,current:&ManualCellTarget,key:CellNavigationKey
+    model:&Value,current:&ManualCellTarget,key:CellNavigationKey,freight_editable:bool
 )->Option<ManualCellTarget>{
-    let entries=manual_worksheet_cells(model);
+    let entries=manual_worksheet_cells(model,freight_editable);
     let (_,active)=entries.iter().find(|(target,_)|target==current)?;
     let cells=entries.iter().map(|(target,cell)|cell_navigation::ReceptionNavigationCell{
         cell,shipment:target.row,field:&target.field,has_item:target.item.is_some()
@@ -980,6 +995,12 @@ pub(crate) fn restored_assignment_order(saved:&Value)->Result<Vec<String>,String
     updated_assignment_order(saved,&json!(links.keys().collect::<Vec<_>>()))
 }
 
+pub(crate) const FREIGHT_NEEDS_CLIENT:&str="거래처를 선택한 뒤 운임을 입력하세요.";
+
+pub(crate) fn manual_freight_allowed(order_type:&str,client_id:Option<&str>)->bool{
+    order_type=="RETAIL" || client_id.is_some_and(|id|!id.trim().is_empty())
+}
+
 pub fn apply_inline(
     gateway:&dyn BandoGateway,source:&WorkingReception,change:&InlineRequest
 )->Result<Event,String>{
@@ -989,6 +1010,9 @@ pub fn apply_inline(
 pub(crate) fn apply_inline_with_selection(
     gateway:&dyn BandoGateway,source:&WorkingReception,change:&InlineRequest,selection:Option<&Value>
 )->Result<Event,String>{
+    if change.field=="shippingCharge"&&!manual_freight_allowed(&source.order_type,source.client_id.as_deref()){
+        return Err(FREIGHT_NEEDS_CLIENT.into());
+    }
     // A visible legacy/initial recognition cell may still carry its
     // document-local ID. Normalize the request with the SAME native rule
     // as the worksheet, including top-level add/remove and approval targets.
@@ -1525,7 +1549,12 @@ impl ManualWorkspace {
     pub fn focus_recipient(&mut self,index:usize){
         self.focus_cell(index,None,"name");
     }
+    fn manual_freight_allowed(&self)->bool{
+        manual_freight_allowed(&self.order_type,self.client_id.as_deref())
+    }
+
     pub fn focus_cell(&mut self,index:usize,item:Option<String>,field:&str){
+        if field=="shippingCharge"&&!self.manual_freight_allowed(){return;}
         // Called before the asynchronous native model is initialized. The
         // Initial outcome then loads this exact cell's current value.
         let same_cell=self.selected_recipient==index &&
@@ -1652,7 +1681,7 @@ impl ManualWorkspace {
                 if let Some(target)=self.pending_select_after_apply.take(){
                     let click_at=self.pending_click_at.take();
                     let valid=self.model.as_ref().is_some_and(|model|
-                        manual_worksheet_cells(model).iter().any(|(cell,meta)|cell==&target && meta.enabled)
+                        manual_worksheet_cells(model,self.manual_freight_allowed()).iter().any(|(cell,meta)|cell==&target && meta.enabled)
                     );
                     if valid {
                         self.select_cell(target.row,target.item,&target.field);
@@ -1723,6 +1752,7 @@ impl ManualWorkspace {
         }
     }
     fn select_cell(&mut self,row:usize,item:Option<String>,field:&str) {
+        if field=="shippingCharge"&&!self.manual_freight_allowed(){return;}
         if self.edit_text!=self.current_value() {
             self.error=Some("입력 중인 내용을 먼저 반영하세요.".into());
             return;
@@ -1798,7 +1828,7 @@ impl ManualWorkspace {
             field:self.selected_field.clone()
         };
         let Some(target)=manual_navigation_target(
-            model,&current,navigation
+            model,&current,navigation,self.manual_freight_allowed()
         ) else{
             if navigation.commits_at_boundary(){
                 self.active_editor_id=None;
@@ -1924,7 +1954,7 @@ impl ManualWorkspace {
         };
         // Unchanged empty quantities can remain pending while navigating.
         let has_target=self.model.as_ref().is_some_and(|model|
-            manual_navigation_target(model,&current,navigation).is_some());
+            manual_navigation_target(model,&current,navigation,self.manual_freight_allowed()).is_some());
         if !has_target && !navigation.commits_at_boundary(){return;}
         let needs_commit=self.edit_text!=self.current_value() ||
             (self.selected_field=="quantity" && navigation.commits_at_boundary()
@@ -2596,13 +2626,14 @@ impl ManualWorkspace {
                                                                 active_fields,[false;5],recipient_keys.map(|field|
                                                                     index==self.selected_recipient && self.selected_item.is_none()
                                                                     &&self.selected_field==field&&self.cell_editor_open()));
-                                                            let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
+                                                            let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search(
                                                                 fields,&mut name,&mut address,
                                                                 &mut mobile,&mut phone,&mut note,
                                                                 recipient_highlights,Some((crate::delivery_information::split(row),cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
                                                                     &&self.edit_text==self.current_value()&&!self.cell_editor_open()))
                                                             );
                                                             if search_clicked{address_search_target=Some((rid.to_owned(),address.clone(),row["officialAddress"].clone()));}
+                                                            if base_hovered{hovered_detail=Some(source_highlight::key(rid,rid,"address"));}
                                                             for (field_index,(field,response)) in recipient_keys
                                                                 .into_iter().zip(responses.into_iter()).enumerate(){
                                                                 let target=ManualCellTarget{row:index,item:None,field:field.to_owned()};
@@ -2858,7 +2889,7 @@ impl ManualWorkspace {
                                                                     items_ui,"운임",
                                                                     crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                     collect_visible.then_some(code=="020"),
-                                                                    can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,
+                                                                    can_mutate&&self.manual_freight_allowed()&&!crate::uses_item_origins(row),collect_visible,can_mutate,
                                                                     (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true),
                                                                     crate::composite_reception::DeliveryOptions{
                                                                         quick:Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),
@@ -2874,7 +2905,8 @@ impl ManualWorkspace {
                                                                     );
                                                                 }
                                                                 if self.selected_item.is_none() &&
-                                                                    self.selected_field=="shippingCharge" && (code!="020" || row["quickDelivery"]==true) &&
+                                                                    self.selected_field=="shippingCharge" && self.manual_freight_allowed() &&
+                                                                    (code!="020" || row["quickDelivery"]==true) &&
                                                                     (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
                                                                     self.cell_editor_open() {
                                                                     if let Some(rect)=freight.amount_rect {
@@ -3209,6 +3241,16 @@ impl ManualWorkspace {
                     }
                     "set_manual_unit_price"
                 }else if self.selected_field=="shippingCharge"{
+                    if !self.manual_freight_allowed(){
+                        self.error=Some(FREIGHT_NEEDS_CLIENT.into());
+                        self.pending_select_after_apply=None;
+                        self.pending_click_at=None;
+                        self.advance_after_apply=None;
+                        self.active_editor_id=None;
+                        self.focus_editor=false;
+                        self.edit_text=self.current_value();
+                        return None;
+                    }
                     let collect=self.model.as_ref().and_then(|model|
                         list(model,"rows").get(self.selected_recipient)
                     ).is_some_and(|row|text(row,"freightCode")=="020" && row["quickDelivery"]!=true);
@@ -3821,7 +3863,7 @@ mod manual_workspace_modal_routing_tests {
         model["rows"][0]["address"]=json!("기본");
         model["rows"][0]["postcode"]=json!("01234");
         model["rows"][0]["officialAddress"]=json!({"matchedAddress":"기본","verifiedAddress":"기본","postcode":"01234"});
-        let cells=manual_worksheet_cells(&model);
+        let cells=manual_worksheet_cells(&model,true);
         let keys=cells.iter().map(|(cell,_)|(
             cell.row,cell.item.as_deref(),cell.field.as_str()
         )).collect::<Vec<_>>();
@@ -3848,7 +3890,7 @@ mod manual_workspace_modal_routing_tests {
             row:0,item:Some("i2".into()),field:"quantity".into()
         };
         let move_to=|from:&ManualCellTarget,key|
-            manual_navigation_target(&model,from,key);
+            manual_navigation_target(&model,from,key,true);
         assert_eq!(move_to(&recipient,CellNavigationKey::Down),
             Some(ManualCellTarget{field:"note".into(),..recipient.clone()}));
         assert_eq!(move_to(&recipient,CellNavigationKey::Up),
@@ -3897,8 +3939,8 @@ mod manual_workspace_modal_routing_tests {
         assert_eq!(move_to(&freight,CellNavigationKey::Down),Some(next_name.clone()));
         assert_eq!(move_to(&next_name,CellNavigationKey::Up),Some(freight));
         let collect=json!({"rows":[{"id":"r1","items":[],"freightCode":"020"}]});
-        assert_eq!(manual_navigation_target(&collect,&last_recipient_field,CellNavigationKey::Down),None);
-        assert!(manual_navigation_target(&model,&product,CellNavigationKey::Down).is_some());
+        assert_eq!(manual_navigation_target(&collect,&last_recipient_field,CellNavigationKey::Down,true),None);
+        assert!(manual_navigation_target(&model,&product,CellNavigationKey::Down,true).is_some());
     }
 
     #[test]
@@ -4124,8 +4166,8 @@ mod manual_workspace_modal_routing_tests {
         let shared_recipient=include_str!("composite_reception.rs");
         assert!(shared_recipient.contains("reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0"));
         assert!(shared_recipient.contains(")->([Response;5],bool){"));
-        assert!(render.contains("let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search("));
-        assert!(intake.contains("let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search("));
+        assert!(render.contains("let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search("));
+        assert!(intake.contains("let (responses,search_clicked,base_hovered) = crate::composite_reception::reception_recipient_fields_with_search("));
         for shared in ["crate::table::inline(","reception_item_row(",
             "reception_item_numeric_editor(","reception_freight_row_controls(",
             "show_selection_modal("]{
@@ -4453,7 +4495,7 @@ mod manual_pending_interaction_tests {
             "blocks":[{"id":"p","field":"product"},{"id":"q","field":"quantity"},{"id":"n","field":"name"}],
             "assignments":{}});
         assert_eq!(model_pending_quantity_count(&model),2);
-        assert!(manual_worksheet_cells(&model).iter().all(|(_,cell)|cell.enabled));
+        assert!(manual_worksheet_cells(&model,true).iter().all(|(_,cell)|cell.enabled));
         for row in [0,1]{
             let target=ManualCellTarget{row,item:None,field:"newProduct".into()};
             assert!(manual_assignment_payload(&model,"p",&target).is_ok());
@@ -4832,10 +4874,14 @@ mod inline_recognition_identity_tests{
         }).expect("legacy quantity edit");
         let Event::Applied{order,..}=edited else{panic!("quantity edit");};
         assert_eq!(order["recipients"][0]["items"][0]["quantity"],3);
-        let freight=apply_inline(&gateway,&source,&InlineRequest{
+        let freight_request=InlineRequest{
             recipient_id:"recognition:recipient:0".into(),
             item_id:None,field:"shippingCharge".into(),value:json!(5000)
-        }).expect("provisional freight target");
+        };
+        assert!(matches!(apply_inline(&gateway,&source,&freight_request),Err(message) if message==FREIGHT_NEEDS_CLIENT));
+        let mut with_client=source.clone();
+        with_client.client_id=Some("fixture-client".into());
+        let freight=apply_inline(&gateway,&with_client,&freight_request).expect("provisional freight target");
         let Event::Applied{order,..}=freight else{panic!("freight edit");};
         assert_eq!(order["recipients"][0]["id"],"draft-identity:recognition:recipient:0");
         // Never guess another order's row, or silently choose the first.

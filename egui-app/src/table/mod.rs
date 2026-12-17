@@ -1741,7 +1741,31 @@ pub(crate) fn reception_item_value(
     let y_adjust=if index==2&&crate::text_fit::reception_pending_money_marker(label){
         -typography::DATA_NUMERIC_GLYPH_OFFSET_Y
     }else{0.0};
-    paint_editable_cell_text(ui,clip,label,text,font,ink_override.unwrap_or(color),index!=0,y_adjust)
+    let ink=ink_override.unwrap_or(color);
+    let unit=match index{1=>"개",2=>"원",_=>""};
+    if !unit.is_empty(){
+        if let Some(digits)=label.strip_suffix(unit){
+            let kind=if index==1{crate::input::ReceptionNumericCell::Quantity}
+                else{crate::input::ReceptionNumericCell::Money};
+            return paint_reception_numeric_text(ui,geometry.cells[index],kind,unit,digits,font,ink);
+        }
+    }
+    paint_editable_cell_text(ui,clip,label,text,font,ink,index!=0,y_adjust)
+}
+
+fn paint_reception_numeric_text(
+    ui:&Ui,cell:Rect,kind:crate::input::ReceptionNumericCell,unit:&str,
+    digits:&str,font:egui::FontId,ink:Color32
+)->bool{
+    let suffix=ui.painter().layout_no_wrap(unit.to_owned(),font.clone(),ink);
+    let (numeric,unit_rect)=crate::input::reception_item_numeric_text_slots(cell,kind,suffix.size().x);
+    let value=ui.painter().layout_no_wrap(digits.to_owned(),font,ink);
+    let overflow=text_exceeds_rect(value.size(),numeric.intersect(ui.clip_rect()));
+    let origin=reception_item_value_origin(numeric,value.size(),true);
+    ui.painter().with_shared_clip(numeric).galley(origin,value,ink);
+    let origin=reception_item_value_origin(unit_rect,suffix.size(),false);
+    ui.painter().with_shared_clip(unit_rect).galley(origin,suffix,ink);
+    overflow
 }
 
 /// One shared item header; remove_slot preserves the action-column footprint.

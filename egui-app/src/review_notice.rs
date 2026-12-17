@@ -376,7 +376,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
             let address=recognition.get("recipients").and_then(Value::as_array)
                 .and_then(|rows|rows.iter().find(|row|text(row,"id")==text(issue,"recipientId")))
                 .map(|row|text(row,"address").trim());
-            if address==Some(""){"배송주소 누락"}else{"상세주소 확인 필요"}
+            if address==Some(""){"배송주소 누락"}else{"기본주소 확인 필요"}
         },
         "CONTACT" if original=="연락처가 없습니다"=>"연락처 누락",
         "CANDIDATE_name"=>"수취인명 후보 선택 필요",
@@ -516,11 +516,15 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
         "ADDRESS"=>{
             let address=row.map(|r|text(r,"address").trim());
             if address==Some(""){
-                card("배송주소 누락",format!("{owner} 배송주소가 입력되어 있지 않습니다."))
+                card("배송주소 누락",format!("{owner} 기본주소가 없습니다. 주소 검색에서 입력해 주세요."))
             }else{
-                let mut lines=vec![format!("{owner} 배송주소가 부족하거나 정확하지 않습니다.")];
-                if let Some(a)=address.filter(|s|!s.is_empty()){lines.push(format!("현재 배송주소 : {a}"));}
-                Some(("배송주소 확인 필요".into(),lines))
+                let reason=if title.is_empty()||title=="상세 배송주소가 부족합니다"{
+                    "기본주소를 확인하지 못했습니다."
+                }else{title};
+                let mut lines=vec![reason.to_owned()];
+                if let Some(a)=address.filter(|s|!s.is_empty()){lines.push(format!("현재 기본주소: {a}"));}
+                lines.push("주소 검색에서 기본주소를 다시 확인해 주세요.".into());
+                Some(("기본주소 확인 필요".into(),lines))
             }
         },
         "CONTACT"=>{
@@ -890,6 +894,18 @@ pub(crate) fn workflow_review_extra_messages(group:&GroupRow,workflow_error:Opti
 #[cfg(test)]
 mod shared_review_notice_policy_tests{
     use super::*;
+    #[test]
+    fn address_card_preserves_the_rule_reason_and_next_step(){
+        let recognition=json!({"recipients":[{"id":"r","address":"경기 가상시 가상로 32"}]});
+        let reason="기본주소 형식은 맞지만 이전 분석에서 주소를 확인하지 못했습니다.";
+        let issue=json!({"kind":"ADDRESS","recipientId":"r","title":reason});
+        let (caption,lines)=review_card_message(&issue,&recognition).unwrap();
+        assert_eq!(caption,"기본주소 확인 필요");
+        assert_eq!(lines[0],reason);
+        assert!(lines[1].contains("가상로 32"));
+        assert!(lines[2].contains("주소 검색"));
+        assert!(!lines.iter().any(|line|line.contains("상세주소")));
+    }
     #[test]
     fn confirmed_and_reception_use_same_money_and_input_captions(){
         let recognition=json!({"recipients":[{"id":"r","name":"","address":"",

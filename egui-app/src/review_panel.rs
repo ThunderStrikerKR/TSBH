@@ -640,6 +640,8 @@ impl ReviewPanel {
         let mut selected=None;
         let interactive=self.ready() && enabled;
         let client_interactive=self.ready() && client_enabled;
+        let freight_editable=self.key.as_ref().is_some_and(|key|
+            crate::manual_workspace::manual_freight_allowed(&key.order_type,key.client_id.as_deref()));
         if let Some(error)=self.error.as_deref(){
             crate::status_notice::body_error_overlay(ui,ui.available_rect_before_wrap(),
                 "reception.review",error);
@@ -695,7 +697,8 @@ impl ReviewPanel {
                     let issue=&self.issues[index];
                     let kind=text(issue,"kind");
                     let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
-                    issue_card(ui,issue,analysis,if is_client{client_interactive&&still}else{row_interactive},&mut selected);
+                    issue_card(ui,issue,analysis,if is_client{client_interactive&&still}else{row_interactive},
+                        freight_editable,&mut selected);
                 },
                 ReviewListRow::Dispatch=>{
                     let Some(list)=self.dispatch_senders.as_ref() else{return;};
@@ -777,7 +780,7 @@ impl ReviewPanel {
             crate::card::review_issue_card(ui,ReviewTone::Info,|content|{
                 crate::button::collapsing_header(typography::review_title(caption,ReviewTone::Info)).show(content,|details|{
                     for &index in indices {
-                        issue_card(details,&self.issues[index],analysis,row_interactive,&mut selected);
+                        issue_card(details,&self.issues[index],analysis,row_interactive,freight_editable,&mut selected);
                     }
                 });
             });
@@ -1004,7 +1007,7 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
 }
 fn issue_card(
     ui:&mut Ui,issue:&Value,analysis:&ReceptionAnalysis,
-    enabled:bool,selected:&mut Option<Action>,
+    enabled:bool,freight_editable:bool,selected:&mut Option<Action>,
 ){
     let kind=text(issue,"kind");
     let rid=text(issue,"recipientId");
@@ -1265,8 +1268,11 @@ fn issue_card(
             // Keep the immediate action ahead of the secondary reference
             // guidance so a narrow panel does not hide the input button.
             if severity!="INFO"{
-                if notice::has_freight_rate_targets(issue){
-                    crate::card::review_detail_line(cell,tone,"운임 기준을 등록하거나 이번 배송 건의 운임을 직접 입력하세요.");
+                let waiting_for_client=kind=="FREIGHT"&&!freight_editable;
+                if waiting_for_client||notice::has_freight_rate_targets(issue){
+                    let hint=if waiting_for_client{"거래처를 확정하면 운임을 직접 입력할 수 있습니다."}
+                        else{"운임 기준을 등록하거나 이번 배송 건의 운임을 직접 입력하세요."};
+                    crate::card::review_detail_line(cell,tone,hint);
                 }else if let Some(hint)=pricing_registration_hint(kind){
                     crate::card::review_detail_line(cell,tone,hint);
                 }
@@ -1404,7 +1410,7 @@ mod tests {
             screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(650.0,400.0))),
             events,..Default::default()
         },|ctx|{egui::CentralPanel::default().show(ctx,|ui|{
-            issue_card(ui,&issues[0],&analysis,true,&mut selected);
+            issue_card(ui,&issues[0],&analysis,true,true,&mut selected);
         });});
         let output=paint(vec![]);
         let rects=crate::ui_test_support::painted_text_rects(&output,"추천: BD 709 / 보면대 (Black)");
@@ -1462,7 +1468,7 @@ mod tests {
                 ..Default::default()
             },|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
-                    issue_card(ui,&issue,&analysis,true,&mut selected);
+                    issue_card(ui,&issue,&analysis,true,true,&mut selected);
                 });
             });
             assert!(selected.is_none());
@@ -1579,7 +1585,7 @@ mod tests {
         let address=json!({"kind":"ADDRESS","recipientId":"r","title":"상세 배송주소가 부족합니다"});
         let recognition=json!({"recipients":[{"id":"r","address":""}]});
         assert_eq!(review_caption(&address,&recognition).as_ref(),"배송주소 누락");
-        assert_eq!(review_caption(&address,&json!({})).as_ref(),"상세주소 확인 필요");
+        assert_eq!(review_caption(&address,&json!({})).as_ref(),"기본주소 확인 필요");
         let quantity=json!({"kind":"QUANTITY_MISSING","resolution":"PROVISIONALLY_APPROVED"});
         assert_eq!(review_caption(&quantity,&json!({})).as_ref(),"수량 잠정 처리 완료");
         let phone=json!({"kind":"CONTACT","title":"휴대폰 번호가 6자리입니다."});

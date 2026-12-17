@@ -43,6 +43,11 @@ impl<const N:usize> FieldHighlights<N>{
     // Item cells can retain an outer semantic cell and an inset editor.
     // Recipient editors occupy the same rectangle as the read-only field.
     pub(crate) fn editor_owns(self,index:usize)->bool{self.required[index]&&self.editing[index]}
+    pub(crate) fn without_field_marks(mut self,index:usize)->Self{
+        self.required[index]=false;
+        self.linked[index]=false;
+        self
+    }
     pub(crate) fn states(self,index:usize,review:bool)->States{
         States{required:self.required[index],linked:self.linked[index],review,..Default::default()}
     }

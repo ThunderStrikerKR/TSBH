@@ -284,11 +284,31 @@ pub(super) fn prune_validation_approvals(row:&mut Value){
         }
     }
 }
+#[derive(Clone,Copy)]
+enum AddressProblem { Missing, NumberNotRecognized, UnexpectedSymbols, PendingRecognition }
+impl AddressProblem {
+    fn title(self)->&'static str{
+        match self {
+            Self::Missing=>"기본주소가 입력되지 않았습니다.",
+            Self::NumberNotRecognized=>"도로명과 건물번호 또는 지번을 확인하지 못했습니다.",
+            Self::UnexpectedSymbols=>"주소에 # 또는 @ 문자가 있어 확인이 필요합니다.",
+            Self::PendingRecognition=>"기본주소 형식은 맞지만 이전 분석에서 주소를 확인하지 못했습니다.",
+        }
+    }
+}
+fn address_problem(row:&Value,allow_legacy:bool)->Option<AddressProblem>{
+    let address=str_field(row,"address").trim();
+    let status=str_field(row,"addressStatus");
+    if address.is_empty(){return Some(AddressProblem::Missing);}
+    if allow_legacy&&status=="CONFIRMED"{return None;}
+    if !valid_address(address){
+        return Some(if address.contains('#')||address.contains('@'){AddressProblem::UnexpectedSymbols}
+            else{AddressProblem::NumberNotRecognized});
+    }
+    (status=="INCOMPLETE").then_some(AddressProblem::PendingRecognition)
+}
 fn address_format_ok(row:&Value,allow_legacy:bool)->bool{
-    let address=str_field(row,"address");
-    !address.trim().is_empty() &&
-        ((allow_legacy && str_field(row,"addressStatus")=="CONFIRMED") ||
-         (str_field(row,"addressStatus")!="INCOMPLETE" && valid_address(address)))
+    address_problem(row,allow_legacy).is_none()
 }
 fn contact_format_ok(row:&Value)->bool{
     valid_contact(str_field(row,"phone"))||valid_contact(str_field(row,"mobile"))
@@ -638,7 +658,6 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
             add(&mut issues,o,Some(row),None,"NAME","수취인 이름을 확인하세요","name",
                 row.get("name"),1,Some("수취인 이름 누락 확인 부탁드립니다.".into()),None);
         }
-        let address=str_field(row,"address");
         if address_review_editable(o){
             if let Some(review)=active_address_review(row){
                 let title=match str_field(review,"kind"){
@@ -653,13 +672,10 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
             }
         }
         let legacy=field(o,"receptionVersion").as_i64()!=Some(1);
-        let address_ok=address_format_ok(row,legacy);
-        if !address_ok{
+        if let Some(problem)=address_problem(row,legacy){
             let evidence=json!([field(row,"address"),field(row,"addressStatus")]);
-            let customer=format!("{who} {}",if !address.trim().is_empty(){
-                "상세주소 확인 부탁드려요."
-            }else{"배송지 주소 확인 부탁드려요."});
-            add(&mut issues,o,Some(row),None,"ADDRESS","상세 배송주소가 부족합니다",
+            let customer="배송지 주소 확인 부탁드립니다.".to_owned();
+            add(&mut issues,o,Some(row),None,"ADDRESS",problem.title(),
                 "address",Some(&evidence),1,Some(customer),None);
         }
         let phone=str_field(row,"phone");
@@ -1223,6 +1239,21 @@ mod current_information_approval_tests {
         issue_action(&json!({"order":order,"action":action,"issueId":issue["issueId"],
             "recipientId":"r","inquiryBasis":issue["inquiryBasis"],"actor":"사용자",
             "now":"2026-11-27T00:00:00Z"})).map(|v|v["order"].clone())
+    }
+    #[test]
+    fn address_issue_explains_base_address_failure_without_requiring_detail(){
+        let address="경기 김포시 대곶면 가상로 41번길 66-73";
+        let issue=|value:&str,status:&str|{
+            let mut o=sample();
+            o["recipients"][0]["address"]=json!(value);
+            o["recipients"][0]["addressStatus"]=json!(status);
+            order_issues(&o).into_iter().find(|i|i["kind"]=="ADDRESS")
+        };
+        assert!(issue(address,"COMPLETE").is_none(),"a standalone road address needs no detail");
+        assert_eq!(issue(address,"INCOMPLETE").unwrap()["title"],AddressProblem::PendingRecognition.title());
+        assert_eq!(issue("경기 김포시 대곶면 가상로","INCOMPLETE").unwrap()["title"],AddressProblem::NumberNotRecognized.title());
+        assert_eq!(issue("", "").unwrap()["title"],AddressProblem::Missing.title());
+        assert_eq!(issue("가평군 문화로 120 #별관","").unwrap()["title"],AddressProblem::UnexpectedSymbols.title());
     }
     #[test]
     fn customer_inquiry_is_reversible_and_never_passes_validation(){

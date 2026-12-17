@@ -433,7 +433,7 @@ struct InlineNavigationEntry {
     cell:CellNavigationCell,
 }
 // Build navigation metadata only after a keyboard movement request.
-fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool)->Vec<InlineNavigationEntry>{
+fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool,freight_editable:bool)->Vec<InlineNavigationEntry>{
     let rid=reception_service::text(recipient,"id");
     let mut entries=Vec::new();
     let mut push=|item:Option<&str>,field:&'static str,row:usize,column:usize,order:usize,enabled:bool|{
@@ -453,7 +453,8 @@ fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool)->Vec<In
         push(Some(id),"unitPrice",index+1,2,6+index*2,editable);
     }
     push(None,"shippingCharge",items.len()+1,2,5+items.len()*2,
-        editable && (recipient["freightCode"].as_str()!=Some("020") || recipient["quickDelivery"]==true));
+        editable && freight_editable && !uses_item_origins(recipient) &&
+            (recipient["freightCode"].as_str()!=Some("020") || recipient["quickDelivery"]==true));
     entries
 }
 // Confirmed rows reuse the worksheet grid; each dispatch origin has its own freight cell.
@@ -475,7 +476,7 @@ fn confirmed_freight_target(ship:&workflow_board::ShipmentRow,origin:&str)->Inli
 }
 fn confirmed_navigation_entries(ship:&workflow_board::ShipmentRow,editable:bool,freight_editable:bool)
     ->Vec<InlineNavigationEntry>{
-    let mut entries=inline_navigation_entries(&ship.recipient,editable);
+    let mut entries=inline_navigation_entries(&ship.recipient,editable,true);
     entries.retain(|entry|!matches!(entry.target.field,"shippingCharge"|"address"));
     for entry in &mut entries{
         entry.target.recipient_id=ship.recipient_id.clone();
@@ -515,7 +516,7 @@ fn inline_editor_slot(target:&InlineTarget)->egui::Id{
 #[test]
 fn reception_arrow_navigation_preserves_section_local_geometry(){
     let recipient=serde_json::json!({"id":"r1","items":[{"id":"i1"},{"id":"i2"}],"freightCode":"010"});
-    let entries=inline_navigation_entries(&recipient,true);
+    let entries=inline_navigation_entries(&recipient,true,true);
     let target=|item:Option<&str>,field:&'static str|InlineTarget{
         recipient_id:"r1".into(),item_id:item.map(str::to_owned),field
     };
@@ -535,7 +536,7 @@ fn reception_arrow_navigation_preserves_section_local_geometry(){
 #[test]
 fn reception_navigation_crosses_recipient_item_boundary_in_both_directions(){
     let recipient=serde_json::json!({"id":"r1","items":[{"id":"i1"},{"id":"i2"}],"freightCode":"010"});
-    let entries=inline_navigation_entries(&recipient,true);
+    let entries=inline_navigation_entries(&recipient,true,true);
     let target=|item:Option<&str>,field:&'static str|InlineTarget{
         recipient_id:"r1".into(),item_id:item.map(str::to_owned),field
     };
@@ -553,11 +554,11 @@ fn reception_navigation_crosses_recipient_item_boundary_in_both_directions(){
     assert_eq!(resolve_inline_navigation(&entries,&note,CellNavigationKey::Right),None);
     assert_eq!(resolve_inline_navigation(&entries,&qty,CellNavigationKey::Left),None);
     assert_eq!(resolve_inline_navigation(&entries,&target(Some("i2"),"quantity"),CellNavigationKey::Up),Some(qty));
-    let empty=inline_navigation_entries(&serde_json::json!({"id":"r1","items":[],"freightCode":"010"}),true);
+    let empty=inline_navigation_entries(&serde_json::json!({"id":"r1","items":[],"freightCode":"010"}),true,true);
     let freight=target(None,"shippingCharge");
     assert_eq!(resolve_inline_navigation(&empty,&note,CellNavigationKey::Down),Some(freight.clone()));
     assert_eq!(resolve_inline_navigation(&empty,&freight,CellNavigationKey::Up),Some(note.clone()));
-    let collect=inline_navigation_entries(&serde_json::json!({"id":"r1","items":[],"freightCode":"020"}),true);
+    let collect=inline_navigation_entries(&serde_json::json!({"id":"r1","items":[],"freightCode":"020"}),true,true);
     assert_eq!(resolve_inline_navigation(&collect,&note,CellNavigationKey::Down),None);
 }
 
@@ -1076,7 +1077,7 @@ mod quote_identity_tests {
     #[test]
     fn on_demand_navigation_preserves_grid_order_and_cod_disabled_freight(){
         let recipient=serde_json::json!({"id":"r","freightCode":"020","items":[{"id":"i1"},{"id":"i2"}]});
-        let entries=inline_navigation_entries(&recipient,true);
+        let entries=inline_navigation_entries(&recipient,true,true);
         assert_eq!(entries.len(),10);
         assert_eq!(entries[1].target.field,"mobile");
         assert_eq!(entries[2].target.field,"phone");
@@ -1086,7 +1087,7 @@ mod quote_identity_tests {
         assert_eq!(entries[8].target.field,"unitPrice");
         assert_eq!(entries[9].target.field,"shippingCharge");
         assert!(!entries[9].cell.enabled);
-        assert!(inline_navigation_entries(&recipient,false).iter().all(|e|!e.cell.enabled));
+        assert!(inline_navigation_entries(&recipient,false,true).iter().all(|e|!e.cell.enabled));
     }
 
     #[test]
@@ -3782,6 +3783,13 @@ impl BandoEgui {
         ctx.request_repaint();
     }
 
+    fn open_reception_address_search(&mut self,rid:String,address:String,official:&serde_json::Value)->bool{
+        let Some(source)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|d|d.id==id))
+            else{return false;};
+        self.reception_address_popup=Some((source.id.clone(),source.working_version,self.raw_source.clone(),rid,address.clone(),
+            crate::address_search_popup::AddressSearchPopup::new(&address,None,official)));
+        true
+    }
     fn handle_review_action(
         &mut self,action:review_panel::Action,ctx:&egui::Context
     ){
@@ -3972,6 +3980,15 @@ impl BandoEgui {
                 let field=link_key.as_deref()
                     .and_then(|key|key.rsplit_once(':').map(|(_,field)|field))
                     .unwrap_or(if item_id.is_some(){"product"}else{"name"});
+                if kind=="ADDRESS" && cfg!(windows) && field=="address"{
+                    let target=self.analysis.as_ref().and_then(|a|reception_service::recipients(a).get(index))
+                        .map(|row|(reception_service::text(row,"address").to_owned(),row["officialAddress"].clone()));
+                    if let Some((address,official))=target{
+                        if self.open_reception_address_search(recipient_id,address,&official){ctx.request_repaint();return;}
+                    }
+                    self.report_review_action_error(ctx,"현재 배송지의 주소 검색을 열 수 없습니다.");
+                    return;
+                }
                 let model_review=review_panel::notice::model_resolution_kind(&kind);
                 if kind=="SALE_STATUS"||model_review{
                     if let Some(id)=item_id.as_deref(){
@@ -4367,10 +4384,19 @@ impl BandoEgui {
         ctx.request_repaint();
     }
 
+    fn active_manual_freight_allowed(&self)->bool{
+        self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .is_some_and(|row|manual_workspace::manual_freight_allowed(&row.order_type,row.client_id.as_deref()))
+    }
+
     fn begin_inline_edit(
         &mut self,target:InlineTarget,original:String,
         click_at:Option<egui::Pos2>
     ){
+        if target.field=="shippingCharge"&&!self.active_manual_freight_allowed(){
+            self.source_save_error=Some(manual_workspace::FREIGHT_NEEDS_CLIENT.into());
+            return;
+        }
         // Even entering edit mode is a write intent: an older automatic
         // dealer quote must never land while the employee is typing.
         match self.reception_job_admission(ReceptionJob::InlineEdit,false){
@@ -4422,6 +4448,7 @@ impl BandoEgui {
         click_at:Option<egui::Pos2>,ctx:&egui::Context
     ){
         if self.inline_change.is_some(){return;}
+        if target.field=="shippingCharge"&&!self.active_manual_freight_allowed(){return;}
         let transition=cell_navigation::cell_switch(
             self.inline_editor.as_ref().is_some_and(|editor|editor.target==target),
             self.inline_editor.as_ref().is_some_and(|editor|editor.text!=editor.original));
@@ -4468,6 +4495,13 @@ impl BandoEgui {
             );
             return;
         }
+        let field=editor.target.field;
+        if field=="shippingCharge"&&!manual_workspace::manual_freight_allowed(&source.order_type,source.client_id.as_deref()){
+            self.source_save_error=Some(manual_workspace::FREIGHT_NEEDS_CLIENT.into());
+            floating_notice::publish(ctx,"reception.freight",floating_notice::Tone::Validation,
+                manual_workspace::FREIGHT_NEEDS_CLIENT);
+            return;
+        }
         let direct_input=source.raw.trim().is_empty() &&
             source.manual_model.as_ref().is_some_and(|saved|
                 saved.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT")
@@ -4479,7 +4513,6 @@ impl BandoEgui {
             self.inline_editor=Some(editor);
             return;
         }
-        let field=editor.target.field;
         let value=match field{
             "quantity"|"unitPrice"|"shippingCharge"=>{
                 let digits=editor.text.trim().replace(',',"");
@@ -9857,6 +9890,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut inline_command:Option<(InlineTarget,String)>=None;
         let mut sender_update=None;
         let mut address_search_target=None;
+        let freight_editable=self.active_manual_freight_allowed();
         let editable=self.active_id.as_deref()
             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
             .is_some_and(|row|{
@@ -9940,7 +9974,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
                                         ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
                                             e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field)));
-                                    let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search(
+                                    let (responses,search_clicked,base_hovered) = crate::composite_reception::reception_recipient_fields_with_search(
                                         fields, &mut name, &mut address, &mut mobile,
                                         &mut phone, &mut note, recipient_highlights,
                                         Some((crate::delivery_information::split(recipient),address_search_enabled)),
@@ -9948,6 +9982,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     if search_clicked{
                                         address_search_target=Some((recipient_id.to_owned(),address.clone(),recipient["officialAddress"].clone()));
                                     }
+                                    if base_hovered{hovered_detail=Some(source_highlight::key(recipient_id,recipient_id,"address"));}
                                     let values=[
                                         name.as_str(),address.as_str(),mobile.as_str(),
                                         phone.as_str(),note.as_str()
@@ -9984,7 +10019,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 editor.focus_next,
                                                 editor.click_at.take(),
                                                 matches!(field,"mobile"|"phone"),
-                                                recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))
+                                                (if field=="address"{recipient_highlights.without_field_marks(1)}else{recipient_highlights})
+                                                    .states(field_index,crate::one_touch::recipient(fields,field_index))
                                             );
                                             cell_navigation::remember_worksheet_editor(
                                                 fields.ctx(),inline_editor_slot(&target),
@@ -10013,10 +10049,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.start_review_inline_action(InlineTarget{recipient_id,item_id:None,field:"deliverySender"},value,ui.ctx());
         }
         if let Some((rid,address,official))=address_search_target{
-            if let Some(source)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|d|d.id==id)){
-                self.reception_address_popup=Some((source.id.clone(),source.working_version,self.raw_source.clone(),rid,address.clone(),
-                    crate::address_search_popup::AddressSearchPopup::new(&address,None,&official)));
-            }
+            self.open_reception_address_search(rid,address,&official);
         }
         if let Some(index) = next_recipient {
             ui_effects::mark_recipient_navigation(ui.ctx());
@@ -10221,7 +10254,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 .zip(current_method).map(|(methods,current)|(methods,current,editable));
                                             let freight_actions=crate::composite_reception::reception_freight_row_controls(
                                                 items_ui,"운임",line_fee,cod,
-                                                editable&&!uses_item_origins(recipient),collect_visible,editable,
+                                                editable&&freight_editable&&!uses_item_origins(recipient),collect_visible,editable,
                                                 (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
                                                     self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                     self.order_type==OrderType::Retail,recipient["quickDelivery"]==true),
@@ -10248,7 +10281,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                             if let (Some(editor),Some(rect))=(
                                                 self.inline_editor.as_mut()
-                                                    .filter(|edit|edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
+                                                    .filter(|edit|freight_editable && edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
                                                 freight_actions.amount_rect
                                             ){
                                                 let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));
@@ -10423,7 +10456,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             // confirms the current value if no eligible destination exists.
             let inline_navigation=self.analysis.as_ref()
                 .and_then(|analysis|reception_service::recipients(analysis).get(visible_index))
-                .map(|recipient|inline_navigation_entries(recipient,editable)).unwrap_or_default();
+                .map(|recipient|inline_navigation_entries(recipient,editable,freight_editable)).unwrap_or_default();
             if let Some(next)=resolve_inline_navigation(&inline_navigation,&current,key){
                 let quote=self.active_id.as_deref()
                     .and_then(|id|self.drafts.iter().find(|draft|draft.id==id))
@@ -13092,6 +13125,35 @@ mod reception_workflow_admission_integration_tests {
         app.active_id=Some("draft-1".into());
         app.raw_source="원문".into();
         app
+    }
+    #[test]
+    fn merchant_stage_blocks_manual_freight_editor_commit_and_keyboard_only_until_linked(){
+        let mut app=app();
+        let freight=InlineTarget{recipient_id:"r1".into(),item_id:None,field:"shippingCharge"};
+        let recipient=serde_json::json!({"id":"r1","items":[],"freightCode":"010"});
+        let enabled=|app:&BandoEgui|inline_navigation_entries(
+            &recipient,true,app.active_manual_freight_allowed()).into_iter()
+            .find(|entry|entry.target==freight).unwrap().cell.enabled;
+        for kind in ["AGENCY","DEALER"]{
+            app.drafts[0].order_type=kind.into();
+            app.drafts[0].client_id=None;
+            assert!(!enabled(&app));
+            app.begin_inline_edit(freight.clone(),"5000".into(),None);
+            assert!(app.inline_editor.is_none());
+            assert_eq!(app.source_save_error.as_deref(),Some(manual_workspace::FREIGHT_NEEDS_CLIENT));
+            app.drafts[0].client_id=Some("client".into());
+            assert!(enabled(&app));
+            app.begin_inline_edit(freight.clone(),"5000".into(),None);
+            app.inline_editor.as_mut().unwrap().text="6000".into();
+            app.drafts[0].client_id=None;
+            app.submit_inline_edit(&egui::Context::default());
+            assert!(app.inline_editor.is_none()&&app.inline_change.is_none());
+            assert_eq!(app.source_save_error.as_deref(),Some(manual_workspace::FREIGHT_NEEDS_CLIENT));
+        }
+        app.drafts[0].order_type="RETAIL".into();
+        assert!(enabled(&app));
+        app.begin_inline_edit(freight,"5000".into(),None);
+        assert!(app.inline_editor.is_some());
     }
     #[test]
     fn reception_switch_publishes_both_content_columns_in_one_frame(){

@@ -310,12 +310,13 @@ fn recipient_read_field(ui:&mut Ui,value:&mut String,width:f32,index:usize,
 pub(crate) fn reception_recipient_fields_with_search(
     ui:&mut Ui,name:&mut String,address:&mut String,mobile:&mut String,phone:&mut String,note:&mut String,
     active:impl Into<crate::highlight::FieldHighlights<5>>,binding:Option<(Option<(String,String)>,bool)>,
-)->([Response;5],bool){
+)->([Response;5],bool,bool){
     use crate::popup::{worksheet_labeled_grid,worksheet_labeled_grid_row};
     let (parts,enabled)=binding.unwrap_or_default();
     let (mut base,mut detail)=parts.unwrap_or_else(||(address.clone(),String::new()));
     let active=active.into();
     let mut search_clicked=false;
+    let mut base_hovered=false;
     let label_width=theme::RECIPIENT_LABEL_WIDTH;
     let responses=worksheet_labeled_grid(ui,label_width,|fields|{
         let [name,mobile,phone]=delivery_contact_row(fields,"recipient-contact-row",|line,index,width|{
@@ -325,11 +326,16 @@ pub(crate) fn reception_recipient_fields_with_search(
         worksheet_labeled_grid_row(fields,"기본주소",label_width,|line|{
             let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
             let width=(line.available_width()-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0);
-            crate::input::compact_text_field(line,&mut base,width,false);
+            let base_field=crate::input::compact_text_field(line,&mut base,width,false);
+            // The base text is read-only, but still owns the source link.
+            base_hovered=!base.trim().is_empty()&&base_field.contains_pointer();
+            if let Some(role)=active.states(1,false).resolve(){
+                crate::highlight::field_outline(line,base_field.rect,role);
+            }
             search_clicked=crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled,button_width).clicked();
         });
         let address=worksheet_labeled_grid_row(fields,"상세주소",label_width,|line|
-            recipient_read_field(line,&mut detail,line.available_width().max(1.0),1,active));
+            recipient_read_field(line,&mut detail,line.available_width().max(1.0),1,active.without_field_marks(1)));
         let note=worksheet_labeled_grid_row(fields,"메시지",label_width,|line|
             recipient_read_field(line,note,line.available_width().max(1.0),4,active));
         [name,address,mobile,phone,note]
@@ -339,7 +345,7 @@ pub(crate) fn reception_recipient_fields_with_search(
         crate::ui_test_support::record(name,response.rect);
     }
     crate::one_touch::reveal_target(ui,crate::one_touch::Stage::Review,responses[0].rect);
-    (responses,search_clicked)
+    (responses,search_clicked,base_hovered)
 }
 
 /// One shared action layout for preview and working states. Button clicks
@@ -403,8 +409,14 @@ pub fn reception_item_row(
     let rect=geometry.rect;
     let cells=geometry.cells;
     let mut item_overflow=[false;3];
+    let roles: [Option<crate::highlight::Role>;3]=std::array::from_fn(|index|{
+        active.role(index,crate::one_touch::stage(ui).item(index)).or_else(||
+            (editable && ui.is_enabled() && !active.editor_owns(index)
+                && ui.rect_contains_pointer(cells[index]))
+                .then_some(crate::highlight::Role::Hover))
+    });
     for (index,text) in [name,quantity,amount].into_iter().enumerate(){
-        let role=active.role(index,crate::one_touch::stage(ui).item(index));
+        let role=roles[index];
         if let Some(role)=role{crate::highlight::field_background(ui,cells[index],role,false);}
         let ink=role.and_then(|role|crate::highlight::palette(role).ink);
         item_overflow[index]=crate::table::reception_item_value(ui,&geometry,index,text,ink);
@@ -427,8 +439,8 @@ pub fn reception_item_row(
     // The renderer owns both fill and border. Do not let reception page
     // branches independently paint an outline: pending board previews
     // otherwise receive blue fills without the matching blue stroke.
-    for (index,response) in [&product,&quantity,&amount].into_iter().enumerate(){
-        if let Some(role)=active.role(index,crate::one_touch::stage(ui).item(index)){
+    for (role,response) in roles.into_iter().zip([&product,&quantity,&amount]){
+        if let Some(role)=role{
             crate::highlight::field_outline(ui,response.rect,role);
         }
     }
@@ -758,6 +770,44 @@ mod delivery_layout_tests{
         }
     }
 
+    #[test]
+    fn readonly_base_address_receives_and_publishes_source_hover(){
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(620.0,460.0));
+        let mut frame=|pointer:Option<egui::Pos2>,linked:bool,required:bool|{
+            let mut base_hovered=false;
+            let mut detail=Rect::NOTHING;
+            let drawn=ctx.run(RawInput{screen_rect:Some(screen),
+                events:pointer.map(|p|vec![Event::PointerMoved(p)]).unwrap_or_default(),..Default::default()},|ctx|{
+                CentralPanel::default().show(ctx,|ui|{
+                    let active=crate::highlight::FieldHighlights::new(
+                        [false,linked,false,false,false],[false,required,false,false,false],[false;5]);
+                    let (responses,_,hovered)=reception_recipient_fields_with_search(
+                        ui,&mut "수취인".into(),&mut "가상로 12".into(),&mut String::new(),
+                        &mut String::new(),&mut String::new(),active,
+                        Some((Some(("가상로 12".into(),String::new())),true)));
+                    detail=responses[1].rect;
+                    base_hovered=hovered;
+                });
+            });
+            (drawn,detail,base_hovered)
+        };
+        let (initial,_,_)=frame(None,false,false);
+        let base=painted_text_rects(&initial,"가상로 12")[0].0.center();
+        for role in [crate::highlight::Role::LinkedPreview,crate::highlight::Role::RequiredInput]{
+            let linked=role==crate::highlight::Role::LinkedPreview;
+            let _=frame(Some(base),linked,!linked);
+            let (drawn,detail,base_hovered)=frame(Some(base),linked,!linked);
+            assert!(base_hovered,"a read-only base must identify the source link");
+            let ink=crate::highlight::palette(role).stroke.unwrap().color;
+            let bounds=drawn.shapes.iter().filter_map(|s|match &s.shape{
+                egui::Shape::Rect(rect) if rect.stroke.color==ink=>Some(rect.rect),
+                _=>None,
+            }).collect::<Vec<_>>();
+            assert!(bounds.iter().any(|rect|rect.contains(base)),"{role:?}: {bounds:?}");
+            assert!(bounds.iter().all(|rect|!rect.contains(detail.center())),"empty detail is not the address target");
+        }
+    }
     #[test]
     fn delivery_contacts_show_complete_numbers_with_shared_rules(){
         for width in [609.0,615.0,760.0]{

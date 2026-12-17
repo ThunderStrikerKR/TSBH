@@ -395,6 +395,77 @@ mod management_toolbar_geometry_tests {
     }
 
     #[test]
+    fn reception_item_editors_keep_rendered_title_digits_and_units_on_the_original_anchors(){
+        use crate::input::{reception_item_numeric_editor,ReceptionNumericCell};
+        use crate::ui_test_support::painted_text_rects;
+        let ctx=test_context();
+        let mut cells=Vec::new();
+        let mut draw=|focused:Option<usize>|ctx.run(egui::RawInput{
+            screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(580.0,240.0))),
+            ..Default::default()
+        },|ctx|egui::CentralPanel::default().show(ctx,|ui|{
+            let row=crate::composite_reception::reception_item_row(ui,"BD 709 / 블랙","1개","53,000원",
+                [false;3],true,true);
+            let rects=[row.product.rect,row.quantity.rect,row.amount.rect];
+            match focused{
+                Some(0)=>{let mut value="BD 709 / 블랙".to_owned();
+                    reception_inline_cell_editor(ui,rects[0],&mut value,true,Some(rects[0].center()));}
+                Some(1)=>{let mut value="1".to_owned();
+                    reception_item_numeric_editor(ui,rects[1],&mut value,true,Some(rects[1].center()),ReceptionNumericCell::Quantity);}
+                Some(2)=>{let mut value="53000".to_owned();
+                    reception_item_numeric_editor(ui,rects[2],&mut value,true,Some(rects[2].center()),ReceptionNumericCell::Money);}
+                _=>{}
+            }
+            cells.push(rects);
+        }).inner);
+        let rest=draw(None);
+        for (i,labels) in [(0,&["BD 709 / 블랙"][..]),(1,&["1","개"][..]),(2,&["53,000","원"][..])]{
+            let active=draw(Some(i));
+            for text in labels{
+                let parked=painted_text_rects(&rest,text);
+                let focused=painted_text_rects(&active,text);
+                assert_eq!(parked.len(),1,"one resting glyph run: {text}");
+                assert!(focused.len()>=2,"inline glyph run absent: {text}");
+                let edited=focused.last().unwrap().0;
+                let former=parked[0].0;
+                assert!((edited.min-former.min).length()<=0.75 && (edited.max-former.max).length()<=0.75,
+                    "{text} moves: resting {former:?}, focused {edited:?}");
+            }
+        }
+        assert!(cells.iter().all(|rects|*rects==cells[0]),"focus cannot move the three cell hit boxes");
+    }
+
+    #[test]
+    fn reception_item_amount_uses_the_same_local_hover_as_the_other_editable_cells(){
+        let ctx=test_context();
+        let mut cells=[Rect::NOTHING;3];
+        let mut draw=|pointer:Option<egui::Pos2>,editable|{
+            let output=ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(580.0,240.0))),
+                events:pointer.map(egui::Event::PointerMoved).into_iter().collect(),..Default::default()
+            },|ctx|{egui::CentralPanel::default().show(ctx,|ui|{
+                // No source text links: calculated prices still get pointer feedback.
+                let row=crate::composite_reception::reception_item_row(ui,"BD 709","1개","53,000원",
+                    [false;3],editable,true);
+                cells=[row.product.rect,row.quantity.rect,row.amount.rect];
+            });});
+            (output,cells)
+        };
+        let (_,sample)=draw(None,true);
+        let fill=crate::highlight::palette(crate::highlight::Role::Hover).fill.unwrap();
+        for cell in sample{
+            for editable in [true,false]{
+                // The preceding frame owns egui's hit map.
+                let _=draw(Some(cell.center()),editable);
+                let (output,_)=draw(Some(cell.center()),editable);
+                assert_eq!(output.shapes.iter().any(|shape|matches!(&shape.shape,
+                    egui::Shape::Rect(r) if r.fill==fill && (r.rect.center()-cell.center()).length()<1.0)),
+                    editable,"local hover at {cell:?}");
+            }
+        }
+    }
+
+    #[test]
     fn reception_value_origins_share_vertical_center_and_right_edge() {
         let cell=Rect::from_min_size(
             egui::pos2(10.0,104.0),Vec2::new(76.0,34.0)

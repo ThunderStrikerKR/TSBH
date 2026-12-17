@@ -4284,12 +4284,14 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
       expect(intake,shared);expect(manual,shared);
     }
     for(const v of [render,activeIntake]){
-      expect(v,"let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(fields,&mut name,&mut address,&mut mobile,&mut phone,&mut note,",1);
+      expect(v,"let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search(fields,&mut name,&mut address,&mut mobile,&mut phone,&mut note,",1);
       required(v,['"name","address","mobile","phone","note"',"if search_clicked{address_search_target=Some(("]);
+      const rid=v===render?"rid":"recipient_id";
+      expect(v,`if base_hovered{hovered_detail=Some(source_highlight::key(${rid},${rid},"address"));}`,1);
     }
     for(const v of [render,intake])
       required(v,["quote.item(item_id)","item_editor::product_click_intent("]);
-    required(owner,["reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0",")->([Response;5],bool){","[name,address,mobile,phone,note]","(responses,search_clicked)"]);
+    required(owner,["reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0",")->([Response;5],bool,bool){","[name,address,mobile,phone,note]","(responses,search_clicked,base_hovered)","base_field.contains_pointer()","active.without_field_marks(1)"]);
     required(render,["map(crate::indexed_quote)","crate::indexed_billable_freight(",'field!="product" && self.cell_editor_open()',"self.focus_editor=!blur_commit","reception_item_delete_confirmation(","selected_cell_editor_on_rect("]);
     required(intake,["map(indexed_quote)","indexed_billable_freight("]);
     required(manual,["ItemEditor::new(","crate::input::reception_numeric_edit_finished(","add_selected_manual_product(service.as_ref()","ReadOperation::CalculateReceptionQuote"]);
@@ -4612,7 +4614,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   ]);
   check("main.rs","details_and_freight",[
     ["recipient_highlights.states(field_index,crate::one_touch::recipient(contents,field_index))",1],
-    ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
+    ['(if field=="address"{recipient_highlights.without_field_marks(1)}else{recipient_highlights}).states(field_index,crate::one_touch::recipient(fields,field_index))',1],
     ["crate::input::reception_recipient_inline_cell_editor(",2],
     ["reception_recipient_inline_cell_editor(contents,response.rect,response.interact_rect,",1],
     ["reception_recipient_inline_cell_editor(fields,response.rect,response.interact_rect,",1],
