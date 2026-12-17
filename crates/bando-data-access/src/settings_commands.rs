@@ -209,6 +209,24 @@ fn sole_legacy_default_business(settings:&Value)->Option<&str>{
     (active.next().is_none()&&!default.is_empty()&&dispatch_text(first,"id")==default).then_some(default)
 }
 
+/// The historical Bando deployment has a known direct-shipment owner.
+/// Prefer its stable catalog link. Early deployments may have only the
+/// exact registered business name plus the old BANDOSTAND account slot.
+/// Never use this for ordinary routes, new databases, or an ambiguous owner.
+fn legacy_bando_stand_owner(settings:&Value)->Option<&str>{
+    let profiles=dispatch_list(&settings["businessProfiles"]);
+    let valid=|row:&Value|row["active"]!=false&&!dispatch_text(row,"id").trim().is_empty();
+    let mut linked=profiles.iter().filter(|row|row["legacyCatalogKey"]=="BANDOSTAND");
+    if let Some(row)=linked.next(){
+        return (linked.next().is_none()&&valid(row)).then(||dispatch_text(row,"id"));
+    }
+    if dispatch_text(&settings["brandAccounts"],"BANDOSTAND").trim().is_empty(){return None;}
+    let mut named=profiles.iter().filter(|row|dispatch_name(row)=="반도스탠드");
+    let row=named.next()?;
+    (named.next().is_none()&&valid(row)&&row.get("legacyCatalogKey").is_none())
+        .then(||dispatch_text(row,"id"))
+}
+
 fn apply_legacy_b2b_account(settings:&Value,owner:&Value,row:&mut Value){
     if row.get("accountId").is_none_or(|v|v.as_str()==Some("")){
         if let Some(id)=legacy_b2b_account_id(settings,owner){row["accountId"]=serde_json::json!(id);}
@@ -221,8 +239,15 @@ fn pending_legacy_candidate(settings:&Value,shipping:&Value,row:&Value,key:&str)
     use crate::rules::sales_channel_policy::{current_legacy_template_policy,LEGACY_DIRECT_ROUTE};
     use crate::rules::amount_freight::{selectable_amount_tariff,LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
     let mut candidate=row.clone();
+    let stand=legacy_bando_stand_owner(settings);
     if candidate.get("businessId").is_none_or(|v|v.as_str()==Some("")){
-        if let Some(owner)=sole_legacy_default_business(settings){candidate["businessId"]=serde_json::json!(owner);}
+        if let Some(owner)=stand.or_else(||sole_legacy_default_business(settings)){
+            candidate["businessId"]=serde_json::json!(owner);
+        }
+    }
+    let assigned_stand=stand.is_some_and(|id|candidate["businessId"]==id);
+    if assigned_stand&&candidate.get("platform").is_none_or(|v|v.as_str()==Some("")){
+        candidate["platform"]=serde_json::json!("발주서 접수");
     }
     if key!="AGENCY"&&candidate.get("senderId").is_none_or(|v|v.as_str()==Some("")){
         if let Some(sender)=crate::rules::sender_profile::selectable_legacy_sender_id(settings){
@@ -272,7 +297,10 @@ fn repair_pending_legacy_sales_routes(before:&Value,next:&mut Value,auxiliary_re
 /// Same proven account source for the first upgrade and incomplete-row repair.
 fn legacy_b2b_account_id<'a>(settings:&'a Value,owner:&Value)->Option<&'a str>{
     if !dispatch_text(owner,"accountId").is_empty(){return None;}
-    let key=dispatch_text(owner,"legacyCatalogKey");
+    let declared=dispatch_text(owner,"legacyCatalogKey");
+    let key=if declared.is_empty()&&legacy_bando_stand_owner(settings)==Some(dispatch_text(owner,"id")){
+        "BANDOSTAND"
+    }else{declared};
     if !LEGACY_GROUPS.iter().any(|(id,_)|*id==key){return None;}
     let old=dispatch_text(&settings["brandAccounts"],key);
     if settings["brandAccounts"].get(key).is_some_and(|v|!v.is_string()){return None;}
@@ -480,8 +508,8 @@ fn prepare_legacy_sales_routes_with_refs(state:&Value,auxiliary_refs:&HashSet<St
             channels.iter().any(|r|dispatch_text(r,"id")==id||dispatch_name(r)==label){continue;}
         let mut row=serde_json::json!({"id":id,"name":label,"active":false,
             "showInReception":true,"legacyIntakeRoute":key,"platform":"발주서 접수"});
-        // Direct B2C seller has not been confirmed. Do not treat the new
-        // B2B group identities or their sender as proof of its owner.
+        // Owner attribution for a blank reserved slot is applied by the
+        // shared pending repair, for both this first upgrade and later boots.
         if !scoped{if let Some(id)=business{row["businessId"]=serde_json::json!(id);}}
         if key!="AGENCY"{if let Some(id)=sender{row["senderId"]=serde_json::json!(id);}}
         channels.push(row);
@@ -579,7 +607,8 @@ fn activate_completed_legacy_routes(before:&Value,next:&mut Value,auxiliary_refs
     let mut rows=original.to_vec();
     for row in &mut rows{
         let Some(slot)=configured_legacy_candidate(row)else{continue;};
-        if slot!=LEGACY_DIRECT_ROUTE&&unknown_owner{continue;}
+        if slot!=LEGACY_DIRECT_ROUTE&&unknown_owner&&
+            !legacy_bando_stand_owner(settings).is_some_and(|id|row["businessId"]==id){continue;}
         let id=dispatch_text(row,"id");
         let prior=old.iter().find(|r|r["id"]==row["id"]);
         if prior.is_some_and(|r|pending_legacy_intake_route(r)!=Some(slot))||

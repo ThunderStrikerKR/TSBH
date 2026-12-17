@@ -255,6 +255,13 @@ fn existing_database_upgrade_registers_legacy_routes_once_with_backup(){
         exact["settings"]["salesChannels"][index]["policy"]=policy;
         exact["settings"]["salesChannels"][index]["active"]=json!(true);
     }
+    let direct=&mut exact["settings"]["salesChannels"][5];
+    direct["businessId"]=json!("business:synthetic");
+    direct["active"]=json!(true);
+    direct["policy"]=json!({"version":2,"transactionType":"B2C","fulfillmentMethod":"PARCEL_QUICK",
+        "pricing":"RETAIL_PRICE","sender":"REGISTERED_SENDER",
+        "freight":{"kind":"REGISTERED_TARIFF","tariffId":"legacy-direct-amount"},
+        "vat":{"enabled":true,"rateBps":0}});
     let mut linked=0;
     for row in exact["products"].as_array_mut().unwrap(){
         if row["catalog"]=="BANDOSTAND"&&bando_data_access::registered_product(row)&&row.get("salesChannelIds").is_none(){
@@ -952,11 +959,75 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     assert_eq!(next["shipping"],deleted["shipping"]);
     assert_eq!(next["settings"]["salesChannels"].as_array().unwrap().len(),3);
     let mut ambiguous=before.clone();
+    ambiguous["settings"]["businessProfiles"][0].as_object_mut().unwrap().remove("legacyCatalogKey");
     ambiguous["settings"]["businessProfiles"].as_array_mut().unwrap().push(
         json!({"id":"other","name":"다른 사업자","active":true}));
     let next=bando_data_access::prepare_legacy_sales_routes(&ambiguous).unwrap().unwrap();
     assert!(next["settings"]["salesChannels"][0].get("policy").is_none());
     assert!(next["settings"]["salesChannels"][2].get("businessId").is_none());
+}
+
+#[test]
+fn bando_pending_routes_complete_without_overwriting_manual_or_foreign_settings(){
+    use bando_data_access::prepare_legacy_sales_routes as plan;
+    let mut before=json!({"settings":{
+        "legacySalesRoutesMigrated":true,"defaultBusinessId":"mall",
+        "brandAccounts":{"BANDOSTAND":"old-account"},
+        "accounts":[{"id":"old-account","bank":"합성은행","number":"123","holder":"합성"}],
+        "businessProfiles":[{"id":"stand","name":"반도스탠드"},{"id":"mall","name":"반도몰"}],
+        "salesChannels":[
+            {"id":"legacy-intake:AGENCY","name":"대리발송","active":false,"showInReception":true,"legacyIntakeRoute":"AGENCY"},
+            {"id":"legacy-intake:DEALER","name":"대리점 납품","active":false,"showInReception":true,"legacyIntakeRoute":"DEALER"},
+            {"id":"legacy-intake:DIRECT_SHIPMENT_V1","name":"직접발송","active":false,"showInReception":true,"legacyIntakeRoute":"DIRECT_SHIPMENT_V1","platform":""},
+            {"id":"manual","name":"일반 경로","active":false,"showInReception":false}
+        ]},"orders":[{"id":"history","salesChannelId":"manual"}],"shipping":{"amountTariffs":[
+            {"id":"legacy-direct-amount","name":"기본 소매 운임","active":true,"current":{"version":"v","freeThreshold":80000,"baseFee":3000},"history":[]}
+        ]}});
+    let blocked=plan(&before).unwrap().unwrap();
+    let rows=&blocked["settings"]["salesChannels"];
+    for index in 0..3{
+        assert_eq!(rows[index]["businessId"],"stand");
+        assert_eq!(rows[index]["platform"],"발주서 접수");
+    }
+    assert_eq!(rows[0]["active"],true);
+    assert_eq!(rows[0]["policy"]["sender"],"RECOGNIZED_CLIENT");
+    for index in 0..2{assert_eq!(rows[index]["accountId"],"old-account");}
+    assert!(rows[2].get("accountId").is_none());
+    for index in 1..3{
+        assert_eq!(rows[index]["active"],false);
+        assert!(rows[index].get("policy").is_none(),"no sender may be invented");
+    }
+    assert_eq!(rows[3],before["settings"]["salesChannels"][3]);
+    assert_eq!(blocked["orders"],before["orders"]);
+    // An existing, authorized sender is available in the old deployment.
+    before["settings"]["senderProfiles"]=json!([{"id":"s","name":"합성 송하인",
+        "address":"합성로 1","phone":"02-1234-5678","legacyDefault":true}]);
+    let done=plan(&before).unwrap().unwrap();
+    let rows=&done["settings"]["salesChannels"];
+    for index in 0..3{assert_eq!(rows[index]["active"],true);}
+    assert_eq!(rows[1]["senderId"],"s");
+    assert_eq!(rows[2]["senderId"],"s");
+    assert_eq!(rows[2]["policy"]["transactionType"],"B2C");
+    assert_eq!(rows[2]["policy"]["freight"]["tariffId"],"legacy-direct-amount");
+    assert_eq!(done["settings"]["defaultBusinessId"],"mall");
+    assert!(plan(&done).unwrap().is_none());
+    let recovered=plan(&blocked).unwrap();
+    assert!(recovered.is_none(),"do not rewrite an unchanged incomplete row");
+    let mut manual=before.clone();
+    manual["settings"]["salesChannels"][0]=rows[0].clone();
+    manual["settings"]["salesChannels"][0]["showInReception"]=json!(false);
+    manual["settings"]["salesChannels"][2]["businessId"]=json!("mall");
+    manual["settings"]["salesChannels"][2]["platform"]=json!("발주서 접수");
+    let repaired=plan(&manual).unwrap().unwrap();
+    assert_eq!(repaired["settings"]["salesChannels"][0],manual["settings"]["salesChannels"][0]);
+    assert_eq!(repaired["settings"]["salesChannels"][2]["businessId"],"mall");
+    let mut foreign=before.clone();
+    foreign["settings"]["brandAccounts"]=json!({});
+    assert!(plan(&foreign).unwrap().is_some_and(|next|
+        next["settings"]["salesChannels"][2].get("businessId").is_none()));
+    let mut new_install=before.clone();
+    new_install["settings"]["salesChannels"]=json!([before["settings"]["salesChannels"][3]]);
+    assert!(plan(&new_install).unwrap().is_none());
 }
 
 #[test]
@@ -998,7 +1069,10 @@ fn upgrade_registers_two_legacy_sellers_and_four_distinct_b2b_routes(){
         }
     }
     let direct=channels.iter().find(|r|r["id"]=="legacy-intake:DIRECT_SHIPMENT_V1").unwrap();
-    assert!(direct.get("businessId").is_none()&&direct.get("accountId").is_none());
+    assert_eq!(direct["businessId"],"legacy-intake:business:BANDOSTAND");
+    assert!(direct.get("accountId").is_none());
+    assert_eq!(direct["active"],true);
+    assert_eq!(direct["policy"]["transactionType"],"B2C");
     assert_eq!(&direct["senderId"],sender);
     for key in ["products","categories","orders","clients"]{assert_eq!(saved[key],before[key]);}
     for key in ["accounts","brandAccounts","senderName","senderAddress","senderPhone"]{
@@ -1139,6 +1213,10 @@ fn upgrade_reuses_only_explicit_unique_b2b_accounts_and_preserves_registered_mas
     assert!(next["settings"]["salesChannels"][0].get("accountId").is_none());
     assert!(next["settings"]["salesChannels"][1].get("accountId").is_none());
     for row in next["settings"]["salesChannels"].as_array().unwrap().iter().skip(2){
+        if row["legacyIntakeRoute"]=="DIRECT_SHIPMENT_V1"{
+            assert!(row.get("accountId").is_none());
+            continue;
+        }
         if row["businessId"]=="stand"{assert_eq!(row["accountId"],"a");}
         if row["businessId"]=="mall"{assert_eq!(row["accountId"],"b");}
     }
