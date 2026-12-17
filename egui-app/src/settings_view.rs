@@ -820,6 +820,19 @@ fn changed(saved:&Value,edited:&Value)->bool{
 }
 /// Prepare an explicit, non-destructive import of populated legacy settings.
 /// Blank factory defaults are not evidence of a registered company.
+fn price_tier_name_complete(name:&str)->bool{
+    let name=name.trim();
+    !name.is_empty()&&name.chars().count()<=10&&name!="특수"&&!name.eq_ignore_ascii_case("special")
+}
+fn settings_required_complete(saved:&Value,draft:&Value)->bool{
+    let saved_accounts=saved["accounts"].as_array().into_iter().flatten();
+    let accounts_complete=draft["accounts"].as_array().into_iter().flatten().all(|account|
+        account_complete(account)||saved_accounts.clone().any(|prior|prior==account));
+    let tiers_complete=draft["priceTiers"]==saved["priceTiers"]||
+        bando_data_access::price_tiers::slots(draft).as_array().into_iter().flatten().all(|row|
+            row["active"]!=true||price_tier_name_complete(&field(row,"name")));
+    accounts_complete&&tiers_complete
+}
 fn account_complete(account:&Value)->bool {
     ["bank","number","holder"].iter().all(|field|
         account.get(field).and_then(Value::as_str)
@@ -1039,6 +1052,7 @@ impl SettingsView{
     }
     fn save_keys(&mut self,gateway:Arc<dyn BandoGateway>,ctx:Context,kind:SaveKind){
         if !self.loaded || self.busy() || self.read_only(){return;}
+        if kind==SaveKind::Regular&&!settings_required_complete(settings(&self.source),&self.draft){return;}
         let (changes,expected)=diff(
             settings(&self.source),&self.draft,kind==SaveKind::Scale
         );
@@ -1076,7 +1090,7 @@ impl SettingsView{
         match crate::popup::show_settings_save_confirmation(
             ctx,area,"settings-tab-unsaved","저장하지 않은 변경사항",
             "현재 탭에서 수정한 설정이 있습니다. 변경사항을 저장할까요?",
-            "저장하고 이동",!self.busy(),!self.busy()&&!self.read_only()
+            "저장하고 이동",!self.busy(),self.save_enabled()
         ){
             crate::popup::ChangeDecision::Cancel=>{
                 self.requested_tab=None;
@@ -1204,7 +1218,9 @@ impl SettingsView{
         }
         });
     }
-    fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}
+    pub(crate) fn save_enabled(&self)->bool{
+        !self.read_only()&&!self.busy()&&self.dirty()&&settings_required_complete(settings(&self.source),&self.draft)
+    }
     /// The last card owns the save action; the page scrolls normally.
     fn show_basic(&mut self,ui:&mut Ui,editable:bool,gateway:Arc<dyn BandoGateway>){
         let clicked=crate::ui_layout::management_scroll_page(ui,"settings-basic-body",|body|{
@@ -1232,9 +1248,7 @@ impl SettingsView{
                     form.push_id(("price-tier",index),|line|{
                         let label=if index<3{"기본 단계"}else{"추가 단계"};
                         let name=field(row,"name");
-                        let normalized=name.trim();
-                        let missing=normalized.is_empty()||normalized.chars().count()>10||
-                            normalized=="특수"||normalized.eq_ignore_ascii_case("special");
+                        let missing=!price_tier_name_complete(&name);
                         crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                             let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
                                 (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
@@ -1737,7 +1751,8 @@ impl SettingsView{
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,!busy).clicked(){cancel=true;}
                     },|right|{
-                        let action=crate::button::action(right,"적용",ButtonRole::Primary,!busy);
+                        let action=crate::button::action(right,"적용",ButtonRole::Primary,
+                            !busy&&!field(&modal.row,"name").trim().is_empty());
                         crate::floating_notice::clicked(ctx,"settings.business.apply",&action);
                         apply=action.clicked();
                     });
@@ -2065,7 +2080,12 @@ impl SettingsView{
                     workspace.footer(|left|{
                         if crate::button::action(left,"취소",ButtonRole::Standard,true).clicked(){cancel=true;}
                     },|right|{
-                        let action=crate::button::action(right,"적용",ButtonRole::Primary,!manage_blocked);
+                        let platform_missing=bando_data_access::sales_channel_platform_key(&modal.row).is_empty()&&
+                            (current_policy||modal.other_platform||original.as_ref().is_none_or(|row|
+                                !bando_data_access::sales_channel_platform_key(row).is_empty()));
+                        let complete=!field(&modal.row,"name").trim().is_empty()&&!platform_missing&&
+                            (!current_policy||bando_data_access::validate_channel_policy_refs(&self.draft,&modal.row).is_ok());
+                        let action=crate::button::action(right,"적용",ButtonRole::Primary,!manage_blocked&&complete);
                         crate::floating_notice::clicked(ctx,"settings.channel.apply",&action);
                         apply=action.clicked();
                     });
@@ -2907,6 +2927,22 @@ mod management_async_layout_tests{
             ["기본 설정","파일 관리","사업자 관리","계좌 관리","송하인 관리","입출고지 관리","판매 경로 관리","시스템"]);
     }
     use super::*;
+
+    #[test]
+    fn missing_required_accounts_and_tier_names_block_saving_only_changed_settings(){
+        let saved=json!({"accounts":[{"id":"legacy","bank":"","number":"","holder":""}]});
+        let mut draft=saved.clone();
+        assert!(settings_required_complete(&saved,&draft));
+        draft["accounts"].as_array_mut().unwrap().push(json!({"id":"new","bank":"은행","number":"123","holder":" "}));
+        assert!(!settings_required_complete(&saved,&draft));
+        draft["accounts"][1]["holder"]=json!("예금주");
+        assert!(settings_required_complete(&saved,&draft));
+        draft["priceTiers"]=bando_data_access::price_tiers::slots(&saved);
+        draft["priceTiers"][0]["name"]=json!("");
+        assert!(!settings_required_complete(&saved,&draft));
+        draft["priceTiers"][0]["name"]=json!("도매");
+        assert!(settings_required_complete(&saved,&draft));
+    }
 
     #[test]
     fn settings_account_row_budget_tracks_shared_geometry(){

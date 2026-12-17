@@ -1692,9 +1692,7 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
                     form.push_id(("price-tier",index),|line|{
                         let label=if index<3{"기본 단계"}else{"추가 단계"};
                         let name=field(row,"name");
-                        let normalized=name.trim();
-                        let missing=normalized.is_empty()||normalized.chars().count()>10||
-                            normalized=="특수"||normalized.eq_ignore_ascii_case("special");
+                        let missing=!price_tier_name_complete(&name);
                         crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
                             let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
                                 (line.available_width()-delete_width-theme::SPACE_8).max(1.0));

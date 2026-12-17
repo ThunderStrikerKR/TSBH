@@ -11887,7 +11887,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         match crate::popup::show_settings_save_confirmation(
             ctx,work_area,"settings-global-leave","저장하지 않은 변경사항",
             "설정에서 수정한 내용이 있습니다. 변경사항을 저장할까요?",
-            "저장하고 이동",!view.busy(),!view.busy()&&!view.read_only()
+            "저장하고 이동",!view.busy(),view.save_enabled()
         ){
             crate::popup::ChangeDecision::Cancel=>{
                 self.settings_pending_page=None;

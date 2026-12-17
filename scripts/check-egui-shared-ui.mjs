@@ -1505,10 +1505,13 @@ const compositeContracts = {
   "settings_view.rs:show_channel_modal":reviewedComposition({".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::managed_directory_controls":2,".show_sender_registry_dialog":1},"modal"),
   "settings_layout.rs:address_search_controls":{"input_action_controls":1,"input::flexible_text_field_with_required":1},
   "settings_layout.rs:postcode_search_controls":{"input_action_controls":1,"input::flexible_text_field":1},
-  "settings_layout.rs:client_address_search_controls":{"address_search_controls":1},
+  "settings_layout.rs:client_address_search_controls":{"input_action_controls":1},
   "settings_view.rs:address_search_field_with_required":{"settings_layout::address_search_controls":1},
   "settings_view.rs:postcode_search_field":{"settings_layout::postcode_search_controls":1},
-  "client_manager.rs:editor_fields":{"settings_layout::client_address_search_controls":1},
+  "client_manager.rs:address_fields":{"settings_layout::client_address_search_controls":1},
+  "client_manager.rs:editor_fields":{"Self::address_fields":1},
+  "client_manager.rs:dispatch_sender_fields":{"Self::address_fields":1},
+  "client_manager.rs:show_dispatch_sender_editor":reviewedComposition({"popup::nested_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
   "settings_layout.rs:business_lookup_controls":{"input_action_controls":1,"input::fixed_hyphen_field":1},
   "settings_layout.rs:input_action_controls":{".button_width":1,".render":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:button_width":{".button_width_at":1},
@@ -1616,7 +1619,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "address_search_popup.rs:show","address_search_popup.rs:detail_controls",
-  "settings_view.rs:address_search_field_with_required","settings_view.rs:postcode_search_field","client_manager.rs:editor_fields",
+  "settings_view.rs:address_search_field_with_required","settings_view.rs:postcode_search_field","client_manager.rs:address_fields",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
@@ -3184,7 +3187,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"modal_editor_body_max_height(",0);
     expect(code,'let (field,button)=input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,"",required));');
     expect(code,'let (field,button)=input_action_controls(ui,"우편번호",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,""));');
-    expect(code,'address_search_controls(ui,"기본주소",FieldRow::WidePage,value,false)');
+    expect(code,'input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,');
     expect(code,"let stacked=input_action_is_stacked(line.available_width(),button_width);");
     expect(code,"line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner");
     expect(code,"body.add_enabled_ui(enabled,|form|{let minimum=editor_control_min(form);crate::popup::modal_section_stack(form,Some(minimum),draw)}).inner");
@@ -4231,7 +4234,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     const page=contractRange(settings,"pub fn show_page(","fn save_enabled("),basic=contractRange(settings,"fn show_basic(","fn show_basic_body(");
     required(page,["if !self.loaded || self.source.is_null(){crate::card::management_pending_primary_card(ui);return;}",'crate::ui_layout::management_scroll_page(ui,("settings-view",self.tab.label()),',"SettingsTab::System=>{self.show_system(scroll);false}"]);
     required(basic,['crate::ui_layout::management_scroll_page(ui,"settings-basic-body",']);
-    required(settings,["fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"]);
+    required(settings,["!self.read_only()&&!self.busy()&&self.dirty()&&settings_required_complete(settings(&self.source),&self.draft)"]);
     for(const body of [page,basic]){
       expect(body,"crate::ui_layout::management_scroll_page(",1);
       required(body,["if clicked{self.save(gateway,ui.ctx().clone());}"]);
@@ -4576,8 +4579,8 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_layout.rs","address_search_controls",[["input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,\"\",required))",1]]);
   check("settings_layout.rs","postcode_search_controls",[["input_action_controls(ui,\"우편번호\",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,\"\"))",1]]);
   check("settings_layout.rs","business_lookup_controls",[["line.add_enabled_ui(editable,|line|crate::input::fixed_hyphen_field(line,number,width,crate::input::FixedHyphenPattern::BusinessNumber,required)).inner",1]]);
-  check("settings_layout.rs","client_address_search_controls",[["address_search_controls(ui,\"기본주소\",FieldRow::WidePage,value,false)",1]]);
-  check("client_manager.rs","editor_fields",[["crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address)",1],["crate::input::flexible_text_field(",0],["crate::button::action_with_min_width(",0]]);
+  check("settings_layout.rs","client_address_search_controls",[["input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,",1],["FormLabel::required_if(\"기본주소\",required)",1]]);
+  check("client_manager.rs","address_fields",[["crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address,required)",1],["crate::input::flexible_text_field(",0],["crate::button::action_with_min_width(",0]]);
   check("input/mod.rs","reception_text_editor_at_click",[
     ["crate::highlight_native::fixed_text_edit_geometry(&mut placed,|placed|edit.show(placed))",1],
     ["edit.show(&mut placed)",0],["edit.show(",1]
@@ -4652,9 +4655,9 @@ function registryInputMutationSelfTest(sources){
     ["client changed result discarded","client_manager.rs","label_edit","if response.changed(){draft[key]=json!(input);}","if response.changed()&&false{draft[key]=json!(input);}"],
     ["shared width budget bypass","settings_layout.rs","input_action_controls","preferred_input.min(input_width.max(1.0))","preferred_input"],
     ["address required state lost","settings_layout.rs","address_search_controls","slot,value,width,\"\",required","slot,value,width,\"\",false"],
-    ["postcode width overridden","settings_layout.rs","postcode_search_controls","flexible_text_field(slot,value,width,\"\")","flexible_text_field(slot,value,500.0,\"\")"],
+    ["postcode width overridden","settings_layout.rs","postcode_search_controls","InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,\"\")","InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,500.0,\"\")"],
     ["business lock ignored","settings_layout.rs","business_lookup_controls","line.add_enabled_ui(editable,|line|","line.add_enabled_ui(true,|line|"],
-    ["client shared row bypass","client_manager.rs","editor_fields","crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address)","client_local_address_row(ui,&mut address)"],
+    ["client shared row bypass","client_manager.rs","address_fields","crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address,required)","client_local_address_row(ui,&mut address)"],
     ["recipient parent clip bypass","input/mod.rs","reception_recipient_inline_cell_editor",
       "ui.with_restricted_shared_clip(visible.intersect(cell),|ui|{","ui.with_restricted_shared_clip(cell,|ui|{"],
     ["recipient read clip dropped","main.rs","details_and_freight",

@@ -1637,7 +1637,7 @@ pub(crate) mod general_screen_geometry_tests {
             assert!(!painted_text_rects(&output,"*").is_empty(),"incomplete channel shows a required mark");
             click(&mut page,"적용");
             let (output,_)=draw(&mut page,vec![]);
-            assert_eq!(painted_text_rects(&output,error).len(),1,"only the apply toast reports the error");
+            assert!(painted_text_rects(&output,error).is_empty(),"disabled Apply does not fire an error toast");
             assert!(page.geometry_current_channel_state().1.is_some(),"incomplete policy cannot apply");
             assert_eq!(page.geometry_current_channel_state().0,&original);
             click(&mut page,"취소");

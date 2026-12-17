@@ -252,8 +252,11 @@ pub(super) fn postcode_search_controls(ui:&mut Ui,row:FieldRow,value:&mut dyn eg
 }
 
 /// The client editor shares the address role, while retaining its wide label family.
-pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut dyn egui::TextBuffer)->(bool,bool){
-    address_search_controls(ui,"기본주소",FieldRow::WidePage,value,false)
+pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut dyn egui::TextBuffer,required:Option<bool>)->(bool,bool){
+    let label=crate::ui_primitives::FormLabel::required_if("기본주소",required);
+    let (field,button)=input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,
+        |slot,width|crate::input::flexible_text_field(slot,value,width,""));
+    (field.changed(),button.clicked())
 }
 
 pub(super) fn business_lookup_controls(
