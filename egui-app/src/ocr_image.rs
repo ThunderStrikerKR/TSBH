@@ -34,15 +34,15 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
     // required identity, refuse a missing or incompatible installed runtime.
     // Legacy/debug harnesses without a distribution marker remain supported.
     if !cfg!(debug_assertions) {
-        let required=runtime_dir.parent().ok_or("OCR 설치 폴더 확인 실패")?.join("ocr-required-id.txt");
+        let required=runtime_dir.parent().ok_or("이미지 분석기 설치 폴더 확인 실패")?.join("ocr-required-id.txt");
         if required.exists(){
-            let expected=fs::read_to_string(&required).map_err(|_|"OCR 배포 버전 확인 실패")?;
+            let expected=fs::read_to_string(&required).map_err(|_|"이미지 분석기 배포 버전 확인 실패")?;
             let actual=fs::read_to_string(runtime_dir.join("bando-runtime-id.txt"))
-                .map_err(|_|"기존 OCR 버전을 확인할 수 없습니다. 전체 배포 ZIP을 적용하세요.")?;
+                .map_err(|_|"기존 이미지 분석기 버전을 확인할 수 없습니다. 전체 배포 ZIP을 적용하세요.")?;
             let expected=expected.trim();
             if expected.len()!=64 || !expected.bytes().all(|b|b.is_ascii_hexdigit())
                 || actual.trim()!=expected{
-                return Err("설치된 OCR 버전이 업데이트와 호환되지 않습니다. 전체 배포 ZIP을 적용하세요.".into());
+                return Err("설치된 이미지 분석기 버전이 업데이트와 호환되지 않습니다. 전체 배포 ZIP을 적용하세요.".into());
             }
         }
     }
@@ -53,9 +53,9 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
         !models.join("korean_PP-OCRv5_mobile_rec").is_dir()
     {
         return Err(if cfg!(debug_assertions){
-            "OCR 실행 파일 또는 한글 모델이 없습니다. 실행파일 옆 ocr 폴더 또는 개발용 OCR 경로를 확인하세요."
+            "이미지 분석기 실행 파일 또는 한글 모델이 없습니다. 실행파일 옆 ocr 폴더 또는 개발용 이미지 분석기 경로를 확인하세요."
         }else{
-            "OCR 실행 파일 또는 한글 모델이 없습니다. 배포 ZIP 전체를 압축 해제하고 실행파일 옆 ocr 폴더를 확인하세요."
+            "이미지 분석기 실행 파일 또는 한글 모델이 없습니다. 배포 ZIP 전체를 압축 해제하고 실행파일 옆 ocr 폴더를 확인하세요."
         }.into());
     }
     use std::io::{Read,Write};
@@ -81,37 +81,37 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
     impl Drop for ChildGuard{
         fn drop(&mut self){let _=self.0.kill();let _=self.0.wait();}
     }
-    let mut child=ChildGuard(command.spawn().map_err(|_|"PaddleOCR 실행 실패")?);
-    let mut input=child.0.stdin.take().ok_or("OCR 이미지 전달 실패")?;
-    let output=child.0.stdout.take().ok_or("OCR 결과 연결 실패")?;
+    let mut child=ChildGuard(command.spawn().map_err(|_|"이미지 분석기 실행 실패")?);
+    let mut input=child.0.stdin.take().ok_or("이미지 분석기로 파일 전달 실패")?;
+    let output=child.0.stdout.take().ok_or("이미지 인식 결과 연결 실패")?;
     let (input_tx,input_rx)=std::sync::mpsc::sync_channel(1);
     let (output_tx,output_rx)=std::sync::mpsc::sync_channel(1);
     std::thread::Builder::new().name("bando-ocr-input".into()).spawn(move||{
         let result=input.write_all(&bmp).is_ok();drop(input);let _=input_tx.send(result);
-    }).map_err(|_|"OCR 입력 작업 시작 실패")?;
+    }).map_err(|_|"이미지 분석기 입력 작업 시작 실패")?;
     std::thread::Builder::new().name("bando-ocr-output".into()).spawn(move||{
         let mut bytes=Vec::new();
         let result=output.take(8*1024*1024+1).read_to_end(&mut bytes)
-            .map(|_|bytes).map_err(|_|"OCR 결과 읽기 실패");
+            .map(|_|bytes).map_err(|_|"이미지 인식 결과 읽기 실패");
         let _=output_tx.send(result);
-    }).map_err(|_|"OCR 출력 작업 시작 실패")?;
+    }).map_err(|_|"이미지 분석기 출력 작업 시작 실패")?;
     let started=Instant::now();
     let status=loop{
         if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into())}
-        if let Some(status)=child.0.try_wait().map_err(|_|"OCR 실행 상태 확인 실패")?{break status;}
-        if started.elapsed()>Duration::from_secs(180){return Err("OCR 처리 시간이 초과됐습니다.".into())}
+        if let Some(status)=child.0.try_wait().map_err(|_|"이미지 분석기 실행 상태 확인 실패")?{break status;}
+        if started.elapsed()>Duration::from_secs(180){return Err("이미지 인식 시간이 초과됐습니다.".into())}
         std::thread::sleep(Duration::from_millis(150));
     };
     if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into())}
-    if !status.success(){return Err(format!("OCR 실행 실패 (코드 {:?})",status.code()))}
-    if !input_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false){return Err("OCR 이미지 전달 실패".into())}
-    let bytes=output_rx.recv_timeout(Duration::from_secs(2)).map_err(|_|"OCR 결과 반환 시간 초과")??;
-    if bytes.len()>8*1024*1024{return Err("OCR 결과 크기 초과".into())}
-    let out=String::from_utf8(bytes).map_err(|_|"OCR 결과 문자 형식 오류")?;
+    if !status.success(){return Err(format!("이미지 분석기 실행 실패 (코드 {:?})",status.code()))}
+    if !input_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false){return Err("이미지 분석기로 파일 전달 실패".into())}
+    let bytes=output_rx.recv_timeout(Duration::from_secs(2)).map_err(|_|"이미지 인식 결과 반환 시간 초과")??;
+    if bytes.len()>8*1024*1024{return Err("이미지 인식 결과 크기 초과".into())}
+    let out=String::from_utf8(bytes).map_err(|_|"이미지 인식 결과 문자 형식 오류")?;
     let payload = out.lines().rev().find_map(|line| line.strip_prefix("BANDO_OCR_RESULT="))
-        .ok_or("OCR 결과가 반환되지 않았습니다.")?;
+        .ok_or("이미지 인식 결과가 반환되지 않았습니다.")?;
     let result: serde_json::Value = serde_json::from_str(payload)
-        .map_err(|e| format!("OCR 결과 형식 오류: {e}"))?;
+        .map_err(|e| format!("이미지 인식 결과 형식 오류: {e}"))?;
     let text = result.get("text").and_then(serde_json::Value::as_str)
         .unwrap_or("").trim().to_owned();
     if text.is_empty() { return Err("클립보드 이미지에서 문자를 인식하지 못했습니다.".into()); }
@@ -122,7 +122,7 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
 pub fn recognize_image(_image: &ClipboardImage, _cancelled: &AtomicBool)
     -> Result<String, String>
 {
-    Err("이미지 OCR 접수는 Windows에서 지원합니다.".into())
+    Err("이미지 인식 접수는 Windows에서 지원합니다.".into())
 }
 
 #[cfg(windows)]
@@ -133,7 +133,7 @@ impl TempFolder {
         let local=std::env::var_os("LOCALAPPDATA").filter(|v|!v.is_empty()).ok_or("LOCALAPPDATA 누락")?;
         let root=crate::private_storage::private_directory(&PathBuf::from(local).join("BANDO-HUB-egui-ocr"))?;
         let path=root.join(format!("work-{}",uuid::Uuid::new_v4()));
-        fs::create_dir(&path).map_err(|_|"OCR 전용 작업 폴더 생성 실패")?;
+        fs::create_dir(&path).map_err(|_|"이미지 분석기 작업 폴더 생성 실패")?;
         let path=crate::private_storage::private_directory(&path)?;
         Ok(Self { path })
     }

@@ -5073,7 +5073,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     // Source storage succeeded but the separate, private OCR
                     // audit write failed. Never silently report learning saved.
                     self.clipboard_error=Some(format!(
-                        "OCR 정정 원본/수정본 보관 실패: {error}"
+                        "이미지 인식 수정 전후 내용 보관 실패: {error}"
                     ));
                 }
             }
@@ -5772,7 +5772,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
         let Some(receipt_id)=self.active_id.clone() else {
             self.finish_folder_intake(Some("발주 이미지의 접수 대상을 열지 못했습니다.".into()));
-            self.clipboard_error=Some("OCR 정정 이력을 연결할 접수 건이 없습니다.".into());
+            self.clipboard_error=Some("이미지 인식 수정 이력을 연결할 접수 건이 없습니다.".into());
             return;
         };
         // Persist the FULL initial recognition and FULL staff-approved text.
@@ -5992,14 +5992,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     }
                     Ok(Err(error))=>{
                         review.model_error=Some(format!(
-                            "학습 모델을 읽지 못해 기본 OCR 모드를 유지합니다. {}",
+                            "학습 모델을 읽지 못해 기본 이미지 인식 모드를 유지합니다. {}",
                             user_error::display("reception.ocr_learning",&error)
                         ));
                         review.model_receiver=None;
                     }
                     Err(mpsc::TryRecvError::Disconnected)=>{
                         review.model_error=Some(
-                            "학습 모델을 읽지 못해 기본 OCR 모드를 유지합니다.".into()
+                            "학습 모델을 읽지 못해 기본 이미지 인식 모드를 유지합니다.".into()
                         );
                         review.model_receiver=None;
                     }
@@ -6385,7 +6385,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             );
             match crate::popup::show_discard_confirmation(
                 ctx,work_area,"ocr-review-discard-confirm","변경사항 확인",
-                "OCR 검토에서 수정한 내용을 버릴까요?","돌아가기","수정 내용 버리기",true
+                "인식 결과 검토에서 수정한 내용을 버릴까요?","돌아가기","수정 내용 버리기",true
             ){
                 crate::popup::ChangeDecision::Cancel=>self.discard_ocr_confirm=false,
                 crate::popup::ChangeDecision::Discard=>{
@@ -12130,7 +12130,7 @@ fn main() -> eframe::Result<()> {
         }
         match preview_store::PreviewStore::recover_learning_records(&args[0]){
             Ok(counts)=>{
-                let message=format!("OCR 학습 {}건, 접수 정정 {}건, 이미지 접수 기록 {}건을 복구했습니다. 기존 발주서와 이미지 파일은 변경하지 않았습니다.",counts["ocr"],counts["audit"],counts["receipts"]);
+                let message=format!("이미지 인식 학습 {}건, 접수 정정 {}건, 이미지 접수 기록 {}건을 복구했습니다. 기존 발주서와 이미지 파일은 변경하지 않았습니다.",counts["ocr"],counts["audit"],counts["receipts"]);
                 rfd::MessageDialog::new().set_title("접수·학습 기록 복구 완료").set_description(message).show();
             },
             Err(_)=>startup_failure("접수·학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),
