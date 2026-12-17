@@ -283,7 +283,7 @@ pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Res
             Some((_,method,_))=>method=="PARCEL",
             None=>!flag(row,"quickDelivery"),
         };
-        if uses_parcel && str_field(row,"senderId").is_empty() && str_field(order,"senderId").is_empty(){parcel=true;}
+        if uses_parcel && draft_delivery_sender(order,row).is_none() && str_field(row,"senderId").is_empty() && str_field(order,"senderId").is_empty(){parcel=true;}
     }
     if !parcel{return Ok(());}
     if current.is_some(){return current_client_sender(order,base).map(|_|());}
@@ -388,12 +388,15 @@ fn current_draft_sender(state:&Value,order:&Value,row:&Value,base:&Value)->Optio
 
 /// AGENCY remains governed by its recognized/registered dealer sender,
 /// except for a deliberate delivery-level registry selection.
+// Use the same explicit row override for admission, preview and first freeze.
+fn draft_delivery_sender<'a>(order:&Value,row:&'a Value)->Option<&'a Value>{
+    if has_value(field(order,"confirmedAt")) || flag(order,"pricesLocked"){return None;}
+    row.get("deliverySender").filter(|s|super::sender_profile::sender_complete(s))
+}
 fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)->Option<Value>{
     let base=super::workflow::party(state,order).unwrap_or(&Value::Null);
-    if !has_value(field(order,"confirmedAt")) && !flag(order,"pricesLocked") {
-        if let Some(sender)=row.get("deliverySender").filter(|s|super::sender_profile::sender_complete(s)){
-            return Some(super::sender_profile::current_sender_snapshot(sender));
-        }
+    if let Some(sender)=draft_delivery_sender(order,row){
+        return Some(super::sender_profile::current_sender_snapshot(sender));
     }
     if let Some(sender)=current_draft_sender(state,order,row,base){return Some(sender);}
     let explicit=str_field(row,"senderId");
@@ -1627,6 +1630,51 @@ mod current_channel_sender_tests{
         assert_eq!(snapshot["a"]["FACTORY"]["address"],"서울로 12 2층");
         assert_ne!(snapshot["b"]["STORE"]["name"],"발송처");
         assert_eq!(delivery_sender_preview(&state,&order,&order["recipients"][0],"FACTORY")["source"],"직접 입력");
+    }
+
+    #[test]
+    fn only_parcels_relying_on_default_require_a_client_sender(){
+        let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,
+                "policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
+                    "fulfillmentMethods":["PARCEL","QUICK"],"pricing":"CLIENT_TIER",
+                    "sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]}});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","clientId":"dealer","raw":"원문",
+            "senderReview":{"sourceRaw":"원문","clientId":"dealer","orderType":"AGENCY","released":false,
+                "dispatch":{"status":"explicit","groupIndex":0,"sameDealer":false},
+                "groups":[{"origin":"explicitSender","sameDealer":false,
+                    "fields":{"name":"원문 상호","address":"원문 주소","postcode":"99999","phone":"02-222-9999"}}]},
+            "recipients":[{"id":"r","items":[{"origin":"FACTORY"}]}]});
+        let master=json!({"id":"dealer","name":"거래처","address":"거래처 주소","phone":"02-111-1111"});
+        let registered=json!({"id":"a","name":"등록 송하인","address":"서울시 기준길 15","phone":"02-999-1111",
+            "postcode":"01234","officialAddress":{"verifiedAddress":"서울시 기준길 15","postcode":"01234",
+                "verifiedAt":"2026-12-17","roadAddress":"서울시 기준길 15","buildingManagementNo":"building"}});
+        let mut client=master.clone();
+        client["dispatchSenders"]=json!([registered,{"id":"b","name":"다른 송하인","address":"다른 주소","phone":"02-333-3333"}]);
+        state["clients"]=json!([client]);
+        let base=&state["clients"][0];
+        order["senderReview"]["released"]=json!(true);
+        assert!(validate_client_sender(&state,&order,base).is_err());
+        order["recipients"][0]["deliverySender"]=registered.clone();
+        validate_client_sender(&state,&order,base).unwrap();
+        let mut frozen=order.clone();
+        frozen["senderSnapshotsByRecipient"]=delivery_sender_snapshots(&state,&order).unwrap();
+        frozen["senderSnapshot"]=sender_for_confirmation(&state,&order);
+        super::super::validation::validate_first_confirmation_senders(&state,&frozen,&order).unwrap();
+        frozen["senderSnapshotsByRecipient"]["r"]["FACTORY"]["name"]=json!("changed");
+        assert!(super::super::validation::validate_first_confirmation_senders(&state,&frozen,&order).is_err());
+        order["senderReview"]["released"]=json!(false);
+        order["senderReview"]["groups"][0]["fields"]["address"]=json!("");
+        validate_client_sender(&state,&order,base).unwrap();
+        order["senderReview"]["dispatch"]["status"]=json!("ambiguous");
+        validate_client_sender(&state,&order,base).unwrap();
+        order["recipients"][0]["deliverySender"]["address"]=json!("");
+        assert!(validate_client_sender(&state,&order,base).is_err());
+        order["recipients"][0]["deliverySender"]=registered;
+        order["recipients"].as_array_mut().unwrap().push(json!({"id":"second","items":[{"origin":"STORE"}]}));
+        assert!(validate_client_sender(&state,&order,base).is_err());
+        order["recipients"][1]["quickDelivery"]=json!(true);
+        validate_client_sender(&state,&order,base).unwrap();
     }
 
     #[test]

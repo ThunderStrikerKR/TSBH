@@ -471,6 +471,13 @@ pub(crate) fn reception_section_with_header(
     ui:&mut Ui,title:&str,minimum_height:f32,
     header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui),
 ){
+    reception_section_with_delivery_state(ui,title,minimum_height,title=="배송 정보",header_right,content)
+}
+
+pub(crate) fn reception_section_with_delivery_state(
+    ui:&mut Ui,title:&str,minimum_height:f32,show_delivery_switch:bool,
+    header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui),
+){
     let width=ui.available_width();
     let _card=docked_pane_frame().show(ui,|ui|{
         let height_inset=2.0*theme::RECEPTION_PANE_PADDING_Y;
@@ -488,7 +495,7 @@ pub(crate) fn reception_section_with_header(
             Layout::left_to_right(Align::Center),|header|{
                 crate::ui_layout::geometry::reserve_min_height(header,theme::SECTION_HEADER_HEIGHT);
                 header.label(typography::section_heading(title));
-            if title=="배송 정보"{delivery_tabs(header);}
+            if show_delivery_switch{delivery_tabs(header);}
                 header.with_layout(Layout::right_to_left(Align::Center),header_right);
             }
         );
@@ -601,4 +608,45 @@ pub(crate) fn workflow_group_card<R>(
 /// Divider inside the existing workflow card band, not an extra frame.
 pub(crate) fn paint_workflow_band_divider(ui:&Ui,rect:Rect){
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).rect_filled(rect,0.0,theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).border);
+}
+
+#[cfg(test)]
+#[test]
+fn delivery_switch_hides_on_empty_and_selects_both_sides(){
+    use egui::{Event,PointerButton,Modifiers,Pos2};
+    let ctx=crate::ui_test_support::test_context();
+    let frame=|visible:bool,click:Option<Pos2>|{
+        let mut input=egui::RawInput::default();
+        if let Some(pos)=click{
+            input.events.push(Event::PointerMoved(pos));
+            for pressed in [true,false]{
+                input.events.push(Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE});
+            }
+        }
+        let mut sender=false;
+        let output=ctx.run(input,|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                ui.set_width(615.0);
+                reception_section_with_delivery_state(ui,"배송 정보",0.0,visible,|_|{},|body|{
+                    sender=sender_tab(body);
+                });
+            });
+        });
+        let mut positions=[None,None];
+        for shape in output.shapes{
+            if let egui::Shape::Text(text)=shape.shape{
+                for (i,label) in ["수취인 정보","송하인 정보"].iter().enumerate(){
+                    if text.galley.text()==*label{positions[i]=Some(text.pos+text.galley.size()*0.5);}
+                }
+            }
+        }
+        (positions,sender)
+    };
+    assert_eq!(frame(false,None).0,[None,None]);
+    let (buttons,selected)=frame(true,None);
+    assert!(!selected && buttons.iter().all(Option::is_some));
+    assert!(frame(true,buttons[1]).1);
+    assert_eq!(frame(false,None).0,[None,None]);
+    frame(true,None);
+    assert!(!frame(true,buttons[0]).1);
 }

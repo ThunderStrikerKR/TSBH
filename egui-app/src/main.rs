@@ -760,6 +760,34 @@ fn confirmable_reception_quote(
         quote.get("pendingRecipients").and_then(serde_json::Value::as_array).is_some()
 }
 
+// Rebase only the global revision. The write still uses compare-and-swap
+// against the exact state on which the fresh native quote was computed.
+fn confirmation_revision(expected:&serde_json::Value,fresh:&serde_json::Value)->Option<u64>{
+    let previous=expected.get("authorityRevision")?.as_u64()?;
+    let revision=fresh.get("authorityRevision")?.as_u64()?;
+    let (a,b)=(expected.as_object()?,fresh.as_object()?);
+    (revision>=previous && a.len()==b.len() && a.iter().all(|(key,value)|
+        key=="authorityRevision" || b.get(key)==Some(value))).then_some(revision)
+}
+
+#[cfg(test)]
+#[test]
+fn reception_confirmation_only_rebases_global_revision(){
+    use serde_json::json;
+    let expected=json!({"authorityRevision":9,"total":150,"freightLines":[{"senderPreview":{"name":"A"}}]});
+    let mut fresh=expected.clone();
+    fresh["authorityRevision"]=json!(10);
+    assert_eq!(confirmation_revision(&expected,&fresh),Some(10));
+    assert_eq!(confirmation_revision(&fresh,&expected),None);
+    for key in ["total","freightLines","vatAmount","pricingBasis","authorityRevision"]{
+        let mut changed=fresh.clone();
+        changed[key]=json!(null);
+        assert_eq!(confirmation_revision(&expected,&changed),None);
+    }
+    fresh["freightLines"][0]["senderPreview"]["name"]=json!("B");
+    assert_eq!(confirmation_revision(&expected,&fresh),None);
+}
+
 fn quote_id_matches(
     quote:&serde_json::Value,quoted_id:Option<&str>,source_id:&str,kind:&str
 )->bool{
@@ -979,8 +1007,10 @@ mod quote_identity_tests {
         let recipient=serde_json::json!({"id":"r","freightCode":"020","items":[{"id":"i1"},{"id":"i2"}]});
         let entries=inline_navigation_entries(&recipient,true);
         assert_eq!(entries.len(),10);
-        assert_eq!(entries[2].target.field,"mobile");
-        assert_eq!((entries[3].cell.row,entries[3].cell.column),(2,1));
+        assert_eq!(entries[1].target.field,"mobile");
+        assert_eq!(entries[2].target.field,"phone");
+        assert_eq!((entries[3].cell.row,entries[3].cell.column),(2,0));
+        assert!(!entries[3].cell.enabled);
         assert_eq!((entries[5].cell.row,entries[5].cell.column),(1,1));
         assert_eq!(entries[8].target.field,"unitPrice");
         assert_eq!(entries[9].target.field,"shippingCharge");
@@ -1223,6 +1253,7 @@ struct BandoEgui {
     intake_method:IntakeMethod,
     folder_retry_target:Option<(String,OrderType,Option<String>)>,
     folder_retry_candidate:Option<folder_image_inbox::Candidate>,
+    folder_waiting:Option<folder_image_inbox::Candidate>,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1381,6 +1412,7 @@ impl BandoEgui {
             intake_method:IntakeMethod::default(),
             folder_retry_target:None,
             folder_retry_candidate:None,
+            folder_waiting:None,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -4990,6 +5022,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.folder_intake_requested=false;
         self.folder_retry_target=None;
         self.folder_retry_candidate=None;
+        self.folder_waiting=None;
         self.folder_watch.retry();
         ctx.request_repaint();
     }
@@ -4998,6 +5031,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if let Some(target)=self.folder_target(){
             self.folder_retry_target=Some(target);
             self.folder_retry_candidate=None;
+        self.folder_waiting=None;
             self.folder_watch.retry_once();
             self.folder_intake_requested=true;
             ctx.request_repaint();
@@ -5529,6 +5563,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // existing explicit intake request and watcher retry state.
         self.clipboard_cancel.store(true,Ordering::Release);
         self.folder_intake_requested=false;
+        self.folder_waiting=None;
         self.folder_watch.sync(None,ctx);
         if self.inbox_folder_path.is_some(){
             self.folder_watch.defer(None);
@@ -5538,13 +5573,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn finish_folder_intake(&mut self,error:Option<String>){
         if let Some(item)=self.folder_inflight.take(){
             self.folder_intake_requested=false;
+        self.folder_waiting=None;
             if self.inbox_folder_path.as_deref()==Some(item.configured.as_str()){
                 self.folder_watch.defer(error);
             }
         }
     }
     fn folder_scan_pending(&self)->bool{
-        self.folder_intake_requested&&self.folder_watch.snapshot().is_none()
+        self.intake_method==IntakeMethod::Folder && self.folder_intake_requested && self.folder_watch.snapshot().is_none()
     }
 
     fn folder_route_label(&self)->Option<String>{
@@ -5561,7 +5597,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&self.folder_retry_target.is_some()&&self.folder_retry_target==self.folder_target()
             &&self.workflow_ui.selection.is_none()&&!self.source_editing&&!self.direct_source_entry
             &&self.raw_source.trim().is_empty()&&self.source_save_error.is_none()&&!self.autosave_failed
-            &&!self.reception_metadata_read.pending()&&!self.workflow_read.required()
+            &&!self.workflow_read.required()
             &&!self.clipboard_busy&&self.folder_inflight.is_none()&&!self.reception_modal_open()
             &&matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start)
             &&self.folder_route_label().is_some()
@@ -5579,11 +5615,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.folder_retry_target.as_ref()!=self.folder_target().as_ref()
             ||(!cfg!(test)&&(!cfg!(windows)||!local||self.inbox_folder_error.is_some()||self.inbox_folder_path.is_none())){
             self.folder_intake_requested=false;
+            self.folder_waiting=None;
         }
         let enabled=cfg!(windows)&&!cfg!(test)&&local&&initial&&self.folder_intake_requested
             &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none();
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
         self.folder_watch.poll();
+        if self.folder_waiting.is_some() && (!self.reception_metadata_read.pending() || !self.folder_job_ready()){
+            if let Some(candidate)=self.folder_waiting.take(){
+                self.begin_folder_candidate(candidate,ctx);
+            }
+        }
         if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
             self.clipboard_cancel.store(true,Ordering::Release);
             self.ocr_review=None;self.discard_ocr_confirm=false;
@@ -5608,6 +5650,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 
     fn begin_folder_candidate(&mut self,candidate:folder_image_inbox::Candidate,ctx:&egui::Context){
         if !self.folder_job_ready(){return;}
+        // Preserve the click during a periodic probe. Recheck eligibility
+        // after it completes, before opening any file or starting OCR.
+        if self.reception_metadata_read.pending(){
+            self.folder_waiting=Some(candidate);
+            return;
+        }
         let Some(configured)=self.inbox_folder_path.clone() else{return;};
         self.folder_retry_candidate=Some(candidate.clone());
         self.folder_intake_requested=false;
@@ -6809,10 +6857,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     }
 
     fn section_with_recipient_slide(
-        ui:&mut Ui,title:&str,height:f32,slide:ui_effects::SlideFrame,slot:ui_effects::SlidePane,
+        ui:&mut Ui,title:&str,height:f32,slide:ui_effects::SlideFrame,slot:ui_effects::SlidePane,show_delivery_switch:bool,
         header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui)
     ){
-        Self::section_with_header(ui,title,height,|header|{
+        crate::card::reception_section_with_delivery_state(ui,title,height,show_delivery_switch,|header|{
             slide.lock_input(header);
             header_right(header);
         },|body|ui_effects::recipient_slide_body(body,slide,slot,content));
@@ -8032,7 +8080,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         let mut labels=labels;
                         labels[self.intake_method.index()].1=true;
                         if let Some(index)=crate::button::management_subtabs(intake,&labels){
-                            if let Some(method)=IntakeMethod::ALL.get(index){self.intake_method=*method;}
+                    if let Some(method)=IntakeMethod::ALL.get(index){
+                        if *method!=IntakeMethod::Folder && self.intake_method==IntakeMethod::Folder
+                            && self.folder_inflight.is_none(){
+                            self.reset_folder_selection(intake.ctx());
+                        }
+                        self.intake_method=*method;
+                    }
                         }
                         intake.add_space(theme::SPACE_8);
                         crate::composite_reception::intake_description_slot(
@@ -8705,7 +8759,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .position(|item|item.id==ship.id).unwrap_or(0);
                     let name=reception_service::text(&ship.recipient,"name");
                     Self::section_with_recipient_slide(
-                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,true,
                         |header|{
                             next_ship=crate::navigation::reception_recipient_navigator(
                                 header,name,index,count,confirmed_cell_idle
@@ -8797,7 +8851,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.restrict_shared_clip(bottom_rect);
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
-                    Self::section_with_recipient_slide(pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,
+                    Self::section_with_recipient_slide(pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,false,
                         |header|{
                             confirmed_add=crate::button::reception_item_header_action(
                                 header,false,confirmed_editable && confirmed_controls_idle).clicked();
@@ -9253,7 +9307,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
                     Self::section_with_recipient_slide(
-                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,recipient.is_some(),
                         |header|{
                             if !recipients.is_empty(){
                                 let name=recipient.map(|row|
@@ -9307,7 +9361,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
                     Self::section_with_recipient_slide(
-                        pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,
+                        pane,"품목 및 운임",bottom_rect.height(),slide,ui_effects::SlidePane::Goods,false,
                         |header|{
                             crate::button::reception_item_header_action(header,false,false);
                         },|ui|{
@@ -9556,7 +9610,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
                 Self::section_with_recipient_slide(
-                    pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                    pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,recipient_nav.is_some(),
                     |header|{
                         // Actual recipient inputs are directly editable;
                         // separate Edit/History header controls are redundant.
@@ -9698,7 +9752,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
                 let mut header_add_item=false;
-                Self::section_with_recipient_slide(pane,"품목 및 운임",remaining,slide,ui_effects::SlidePane::Goods,
+                Self::section_with_recipient_slide(pane,"품목 및 운임",remaining,slide,ui_effects::SlidePane::Goods,false,
                     |header|{
                         let required_add=selected.is_some_and(|row|required.contains(reception_service::text(row,"id"),"addItem"));
                         let response=crate::button::reception_item_header_action(
@@ -10239,8 +10293,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 "계산 결과가 없습니다. 거래처 또는 판매 경로를 다시 선택해 금액을 확인하세요.");
             return;
         };
-        let Some(expected_revision)=quote.get("authorityRevision")
-            .and_then(serde_json::Value::as_u64) else{
+        if quote.get("authorityRevision")
+            .and_then(serde_json::Value::as_u64).is_none(){
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
                 "최신 가격 정보를 확인하지 못했습니다. 다시 계산하세요."
@@ -10292,11 +10346,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 )?;
                 let fresh_quote=prepared.pricing_preview.as_ref()
                     .ok_or("운영 거래처 기준의 가격 계산 결과가 없습니다.")?;
-                if !confirmable_reception_quote(&source,fresh_quote) ||
-                    fresh_quote!=&expected_quote ||
-                    prepared.client_id!=target_id{
+                let Some(expected_revision)=confirmation_revision(&expected_quote,fresh_quote)
+                    .filter(|_|confirmable_reception_quote(&source,fresh_quote) &&
+                        prepared.client_id==target_id) else{
                     return Err("계산 기준이 변경되었습니다. 거래처 또는 판매 경로를 다시 선택해 최신 금액을 확인하세요.".into());
-                }
+                };
                 let mut order=prepared.order
                     .ok_or("확정할 주문 정보를 확인할 수 없습니다.")?;
                 if order.get("id").and_then(serde_json::Value::as_str)
@@ -13242,6 +13296,57 @@ mod reception_workflow_admission_integration_tests {
         app.source_editing=true;
         app.poll_folder_intake(&ctx);
         assert!(!app.folder_intake_requested);
+    }
+    #[test]
+    fn reception_folder_scan_is_local_and_probe_keeps_selection(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source.clear();app.drafts[0].raw.clear();
+        app.source_editing=false;app.direct_source_entry=false;
+        app.intake_method=IntakeMethod::Folder;
+        app.inbox_folder_path=Some("synthetic-inbox".into());
+        app.reception_metadata_ready=true;
+        app.business_directory=serde_json::json!({"settings":{
+            "businessProfiles":[{"id":"business:fixture","active":true}],
+            "salesChannels":[{"id":"channel:fixture","name":"합성 접수 경로",
+                "active":true,"showInReception":true,"businessId":"business:fixture","platform":"오프라인",
+                "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
+                    "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
+                    "vat":{"enabled":false,"rateBps":1000}}}]
+        }});
+        enable_delete_worker(&mut app,&ctx,false);
+        let mut other=app.business_directory["settings"]["salesChannels"][0].clone();
+        other["id"]=serde_json::json!("channel:other");
+        other["name"]=serde_json::json!("두 번째 경로");
+        app.business_directory["settings"]["salesChannels"].as_array_mut().unwrap().push(other);
+        let routes=intake_routes(&app.business_directory);
+        assert_eq!(routes.len(),2);
+        let registered=routes[0].clone();
+        let second=routes[1].clone();
+        assert_eq!(registered.kind,second.kind);
+        app.start_intake_route(registered,&ctx);
+        assert!(app.source_save_error.is_none());
+        assert_eq!(app.folder_target(),Some(("draft-1".into(),OrderType::Agency,Some("channel:fixture".into()))));
+        app.inbox_folder_loaded=true;
+        app.page=Page::Reception;
+        assert!(app.folder_scan_pending());
+        for method in [IntakeMethod::Capture,IntakeMethod::Direct,IntakeMethod::Clipboard]{
+            app.intake_method=method;
+            assert!(!app.folder_scan_pending());
+        }
+        app.intake_method=IntakeMethod::Folder;
+        app.reception_metadata_revision=Some(7);
+        app.reception_metadata_last_probe=Some(Instant::now());
+        let finish=app.reception_metadata_read.test_advisory_read();
+        assert!(app.folder_job_ready());
+        app.begin_folder_candidate(folder_image_inbox::Candidate::synthetic("synthetic-inbox".into(),"selected".into()),&ctx);
+        assert_eq!(app.folder_waiting.as_ref().unwrap().key,"selected");
+        assert!(!app.clipboard_busy);
+        finish(Ok((Some(7),None)));
+        app.poll_reception_metadata(&ctx);
+        assert!(app.folder_job_ready());
+        app.reset_folder_selection(&ctx);
+        assert!(app.folder_waiting.is_none());
     }
     #[test]
     fn explicit_intake_replaces_reused_empty_receipt_channel_even_for_same_order_type(){

@@ -95,14 +95,14 @@ pub(crate) fn action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) 
 pub(crate) fn action_with_min_width(
     ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool, min_width: f32,
 ) -> Response {
-    action_with_palette(ui, label, role, enabled, min_width, false,None,None,false)
+    action_with_palette(ui, label, role, enabled, min_width, false,None,None,None)
 }
 
 /// A file name must not expand its pane; retain the full name in the shared overflow tooltip.
 /// Actions embedded in colored review cards retain their original role geometry
 /// and hover behavior, but use the shared white action palette when enabled.
 pub(crate) fn review_action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) -> Response {
-    action_with_palette(ui, label, role, enabled, 0.0, true,None,None,false)
+    action_with_palette(ui, label, role, enabled, 0.0, true,None,None,None)
 }
 
 /// One visual role/state contract for standard widgets and fixed-rect actions.
@@ -123,12 +123,12 @@ pub(crate) fn field_action_palette(enabled:bool,enabled_ink:Color32)
 pub(crate) fn action_with_emphasis(
     ui:&mut Ui,label:&str,role:ButtonRole,enabled:bool,emphasis:Option<crate::highlight::Role>
 )->Response{
-    action_with_palette(ui,label,role,enabled,0.0,false,emphasis,None,false)
+    action_with_palette(ui,label,role,enabled,0.0,false,emphasis,None,None)
 }
 /// An inert action retains its settled eligibility palette during a short
 /// snapshot lock; native input and hover remain disabled even if miscalled.
 pub(crate) fn action_while_locked(ui:&mut Ui,label:&str,role:ButtonRole,eligible:bool)->Response{
-    action_with_palette(ui,label,role,false,0.0,false,None,Some(eligible),false)
+    action_with_palette(ui,label,role,false,0.0,false,None,Some(eligible),None)
 }
 fn action_font_size(role:ButtonRole)->f32 {
     match role {
@@ -182,8 +182,9 @@ pub(crate) fn registry_action_width_at(ctx:&egui::Context,style:&egui::Style,
 fn action_with_palette(
     ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool, min_width: f32,
     review_white: bool,emphasis:Option<crate::highlight::Role>,
-    locked_visual:Option<bool>,active_subtab:bool,
+    locked_visual:Option<bool>,segment:Option<crate::highlight::Geometry>,
 ) -> Response {
+    let active_subtab=segment.is_some();
     let effective_enabled=enabled && ui.is_enabled();
     let visual_enabled=locked_visual.unwrap_or(effective_enabled);
     let (height,fill,color,stroke)=action_style(role,visual_enabled,review_white);
@@ -197,7 +198,7 @@ fn action_with_palette(
     // Scoped spacing prevents one button role from changing the padding of
     // neighboring buttons, fields and navigation controls.
     let padding_x=if header_tab{theme::SPACE_6}else{action_padding_x(role)};
-    let geometry=crate::highlight::button_geometry(role);
+    let geometry=segment.unwrap_or_else(||crate::highlight::button_geometry(role));
     // All light-filled actions (Primary and Emphasized) use regular-weight
     // captions app-wide. Selected tabs and destructive actions retain their
     // distinct typography; size, color, padding and behavior are unchanged.
@@ -815,16 +816,17 @@ pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<u
     navigation_strip(ui,labels,false,false)
 }
 
-/// Two compact navigation targets inside an existing fixed-height card header.
-pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
+/// A joined pair with a square shared edge and rounded outer ends.
+pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool);2])->Option<usize>{
     let mut pressed=None;
     ui.scope(|bar|{
-        bar.spacing_mut().item_spacing.x=theme::SPACE_4;
+        bar.spacing_mut().item_spacing.x=0.0;
         let narrow=bar.available_width()<theme::RECEPTION_RECIPIENT_NAV_WIDTH+220.0;
         for (i,&(title,active,enabled)) in labels.iter().enumerate(){
             let role=if active{ButtonRole::ActiveManagementTab}else{ButtonRole::ManagementTab};
             let label=if narrow{title.trim_end_matches(" 정보")}else{title};
-            if action_with_palette(bar,label,role,enabled,0.0,false,None,None,true).clicked(){pressed=Some(i);}
+            let edge=if i==0{crate::highlight::Geometry::DateLeading}else{crate::highlight::Geometry::DateTrailing};
+            if action_with_palette(bar,label,role,enabled,0.0,false,None,None,Some(edge)).clicked(){pressed=Some(i);}
         }
     });
     pressed
@@ -848,7 +850,7 @@ pub(crate) fn reception_item_header_action(ui:&mut Ui,rollback:bool,state:impl I
     action_with_palette(
         ui,if rollback{"선택 취소"}else{"＋ 상품 추가"},
         theme::ButtonRole::Standard,enabled,112.0,false,
-        required.then_some(crate::highlight::Role::RequiredInput),None,false
+        required.then_some(crate::highlight::Role::RequiredInput),None,None
     )
 }
 
