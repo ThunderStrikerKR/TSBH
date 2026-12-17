@@ -1003,9 +1003,8 @@ fn upgrade_repairs_only_existing_pending_routes_without_resetting_marker(){
     ambiguous["settings"]["businessProfiles"][0].as_object_mut().unwrap().remove("legacyCatalogKey");
     ambiguous["settings"]["businessProfiles"].as_array_mut().unwrap().push(
         json!({"id":"other","name":"다른 사업자","active":true}));
-    let next=bando_data_access::prepare_legacy_sales_routes(&ambiguous).unwrap().unwrap();
-    assert!(next["settings"]["salesChannels"][0].get("policy").is_none());
-    assert!(next["settings"]["salesChannels"][2].get("businessId").is_none());
+    assert!(bando_data_access::prepare_legacy_sales_routes(&ambiguous).unwrap().is_none(),
+        "an ambiguous owner must leave the already migrated snapshot unchanged");
 }
 
 #[test]
@@ -1064,8 +1063,8 @@ fn bando_pending_routes_complete_without_overwriting_manual_or_foreign_settings(
     assert_eq!(repaired["settings"]["salesChannels"][2]["businessId"],"mall");
     let mut foreign=before.clone();
     foreign["settings"]["brandAccounts"]=json!({});
-    assert!(plan(&foreign).unwrap().is_some_and(|next|
-        next["settings"]["salesChannels"][2].get("businessId").is_none()));
+    assert!(plan(&foreign).unwrap().is_none(),
+        "without evidence of the Bando deployment, do not change this snapshot");
     let mut new_install=before.clone();
     new_install["settings"]["salesChannels"]=json!([before["settings"]["salesChannels"][3]]);
     assert!(plan(&new_install).unwrap().is_none());
