@@ -988,9 +988,16 @@ pub(crate) fn indexed_fulfillment_methods<'a>(quote:Option<&'a QuoteDisplayIndex
     line["fulfillmentMethods"].as_array().map(Vec::as_slice).or_else(||
         (line["fulfillmentMethod"].is_string()&&line["quickDeliveryEditable"]!=true).then_some(&[][..]))
 }
-pub(crate) fn indexed_quick_editable(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
-    quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()))
-        .is_none_or(|line|line["fulfillmentMethod"].is_null()||line["quickDeliveryEditable"]==true)
+pub(crate) fn indexed_quick_checkbox(
+    quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value,channel_bound:bool,editable:bool,
+)->Option<(bool,bool)>{
+    let line=quote.and_then(|q|q.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str()));
+    // A channel-bound draft can lack a freight line before client selection or
+    // while price/origin is unresolved. That is not permission to send the
+    // legacy quickDelivery edit; only the engine's explicit opt-in allows it.
+    let legacy=line.is_some_and(|line|line["quickDeliveryEditable"]==true);
+    let unscoped=!channel_bound && line.is_none_or(|line|line["fulfillmentMethod"].is_null());
+    (legacy||unscoped).then_some((recipient["quickDelivery"]==true,editable))
 }
 pub(crate) fn indexed_freight_exempt(quote:Option<&QuoteDisplayIndex>,recipient:&serde_json::Value)->bool{
     if recipient["quickDelivery"]==true{return false;}
@@ -1045,6 +1052,23 @@ fn quoted_billable_freight(quote:Option<&serde_json::Value>,recipient:&serde_jso
 #[cfg(test)]
 mod quote_identity_tests {
     use super::*;
+    #[test]
+    fn quick_checkbox_requires_legacy_permission_for_channel_bound_drafts(){
+        let recipient=serde_json::json!({"id":"r","dispatchOrigin":"FACTORY","quickDelivery":true});
+        assert_eq!(indexed_quick_checkbox(None,&recipient,true,true),None);
+        assert_eq!(indexed_quick_checkbox(None,&recipient,false,true),Some((true,true)));
+        for (line,legacy) in [
+            (serde_json::json!({"recipientId":"r","origin":"FACTORY"}),false),
+            (serde_json::json!({"recipientId":"r","origin":"FACTORY","fulfillmentMethod":"PARCEL","fulfillmentMethods":["PARCEL","QUICK"]}),false),
+            (serde_json::json!({"recipientId":"r","origin":"FACTORY","fulfillmentMethod":"QUICK","quickDeliveryEditable":true}),true),
+        ]{
+            let quote=indexed_quote(&serde_json::json!({"orderId":"o","freightLines":[line]}));
+            let result=indexed_quick_checkbox(Some(&quote),&recipient,true,true);
+            assert_eq!(result,legacy.then_some((true,true)));
+            assert_eq!(indexed_quick_checkbox(Some(&quote),&recipient,true,false),legacy.then_some((true,false)));
+        }
+    }
+
     #[test]
     fn cod_freight_displays_zero_and_prepaid_restores_native_charge(){
         let mut recipient=serde_json::json!({"id":"r","dispatchOrigin":"FACTORY","freightCode":"010"});
@@ -10086,9 +10110,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         && self.analysis.is_none() {
                         return;
                     }
-                    let preview = self.active_id.as_deref()
-                        .and_then(|id|self.drafts.iter().find(|draft|draft.id==id))
-                        .and_then(|draft|draft.pricing_preview.as_ref())
+                    let active_draft=self.active_id.as_deref()
+                        .and_then(|id|self.drafts.iter().find(|draft|draft.id==id));
+                    let channel_bound=active_draft.and_then(|draft|draft.sales_channel_id.as_deref())
+                        .is_some_and(|id|!id.is_empty());
+                    let preview=active_draft.and_then(|draft|draft.pricing_preview.as_ref())
                         .filter(|quote|quote.get("sourceRaw")
                             .and_then(serde_json::Value::as_str)
                             ==Some(self.raw_source.as_str()));
@@ -10259,7 +10285,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
                                                     self.order_type==OrderType::Retail,recipient["quickDelivery"]==true),
                                                 crate::composite_reception::DeliveryOptions{
-                                                    quick:Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),
+                                                    quick:indexed_quick_checkbox(quote_index.as_deref(),recipient,channel_bound,editable),
                                                     methods,remote:parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)),
                                                 }
                                             );

@@ -473,13 +473,24 @@ pub(crate) struct DeliveryOptions<'a>{
     pub methods:Option<(&'a [serde_json::Value],&'a str,bool)>,
     pub remote:Option<(Option<bool>,bool)>,
 }
+fn parcel_quick_toggle(methods:&[serde_json::Value],current:&str)->Option<bool>{
+    if methods.len()!=2 || !methods.iter().any(|method|method=="PARCEL")
+        || !methods.iter().any(|method|method=="QUICK"){return None;}
+    match current{"PARCEL"=>Some(false),"QUICK"=>Some(true),_=>None}
+}
 impl DeliveryOptions<'_>{
+    fn quick_checkbox(self)->bool{
+        self.methods.map_or(self.quick.is_some(),|(methods,current,_)|parcel_quick_toggle(methods,current).is_some())
+    }
+
     fn minimum_width(self,ui:&Ui)->f32{
-        let primary=if self.methods.is_some(){120.0}else if self.quick.is_some(){
+        let checkbox=self.quick_checkbox();
+        let primary=if checkbox{
             crate::checkbox::checkbox_inline_width(ui,"퀵 배송")
-        }else{0.0};
-        primary+self.remote.map_or(0.0,|_|crate::checkbox::checkbox_inline_width(ui,"도서/산간"))
-            +if primary>0.0&&self.remote.is_some(){theme::SPACE_12}else{0.0}
+        }else if self.methods.is_some(){120.0}else{0.0};
+        let remote_slot=self.remote.is_some()||checkbox;
+        primary+if remote_slot{crate::checkbox::checkbox_inline_width(ui,"도서/산간")}else{0.0}
+            +if primary>0.0&&remote_slot{theme::SPACE_12}else{0.0}
     }
 }
 #[derive(Default)]
@@ -644,11 +655,24 @@ fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryCh
     let DeliveryOptions{quick,methods,remote}=options;
     let mut quick_change=None;
     let mut method_change=None;
-    let mut remote_clicked=false;
+    let quick_checkbox=options.quick_checkbox();
+    let mut remote_clicked=if quick_checkbox{
+        if remote.is_none(){
+            // Keep the rightmost quick toggle in exactly the same slot when parcel-only controls disappear.
+            let width=crate::checkbox::checkbox_inline_width(bar,"도서/산간");
+            bar.allocate_exact_size(egui::vec2(width,1.0),egui::Sense::hover());
+        }
+        remote_delivery_checkbox(bar,remote)
+    }else{false};
     if let Some((methods,current,enabled))=methods{
         let mut selected=current.to_owned();
         let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인계 방식 선택");
-        if methods.len()<=1{
+        if let Some(mut checked)=parcel_quick_toggle(methods,current){
+            let response=checkbox(bar,&mut checked,"퀵 배송",enabled);
+            if response.changed(){method_change=Some(if checked{"QUICK"}else{"PARCEL"}.to_owned());}
+            #[cfg(test)]
+            crate::ui_test_support::record("quick option",response.rect);
+        }else if methods.len()<=1{
             bar.label(typography::caption(caption));
         }else{
             let width=bar.available_width().min(115.0).max(1.0);
@@ -667,14 +691,17 @@ fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryCh
         #[cfg(test)]
         crate::ui_test_support::record("quick option",response.rect);
     }
-    if let Some((checked,enabled))=remote{
-        let mut value=checked.unwrap_or(false);
-        let response=checkbox(bar,&mut value,"도서/산간",enabled&&checked.is_some());
-        remote_clicked=response.changed();
-        #[cfg(test)]
-        crate::ui_test_support::record("remote option",response.rect);
-    }
+    if !quick_checkbox{remote_clicked=remote_delivery_checkbox(bar,remote);}
     DeliveryChange{quick:quick_change,method:method_change,remote_clicked}
+}
+
+fn remote_delivery_checkbox(ui:&mut Ui,remote:Option<(Option<bool>,bool)>)->bool{
+    let Some((checked,enabled))=remote else{return false;};
+    let mut value=checked.unwrap_or(false);
+    let response=checkbox(ui,&mut value,"도서/산간",enabled&&checked.is_some());
+    #[cfg(test)]
+    crate::ui_test_support::record("remote option",response.rect);
+    response.changed()
 }
 
 pub fn reception_item_origin_action_editable(ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool)->Option<String>{
@@ -850,10 +877,45 @@ mod delivery_layout_tests{
     }
 
     #[test]
+    fn parcel_quick_checkbox_toggles_native_method_without_legacy_edit(){
+        let two=[json!("QUICK"),json!("PARCEL")];
+        assert_eq!(parcel_quick_toggle(&two,"PARCEL"),Some(false));
+        assert_eq!(parcel_quick_toggle(&two,"QUICK"),Some(true));
+        assert_eq!(parcel_quick_toggle(&two,"CARGO"),None);
+        for choices in [vec![json!("PARCEL")],vec![json!("PARCEL"),json!("CARGO")],
+            vec![json!("PARCEL"),json!("QUICK"),json!("CARGO")],vec![json!("QUICK"),json!("QUICK")]]{
+            assert_eq!(parcel_quick_toggle(&choices,"PARCEL"),None);
+        }
+        for (current,target,enabled) in [("PARCEL",Some("QUICK"),true),("QUICK",Some("PARCEL"),true),("PARCEL",None,false)]{
+            let ctx=test_context();
+            let paint=|events:Vec<Event>|{
+                let mut result=DeliveryChange::default();
+                let mut samples=vec![];
+                let _=ctx.run(RawInput{screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(590.0,250.0))),
+                    events,..Default::default()},|ctx|{
+                    CentralPanel::default().show(ctx,|ui|{
+                        TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
+                        result=delivery_option_controls(ui,DeliveryOptions{quick:None,methods:Some((&two,current,enabled)),remote:None});
+                        samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
+                    });
+                });
+                (result,samples)
+            };
+            let (_,samples)=paint(vec![]);
+            let at=samples.iter().find(|s|s.0=="quick option").unwrap().1.center();
+            let button=|pressed|Event::PointerButton{pos:at,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            let _=paint(vec![Event::PointerMoved(at),button(true)]);
+            let (out,_)=paint(vec![button(false)]);
+            assert_eq!(out.method.as_deref(),target);
+            assert_eq!(out.quick,None);
+        }
+    }
+
+    #[test]
     fn delivery_labels_share_a_grid_and_checkbox_states_are_independent(){
         for width in [310.0,420.0,590.0,760.0]{
             let ctx=test_context();
-            let paint=|events:Vec<Event>|{
+            let paint=|events:Vec<Event>,quick_on:bool|{
                 let mut results=(None,None,None,false);
                 let mut samples=vec![];
                 let _=ctx.run(RawInput{
@@ -866,7 +928,7 @@ mod delivery_layout_tests{
                         ui.spacing_mut().item_spacing.y=theme::SPACE_2;
                         results=reception_delivery_grid(ui,|ui|{
                             let freight=reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false,
-                                DeliveryOptions{quick:Some((false,true)),remote:Some((Some(false),true)),..Default::default()});
+                                DeliveryOptions{quick:Some((quick_on,true)),remote:(!quick_on).then_some((Some(false),true)),..Default::default()});
                             let origin=reception_item_origin_action_editable(ui,Some("FACTORY"),true);
                             (origin,freight.delivery.quick,freight.delivery.method,freight.delivery.remote_clicked)
                         });
@@ -876,7 +938,7 @@ mod delivery_layout_tests{
                 (results,samples)
             };
             crate::ui_test_support::begin_component_geometry();
-            let (_,samples)=paint(vec![]);
+            let (_,samples)=paint(vec![],false);
             let geometry=crate::ui_test_support::finish_component_geometry(Rect::EVERYTHING);
             let rects=|role|geometry.iter().filter(|trace|trace.role==role).map(|trace|trace.rect).collect::<Vec<_>>();
             let dividers=rects("editor grid divider");
@@ -904,20 +966,26 @@ mod delivery_layout_tests{
             }else{
                 assert!(price.bottom()<=quick.top());
             }
-            assert!((width-remote.right()-2.0*theme::SPACE_8).abs()<4.0,
-                "options should align to the right inset at {width}: {remote:?}");
+            assert!((width-quick.right()-2.0*theme::SPACE_8).abs()<4.0,
+                "quick must align to the right inset at {width}: {quick:?}");
+            let (_,quick_samples)=paint(vec![],true);
+            let checked=quick_samples.iter().find(|s|s.0=="quick option").unwrap().1;
+            assert!(!quick_samples.iter().any(|s|s.0=="remote option"));
+            assert!((checked.center()-quick.center()).length()<0.5,
+                "quick moved when its neighbor disappeared at {width}: {quick:?} => {checked:?}");
             assert!(dividers[0].right()<price.left());
             assert!((price.left()-origin.left()).abs()<1.0);
             assert!(remote.bottom()<=origin.top());
-            assert!((remote.center().y-quick.center().y).abs()<1.0&&quick.right()<remote.left());
+            assert!((remote.center().y-quick.center().y).abs()<1.0&&remote.right()<quick.left());
             let segments:Vec<_>=samples.iter().filter(|s|s.0=="dispatch button").map(|s|s.1).collect();
             assert_eq!(segments.len(),2);
             assert!((segments[0].right()-segments[1].left()).abs()<1.0);
+            let _=paint(vec![],false);
             for (rect,change) in [(remote,(None,None,None,true)),(quick,(None,Some(true),None,false)),
                 (segments[1],(Some("STORE".to_owned()),None,None,false))]{
                 let pointer=|pressed|Event::PointerButton{pos:rect.center(),button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
-                let _=paint(vec![Event::PointerMoved(rect.center()),pointer(true)]);
-                assert_eq!(paint(vec![pointer(false)]).0,change);
+                let _=paint(vec![Event::PointerMoved(rect.center()),pointer(true)],false);
+                assert_eq!(paint(vec![pointer(false)],false).0,change);
             }
         }
     }

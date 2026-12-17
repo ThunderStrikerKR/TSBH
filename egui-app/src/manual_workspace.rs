@@ -2892,7 +2892,8 @@ impl ManualWorkspace {
                                                                     can_mutate&&self.manual_freight_allowed()&&!crate::uses_item_origins(row),collect_visible,can_mutate,
                                                                     (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true),
                                                                     crate::composite_reception::DeliveryOptions{
-                                                                        quick:Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),
+                                                                        quick:crate::indexed_quick_checkbox(quote_index.as_deref(),row,
+                                                                            self.base_order.as_ref().is_some_and(|order|!text(order,"salesChannelId").is_empty()),can_mutate),
                                                                         methods,remote:parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)),
                                                                     }
                                                                 );
