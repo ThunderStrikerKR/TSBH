@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "sales-channel-reception-visibility-switch",
+  "screen": "설정 > 판매 경로 등록 및 수정 > 기본 정보 > 접수 설정",
+  "files": [
+    "egui-app/src/ui_primitives.rs",
+    "egui-app/src/settings_layout.rs",
+    "egui-app/src/settings_view.rs",
+    "egui-app/src/ui_regressions.rs",
+    "egui-app/src/theme.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "1600×900 Windows 격리 테스트에서 판매 경로 등록 화면의 단일 프레임과 표시·숨김 전환(클릭 및 스페이스), 취소를 직접 확인했습니다. 적용과 수정 화면 재열기는 자동 회귀 검사에서 확인했습니다. 표준·협소 해상도의 증거와 사용자 검수는 아직 없으므로 전체 VISUAL PASS는 부여하지 않습니다.",
+  "localBuild": {
+    "baseCommit": "91a3ce8e6a7777274b81f1ec0674db62b76116de",
+    "exeSha256": "f43df72a03f728c0cfc903c6e0f1c07e8af5359ea03c09dd9331662f58d99528",
+    "mode": "developer-test"
+  }
+}

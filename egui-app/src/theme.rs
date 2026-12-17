@@ -955,6 +955,13 @@ pub(crate) fn role_surface_frame(role:SurfaceRole,state:VisualState,radius:u8)->
     }else{frame}
 }
 
+/// Inline binary choices reuse the navigation accent, not the navigation widget.
+pub(crate) fn binary_choice_colors(selected:bool,enabled:bool)->(Color32,Color32){
+    let fill=if selected{ACTIVE_NAVIGATION_BG}else{Color32::TRANSPARENT};
+    let ink=if !enabled{DISABLED_ACTION_TEXT}else if selected{TEXT}else{NAVIGATION_REST_TEXT};
+    (fill,ink)
+}
+
 pub(crate) fn button_visual(
     role:ButtonRole,state:VisualState,review_white:bool
 )->(f32,Color32,Color32,Stroke){

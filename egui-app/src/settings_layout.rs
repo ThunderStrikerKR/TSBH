@@ -137,6 +137,12 @@ pub(crate) fn form_selection_controls<'a,'label>(ui:&mut Ui,label:impl Into<crat
 pub(super) fn form_checkbox_controls(ui:&mut Ui,label:&str,value:&mut bool)->egui::Response{
     FieldRow::Editor.render(ui,label,60.0,|line|crate::checkbox::checkbox(line,value,"",true))
 }
+pub(super) fn form_binary_switch(ui:&mut Ui,label:&str,choices:[&str;2],left_selected:&mut bool)->egui::Response{
+    FieldRow::Editor.render(ui,label,60.0,|line|{
+        let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
+        crate::ui_primitives::binary_choice_switch(line,label,choices,left_selected,width)
+    })
+}
 pub(super) fn form_percent_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,value:&mut String)->egui::Response{
     FieldRow::Editor.render(ui,label,60.0,|line|{
         let response=crate::input::compact_text_field(line,value,48.0,true);

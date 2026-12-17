@@ -1679,16 +1679,43 @@ pub(crate) mod general_screen_geometry_tests {
                     assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
                 }
             }
+            let (output,samples)=draw(&mut page,vec![]);
+            let frames=samples.iter().filter(|sample|sample.role=="segmented frame").collect::<Vec<_>>();
+            assert_eq!(frames.len(),1,"one frame owns both visibility choices");
+            let frame=frames[0].rect;
+            for (label,left) in [("표시",true),("숨김",false)]{
+                let rect=painted_text_rects(&output,label).into_iter()
+                    .find(|(rect,_)|frame.contains_rect(*rect)).expect("label inside the shared control").0;
+                assert_eq!(rect.center().x<frame.center().x,left);
+                click(&mut page,label);
+                let (rows,modal)=page.geometry_current_channel_state();
+                assert_eq!(rows,&original,"visibility changes only the draft before Apply");
+                let row=modal.expect("channel draft").1;
+                assert_eq!(row["showInReception"],left);
+                assert_eq!(row["active"],draft["active"],"visibility is not operational status");
+            }
+            let _=draw(&mut page,vec![egui::Event::Key{
+                key:egui::Key::Space,physical_key:Some(egui::Key::Space),pressed:true,
+                repeat:false,modifiers:egui::Modifiers::NONE,
+            }]);
+            assert_eq!(page.geometry_current_channel_state().1.unwrap().1["showInReception"],true,
+                "Space toggles the focused switch even with the pointer on the right");
             click(&mut page,"적용");
             let (rows,modal)=page.geometry_current_channel_state();
             assert!(modal.is_none(),"valid staged policy must apply");
             let row=rows.as_array().unwrap().last().unwrap();
             assert_eq!(row["active"],false);
-            assert_eq!(row["showInReception"],false);
+            assert_eq!(row["showInReception"],true);
             assert_eq!(row["policy"],draft["policy"]);
             assert_eq!(rows.as_array().unwrap().len(),original.as_array().unwrap().len()+1);
             assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
             let saved=rows.clone();
+            page.geometry_reopen_last_current_channel();
+            for _ in 0..4{let _=draw(&mut page,vec![]);}
+            assert_eq!(page.geometry_current_channel_state().1.unwrap().1["showInReception"],true);
+            click(&mut page,"숨김");
+            click(&mut page,"취소");
+            assert_eq!(page.geometry_current_channel_state().0,&saved,"Cancel discards the edit");
             // The maximum shipping branch must fit both new and registered
             // editors, without resizing when parcel controls become visible.
             for editing in [false,true]{

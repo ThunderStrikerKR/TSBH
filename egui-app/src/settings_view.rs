@@ -1967,7 +1967,7 @@ impl SettingsView{
                             if current_policy&&modal.tab==0{
                                 sections.section("접수 설정",|ui|{
                                     let mut visible=modal.row["showInReception"]==true;
-                                    if settings_layout::form_checkbox_controls(ui,"접수창 표시",&mut visible).changed(){
+                                    if settings_layout::form_binary_switch(ui,"접수창 표시",["표시","숨김"],&mut visible).changed(){
                                         modal.row["showInReception"]=json!(visible);
                                     }
                                 });

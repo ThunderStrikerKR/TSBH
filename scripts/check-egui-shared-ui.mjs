@@ -4429,7 +4429,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',5],
     ["modal.error=Some(error)",0],
     ["settings_layout::form_selection_controls(",5],['settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v)),&mut selected)',1],["crate::dropdown::management_dropdown(",0],
-    ["settings_layout::form_checkbox_controls(",2],["settings_layout::form_percent_controls(",1],
+    ["settings_layout::form_checkbox_controls(",1],["settings_layout::form_binary_switch(",1],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
   check("settings_view.rs","address_search_field_with_required",[["settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required)",1],["crate::input::flexible_text_field_with_required(",0],["crate::button::action_with_min_width(",0]]);

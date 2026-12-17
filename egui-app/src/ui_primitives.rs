@@ -212,6 +212,47 @@ pub(crate) fn date_navigation_segmented_surface_with_state<R>(
     (outer,content)
 }
 
+/// One keyboard-focusable binary control with two adjacent, labelled hit zones.
+pub(crate) fn binary_choice_switch(
+    ui:&mut Ui,label:&str,choices:[&str;2],left_selected:&mut bool,width:f32
+)->egui::Response{
+    use crate::highlight::States;
+    let id=ui.make_persistent_id(label);
+    let (_,response)=date_navigation_segmented_surface_with_state(
+        ui,id,Vec2::new(width,theme::INPUT_HEIGHT),None,|segments,inner|{
+            let mut response=segments.interact(inner,id, Sense::click());
+            let previous=*left_selected;
+            if response.clicked_by(egui::PointerButton::Primary){
+                response.request_focus();
+                if let Some(pos)=response.interact_pointer_pos(){*left_selected=pos.x<inner.center().x;}
+            }else if response.clicked(){
+                *left_selected=!previous;
+            }
+            if *left_selected!=previous{response.mark_changed();}
+            response.widget_info(||egui::WidgetInfo::selected(
+                egui::WidgetType::Checkbox,response.enabled(),*left_selected,label
+            ));
+            let mid=inner.center().x;
+            let halves=[
+                Rect::from_min_max(inner.min,egui::pos2(mid,inner.bottom())),
+                Rect::from_min_max(egui::pos2(mid,inner.top()),inner.max),
+            ];
+            for (index,(caption,half)) in choices.into_iter().zip(halves).enumerate(){
+                let selected=(index==0)==*left_selected;
+                let (fill,ink)=theme::binary_choice_colors(selected,response.enabled());
+                let paint=segments.painter();
+                if selected{
+                    paint.rect_filled(half.shrink(theme::FRAME_STROKE_WIDTH),crate::highlight::Geometry::Control.corners(),fill);
+                }
+                let galley=paint.layout_no_wrap(caption.to_owned(),typography::body_font(),ink);
+                paint.galley(half.center()-galley.size()*0.5,galley,ink);
+            }
+            response
+        },|response|States{focused:response.has_focus(),hovered:response.hovered(),..States::default()}
+    );
+    response
+}
+
 /// A fixed segment gets its own child ID and clipped rectangle without
 /// advancing the parent layout. The caller retains the appropriate layout.
 pub(crate) fn navigation_segment_child(
