@@ -75,6 +75,7 @@ enum Command {
     Save { source: WorkingSource, feedback: Vec<OcrFeedback>, image:Option<crate::folder_image_inbox::Candidate> },
     Edit(SourceTextEdit),
     Delete { source: WorkingSource, id:String },
+    Flush,
     Shutdown,
 }
 impl Command{
@@ -96,7 +97,7 @@ fn merge_command(
         }
         Command::Edit(edit)=>{edit.apply(snapshot)?;Ok(true)}
         Command::Delete{..}=>Err("삭제 요청은 전용 저장 경로를 사용해야 합니다.".into()),
-        Command::Shutdown=>Ok(false),
+        Command::Flush|Command::Shutdown=>Ok(false),
     }
 }
 
@@ -148,6 +149,7 @@ pub enum SaveStatus {
     Failed(String),
     DeleteFinished { id:String, result:Result<(),String> },
     FeedbackFailed(String),
+    FlushFinished(Result<(),String>),
 }
 
 pub struct SourceAutosave {
@@ -169,43 +171,45 @@ impl SourceAutosave {
             let mut source=initial_source;
             let mut committed_deletes=std::collections::HashSet::new();
             let mut pending_images=std::collections::HashMap::new();
+            let mut retry_required=false;
+            let mut last_merge_error:Option<String>=None;
             loop {
-                let Ok(command)=rx.recv() else{break};
+                let Ok(first)=rx.recv() else{break};
+                let mut next_command=Some(first);
                 let mut feedback=Vec::new();
                 let mut dirty=false;
                 let mut shutdown=false;
+                let mut flush=false;
                 let mut deletion=None;
-                let mut bind_ocr_clients=command.needs_ocr_client_bind();
-                remember_image(&command,&mut pending_images);
-                match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
-                    Ok(true)=>dirty=true,
-                    Ok(false)=>shutdown=true,
-                    Err(error)=>{let _=updates.send(SaveStatus::Failed(error));}
-                }
-                // Debounce disk IO without re-cloning the full drafts vector.
-                // Full saves and source deltas retain FIFO order, including
-                // OCR feedback and Shutdown's final flush.
-                while !shutdown{
-                    match rx.recv_timeout(Duration::from_millis(180)){
-                        Ok(command)=>{
-                            bind_ocr_clients|=command.needs_ocr_client_bind();
-                            remember_image(&command,&mut pending_images);
-                            match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
-                                Ok(true)=>dirty=true,
-                                Ok(false)=>shutdown=true,
-                                Err(error)=>{
-                                    let _=updates.send(SaveStatus::Failed(error));
-                                }
-                            }
-                        },
-                        Err(RecvTimeoutError::Timeout)=>break,
-                        Err(RecvTimeoutError::Disconnected)=>{
-                            shutdown=true;
-                            break;
+                let mut bind_ocr_clients=false;
+                // Every command uses the same reducer, in FIFO order.
+                // Debounce IO without cloning the full draft collection again.
+                while let Some(command)=next_command.take(){
+                    shutdown|=matches!(&command,Command::Shutdown);
+                    flush|=matches!(&command,Command::Flush);
+                    bind_ocr_clients|=command.needs_ocr_client_bind();
+                    if matches!(&command,Command::Save{..}){last_merge_error=None;}
+                    remember_image(&command,&mut pending_images);
+                    match merge_worker_command(&mut source,&mut feedback,command,&mut deletion,&committed_deletes){
+                        Ok(changed)=>dirty|=changed,
+                        Err(error)=>{
+                            last_merge_error=Some(error.clone());
+                            let _=updates.send(SaveStatus::Failed(error));
+                            ctx.request_repaint();
                         }
                     }
+                    if shutdown{break;}
+                    next_command=match rx.recv_timeout(Duration::from_millis(180)){
+                        Ok(command)=>Some(command),
+                        Err(RecvTimeoutError::Timeout)=>None,
+                        Err(RecvTimeoutError::Disconnected)=>{shutdown=true;None},
+                    };
                 }
-                if !dirty{
+                if !dirty && !(flush && retry_required) {
+                    if flush {
+                        let _=updates.send(SaveStatus::FlushFinished(last_merge_error.clone().map_or(Ok(()),Err)));
+                        ctx.request_repaint();
+                    }
                     if shutdown{break;}
                     continue;
                 }
@@ -336,8 +340,14 @@ impl SourceAutosave {
                         _=>Err("발주서 삭제 저장 결과를 확인하지 못했습니다.".into()),
                     }
                 });
+                retry_required=matches!(&status,SaveStatus::Failed(_));
+                let flushed=flush.then(||match &status{
+                    SaveStatus::Failed(error)=>Err(error.clone()),
+                    _=>last_merge_error.clone().map_or(Ok(()),Err),
+                });
                 let _ = updates.send(status);
                 if let Some(status)=delete_status{let _=updates.send(status);}
+                if let Some(result)=flushed{let _=updates.send(SaveStatus::FlushFinished(result));}
                 ctx.request_repaint();
                 if shutdown { break; }
             }
@@ -367,6 +377,10 @@ impl SourceAutosave {
     pub fn queue_delete(&self,source:WorkingSource,id:String)->Result<(),String>{
         self.sender.send(Command::Delete{source,id})
             .map_err(|_|"egui 원문 자동저장 작업이 중단되었습니다.".to_owned())
+    }
+
+    pub fn flush(&self)->bool{
+        self.sender.send(Command::Flush).is_ok()
     }
 
     pub fn is_finished(&self)->bool{
@@ -576,6 +590,39 @@ mod source_delta_tests{
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("source worker acknowledgement timed out");
+    }
+
+    #[test]
+    fn close_flush_retries_failed_write_without_replaying_a_delete() {
+        let gateway=Arc::new(MockAutosaveGateway{
+            saved:std::sync::Mutex::new(Vec::new()),
+            fail_next:std::sync::atomic::AtomicBool::new(true),
+        });
+        let worker=SourceAutosave::new(gateway.clone(),snapshot(),egui::Context::default());
+        worker.queue_source_edit(edit("must survive restart")).unwrap();
+        worker.queue_delete(snapshot(),"second".into()).unwrap();
+        assert!(matches!(wait_status(&worker,true),SaveStatus::DeleteFinished{result:Err(_),..}));
+        // The last non-destructive snapshot can be written, not the failed deletion.
+        worker.queue_source_edit(edit("must survive restart")).unwrap();
+        gateway.fail_next.store(true,std::sync::atomic::Ordering::SeqCst);
+        assert!(worker.flush());
+        assert!(wait_flush(&worker).is_err());
+        assert!(worker.flush());
+        wait_flush(&worker).unwrap();
+        let saved=gateway.saved.lock().unwrap();
+        assert_eq!(saved.len(),1);
+        assert_eq!(saved[0].drafts.len(),2);
+        assert_eq!(saved[0].raw,"must survive restart");
+    }
+
+    fn wait_flush(worker:&SourceAutosave)->Result<(),String>{
+        for _ in 0..500 {
+            while let Some(status)=worker.try_status(){
+                if let SaveStatus::FlushFinished(result)=status{return result;}
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("source worker flush timed out");
     }
 
     #[test]

@@ -1372,7 +1372,8 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
 #[test]
 fn change_confirmation_callers_use_shared_decision_and_keep_distinct_ids(){
     let callers=[
-        (include_str!("../main.rs"),1,1),
+        // OCR discard and the autosave-failure close guard use the shared decision.
+        (include_str!("../main.rs"),1,2),
         (include_str!("../settings_view.rs"),0,0),
         (include_str!("../automatic_message_manager.rs"),1,0),
         (include_str!("../freight_manager.rs"),2,0),
@@ -1385,7 +1386,11 @@ fn change_confirmation_callers_use_shared_decision_and_keep_distinct_ids(){
         (include_str!("../item_editor.rs"),0,1),
         (include_str!("../manual_workspace.rs"),0,1),
     ];
-    for source in [include_str!("../main.rs"),include_str!("../settings_view.rs")]{
+    let main=include_str!("../main.rs");
+    for id in ["ocr-review-discard-confirm","reception-autosave-close"]{
+        assert_eq!(main.matches(&format!("\"{id}\"")).count(),1);
+    }
+    for source in [main,include_str!("../settings_view.rs")]{
         assert_eq!(source.matches("crate::popup::show_settings_save_confirmation(").count(),1);
     }
     for (source,save,discard) in callers{

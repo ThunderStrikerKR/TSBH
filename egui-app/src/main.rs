@@ -730,6 +730,23 @@ struct PendingVatChange {
 // A historical quote may have only unit prices. Requote it with the new
 // shipment-aware native contract before treating it as valid.
 // Null amounts are permitted for genuinely unresolved catalog/freight data.
+/// SQLite caches amounts and methods but not the live sender projection.
+fn restored_sender_quote_needs_refresh(row: &WorkingReception, quote: &serde_json::Value) -> bool {
+    let recipients = row.manual_model.as_ref().and_then(|m| m.pointer("/model/rows"))
+        .or_else(|| row.analysis_view.as_ref().and_then(|v| v.pointer("/recognition/recipients")))
+        .or_else(|| row.analysis_evidence.as_ref().and_then(|v| v.get("recipients")));
+    quote["freightLines"].as_array().into_iter().flatten().any(|line| {
+        if line.get("senderPreview").is_some() { return false; }
+        let recipient = recipients.and_then(serde_json::Value::as_array).into_iter().flatten()
+            .find(|r| quote_id_matches(quote, line["recipientId"].as_str(),
+                r["id"].as_str().unwrap_or_default(), "recognition:recipient:"));
+        line["fulfillmentMethod"].as_str().map_or_else(
+            || recipient.is_some_and(|r| r["quickDelivery"] != true),
+            |method| method == "PARCEL"
+        )
+    })
+}
+
 fn complete_reception_quote(quote:&serde_json::Value)->bool{
     quote.get("linePrices").and_then(serde_json::Value::as_array)
         .is_some_and(|lines|lines.iter().all(|line|line.get("amount").is_some()))
@@ -1201,6 +1218,15 @@ struct WorkflowSourceDisplay{
     board:Arc<workflow_board::BoardSnapshot>,order_id:String,raw:String,
     spans:Arc<[source_highlight::LinkedSpan]>,
 }
+#[derive(Default, PartialEq, Eq)]
+enum AutosaveClose {
+    #[default]
+    Idle,
+    Waiting,
+    Failed,
+    Approved,
+}
+
 struct BandoEgui {
     brand_texture: Option<egui::TextureHandle>,
     gateway: Arc<dyn gateway::BandoGateway>,
@@ -1299,6 +1325,7 @@ struct BandoEgui {
     working_sync: Option<PendingWorkingSync>,
     working_sync_error: Option<String>,
     autosave_failed:bool,
+    autosave_close:AutosaveClose,
     analysis: Option<reception_service::ReceptionAnalysis>,
     review_panel: review_panel::ReviewPanel,
     pending_review_panel:review_panel::ReviewPanel,
@@ -1455,6 +1482,7 @@ impl BandoEgui {
             working_sync: None,
             working_sync_error: None,
             autosave_failed:false,
+            autosave_close:AutosaveClose::Idle,
             analysis: None,
             review_panel: review_panel::ReviewPanel::default(),
             pending_review_panel:review_panel::ReviewPanel::default(),
@@ -1912,7 +1940,7 @@ impl BandoEgui {
         let Some(client_id)=row.client_id.clone() else{return};
         if self.gateway.isolated_client_identity_link(){return;}
         let Some(quote)=row.pricing_preview.clone()
-            .filter(complete_reception_quote)
+             .filter(|quote| complete_reception_quote(quote) && !restored_sender_quote_needs_refresh(&row, quote))
         else{
             // A legacy or unpriced reception is not a cache hit. The same
             // dealer is repriced once while preserving AUTO/MANUAL ownership.
@@ -2871,7 +2899,6 @@ impl BandoEgui {
                             "paid":false,
                             "linePrices":result.get("linePrices"),
                             "freightLines":result.get("freightLines"),
-                            "salesChannelDecision":result.get("salesChannelDecision"),
                             "pricingBasis":result.get("pricingBasis")
                                 .or_else(||row.pricing_preview.as_ref()
                                     .and_then(|quote|quote.get("pricingBasis"))),
@@ -4016,27 +4043,11 @@ impl BandoEgui {
                             "clientId":client_id,"model":model,
                             "assignmentOrder":assignment_order
                         }));
-                        row.pricing_preview=quote.as_ref().and_then(|calculation|{
-                            let revision=calculation["authorityRevision"].as_u64()?;
-                            let totals=calculation.get("totals")?;
-                            let native_order=calculation.get("order")?;
-                            Some(serde_json::json!({
-                                "sourceRaw":"","orderId":order_id,
-                                "orderType":order_type,"clientId":client_id,
-                                "authorityRevision":revision,"status":"REVIEW",
-                                "shippingFee":native_order.get("shippingFee"),
-                                "shippingVersion":native_order.get("shippingVersion"),
-                                "vatAmount":totals.get("vat"),
-                                 "vatCoverage":gateway::rules::reception_vat_coverage(native_order),
-                                "subtotal":totals.get("subtotal"),
-                                "total":totals.get("total"),
-                                "pendingRecipients":totals.get("pendingRecipients"),
-                                "notified":false,"paid":false,
-                                "linePrices":calculation.get("linePrices"),
-                                "freightLines":calculation.get("freightLines"),
-                                "pricingBasis":calculation.get("pricingBasis")
-                            }))
-                        });
+                        row.pricing_preview=quote.as_ref().and_then(|calculation|
+                            native_order_change::reception_quote_preview(
+                                row, client_id.as_deref(), calculation["authorityRevision"].as_u64()?,
+                                calculation, calculation.get("pricingBasis")
+                            ));
                         row.working_synced=false;
                     }
                     self.source_editing=false;
@@ -4068,30 +4079,11 @@ impl BandoEgui {
                             "clientId":client_id,"model":model,
                             "assignmentOrder":assignment_order
                         }));
-                        row.pricing_preview=quote.as_ref().and_then(|calculation|{
-                            let revision=calculation["authorityRevision"].as_u64()?;
-                            let totals=calculation.get("totals")?;
-                            let native_order=calculation.get("order")?;
-                            Some(serde_json::json!({
-                                "sourceRaw":raw,
-                                "orderId":order_id,
-                                "orderType":order_type,
-                                "clientId":client_id,
-                                "authorityRevision":revision,
-                                "status":"REVIEW",
-                                "shippingFee":native_order.get("shippingFee"),
-                                "shippingVersion":native_order.get("shippingVersion"),
-                                "vatAmount":totals.get("vat"),
-                                 "vatCoverage":gateway::rules::reception_vat_coverage(native_order),
-                                "subtotal":totals.get("subtotal"),
-                                "total":totals.get("total"),
-                                "pendingRecipients":totals.get("pendingRecipients"),
-                                "notified":false,"paid":false,
-                                "linePrices":calculation.get("linePrices"),
-                                "freightLines":calculation.get("freightLines"),
-                                "pricingBasis":calculation.get("pricingBasis")
-                            }))
-                        });
+                        row.pricing_preview=quote.as_ref().and_then(|calculation|
+                            native_order_change::reception_quote_preview(
+                                row, client_id.as_deref(), calculation["authorityRevision"].as_u64()?,
+                                calculation, calculation.get("pricingBasis")
+                            ));
                         row.working_synced=false;
                     }
                     Self::report_quote_failure(ctx,quote_error);
@@ -5071,6 +5063,32 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         }
     }
 
+    fn request_autosave_close(&mut self) {
+        if self.autosave_close!=AutosaveClose::Idle{return;}
+        self.autosave_close=if self.source_autosave.as_ref().is_some_and(|worker|worker.flush()){
+            AutosaveClose::Waiting
+        }else{
+            AutosaveClose::Failed
+        };
+    }
+
+    fn show_autosave_close(&mut self,ctx:&egui::Context,work_area:Rect){
+        if self.autosave_close!=AutosaveClose::Failed{return;}
+        crate::popup::modal_backdrop(ctx,"reception-autosave-close-backdrop",true);
+        match crate::popup::show_discard_confirmation(
+            ctx,work_area,"reception-autosave-close","자동저장 실패",
+            "저장되지 않은 발주서 변경사항이 있습니다. 그대로 종료할까요?",
+            "돌아가기","저장하지 않고 종료",true
+        ){
+            crate::popup::ChangeDecision::Cancel=>self.autosave_close=AutosaveClose::Idle,
+            crate::popup::ChangeDecision::Discard=>{
+                self.autosave_close=AutosaveClose::Approved;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _=>{}
+        }
+    }
+
     fn poll_source_saves(&mut self,ctx:&egui::Context) {
         let mut events = Vec::new();
         if let Some(worker) = &self.source_autosave {
@@ -5112,6 +5130,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{
                     self.finish_pending_draft_delete(&id,result,ctx);
+                }
+                source_autosave::SaveStatus::FlushFinished(result) => {
+                    if self.autosave_close==AutosaveClose::Waiting {
+                        if result.is_ok() {
+                            self.autosave_close=AutosaveClose::Approved;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        } else {
+                            self.autosave_close=AutosaveClose::Failed;
+                        }
+                    }
                 }
                 source_autosave::SaveStatus::FeedbackFailed(error) => {
                     // Source storage succeeded but the separate, private OCR
@@ -6768,7 +6796,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             crate::ui_layout::apply_spacing_role(actions,crate::ui_layout::SpacingRole::CompactActions);
                             if crate::button::window_control(actions, WindowControl::Close).clicked()
                             {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                self.request_autosave_close();
                             }
                             if crate::button::window_control(actions, WindowControl::Maximize).clicked()
                             {
@@ -11675,6 +11703,24 @@ impl eframe::App for BandoEgui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let frame_started=Instant::now();
         self.window_state.update(ctx);
+        if ctx.input(|input|input.viewport().close_requested()) &&
+           self.autosave_close!=AutosaveClose::Approved {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_autosave_close();
+        }
+        if self.autosave_close==AutosaveClose::Waiting {
+            self.poll_source_saves(ctx);
+            if self.autosave_close==AutosaveClose::Waiting {
+                if self.source_autosave.as_ref().is_none_or(|worker|worker.is_finished()){
+                    self.autosave_close=AutosaveClose::Failed;
+                }else{
+                    // Do not admit a newer edit while waiting for a close flush.
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                    return;
+                }
+            }
+        }
+        if self.autosave_close==AutosaveClose::Approved{return;}
         overlay::begin_frame(ctx);
         if overlay::begin_page(ctx,self.page.label()){
             ui_effects::reset_recipient_slide(ctx);
@@ -11855,6 +11901,7 @@ impl eframe::App for BandoEgui {
             self.show_vat_settings(ctx,work_area);
             self.show_edit_history(ctx,work_area);
             self.show_workflow_dialog(ctx,work_area);
+            self.show_autosave_close(ctx,work_area);
             if let Some(result)=self.reception_rate_editor.as_mut().and_then(|editor|editor.show(ctx,work_area)){
                 self.reception_rate_editor=None;
                 if result{
@@ -12361,13 +12408,11 @@ fn main() -> eframe::Result<()> {
                 source_autosave: Some(autosave),
                 ..BandoEgui::default()
             };
-            if source_editing {
-                if app.restore_cached_analysis(){
-                    app.start_pricing_basis_check(&cc.egui_ctx);
-                }else{
-                    app.analysis_due_at=Some(Instant::now()+Duration::from_millis(250));
-                    cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
-                }
+            if app.restore_cached_analysis(){
+                app.start_pricing_basis_check(&cc.egui_ctx);
+            }else if source_editing {
+                app.analysis_due_at=Some(Instant::now()+Duration::from_millis(250));
+                cc.egui_ctx.request_repaint_after(Duration::from_millis(260));
             }
             app.startup_backup_receiver=business_state::start_automatic_backup(&cc.egui_ctx);
             folder_image_inbox::start_archive_reconciliation(&cc.egui_ctx);

@@ -61,6 +61,30 @@ pub(crate) fn attach_recognition_baseline(order:&mut Value,source:&WorkingRecept
     }
 }
 
+/// One projection for the native calculation used by dealer changes and
+/// manual/direct edits. Native totals are never reconstructed by the UI.
+pub(crate) fn reception_quote_preview(
+    source: &WorkingReception, client_id: Option<&str>, authority_revision: u64,
+    quote: &Value, pricing_basis: Option<&Value>,
+) -> Option<Value> {
+    let order = quote.get("order")?.as_object()?;
+    let totals = quote.get("totals")?.as_object()?;
+    let line_prices = quote.get("linePrices")?.as_array()?;
+    let freight_lines = quote.get("freightLines")?.as_array()?;
+    Some(json!({
+        "sourceRaw":source.raw,"orderId":source.id,
+        "orderType":source.order_type,"clientId":client_id,
+        "authorityRevision":authority_revision,
+        "status":order.get("status").and_then(Value::as_str).unwrap_or("REVIEW"),
+        "shippingFee":order.get("shippingFee"),"shippingVersion":order.get("shippingVersion"),
+        "vatAmount":totals.get("vat"),"vatCoverage":crate::gateway::rules::reception_vat_coverage(&quote["order"]),
+        "subtotal":totals.get("subtotal"),"total":totals.get("total"),
+        "pendingRecipients":totals.get("pendingRecipients"),
+        "notified":order.get("notified"),"paid":order.get("paid"),
+        "linePrices":line_prices,"freightLines":freight_lines,"pricingBasis":pricing_basis,
+    }))
+}
+
 fn required<'a>(value:&'a Value,key:&str)->Result<&'a Value,String>{
     value.get(key).filter(|v|!v.is_null()).ok_or_else(||
         format!("Rust 주문 변경 결과에 {key}가 없습니다."))
@@ -267,7 +291,6 @@ pub fn prepare_cancellable(
         }))?;
         check_cancelled(cancel)?;
         let order=required(&quote,"order")?;
-        let totals=required(&quote,"totals")?;
         if order.get("id").and_then(Value::as_str)!=Some(source.id.as_str()) ||
            order.get("clientId").and_then(Value::as_str)!=Some(target_id) ||
            order.get("raw").and_then(Value::as_str)!=Some(""){
@@ -275,23 +298,9 @@ pub fn prepare_cancellable(
         }
         let recipients=required(order,"recipients")?;
         let manual_model=rebind_manual_model(&source.id,saved,target_id,recipients)?;
-        let preview=json!({
-            "sourceRaw":"","orderId":source.id,
-            "orderType":source.order_type,"clientId":target_id,
-            "authorityRevision":authority_revision,
-            "status":order.get("status"),
-            "shippingFee":order.get("shippingFee"),
-            "shippingVersion":order.get("shippingVersion"),
-            "vatAmount":totals.get("vat"),
-            "vatCoverage":crate::gateway::rules::reception_vat_coverage(order),
-            "subtotal":totals.get("subtotal"),
-            "total":totals.get("total"),
-            "pendingRecipients":totals.get("pendingRecipients"),
-            "notified":order.get("notified"),"paid":order.get("paid"),
-            "linePrices":quote.get("linePrices"),
-            "freightLines":quote.get("freightLines"),
-            "pricingBasis":crate::pricing_basis::snapshot(&state,client,order)
-        });
+        let preview = reception_quote_preview(source, Some(target_id), authority_revision, &quote,
+            Some(&crate::pricing_basis::snapshot(&state, client, order)))
+            .ok_or("Rust 주문 견적의 저장 형식이 올바르지 않습니다.")?;
         Ok(ChangeResult{
             client_id:target_id.to_owned(),pricing_preview:Some(preview),
             order:Some(order.clone()),
@@ -412,7 +421,6 @@ pub fn prepare_cancellable(
         }))?;
         check_cancelled(cancel)?;
         let order=required(&quote,"order")?;
-        let totals=required(&quote,"totals")?;
         if order.get("id").and_then(Value::as_str)!=Some(source.id.as_str()) ||
            order.get("clientId").and_then(Value::as_str)!=Some(target_id) ||
            order.get("raw").and_then(Value::as_str)!=Some(source.raw.as_str()) {
@@ -429,26 +437,9 @@ pub fn prepare_cancellable(
         }
         selected_recognition["recipients"]=recipients.clone();
         crate::reception_service::scope_display_recognition(&source.id,&mut selected_recognition)?;
-        let preview=json!({
-            "sourceRaw":source.raw,"orderId":source.id,
-            "orderType":source.order_type,"clientId":target_id,
-            "authorityRevision":authority_revision,
-            "status":order.get("status"),
-            "shippingFee":order.get("shippingFee"),
-            "shippingVersion":order.get("shippingVersion"),
-            "vatAmount":totals.get("vat"),
-            "vatCoverage":crate::gateway::rules::reception_vat_coverage(order),
-            "subtotal":totals.get("subtotal"),
-            "total":totals.get("total"),
-            "pendingRecipients":totals.get("pendingRecipients"),
-            "notified":order.get("notified"),
-            "paid":order.get("paid"),
-            "linePrices":quote.get("linePrices"),
-            "freightLines":quote.get("freightLines"),
-            "pricingBasis":crate::pricing_basis::snapshot(
-                &state,client,order
-            ),
-        });
+        let preview = reception_quote_preview(source, Some(target_id), authority_revision, &quote,
+            Some(&crate::pricing_basis::snapshot(&state, client, order)))
+            .ok_or("Rust 주문 견적의 저장 형식이 올바르지 않습니다.")?;
         return Ok(ChangeResult {
             client_id:target_id.to_owned(),
             pricing_preview:Some(preview),
@@ -466,7 +457,6 @@ pub fn prepare_cancellable(
     }))?;
     check_cancelled(cancel)?;
     let order=required(&quote,"order")?;
-    let totals=required(&quote,"totals")?;
     if order.get("id").and_then(Value::as_str)!=Some(source.id.as_str()) ||
        order.get("clientId").and_then(Value::as_str)!=Some(target_id) ||
        order.get("raw").and_then(Value::as_str)!=Some(source.raw.as_str()) {
@@ -477,28 +467,9 @@ pub fn prepare_cancellable(
         return Err("Rust 품목·운임 계산 결과가 올바르지 않습니다.".into());
     }
 
-    // Allowlist: never store the full customer snapshot or recipient PII.
-    // Amounts and freight are calculated by native Rust, never multiplied in UI.
-    let price_summary=json!({
-        "sourceRaw":source.raw,
-        "orderId":source.id,
-        "orderType":source.order_type,
-        "clientId":target_id,
-        "authorityRevision":authority_revision,
-        "status":order.get("status"),
-        "shippingFee":order.get("shippingFee"),
-        "shippingVersion":order.get("shippingVersion"),
-        "vatAmount":totals.get("vat"),
-            "vatCoverage":crate::gateway::rules::reception_vat_coverage(order),
-        "subtotal":totals.get("subtotal"),
-        "total":totals.get("total"),
-        "pendingRecipients":totals.get("pendingRecipients"),
-        "notified":order.get("notified"),
-        "paid":order.get("paid"),
-        "linePrices":quote.get("linePrices"),
-        "freightLines":quote.get("freightLines"),
-        "pricingBasis":crate::pricing_basis::snapshot(&state,client,order),
-    });
+    let price_summary = reception_quote_preview(source, Some(target_id), authority_revision, &quote,
+        Some(&crate::pricing_basis::snapshot(&state, client, order)))
+        .ok_or("Rust 주문 견적의 저장 형식이 올바르지 않습니다.")?;
     let mut display=evidence;
     let has_channel=order["salesChannelId"].as_str().is_some_and(|id|!id.is_empty());
     if direct||has_channel{display["recipients"]=order["recipients"].clone();}

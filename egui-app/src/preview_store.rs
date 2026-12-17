@@ -876,8 +876,13 @@ impl PreviewStore {
         } else {
             drafts.first().map(|item| item.id.clone())
         };
-        let result = WorkingSource { raw, order_type, revision, active_id, drafts };
-        validate_source(&result)?;
+        let mut result = WorkingSource { raw, order_type, revision, active_id, drafts };
+        let draft_bytes = validate_source(&result)?;
+        let quotes = cacheable_quotes(&result,draft_bytes);
+        for (draft, quote) in result.drafts.iter_mut().zip(quotes) {
+            draft.pricing_preview = quote;
+            draft.working_synced &= draft.pricing_preview.is_some();
+        }
         Ok(result)
     }
 
@@ -1006,14 +1011,15 @@ impl PreviewStore {
     fn save_source_using(source:&WorkingSource,deleted:Option<&str>,
         images:&[(String,crate::folder_image_inbox::Candidate)],
         open:impl FnOnce()->Result<Connection,String>)->Result<u64,String>{
-        validate_source(source)?;
+        let draft_bytes = validate_source(source)?;
         if deleted.is_some_and(|id|source.drafts.iter().any(|row|row.id==id)){
             return Err("삭제 대상 발주서가 저장 목록에 남아 있습니다.".into())
         }
         let expected = i64::try_from(source.revision)
             .map_err(|_| "egui 접수 저장 revision 범위를 초과했습니다.".to_owned())?;
         let next = expected.checked_add(1).ok_or("egui 접수 revision 한도 초과")?;
-        let payload = Value::Array(source.drafts.iter().map(|item| json!({
+        let quotes = cacheable_quotes(source,draft_bytes);
+        let payload = Value::Array(source.drafts.iter().zip(quotes).map(|(item, quote)| json!({
             "id": item.id,
             "raw": item.raw,
             "orderType": item.order_type,
@@ -1028,9 +1034,9 @@ impl PreviewStore {
             "clientId": item.client_id,
             "clientSelection": item.client_selection,
             "businessId":item.business_id,"salesChannelId":item.sales_channel_id,
-            "pricingPreview": item.pricing_preview,
+            "pricingPreview": quote,
             "workingVersion": item.working_version,
-            "workingSynced": item.working_synced,
+            "workingSynced": item.working_synced && quote.is_some(),
             "manualModel": item.manual_model,
             "editHistory": item.edit_history,
             "folderImageKey": item.folder_image_key,
@@ -4990,7 +4996,108 @@ fn ensure_folder_image_receipts(conn:&Connection)->Result<(),String>{
         .map_err(|e|e.to_string())
 }
 
-fn validate_source(source: &WorkingSource) -> Result<(), String> {
+/// One persistence boundary for derived quotes, used on both writes and restores.
+/// A bad or obsolete quote never invalidates user-authored draft data.
+fn cacheable_quotes(source: &WorkingSource, draft_bytes:usize) -> Vec<Option<Value>> {
+    let mut remaining = DRAFT_EVIDENCE_LIMIT.saturating_sub(draft_bytes);
+    source.drafts.iter().map(|draft| {
+        let mut price = draft.pricing_preview.clone()?;
+        // This live display card duplicates current sender/contact data.
+        // Rebuild it via the native quote on the next visit instead.
+        if let Some(lines) = price.get_mut("freightLines").and_then(Value::as_array_mut) {
+            for fields in lines.iter_mut().filter_map(Value::as_object_mut) {
+                fields.remove("senderPreview");
+            }
+        }
+        validate_cached_quote(draft, &price).ok()?;
+        remaining = remaining.checked_sub(price.to_string().len())?;
+        Some(price)
+    }).collect()
+}
+
+fn valid_method(method: &Value) -> bool {
+    method.as_str().and_then(crate::gateway::rules::sales_channel_policy::fulfillment_label).is_some()
+}
+
+fn validate_cached_quote(draft: &WorkingReception, price: &Value) -> Result<(), String> {
+    let keys=["sourceRaw","orderId","orderType","clientId","authorityRevision",
+        "status","shippingFee","shippingVersion","vatAmount","vatCoverage",
+        "subtotal","total","pendingRecipients","notified","paid","linePrices","freightLines","pricingBasis"];
+    let map=price.as_object()
+        .ok_or("Rust 가격 계산 결과는 JSON 객체여야 합니다.")?;
+    if map.keys().any(|key|!keys.contains(&key.as_str())) ||
+       price.get("sourceRaw").and_then(Value::as_str)!=Some(draft.raw.as_str()) ||
+       price.get("orderId").and_then(Value::as_str)!=Some(draft.id.as_str()) ||
+       price.get("orderType").and_then(Value::as_str)!=Some(draft.order_type.as_str()) ||
+       price.get("clientId").and_then(Value::as_str)!=draft.client_id.as_deref() ||
+       price.get("authorityRevision").and_then(Value::as_u64).is_none() ||
+       price.get("linePrices").and_then(Value::as_array).is_none() {
+        return Err("Rust 주문 가격 근거가 원문 또는 거래처와 일치하지 않습니다.".into());
+    }
+    if price.get("vatCoverage").is_some_and(|coverage|
+        !coverage.is_null()&&!matches!(coverage.as_str(),Some("ALL"|"MIXED"|"NONE"))){
+        return Err("부가세 표시값이 올바르지 않습니다.".into());
+    }
+    if let Some(basis)=price.get("pricingBasis").filter(|value|!value.is_null()){
+        if !basis.is_object() ||
+           !matches!(basis.get("schema").and_then(Value::as_u64),
+               Some(1|2|crate::pricing_basis::SCHEMA_VERSION)) ||
+           (matches!(basis.get("schema").and_then(Value::as_u64),
+               Some(2|crate::pricing_basis::SCHEMA_VERSION)) &&
+            !basis.pointer("/orderInputs/recipients")
+                .is_some_and(Value::is_array)) {
+            return Err("거래처·상품·운임 계산 기준 스냅샷이 올바르지 않습니다.".into());
+        }
+    }
+    if let Some(pending)=price.get("pendingRecipients"){
+        if !pending.is_array(){
+            return Err("미확정 배송건 계산 결과는 배열이어야 합니다.".into());
+        }
+        for recipient in pending.as_array().into_iter().flatten(){
+            if recipient.get("recipientId").and_then(Value::as_str).is_none() ||
+               !recipient.get("product").is_some_and(Value::is_boolean) ||
+               !recipient.get("freight").is_some_and(Value::is_boolean) ||
+               !recipient.get("vat").is_some_and(Value::is_boolean) {
+                return Err("미확정 배송건 계산 근거가 올바르지 않습니다.".into());
+            }
+        }
+    }
+    for line in price["linePrices"].as_array().into_iter().flatten() {
+        let allowed=["recipientId","itemId","productId","variantId",
+            "quantity","unitPrice","manualUnitPrice","amount"];
+        let fields=line.as_object().ok_or("Rust 주문 품목 가격 결과 오류")?;
+        if fields.keys().any(|key|!allowed.contains(&key.as_str())) {
+            return Err("Rust 계산 결과에 허용하지 않은 개인정보가 포함됐습니다.".into());
+        }
+    }
+    if let Some(freight)=price.get("freightLines"){
+        let rows=freight.as_array().ok_or("수취인별 운임 계산 형식 오류")?;
+        for line in rows{
+            let columns=line.as_object().ok_or("수취인 운임 행 오류")?;
+            if columns.keys().any(|key|!matches!(key.as_str(),
+                "recipientId"|"origin"|"appliedCharge"|"billableCharge"
+                |"freightCode"|"source"|"billingReason"|"recipientCharge"
+                |"fulfillmentMethod"|"fulfillmentMethods"|"quickDeliveryEditable"))
+                ||line.get("recipientCharge").is_some_and(|v|!v.is_null()&&v.as_u64().is_none()) {
+                return Err("허용되지 않은 운임 계산 필드입니다.".into());
+            }
+            if line.get("fulfillmentMethod").is_some_and(|v|!valid_method(v)) ||
+               line.get("fulfillmentMethods").is_some_and(|v|
+                   v.as_array().is_none_or(|methods|!methods.iter().all(valid_method))) ||
+               line.get("quickDeliveryEditable").is_some_and(|v|!v.is_boolean()) {
+                return Err("운임의 상품 인도 방식이 올바르지 않습니다.".into());
+            }
+            if !line["origin"].as_str().is_some_and(|id|!id.trim().is_empty()){
+                return Err("계산된 운임 발송지를 확인하세요.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+const DRAFT_EVIDENCE_LIMIT:usize=8 * 1024 * 1024;
+
+fn validate_source(source: &WorkingSource) -> Result<usize, String> {
     if !matches!(source.order_type.as_str(), "AGENCY" | "DEALER" | "RETAIL") {
         return Err("접수 유형은 대리발송 또는 대리점 납품이어야 합니다.".into());
     }
@@ -5041,14 +5148,15 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         }
         if draft.working_version == Some(0) ||
            (draft.working_synced && (draft.working_version.is_none() ||
-               draft.client_id.is_none() || draft.pricing_preview.is_none())) {
+               draft.client_id.is_none())) {
             return Err("운영 작업본 저장 상태가 올바르지 않습니다.".into());
         }
         if let Some(manual)=&draft.manual_model {
-            let fields=["sourceRaw","orderType","clientId","model","assignmentOrder"];
+            let fields=["sourceRaw","orderType","clientId","model","assignmentOrder","mode"];
             let record=manual.as_object()
                 .ok_or("수동 분류 작업본 형식이 잘못되었습니다.")?;
             if record.keys().any(|key|!fields.contains(&key.as_str())) ||
+               manual.get("mode").is_some_and(|v|v.as_str()!=Some("DIRECT") || !draft.raw.is_empty()) ||
                manual.get("sourceRaw").and_then(Value::as_str)!=Some(draft.raw.as_str()) ||
                manual.get("orderType").and_then(Value::as_str)!=Some(draft.order_type.as_str()) ||
                manual.get("clientId").and_then(Value::as_str)!=draft.client_id.as_deref() ||
@@ -5082,75 +5190,6 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
             analysis_bytes=analysis_bytes.checked_add(event.to_string().len())
                 .ok_or("수정 이력의 크기를 확인할 수 없습니다.")?;
         }
-        if let Some(price)=&draft.pricing_preview {
-            let keys=["sourceRaw","orderId","orderType","clientId","authorityRevision",
-                "status","shippingFee","shippingVersion","vatAmount","vatCoverage",
-                "subtotal","total","pendingRecipients","notified","paid","linePrices","freightLines","pricingBasis"];
-            let map=price.as_object()
-                .ok_or("Rust 가격 계산 결과는 JSON 객체여야 합니다.")?;
-            if map.keys().any(|key|!keys.contains(&key.as_str())) ||
-               price.get("sourceRaw").and_then(Value::as_str)!=Some(draft.raw.as_str()) ||
-               price.get("orderId").and_then(Value::as_str)!=Some(draft.id.as_str()) ||
-               price.get("orderType").and_then(Value::as_str)!=Some(draft.order_type.as_str()) ||
-               price.get("clientId").and_then(Value::as_str)!=draft.client_id.as_deref() ||
-               price.get("authorityRevision").and_then(Value::as_u64).is_none() ||
-               price.get("linePrices").and_then(Value::as_array).is_none() {
-                return Err("Rust 주문 가격 근거가 원문 또는 거래처와 일치하지 않습니다.".into());
-            }
-            if price.get("vatCoverage").is_some_and(|coverage|
-                !coverage.is_null()&&!matches!(coverage.as_str(),Some("ALL"|"MIXED"|"NONE"))){
-                return Err("부가세 표시값이 올바르지 않습니다.".into());
-            }
-            if let Some(basis)=price.get("pricingBasis").filter(|value|!value.is_null()){
-                if !basis.is_object() ||
-                   !matches!(basis.get("schema").and_then(Value::as_u64),
-                       Some(1|2|crate::pricing_basis::SCHEMA_VERSION)) ||
-                   (matches!(basis.get("schema").and_then(Value::as_u64),
-                       Some(2|crate::pricing_basis::SCHEMA_VERSION)) &&
-                    !basis.pointer("/orderInputs/recipients")
-                        .is_some_and(Value::is_array)) {
-                    return Err("거래처·상품·운임 계산 기준 스냅샷이 올바르지 않습니다.".into());
-                }
-            }
-            if let Some(pending)=price.get("pendingRecipients"){
-                if !pending.is_array(){
-                    return Err("미확정 배송건 계산 결과는 배열이어야 합니다.".into());
-                }
-                for recipient in pending.as_array().into_iter().flatten(){
-                    if recipient.get("recipientId").and_then(Value::as_str).is_none() ||
-                       !recipient.get("product").is_some_and(Value::is_boolean) ||
-                       !recipient.get("freight").is_some_and(Value::is_boolean) ||
-                       !recipient.get("vat").is_some_and(Value::is_boolean) {
-                        return Err("미확정 배송건 계산 근거가 올바르지 않습니다.".into());
-                    }
-                }
-            }
-            for line in price["linePrices"].as_array().into_iter().flatten() {
-                let allowed=["recipientId","itemId","productId","variantId",
-                    "quantity","unitPrice","manualUnitPrice","amount"];
-                let fields=line.as_object().ok_or("Rust 주문 품목 가격 결과 오류")?;
-                if fields.keys().any(|key|!allowed.contains(&key.as_str())) {
-                    return Err("Rust 계산 결과에 허용하지 않은 개인정보가 포함됐습니다.".into());
-                }
-            }
-            if let Some(freight)=price.get("freightLines"){
-                let rows=freight.as_array().ok_or("수취인별 운임 계산 형식 오류")?;
-                for line in rows{
-                    let columns=line.as_object().ok_or("수취인 운임 행 오류")?;
-                    if columns.keys().any(|key|!matches!(key.as_str(),
-                        "recipientId"|"origin"|"appliedCharge"|"billableCharge"
-                        |"freightCode"|"source"|"billingReason"|"recipientCharge"))
-                        ||line.get("recipientCharge").is_some_and(|v|!v.is_null()&&v.as_u64().is_none()) {
-                        return Err("허용되지 않은 운임 계산 필드입니다.".into());
-                    }
-                    if !matches!(line["origin"].as_str(),Some("FACTORY")|Some("STORE")){
-                        return Err("계산된 운임 발송지를 확인하세요.".into());
-                    }
-                }
-            }
-            analysis_bytes=analysis_bytes.checked_add(price.to_string().len())
-                .ok_or("Rust 계산 결과 총 크기 초과")?;
-        }
         if let Some(view)=draft.analysis_view.as_ref(){
             if draft.analysis_raw.as_deref()!=Some(draft.raw.as_str()) ||
                draft.analysis_evidence.is_none() ||
@@ -5178,7 +5217,7 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
             _ => return Err("현재 발주원문과 분석 근거가 일치하지 않습니다.".into()),
         }
     }
-    if analysis_bytes > 8 * 1024 * 1024 {
+    if analysis_bytes > DRAFT_EVIDENCE_LIMIT {
         return Err("접수 분석 근거 전체는 최대 8MB까지 저장할 수 있습니다.".into());
     }
     if bytes > SOURCE_LIMIT_BYTES {
@@ -5195,7 +5234,7 @@ fn validate_source(source: &WorkingSource) -> Result<(), String> {
         None if source.drafts.is_empty() && source.raw.is_empty() => {}
         None => return Err("활성 접수 ID가 없습니다.".into()),
     }
-    Ok(())
+    Ok(analysis_bytes)
 }
 
 #[cfg(test)]
@@ -5457,17 +5496,15 @@ mod cached_reception_roundtrip_tests {
             raw:"원문".into(),order_type:"AGENCY".into(),revision:0,
             active_id:Some("order-1".into()),drafts:vec![draft]
         };
-        let mut invalid=source.clone();
-        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]["schema"]=json!(u64::MAX);
-        assert!(store.save_source(&invalid).is_err());
-        invalid.drafts[0].pricing_preview.as_mut().unwrap()["pricingBasis"]=
-            json!({"schema":crate::pricing_basis::SCHEMA_VERSION});
-        assert!(store.save_source(&invalid).is_err());
-        for coverage in [json!("UNKNOWN"),json!(true)]{
-            let mut invalid=source.clone();
-            invalid.drafts[0].pricing_preview.as_mut().unwrap()["vatCoverage"]=coverage;
-            assert!(store.save_source(&invalid).is_err());
-        }
+        let mut source=source;
+        let freight=&mut quote["freightLines"][0];
+        freight["origin"]=json!("registered-location-3");
+        freight["fulfillmentMethod"]=json!("PARCEL");
+        freight["fulfillmentMethods"]=json!(["PARCEL","QUICK"]);
+        freight["quickDeliveryEditable"]=json!(true);
+        let mut live=quote.clone();
+        live["freightLines"][0]["senderPreview"]=json!({"name":"Synthetic sender","phone":"00-000-0000"});
+        source.drafts[0].pricing_preview=Some(live);
         assert_eq!(store.save_source(&source).unwrap(),1);
         let loaded=store.load_source().unwrap();
         assert_eq!(loaded.revision,1);
@@ -5499,6 +5536,73 @@ mod cached_reception_roundtrip_tests {
             assert_eq!(changed.drafts[0].analysis_evidence.as_ref(),Some(&recognized));
             assert_eq!(changed.drafts[0].analysis_view.as_ref(),Some(&cache));
         }
+
+        // Malformed/obsolete derived quotes are rejected as quotes, not as drafts.
+        let good=changed.clone();
+        for mut invalid in [
+            json!({"pricingBasis":{"schema":5}}),
+            json!({"pricingBasis":{"schema":u64::MAX}}),
+            json!({"pricingBasis":{"schema":crate::pricing_basis::SCHEMA_VERSION}}),
+            json!({"vatCoverage":"UNKNOWN"}),
+            json!({"vatCoverage":true}),
+            json!({"freightLines":[{"origin":"STORE","fulfillmentMethod":true}]}),
+            json!({"freightLines":[{"origin":"STORE","customer":{"name":"not stored"}}]}),
+        ] {
+            let mut broken=good.drafts[0].clone();
+            broken.id="broken".into();
+            let mut broken_quote=broken.pricing_preview.take().unwrap();
+            broken_quote["orderId"]=json!("broken");
+            broken_quote.as_object_mut().unwrap().append(invalid.as_object_mut().unwrap());
+            assert!(validate_cached_quote(&broken,&broken_quote).is_err());
+            broken.pricing_preview=Some(broken_quote);
+            broken.working_version=Some(2);
+            broken.working_synced=true;
+            changed.drafts.push(broken);
+            changed.revision=store.save_source(&changed).unwrap();
+            let reopened=store.load_source().unwrap();
+            assert_eq!(reopened.drafts[0].pricing_preview,good.drafts[0].pricing_preview);
+            assert_eq!(reopened.drafts[1].raw,good.raw);
+            assert_eq!(reopened.drafts[1].working_version,Some(2));
+            assert!(reopened.drafts[1].pricing_preview.is_none()&&!reopened.drafts[1].working_synced);
+            changed=reopened;
+            changed.drafts.pop();
+        }
+
+        // Reproduce a workspace already stored by a previous app, without
+        // going through the new writer. Reading it must not rewrite SQLite.
+        let conn=Connection::open(&path).unwrap();
+        conn.execute("UPDATE working_source SET drafts_json=json_set(
+            drafts_json, '$[0].pricingPreview.pricingBasis.schema', 5)",[]).unwrap();
+        let restored=store.load_source().unwrap();
+        assert_eq!(restored.drafts[0].raw, good.raw);
+        assert_eq!(restored.drafts[0].analysis_evidence,good.drafts[0].analysis_evidence);
+        assert!(restored.drafts[0].pricing_preview.is_none());
+        let disk_version:i64=conn.query_row("SELECT json_extract(drafts_json,
+            '$[0].pricingPreview.pricingBasis.schema') FROM working_source",[],|r|r.get(0)).unwrap();
+        assert_eq!(disk_version,5);
+        drop(conn);
+
+        // Input-only entry has no source text or OCR cache; the manual
+        // model and its staff edits are the primary data to preserve.
+        let mut direct=restored;
+        direct.raw.clear();
+        let row=&mut direct.drafts[0];
+        row.raw.clear();
+        row.analysis_raw=None;
+        row.analysis_evidence=None;
+        row.analysis_view=None;
+        row.client_match=None;
+        row.manual_model=Some(json!({
+            "mode":"DIRECT","sourceRaw":"","orderType":"AGENCY","clientId":"c2",
+            "model":{"rows":[{"name":"Synthetic recipient","items":[{"quantity":2}]}],
+                "blocks":[],"assignments":{}},
+            "assignmentOrder":[]
+        }));
+        let expected_direct=row.manual_model.clone();
+        store.save_source(&direct).unwrap();
+        let reopened=store.load_source().unwrap();
+        assert_eq!(reopened.drafts[0].manual_model,expected_direct);
+        assert!(reopened.drafts[0].pricing_preview.is_none());
         drop(store);
         std::fs::remove_file(path).ok();
     }
@@ -5529,7 +5633,8 @@ mod cached_reception_roundtrip_tests {
         source.drafts[0].pricing_preview.as_mut().unwrap()["pendingRecipients"]=
             json!([{"recipientId":"r1","product":"yes",
                 "freight":true,"vat":false}]);
-        assert!(validate_source(&source).is_err());
+        assert!(validate_source(&source).is_ok());
+        assert!(cacheable_quotes(&source,0)[0].is_none());
     }
 }
 
