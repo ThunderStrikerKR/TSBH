@@ -8,7 +8,6 @@ use std::sync::OnceLock;
 
 const VERSION:&str="3";
 const VERSION_KEY:&str="userAddressSearchVersion";
-pub(crate) const PAGE:usize=30;
 const MAX_ROUTE:usize=2048;
 const MAX_CANDIDATES:usize=8192;
 const MAX_NAMES:usize=128;
@@ -1163,18 +1162,6 @@ pub(crate) fn search(raw:&str)->Result<SearchResult,String>{
         None=>(String::new(),false),
     };
     Ok(SearchResult{rows,data_date,archive_chain,detail_address,detail_pending,refine})
-}
-
-/// A subsequent page only checks the installed snapshot. No candidate
-/// lookup, ranking or sorting is repeated; the chooser owns the rows.
-pub(crate) fn confirm_search_snapshot(date:&str,chain:&str)->Result<(),String>{
-    let mut conn=open_read()?;
-    let tx=conn.transaction().map_err(db_error)?;
-    let (current_date,current_chain)=search_snapshot(&tx)?;
-    if current_date!=date||current_chain!=chain{
-        return Err("주소 자료가 변경되었습니다. 다시 검색하세요.".into())
-    }
-    Ok(())
 }
 
 /// Re-read the selected official identity in one current snapshot. The

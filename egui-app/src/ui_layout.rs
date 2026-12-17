@@ -9,7 +9,7 @@ use crate::table::management_table_data_width;
 
 pub(crate) mod geometry;
 pub(crate) mod pixel_paint;
-use geometry::{aligned_rect,AlignedUiBuilderExt,SharedAllocationExt,SharedUiClipExt,
+use geometry::{aligned_rect,AlignedUiBuilderExt,SharedAllocationExt,SharedUiClipExt,SharedPainterClipExt,
     set_fixed_height,CardWidthPolicy,UiWidthPolicyExt};
 
 #[cfg(test)]
@@ -317,7 +317,7 @@ const SEARCH_ACTION_WIDTH:f32=96.0;
 
 // The two search toolbars share one measured caption budget per render.
 fn search_action_width(ctx:&egui::Context,style:&egui::Style)->f32{
-    ["검색","더 보기","다시 검색"].into_iter()
+    ["검색","다시 검색"].into_iter()
         .map(|text|crate::button::registry_action_width_at(ctx,style,text,theme::ButtonRole::Standard,SEARCH_ACTION_WIDTH))
         .fold(0.0,f32::max)
 }
@@ -335,7 +335,7 @@ pub(crate) fn search_body<R>(ui:&mut Ui,height:f32,contents:impl FnOnce(&mut Ui,
     let button_width=search_action_width(ui.ctx(),ui.style());
     let stacked=search_action_stacked(ui.available_width(),button_width);
     let list_height=(height-search_action_height(theme::INPUT_HEIGHT,stacked)
-        -search_action_height(theme::ACTION_STANDARD_HEIGHT,stacked)-2.0*theme::SPACE_8).max(1.0);
+        -theme::ACTION_STANDARD_HEIGHT-2.0*theme::SPACE_8).max(1.0);
     fixed_row(ui,Vec2::new(ui.available_width(),height),Layout::top_down(Align::Min),|body|
         contents(body,list_height,button_width)).1
 }
@@ -376,16 +376,12 @@ pub(crate) fn search_input_row<S>(ui:&mut Ui,state:&mut S,button_width:f32,
     })
 }
 
-/// The result status role owns severity ink and the optional continuation action.
-pub(crate) fn search_status_row(ui:&mut Ui,status:&str,has_error:bool,more:Option<bool>,button_width:f32)->bool{
+/// Search status stays above the scroll viewport, without a continuation button.
+pub(crate) fn search_status_row(ui:&mut Ui,status:&str,has_error:bool){
     let ink=if has_error{theme::message_ink(theme::MessageInkRole::Danger)}
         else{theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
-    search_action_row(ui,theme::ACTION_STANDARD_HEIGHT,button_width,|row,leading,width|{
-        fixed_status_slot(row,leading,theme::ACTION_STANDARD_HEIGHT,Some(status),Some(status),ink);
-        row.add_space(theme::SPACE_8);
-        more.is_some_and(|enabled|
-            crate::button::action_with_min_width(row,"더 보기",theme::ButtonRole::Standard,enabled,width).clicked())
-    })
+    fixed_status_slot(ui,ui.available_width(),theme::ACTION_STANDARD_HEIGHT,Some(status),Some(status),ink);
+    ui.add_space(theme::SPACE_8);
 }
 
 /// Selected-address header separates postal metadata from transient status.
@@ -454,59 +450,110 @@ pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f
     (height,button_width)
 }
 
-pub(crate) fn search_result_metadata(ui:&mut Ui,postcode:&str,building:&str,similar:bool){
-    let width=ui.available_width().max(1.0);
-    let pad=theme::SPACE_8.min(width*0.25);
-    let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
-    let label_width=typography::field_label_galley(ui,"우편번호").size().x+theme::SPACE_8;
-    let value_width=(width-2.0*pad-label_width).max(1.0);
-    for (label,value) in [("우편번호",postcode),("건물명",building)]{
-        if value.is_empty(){continue;}
-        let label=typography::field_label_galley(ui,label);
-        let value=ui.painter().layout(value.to_owned(),typography::body_font(),ink,value_width);
-        let height=label.size().y.max(value.size().y)+2.0*theme::SPACE_4;
-        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
-        let y=rect.top()+theme::SPACE_4;
-        ui.painter().galley(egui::pos2(rect.left()+pad,y),label,ink);
-        ui.painter().galley(egui::pos2(rect.left()+pad+label_width,y),value,ink);
-    }
-    if similar{
-        let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
-        let note=ui.painter().layout("유사한 주소".to_owned(),typography::metadata_font(),ink,(width-2.0*pad).max(1.0));
-        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,note.size().y),Sense::hover());
-        ui.painter().galley(rect.min+Vec2::new(pad,0.0),note,ink);
-    }
+/// Keep bounded results scrollable without creating widgets for offscreen rows.
+pub(crate) fn search_result_viewport(ui:&mut Ui,height:f32,
+    rows:impl Iterator<Item=(usize,bool,bool)>,mut render:impl FnMut(&mut Ui,usize)){
+    fixed_result_viewport(ui,"address-results",height,|list|{
+        list.spacing_mut().item_spacing.y=0.0;
+        let mut skipped=0.0;
+        for (index,(count,similar,force)) in rows.enumerate(){
+            let row_height=search_result_height(count,similar);
+            let top=list.cursor().top()+skipped;
+            if !force&&(top+row_height<list.clip_rect().top()||top>list.clip_rect().bottom()){
+                skipped+=row_height;continue;
+            }
+            if skipped>0.0{list.shared_allocate_space(Vec2::new(0.0,skipped));skipped=0.0;}
+            render(list,index);
+        }
+        if skipped>0.0{list.shared_allocate_space(Vec2::new(0.0,skipped));}
+    });
 }
 
-/// Each selectable address owns its wrapped text and native hit target.
-/// The screen supplies only display data and selection/permission state.
-pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,first:bool,
-    selected:bool,enabled:bool)->egui::Response{
+/// A search hit occupies one grouped row. Only alternate official address
+/// forms get separate hit targets; postal and building columns span all forms.
+const ADDRESS_RESULT_LINE:f32=25.0;
+fn search_result_height(form_count:usize,similar:bool)->f32{
+    2.0*theme::SPACE_8 + form_count.max(2) as f32*ADDRESS_RESULT_LINE
+        + if similar{ADDRESS_RESULT_LINE}else{0.0}
+}
+
+pub(crate) struct SearchResultLine<'a>{
+    pub(crate) id:egui::Id,
+    pub(crate) caption:&'a str,
+    pub(crate) address:&'a str,
+    pub(crate) selected:bool,
+    pub(crate) primary:bool,
+}
+
+fn paint_search_result_text(ui:&Ui,rect:Rect,text:&str,font:egui::FontId,ink:Color32,
+    max_rows:usize,centered:bool)->bool{
+    let mut job=egui::text::LayoutJob::simple(text.to_owned(),font,ink,rect.width().max(1.0));
+    job.wrap.max_rows=max_rows;
+    job.wrap.break_anywhere=true;
+    let galley=ui.fonts_mut(|fonts|fonts.layout_job(job));
+    let left=if centered{rect.center().x-galley.size().x*0.5}else{rect.left()};
+    let origin=egui::pos2(left,rect.center().y-galley.size().y*0.5);
+    let clipped=galley.elided||galley.size().x>rect.width()||galley.size().y>rect.height();
+    ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).galley(origin,galley,ink);
+    clipped
+}
+
+pub(crate) fn search_result_row(ui:&mut Ui,postcode:&str,building:&str,similar:bool,
+    lines:&[SearchResultLine<'_>],enabled:bool,first:bool)->Vec<egui::Response>{
     let width=ui.available_width().max(1.0);
-    let pad=theme::SPACE_8;
-    if first{ui.add_space(theme::SPACE_8);}
-    let address_width=(width-2.0*pad).max(1.0);
-    let selection=crate::highlight::palette(crate::highlight::Role::Selected);
-    let main_ink=if selected{selection.ink.unwrap_or_else(||
-        theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))}
-        else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-    let address=ui.painter().layout(address.to_owned(),typography::body_font(),main_ink,address_width);
-    let content_height=address.size().y;
-    let height=(2.0*pad+content_height).max(theme::INPUT_HEIGHT);
-    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
-    let response=ui.interact(rect,id,if enabled{Sense::click()}else{Sense::hover()});
-    crate::table::paint_management_table_row_rule(ui.painter(),rect);
-    if selected{
-        crate::highlight::paint(ui,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
-    }else if enabled&&response.has_focus(){
-        crate::highlight::paint_outline(ui.painter(),rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Focus);
-    }else if enabled&&response.hovered(){
-        crate::highlight::paint(ui,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
+    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,search_result_height(lines.len(),similar)),Sense::hover());
+    let pad=theme::SPACE_8.min(width*0.045);
+    let zip_width=64.0_f32.min(width*0.25);
+    let building_width=(width*0.22).clamp(48.0,164.0).min(width*0.30);
+    let zip=Rect::from_min_max(rect.min+Vec2::new(pad,pad),
+        egui::pos2(rect.left()+pad+zip_width,rect.bottom()-pad));
+    let building_rect=Rect::from_min_max(egui::pos2(rect.right()-building_width,rect.top()+pad),
+        rect.max-Vec2::new(pad,pad));
+    let left=zip.right()+pad;
+    let divider=building_rect.left()-pad;
+    let right=(divider-pad).max(left);
+    let value=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+    let secondary=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
+    let mut responses=Vec::with_capacity(lines.len());
+    for (index,line) in lines.iter().enumerate(){
+        let top=rect.top()+pad+index as f32*ADDRESS_RESULT_LINE;
+        let bottom=top+ADDRESS_RESULT_LINE;
+        let hit=if index==0{rect}else{Rect::from_min_max(
+            egui::pos2(left-pad,top),egui::pos2(divider,if !similar&&index+1==lines.len(){rect.bottom()}else{bottom}))};
+        let response=ui.interact(hit,line.id,if enabled{Sense::click()}else{Sense::hover()});
+        if line.selected{
+            crate::highlight::paint(ui,hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
+        }else if enabled&&response.has_focus(){
+            crate::highlight::paint_outline(ui.painter(),hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::Focus);
+        }else if enabled&&response.hovered(){
+            crate::highlight::paint(ui,hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
+        }
+        let text_rect=Rect::from_min_max(egui::pos2(left,top),egui::pos2(right,bottom));
+        let text=if line.primary{std::borrow::Cow::Borrowed(line.address)}
+            else{std::borrow::Cow::Owned(format!("{}  {}",line.caption,line.address))};
+        let overflow=paint_search_result_text(ui,text_rect,&text,
+            if line.primary{typography::address_detail_primary_font()}else{typography::body_font()},
+            if line.primary{value}else{secondary},1,false);
+        responses.push(overflow_tooltip(response,overflow,&text));
     }
-    let painter=ui.painter();
-    let y=rect.center().y-content_height*0.5;
-    painter.galley(egui::pos2(rect.left()+pad,y),address,main_ink);
-    response
+    if !first{crate::table::paint_management_table_row_rule(ui.painter(),
+        Rect::from_min_max(rect.min-Vec2::new(0.0,1.0),egui::pos2(rect.right(),rect.top())));}
+    let build_divider=Rect::from_min_max(egui::pos2(divider,building_rect.top()),egui::pos2(divider,building_rect.bottom()));
+    ui.painter().vline(build_divider.left(),build_divider.y_range(),ui.visuals().widgets.noninteractive.bg_stroke);
+    let _=paint_search_result_text(ui,zip,postcode,typography::body_font(),value,1,true);
+    if similar{
+        let note=Rect::from_min_max(egui::pos2(left,rect.bottom()-pad-ADDRESS_RESULT_LINE),
+            egui::pos2(right,rect.bottom()-pad));
+        let _=paint_search_result_text(ui,note,"유사한 주소",typography::metadata_font(),secondary,1,false);
+    }
+    if !building.is_empty(){
+        let overflow=paint_search_result_text(ui,building_rect,building,typography::body_font(),value,2,false);
+        if overflow{
+            let response=ui.interact(building_rect,ui.id().with((lines[0].id,"building")),Sense::hover());
+            let _=overflow_tooltip(response,true,building);
+        }
+    }
+    responses
 }
 
 /// Shared management page viewport; no reserved footer or detached actions.

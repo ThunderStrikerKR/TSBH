@@ -137,10 +137,16 @@ pub(crate) fn form_selection_controls<'a,'label>(ui:&mut Ui,label:impl Into<crat
 pub(super) fn form_checkbox_controls(ui:&mut Ui,label:&str,value:&mut bool)->egui::Response{
     FieldRow::Editor.render(ui,label,60.0,|line|crate::checkbox::checkbox(line,value,"",true))
 }
-pub(super) fn form_binary_switch(ui:&mut Ui,label:&str,choices:[&str;2],left_selected:&mut bool)->egui::Response{
+pub(super) fn form_binary_switch(ui:&mut Ui,label:&str,choices:[&str;2],left_selected:&mut bool)->bool{
     FieldRow::Editor.render(ui,label,60.0,|line|{
         let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
-        crate::ui_primitives::binary_choice_switch(line,label,choices,left_selected,width)
+        let options=[(choices[0],*left_selected,true),(choices[1],!*left_selected,true)];
+        // Preserve Space/Enter toggling in the settings switch.
+        let Some(index)=crate::button::joined_choice_options(line,&options,width*0.5,true)else{return false};
+        let selected=index==0;
+        let changed=selected!=*left_selected;
+        *left_selected=selected;
+        changed
     })
 }
 pub(super) fn form_percent_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,value:&mut String)->egui::Response{

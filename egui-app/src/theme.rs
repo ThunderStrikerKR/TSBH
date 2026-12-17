@@ -33,6 +33,7 @@ const DISABLED_ACTION_BG: Color32 = Color32::from_rgb(30, 30, 30);
 const DISABLED_ACTION_TEXT: Color32 = Color32::from_rgb(124, 124, 124);
 const DISABLED_ACTION_BORDER: Color32 = Color32::from_rgb(55, 55, 55);
 const RAISED: Color32 = Color32::from_rgb(41, 41, 41);
+const SELECTED_BUTTON_BG: Color32 = Color32::from_rgb(51, 51, 51);
 // One component-wide floating feedback style; management screens never define
 // independent toast backgrounds, dimensions, type sizes or offsets.
 const FLOATING_NOTICE_BG: Color32 = RAISED;
@@ -890,6 +891,7 @@ pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->Surface
         NavigationSegment=>(INPUT,Color32::TRANSPARENT),
     };
     let (fill,border)=match (role,state){
+        (Button,VisualState::Selected)=>(SELECTED_BUTTON_BG,BORDER),
         (FieldAction|Button,VisualState::Disabled)=>(DISABLED_ACTION_BG,DISABLED_ACTION_BORDER),
         (NavigationSegment,VisualState::Disabled)=>(RECEPTION_RECIPIENT_NAV_DISABLED_BG,Color32::TRANSPARENT),
         (WorkflowCard,VisualState::Selected)=>(WORKFLOW_SELECTED_BG,WORKFLOW_CARD_BORDER),
@@ -935,13 +937,6 @@ pub(crate) fn role_surface_frame(role:SurfaceRole,state:VisualState,radius:u8)->
             color:shadow_ink(112),
         })
     }else{frame}
-}
-
-/// Inline binary choices reuse the navigation accent, not the navigation widget.
-pub(crate) fn binary_choice_colors(selected:bool,enabled:bool)->(Color32,Color32){
-    let fill=if selected{ACTIVE_NAVIGATION_BG}else{Color32::TRANSPARENT};
-    let ink=if !enabled{DISABLED_ACTION_TEXT}else if selected{TEXT}else{NAVIGATION_REST_TEXT};
-    (fill,ink)
 }
 
 pub(crate) fn button_visual(

@@ -325,7 +325,7 @@ pub(crate) fn reception_recipient_fields_with_search(
         worksheet_labeled_grid_row(fields,"기본주소",label_width,|line|{
             let button_width=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
             let width=(line.available_width()-button_width-theme::RECIPIENT_LABEL_GAP).max(1.0);
-            recipient_read_field(line,&mut base,width,1,active);
+            crate::input::compact_text_field(line,&mut base,width,false);
             search_clicked=crate::button::action_with_min_width(line,"주소 검색",theme::ButtonRole::Standard,enabled,button_width).clicked();
         });
         let address=worksheet_labeled_grid_row(fields,"상세주소",label_width,|line|
@@ -596,7 +596,7 @@ pub fn reception_item_origin_action_editable(ui:&mut Ui,dispatch_origin:Option<&
         let button=|ui:&mut Ui,id:&str,label:&str,position:Option<bool>|{
             let active=known==Some(id);
             let review=active&&crate::one_touch::stage(ui).freight();
-            let response=crate::button::dispatch_origin(ui,label,active,editable,crate::highlight::freight_role(false,review),position);
+            let response=crate::button::dispatch_origin(ui,label,active,editable,crate::highlight::freight_role(false,review),position,42.0);
             #[cfg(test)]
             crate::ui_test_support::record("dispatch button",response.rect);
             response

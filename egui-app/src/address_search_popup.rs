@@ -3,7 +3,7 @@
 //! applying it. The shared chooser never saves a business record.
 use crate::{button,input,overlay,popup,theme,ui_layout};
 use crate::latest_job::LatestJob;
-use crate::address_search::{self,Candidate,SearchResult,PAGE};
+use crate::address_search::{self,Candidate,SearchResult};
 use eframe::egui::{self,Align,Context,Id,Rect,Ui,Vec2};
 use serde_json::Value;
 use std::time::{Duration,Instant};
@@ -14,8 +14,8 @@ const PREFERRED_HEIGHT:f32=620.0;
 
 pub(crate) enum Choice{Cancelled,Selected(Value)}
 #[derive(Clone,Copy,PartialEq,Eq)]
-enum Request{First,More,Verify}
-enum Answer{Search(SearchResult),MoreConfirmed,Verified(Value)}
+enum Request{First,Verify}
+enum Answer{Search(SearchResult),Verified(Value)}
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 enum AddressForm{Road,Lot,Related}
@@ -58,7 +58,6 @@ pub(crate) struct AddressSearchPopup{
     request:Option<Request>,
     due:Option<Instant>,
     items:Vec<(u8,Candidate)>,
-    visible_count:usize,
     selected:Option<usize>,
     data_date:String,
     archive_chain:String,
@@ -132,13 +131,13 @@ impl AddressSearchPopup{
             query_detail:String::new(),detail_pending:false,verified:None,
             job:LatestJob::default(),request:None,
             due:(!initial.trim().is_empty()).then(Instant::now),items:Vec::new(),
-            visible_count:0,selected:None,data_date:String::new(),archive_chain:String::new(),
+            selected:None,data_date:String::new(),archive_chain:String::new(),
             detail_address:String::new(),refine:false,verify_error:None,error:None,
             focus_search:true,composing:false,scroll_selected:false,list_epoch:0}
     }
     fn reset_results(&mut self){
         self.job.invalidate();
-        self.request=None;self.due=None;self.items=Vec::new();self.visible_count=0;self.selected=None;
+        self.request=None;self.due=None;self.items=Vec::new();self.selected=None;
         self.data_date.clear();self.archive_chain.clear();self.query_detail.clear();self.detail_address.clear();
         self.verify_error=None;self.refine=false;self.detail_pending=false;self.error=None;self.scroll_selected=false;
         self.form=AddressForm::Road;self.cursor=None;self.detail_open=false;self.focus_detail=false;self.verified=None;
@@ -158,15 +157,6 @@ impl AddressSearchPopup{
         self.request=Some(Request::First);
         self.error=None;
         self.job.submit(ctx.clone(),move||address_search::search(&query).map(Answer::Search));
-    }
-    fn more(&mut self,ctx:&Context){
-        if self.selection_locked()||self.job.pending()||self.due.is_some()||self.visible_count>=self.items.len(){return}
-        let date=self.data_date.clone();
-        let chain=self.archive_chain.clone();
-        self.request=Some(Request::More);
-        self.error=None;
-        self.job.submit(ctx.clone(),move||address_search::confirm_search_snapshot(&date,&chain)
-            .map(|_|Answer::MoreConfirmed));
     }
     fn poll(&mut self){
         let Some(answer)=self.job.poll()else{return};
@@ -190,11 +180,7 @@ impl AddressSearchPopup{
                 self.query_detail=result.detail_address;
                 self.detail_pending=result.detail_pending;
                 self.items=result.rows;
-                self.visible_count=PAGE.min(self.items.len());
                 self.refine=result.refine;
-            }
-            (Request::More,Ok(Answer::MoreConfirmed))=>{
-                self.visible_count=(self.visible_count+PAGE).min(self.items.len());
             }
             _=>{
                 self.reset_results();self.focus_search=true;
@@ -215,7 +201,6 @@ impl AddressSearchPopup{
         if let Some(error)=&self.error{return error.clone()}
         if self.job.pending(){
             return if self.request==Some(Request::Verify){"선택 주소 확인 중…".into()}
-                else if self.request==Some(Request::More){format!("{}건 표시 / 추가 표시 확인 중…",self.visible_count)}
                 else{"주소 검색 중…".into()}
         }
         if self.due.is_some(){return "주소 검색 중…".into()}
@@ -223,15 +208,15 @@ impl AddressSearchPopup{
         if self.detail_pending{
             return if self.items.is_empty(){"기본주소와 상세주소를 확인하고 다시 검색하세요.".into()}
                 else if self.detail_address.trim().is_empty(){
-                    format!("{}건 표시 / 상세주소 입력 필요",self.visible_count)
-                }else{format!("{}건 표시 / 입력한 상세주소 확인",self.visible_count)}
+                    format!("{}건 표시 / 상세주소 입력 필요",self.items.len())
+                }else{format!("{}건 표시 / 입력한 상세주소 확인",self.items.len())}
         }
         if self.refine{
             return if self.items.is_empty(){"지역명이나 건물번호를 추가해 주세요.".into()}
-                else{format!("{}건 표시 / 지역명 추가 권장",self.visible_count)}
+                else{format!("{}건 표시 / 지역명 추가 권장",self.items.len())}
         }
         if self.items.is_empty(){return "검색 결과가 없습니다.".into()}
-        format!("{}건 표시",self.visible_count)
+        format!("{}건 표시",self.items.len())
     }
     // A known original suffix is only an initial value for the same
     // official address. Never infer a detail from an unrelated address.
@@ -262,7 +247,7 @@ impl AddressSearchPopup{
     }
     fn selectable(&self)->bool{
         self.detail_open&&self.results_ready()
-            &&self.selected.filter(|&i|i<self.visible_count).and_then(|i|self.items.get(i))
+            &&self.selected.and_then(|i|self.items.get(i))
                 .is_some_and(|(_,item)|self.form.address(item).is_some())
             &&(!self.detail_pending||!self.detail_address.trim().is_empty())
     }
@@ -277,12 +262,12 @@ impl AddressSearchPopup{
         self.job.submit(ctx.clone(),move||address_search::verify_selection(&candidate,&date,&chain,form,&detail).map(Answer::Verified));
     }
     fn choices(&self)->impl Iterator<Item=ResultTarget>+'_{
-        self.items.iter().take(self.visible_count).enumerate()
+        self.items.iter().enumerate()
             .flat_map(|(index,(_,item))|available_forms(item).map(move |form|(index,form)))
     }
     fn select(&mut self,target:ResultTarget){
         let (index,form)=target;
-        if !self.results_ready()||index>=self.visible_count{return}
+        if !self.results_ready(){return}
         let Some((_,item))=self.items.get(index)else{return};
         if form.address(item).is_none(){return}
         if self.selected!=Some(index){
@@ -414,7 +399,7 @@ impl AddressSearchPopup{
                                     let egui::Event::Key{key,pressed:true,modifiers,..}=event else{return true};
                                     if *modifiers!=egui::Modifiers::NONE{return true}
                                     match key{
-                                        egui::Key::ArrowDown|egui::Key::ArrowUp if self.visible_count>0=>{
+                                        egui::Key::ArrowDown|egui::Key::ArrowUp if !self.items.is_empty()=>{
                                             step=Some(*key==egui::Key::ArrowDown);false
                                         }
                                         egui::Key::Enter if focused=>{immediate=true;false}
@@ -449,33 +434,42 @@ impl AddressSearchPopup{
                             }
                         }
                         let status=self.status();
-                        let more=(self.visible_count<self.items.len()).then_some(
-                            !self.selection_locked()&&!self.job.pending()&&self.due.is_none());
-                        if ui_layout::search_status_row(body,&status,self.error.is_some(),more,button_width){self.more(ctx);}
+                        ui_layout::search_status_row(body,&status,self.error.is_some());
                         let epoch=self.list_epoch;
                         let enabled=self.results_ready()&&!guard;
                         let mut clicked=None;
+                        let scroll_target=self.cursor.filter(|_|self.scroll_selected);
+                        let rows=self.items.iter().enumerate().map(|(index,(score,item))|
+                            (available_forms(item).count(),*score>=6,scroll_target.is_some_and(|(i,_)|i==index)));
+                        let mut scrolled=false;
                         body.push_id(epoch,|body|{
-                            ui_layout::fixed_result_viewport(body,"address-results",list_height,|list|{
-                                for (index,(score,item)) in self.items.iter().take(self.visible_count).enumerate(){
-                                    for (line,form) in available_forms(item).enumerate(){
+                            ui_layout::search_result_viewport(body,list_height,rows,|list,index|{
+                                let (score,item)=&self.items[index];
+                                    let forms=available_forms(item).collect::<Vec<_>>();
+                                    let lines=forms.iter().map(|&form|ui_layout::SearchResultLine{
+                                        id:result_id(epoch,(index,form)),caption:form.label(),
+                                        address:form.address(item).unwrap_or_default(),
+                                        selected:self.selected==Some(index)&&self.form==form,
+                                        primary:form==AddressForm::Road,
+                                    }).collect::<Vec<_>>();
+                                    let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
+                                    let responses=ui_layout::search_result_row(list,postcode,&item.building,*score>=6,&lines,enabled,index==0);
+                                    for (form,response) in forms.into_iter().zip(responses){
                                         let target=(index,form);
-                                        let id=result_id(epoch,target);
-                                        let selected=self.selected==Some(index)&&self.form==form;
-                                        let address=format!("{}  {}",form.label(),form.address(item).unwrap_or(""));
-                                        let response=ui_layout::search_result_row(list,id,&address,line==0,selected,enabled);
                                         if response.clicked()&&enabled{clicked=Some(target);}
-                                        if self.cursor==Some(target)&&self.scroll_selected&&enabled{
-                                            response.request_focus();
-                                            response.scroll_to_me(Some(Align::Center));
-                                            self.scroll_selected=false;
+                                        if self.cursor==Some(target)&&scroll_target.is_some()&&enabled{
+                                            if list.clip_rect().contains(response.rect.center()){
+                                                response.request_focus();
+                                                scrolled=true;
+                                            }else{
+                                                list.scroll_to_rect(response.rect,Some(Align::Center));
+                                                list.ctx().request_repaint();
+                                            }
                                         }
                                     }
-                                    let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
-                                    ui_layout::search_result_metadata(list,postcode,&item.building,*score>=6);
-                                }
                             });
                         });
+                        if scrolled{self.scroll_selected=false;}
                         if let Some(target)=clicked{self.select(target);}
                         if self.detail_open{ctx.request_repaint();}
                         });
@@ -509,7 +503,6 @@ mod address_popup_interaction_tests{
         let mut chooser=AddressSearchPopup::new("",None,&Value::Null);
         chooser.data_date="test".into();
         chooser.items=vec![(0,Candidate::ui_test_fixture()),(0,Candidate::ui_test_fixture())];
-        chooser.visible_count=2;
         chooser.due=None;
         chooser.select((0,AddressForm::Road));
         chooser.detail_address="301호".into();
@@ -530,7 +523,6 @@ mod address_popup_interaction_tests{
         chooser.query="경의로75번길".into();
         chooser.data_date="synthetic".into();
         chooser.items=vec![(0,Candidate::ui_test_fixture())];
-        chooser.visible_count=1;
         chooser.due=None;
         let draw=|chooser:&mut AddressSearchPopup,events:Vec<egui::Event>|{
             ctx.run(egui::RawInput{screen_rect:Some(area),events,..Default::default()},|ctx|{
@@ -555,16 +547,16 @@ mod address_popup_interaction_tests{
         };
         for _ in 0..4{let _=draw(&mut chooser,vec![]);}
         let out=draw(&mut chooser,vec![]);
-        let road="도로명  경기도 의정부시 경의로75번길 54";
-        let base="경기도 의정부시 경의로75번길 54";
-        let postal_label=visible_rect(&out,"우편번호");
-        let building_label=visible_rect(&out,"건물명");
+        let road="경기도 의정부시 경의로75번길 54";
+        let base=road;
         let postal_value=visible_rect(&out,"11652");
         let building_value=visible_rect(&out,"재훈빌라");
-        assert!((postal_label.left()-building_label.left()).abs()<=0.5);
-        assert!((postal_value.left()-building_value.left()).abs()<=0.5);
-        assert!(postal_label.right()<postal_value.left());
-        assert!(postal_value.bottom()<=building_value.top());
+        let road_rect=visible_rect(&out,road);
+        assert!(postal_value.right()<road_rect.left());
+        assert!(road_rect.right()<building_value.left());
+        assert!((postal_value.center().y-building_value.center().y).abs()<=0.5);
+        assert!(postal_value.center().y>road_rect.center().y);
+        assert!(painted_text_rects(&out,"더 보기").is_empty());
         assert!(painted_text_rects(&out,"적용").is_empty(),"search stage does not expose apply");
         assert!(painted_text_rects(&out,"다시 검색").is_empty());
         assert!(visible_rect(&out,"검색").bottom()<=visible_rect(&out,road).top()+1.0);
@@ -574,7 +566,6 @@ mod address_popup_interaction_tests{
         assert!(ctx.memory(|m|m.has_focus(Id::new((WINDOW,"detail")))));
         let detail=draw(&mut chooser,vec![]);
         assert!(painted_text_rects(&detail,"검색").is_empty(),"detail stage must not retain search controls");
-        assert!(painted_text_rects(&detail,road).is_empty(),"detail stage must not retain result rows");
         let postcode=visible_rect(&detail,"11652");
         let address=visible_rect(&detail,base);
         let building=visible_rect(&detail,"재훈빌라");
@@ -600,12 +591,50 @@ mod address_popup_interaction_tests{
         for _ in 0..4{let _=draw(&mut chooser,vec![]);}
         let out=draw(&mut chooser,vec![]);
         assert!(painted_text_rects(&out,"적용").is_empty());
-        assert!(painted_text_rects(&out,base).is_empty(),"returned search must not retain the detail-stage address");
+        assert!(painted_text_rects(&out,"상세주소").is_empty(),"returned search must not retain the detail editor");
         let _=visible_rect(&out,"검색");
         click(&mut chooser,visible(&out,road));
         assert!(chooser.detail_open);
         assert_eq!(chooser.detail_address,"101호");
         assert!(chooser.request.is_none());
+    }
+
+    #[test]
+    fn long_search_scrolls_past_old_page_and_preserves_lot_selection(){
+        let ctx=test_context();
+        ctx.style_mut(|style|style.scroll_animation=egui::style::ScrollAnimation::none());
+        let area=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(780.0,620.0));
+        let mut chooser=AddressSearchPopup::new("",None,&Value::Null);
+        chooser.finish_request(Request::First,Ok(Answer::Search(SearchResult{
+            rows:(0..80).map(|i|{
+                let mut item=Candidate::ui_test_fixture();
+                item.road=format!("관측용 도로 {i}");
+                item.jibun=format!("관측용 지번 {i}");
+                (0,item)
+            }).collect(),data_date:"fixture".into(),archive_chain:"fixture".into(),
+            detail_address:String::new(),detail_pending:false,refine:false,
+        })));
+        let draw=|chooser:&mut AddressSearchPopup,events:Vec<egui::Event>|{
+            ctx.run(egui::RawInput{screen_rect:Some(area),events,..Default::default()},|ctx|{
+                assert!(chooser.show(ctx,area,false).is_none());
+            })
+        };
+        let _=draw(&mut chooser,vec![]);
+        let visible=draw(&mut chooser,vec![]);
+        assert!(painted_text_rects(&visible,"관측용 도로 70").is_empty());
+        assert!(painted_text_rects(&visible,"80건 표시").len()==1);
+        assert!(painted_text_rects(&visible,"더 보기").is_empty());
+        chooser.navigate(Some((70,AddressForm::Road)),true);
+        for _ in 0..8{let _=draw(&mut chooser,vec![]);}
+        let target=(70,AddressForm::Lot);
+        assert!(ctx.memory(|m|m.has_focus(result_id(chooser.list_epoch,target))));
+        let _=draw(&mut chooser,vec![egui::Event::Key{
+            key:egui::Key::Enter,physical_key:None,pressed:true,repeat:false,
+            modifiers:egui::Modifiers::NONE,
+        }]);
+        assert!(chooser.detail_open);
+        assert_eq!(chooser.selected,Some(70));
+        assert_eq!(chooser.form,AddressForm::Lot);
     }
 
     use serde_json::json;

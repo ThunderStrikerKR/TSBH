@@ -637,11 +637,11 @@ pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:b
     response
 }
 
-/// Dispatch-origin toggle; the reception row retains its business selection and highlight.
-pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>,left_segment:Option<bool>)->Response{
+/// Shared bordered option, standalone or one half of a joined pair.
+pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>,left_segment:Option<bool>,min_width:f32)->Response{
     let effective_enabled=editable&&right.is_enabled();
     let response=right.scope(|ui|{
-        let fill=if selected{theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Normal).fill}else{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill};
+        let fill=if selected{theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Selected).fill}else{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill};
         let stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,
             if selected{theme::border_ink(theme::BorderRole::Focus)}else{theme::border_ink(theme::BorderRole::Divider)});
         let mut corners=crate::highlight::Geometry::Control.corners();
@@ -653,7 +653,7 @@ pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bo
         let mut button=egui::Button::new(typography::action_label(
             label,typography::FONT_STANDARD_ACTION,false,
             if selected{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)}
-        )).min_size(Vec2::new(42.0,theme::ACTION_STANDARD_HEIGHT))
+        )).min_size(Vec2::new(min_width,theme::ACTION_STANDARD_HEIGHT))
          .corner_radius(corners);
         if effective_enabled{crate::highlight::action_widget(ui,fill,stroke,(false,emphasis));}
         else{button=button.fill(fill).stroke(stroke);}
@@ -816,20 +816,33 @@ pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<u
     navigation_strip(ui,labels,false,false)
 }
 
-/// A joined pair with a square shared edge and rounded outer ends.
-pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool);2])->Option<usize>{
+/// Joined choices use the same border, selected fill and seam as dispatch origins.
+pub(crate) fn joined_choice_options(
+    ui:&mut Ui,labels:&[(&str,bool,bool);2],min_width:f32,keyboard_toggle:bool
+)->Option<usize>{
     let mut pressed=None;
-    ui.scope(|bar|{
+    let group=ui.scope(|bar|{
         bar.spacing_mut().item_spacing.x=0.0;
-        let narrow=bar.available_width()<theme::reception_delivery_tabs_compact_width();
-        for (i,&(title,active,enabled)) in labels.iter().enumerate(){
-            let role=if active{ButtonRole::ActiveManagementTab}else{ButtonRole::ManagementTab};
-            let label=if narrow{title.trim_end_matches(" 정보")}else{title};
-            let edge=if i==0{crate::highlight::Geometry::DateLeading}else{crate::highlight::Geometry::DateTrailing};
-            if action_with_palette(bar,label,role,enabled,0.0,false,None,None,Some(edge)).clicked(){pressed=Some(i);}
+        for (i,&(label,active,enabled)) in labels.iter().enumerate(){
+            let option=dispatch_origin(bar,label,active,enabled,None,Some(i==0),min_width);
+            if option.clicked(){
+                let pointer=option.clicked_by(egui::PointerButton::Primary);
+                if pointer{option.request_focus();}
+                pressed=if keyboard_toggle&&!pointer{labels.iter().position(|(_,active,enabled)|!*active&&*enabled)}else{Some(i)};
+            }
         }
     });
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("segmented frame",group.response.rect,ui.clip_rect(),None);
+    let _=group;
     pressed
+}
+
+pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool);2])->Option<usize>{
+    let narrow=ui.available_width()<theme::reception_delivery_tabs_compact_width();
+    let labels=labels.map(|(title,active,enabled)|
+        (if narrow{title.trim_end_matches(" 정보")}else{title},active,enabled));
+    joined_choice_options(ui,&labels,42.0,false)
 }
 
 pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
