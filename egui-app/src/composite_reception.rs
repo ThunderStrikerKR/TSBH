@@ -1,5 +1,5 @@
 //! Shared reception forms, item and freight rows, actions and totals.
-use crate::ui_layout::geometry::SharedPainterClipExt as _;
+use crate::ui_layout::geometry::{AlignedUiBuilderExt as _,SharedPainterClipExt as _,SharedUiClipExt as _};
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use eframe::egui::{self,Align,Layout,Rect,Response,Sense,Stroke,Ui,Vec2};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
@@ -25,6 +25,38 @@ pub(crate) fn intake_heading(ui:&mut Ui,title:&str)->Response{
 /// allows narrow reception panes to grow within their own scroll area.
 pub(crate) fn intake_description(ui:&mut Ui,message:&str)->Response{
     ui.add(egui::Label::new(typography::caption(message)).wrap())
+}
+
+const OCR_REVIEW_CAUTION:&str="이미지 분석기가 글자를 잘못 읽을 수 있습니다. 적용 전에 반드시 원본 이미지와 대조하세요.";
+
+fn ocr_review_caution_galley(ui:&Ui,width:f32)->std::sync::Arc<egui::Galley>{
+    egui::WidgetText::from(
+        typography::body_with_state(OCR_REVIEW_CAUTION,theme::TextState::ActionRequired).strong()
+    ).into_galley(ui,Some(egui::TextWrapMode::Wrap),width.max(1.0),egui::TextStyle::Body)
+}
+
+pub(crate) fn intake_ocr_caution(ui:&mut Ui)->Response{
+    let galley=ocr_review_caution_galley(ui,ui.available_width());
+    ui.label(galley)
+}
+
+pub(crate) fn ocr_review_caution_height(ui:&Ui,width:f32)->f32{
+    ocr_review_caution_galley(ui,width).size().y.ceil()+1.0
+}
+
+pub(crate) fn ocr_review_caution_in_rect(ui:&mut Ui,rect:Rect){
+    let rect=crate::ui_layout::geometry::aligned_rect(rect);
+    let clip=rect.intersect(ui.clip_rect());
+    ui.scope_builder(
+        egui::UiBuilder::new().id_salt("ocr-review-caution").aligned_max_rect(rect)
+            .layout(Layout::top_down(Align::Max)),
+        |notice|{
+            notice.restrict_shared_clip(clip);
+            notice.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,rect.width());
+            let galley=ocr_review_caution_galley(notice,rect.width());
+            notice.label(galley);
+        }
+    );
 }
 
 /// Reserve the largest actual wrapped caption before drawing any tab.

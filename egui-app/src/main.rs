@@ -203,6 +203,13 @@ impl IntakeMethod{
         "상품과 주문 정보를 직접 입력합니다.",
     ];
     fn index(self)->usize{Self::ALL.iter().position(|method|*method==self).unwrap_or(0)}
+    fn needs_ocr_caution(self,clipboard:clipboard_intake::ClipboardKind)->bool{
+        match self{
+            Self::Folder|Self::Capture=>true,
+            Self::Clipboard=>matches!(clipboard,clipboard_intake::ClipboardKind::Image),
+            Self::Direct=>false,
+        }
+    }
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
 struct IntakeRoute{
@@ -6007,7 +6014,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let dialog_size=dialog_rect.size();
         if let Some(review)=self.ocr_review.as_mut() {
             crate::popup::modal_window(ctx,
-                "OCR 문자 인식 검토","egui-ocr-review",work_area
+                "인식 결과 검토","egui-ocr-review",work_area
             )
                 .pivot(egui::Align2::LEFT_TOP)
                 .fixed_pos(dialog_rect.min)
@@ -6021,7 +6028,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let body_size=crate::popup::modal_master_content_from_ui(
                         ui.available_rect_before_wrap(),dialog_size
                     );
-                    if !crate::popup::modal_master_ocr_body_is_usable(body_size){
+                    let caution_inset=theme::MODAL_MASTER_CONTENT_INSET;
+                    let caution_height=crate::composite_reception::ocr_review_caution_height(
+                        ui,body_size.x-2.0*caution_inset
+                    );
+                    let caution_reserve=caution_height+theme::SPACE_4;
+                    if !crate::popup::modal_master_ocr_body_is_usable(body_size-Vec2::new(0.0,caution_reserve)){
                         // Do not construct split viewports from tiny sizing
                         // frames. The next layout pass will have valid space.
                         ui.ctx().request_repaint();
@@ -6040,17 +6052,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let master=crate::popup::modal_master_layout(
                         bounds,
                         theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
-                        theme::MODAL_FOOTER_HEIGHT,
+                        theme::MODAL_FOOTER_HEIGHT+caution_reserve,
                         theme::MODAL_MASTER_WORKSPACE_GAP
                     );
                     // Layout and hit/clip regions remain in logical points.
                     // The popup master snaps only its painted chrome.
                     let header_rect=crate::ui_layout::geometry::aligned_rect(master.header);
-                    let footer_rect=crate::ui_layout::geometry::aligned_rect(master.footer);
+                    let footer_rect=crate::ui_layout::geometry::aligned_rect(Rect::from_min_max(
+                        egui::pos2(master.footer.left(),master.footer.top()+caution_reserve),
+                        master.footer.max
+                    ));
+                    let caution_rect=Rect::from_min_size(
+                        egui::pos2(master.footer.left()+caution_inset,master.footer.top()),
+                        Vec2::new((master.footer.width()-2.0*caution_inset).max(1.0),caution_height)
+                    );
                     let compare_rect=crate::ui_layout::geometry::aligned_rect(master.workspace);
                     close=crate::popup::modal_master_header_in_rect(
-                        &mut master_ui,header_rect,"OCR 문자 인식 검토",
-                        "원본 이미지와 인식된 텍스트를 대조하고 오타를 수정한 뒤 반영하세요.",
+                        &mut master_ui,header_rect,"인식 결과 검토",
+                        "인식된 텍스트는 직접 수정할 수 있습니다.",
                         "취소",true
                     );
 
@@ -6315,6 +6334,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         &master_ui,compare_rect,frame
                     );
 
+                    crate::composite_reception::ocr_review_caution_in_rect(&mut master_ui,caution_rect);
                     let edited=review.edited_text.trim();
                     let valid=!edited.is_empty() && edited.chars().count()<=20_000;
                     crate::popup::modal_master_footer_in_rect(
@@ -8032,6 +8052,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             }
                         });
                         intake.add_space(theme::SPACE_8);
+                        if self.intake_method.needs_ocr_caution(self.clipboard_monitor.kind()){
+                            crate::composite_reception::intake_ocr_caution(intake);
+                            intake.add_space(theme::SPACE_8);
+                        }
                         if self.intake_method==IntakeMethod::Capture||self.intake_method==IntakeMethod::Clipboard{
                             crate::composite_reception::reception_capture_shortcut_hint(intake);
                         }
@@ -13094,6 +13118,17 @@ mod reception_workflow_admission_integration_tests {
         app.request_folder_intake(&ctx);
         assert!(app.folder_intake_requested);
         assert!(!app.folder_watch.retry_available());
+    }
+
+    #[test]
+    fn ocr_caution_distinguishes_images_from_exact_text_entry(){
+        use clipboard_intake::ClipboardKind::{Empty,Image,Text};
+        assert!(IntakeMethod::Folder.needs_ocr_caution(Empty));
+        assert!(IntakeMethod::Capture.needs_ocr_caution(Empty));
+        assert!(IntakeMethod::Clipboard.needs_ocr_caution(Image));
+        assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Text));
+        assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Empty));
+        assert!(!IntakeMethod::Direct.needs_ocr_caution(Image));
     }
 
     #[test]

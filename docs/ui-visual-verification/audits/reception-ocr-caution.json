@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "reception-ocr-caution",
+  "screen": "접수 > 발주 원문 / 인식 결과 검토",
+  "files": [
+    "egui-app/src/composite_reception.rs",
+    "egui-app/src/main.rs",
+    "egui-app/src/popup/regression_tests.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "Windows 격리 개발 테스트에서 발주 원문 및 인식 결과 검토의 적용 버튼 위 경고 문구와 파일 1회 클릭 인식을 확인했습니다. 1295×720의 좁은 창에서는 기존 인식 결과 툴바 제목과 시험 기능 체크박스가 겹치며, 표준 전체 창 크기 조합 검증은 하지 않았습니다.",
+  "localBuild": {
+    "baseCommit": "d39971c4ce6d932a8553013605f4dbee8cf3c16e",
+    "exeSha256": "c64013d270e838507c234a6e47c59ac664bfefd05b2c908cb01b889f788a1eb3",
+    "mode": "developer-test"
+  }
+}

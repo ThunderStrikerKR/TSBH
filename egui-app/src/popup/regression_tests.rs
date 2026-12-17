@@ -167,27 +167,23 @@ mod modal_safe_position_tests {
     }
     #[test]
     fn ocr_master_does_not_expand_fixed_outer_frame_or_clip_round_bottom(){
-        let outer=Vec2::new(1400.0,800.0);
-        let available=Rect::from_min_size(
-            egui::pos2(19.0,17.0),outer
-        );
-        let inner=modal_master_content_from_ui(available,outer);
-        assert_eq!(inner,Vec2::new(1362.0,766.0));
-        let layout=modal_master_layout(
-            Rect::from_min_size(available.min,inner),
-            theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
-            theme::MODAL_FOOTER_HEIGHT,
-            theme::MODAL_MASTER_WORKSPACE_GAP
-        );
-        let inner_bottom=layout.footer.bottom();
-        let frame_bottom=outer.y;
-        assert_eq!(
-            inner_bottom+theme::MODAL_PANEL_PADDING_Y
-                +theme::FRAME_STROKE_WIDTH,
-            frame_bottom
-        );
-        assert!(inner_bottom<frame_bottom);
-        assert!(layout.workspace.bottom()<layout.footer.top());
+        let outer=Rect::from_min_size(egui::pos2(40.0,21.0),Vec2::new(1400.0,800.0));
+        // Approved modal frame: 12 pt margin plus its 1 pt stroke on each edge.
+        let inset=13.0;
+        let available=Rect::from_min_size(outer.min+Vec2::splat(inset),outer.size());
+        let inner=modal_master_content_from_ui(available,outer.size());
+        assert_eq!(inner,Vec2::new(1374.0,774.0));
+        for notice_reserve in [0.0,24.0,42.0]{
+            let layout=modal_master_layout(
+                Rect::from_min_size(available.min,inner),
+                theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
+                theme::MODAL_FOOTER_HEIGHT+notice_reserve,
+                theme::MODAL_MASTER_WORKSPACE_GAP
+            );
+            assert_eq!(layout.footer.bottom()+inset,outer.bottom());
+            assert_eq!(layout.footer.height(),theme::MODAL_FOOTER_HEIGHT+notice_reserve);
+            assert_eq!(layout.footer.top()-layout.workspace.bottom(),theme::MODAL_MASTER_WORKSPACE_GAP);
+        }
     }
     #[test]
     fn tiny_sizing_rect_is_not_usable_for_split_ocr_viewports(){
