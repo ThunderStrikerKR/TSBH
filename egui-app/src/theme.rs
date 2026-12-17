@@ -348,6 +348,9 @@ const RECEPTION_KEYCAP_BOTTOM_HIGHLIGHT:Color32 = Color32::from_rgb(70,70,70);
 // Three-character labels (휴대폰/메시지) fit with a compact 56pt column.
 // All recipient rows share this left-aligned label width.
 pub const RECIPIENT_LABEL_WIDTH: f32 = 56.0;
+pub(crate) fn reception_delivery_tabs_compact_width()->f32{
+    RECEPTION_RECIPIENT_NAV_WIDTH+220.0
+}
 pub const RECIPIENT_PHONE_LABEL_WIDTH: f32 = 32.0;
 pub const RECIPIENT_LABEL_GAP: f32 = SPACE_8;
 pub const RECIPIENT_ROW_GAP: f32 = SPACE_8;
@@ -357,12 +360,6 @@ pub const RECIPIENT_PHONE_COLUMN_GAP: f32 = SPACE_8;
 // a dead zone to the right. Shared label/input alignment is preserved.
 pub const RECIPIENT_MOBILE_INPUT_WIDTH: f32 = 150.0;
 pub const RECIPIENT_PHONE_INPUT_WIDTH: f32 = 120.0;
-pub const RECIPIENT_MOBILE_WIDTH_SHARE: f32 = 0.55;
-pub const RECIPIENT_PHONE_ROW_MIN_WIDTH: f32 =
-    RECIPIENT_LABEL_WIDTH + RECIPIENT_LABEL_GAP
-    + RECIPIENT_MOBILE_INPUT_WIDTH + RECIPIENT_PHONE_COLUMN_GAP
-    + RECIPIENT_PHONE_LABEL_WIDTH + RECIPIENT_LABEL_GAP
-    + RECIPIENT_PHONE_INPUT_WIDTH;
 pub const PANEL_GAP: f32 = SPACE_6;
 // Kakao dock toolbar: one compact row (2pt vertical gap around 22pt controls).
 // Only its body rect is passed to the Win32 dock.

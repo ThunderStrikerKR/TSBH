@@ -210,10 +210,6 @@ fn patch_local(changes:Value,expected:Value,required_revision:Option<u64>)->Resu
     if let Some(before)=prior_sender_settings.as_ref(){
         bando_data_access::validate_sender_transition(before,&settings,&json!([]))?;
     }
-    if ["senderProfiles","senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]
-        .iter().any(|key|changes.contains_key(*key)){
-        bando_data_access::project_legacy_sender(&mut settings)?;
-    }
     // Isolated preview writes must use the SAME compiled Rust validators as
     // business settings. Operating v2 writes validate again inside the
     // authoritative settings_patch transaction.

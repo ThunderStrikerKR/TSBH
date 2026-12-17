@@ -492,6 +492,10 @@ fn reception_arrow_navigation_preserves_section_local_geometry(){
         recipient_id:"r1".into(),item_id:item.map(str::to_owned),field
     };
     let phone=target(None,"phone");
+    let mobile=target(None,"mobile");
+    assert_eq!(resolve_inline_navigation(&entries,&target(None,"name"),CellNavigationKey::Right),Some(mobile.clone()));
+    assert_eq!(resolve_inline_navigation(&entries,&mobile,CellNavigationKey::Right),Some(phone.clone()));
+    assert!(!entries.iter().find(|entry|entry.target.field=="address").unwrap().cell.enabled);
     assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Up),None);
     assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Down),Some(target(None,"note")));
     assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Left),Some(target(None,"mobile")));

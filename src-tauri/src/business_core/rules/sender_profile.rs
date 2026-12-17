@@ -138,12 +138,19 @@ pub fn preserve_legacy_sender_import(before:&Value,after:&mut Value)->Result<(),
     Ok(())
 }
 
-pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
+pub fn validate_legacy_sender_link(settings:&Value)->Result<(),String>{
     let mut rows=settings["senderProfiles"].as_array().into_iter().flatten().filter(|row|row["legacyDefault"]==true);
-    let Some(sender)=rows.next() else{return Ok(false);};
+    let Some(sender)=rows.next() else{return Ok(());};
     if rows.next().is_some(){return Err("기존 기본 송하인 연결은 하나만 유지할 수 있습니다.".into());}
     if sender["active"]==false{return Err("기존 기본 송하인은 사용 중지할 수 없습니다.".into());}
-    let sender=sender.clone();
+    combined_proof(sender)?;
+    Ok(())
+}
+
+/// Used only for preparing an explicit import or correction, not ordinary saves.
+pub fn project_legacy_sender(settings:&mut Value)->Result<bool,String>{
+    validate_legacy_sender_link(settings)?;
+    let Some(sender)=legacy_sender(settings).cloned() else{return Ok(false);};
     let next=combined_proof(&sender)?;
     let address=format!("{} {}",sender["address"].as_str().unwrap_or("").trim(),sender["detailAddress"].as_str().unwrap_or("").trim()).trim().to_owned();
     let mut changed=false;

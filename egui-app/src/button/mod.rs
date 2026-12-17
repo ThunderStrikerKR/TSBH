@@ -821,7 +821,7 @@ pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool);2])->Option<usi
     let mut pressed=None;
     ui.scope(|bar|{
         bar.spacing_mut().item_spacing.x=0.0;
-        let narrow=bar.available_width()<theme::RECEPTION_RECIPIENT_NAV_WIDTH+220.0;
+        let narrow=bar.available_width()<theme::reception_delivery_tabs_compact_width();
         for (i,&(title,active,enabled)) in labels.iter().enumerate(){
             let role=if active{ButtonRole::ActiveManagementTab}else{ButtonRole::ManagementTab};
             let label=if narrow{title.trim_end_matches(" 정보")}else{title};

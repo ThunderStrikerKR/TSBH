@@ -121,6 +121,14 @@ fn party<'a>(state:&'a Value,order:&'a Value)->Option<&'a Value> {
 }
 pub(super) fn company_client(state:&Value)->Value{
     let settings=field(state,"settings");
+    if let Some(profile)=super::sender_profile::legacy_sender(settings){
+        let sender=super::sender_profile::current_sender_snapshot(profile);
+        return json!({"postcode":str_field(&sender,"postcode"),"id":"",
+            "name":str_field(&sender,"name"),"address":str_field(&sender,"address"),
+            "phone":str_field(&sender,"phone"),"mobile":str_field(&sender,"mobile"),
+            "contact":"","tier":"retail","payment":"POSTPAID",
+            "shippingFeeExcluded":false,"active":true,"identifiers":"","overrides":{}});
+    }
     let name=super::sender_profile::legacy_company_sender_name(settings);
     json!({"postcode":str_field(settings,"senderPostcode"),"id":"",
         "name":name,
@@ -1727,6 +1735,18 @@ mod current_channel_sender_tests{
         assert_eq!(super::super::sender_profile::export_sender_postcode(&changed),"");
         assert_eq!(super::super::sender_profile::export_sender_postcode(&json!({"postcode":"01234"})),"01234",
             "unmarked historical snapshots keep their original export");
+    }
+    #[test]
+    fn linked_company_sender_uses_profile_not_import_fields(){
+        let state=json!({"settings":{"senderName":"old","senderAddress":"old road","senderPhone":"old phone",
+            "senderProfiles":[{"id":"company","legacyDefault":true,"name":"new","address":"current road",
+                "detailAddress":"suite","postcode":"04524","phone":"","mobile":"010-1111-2222"}]}});
+        let sender=company_client(&state);
+        assert_eq!(sender["name"],"new");
+        assert_eq!(sender["address"],"current road suite");
+        assert_eq!(sender["phone"],"");
+        assert_eq!(sender["mobile"],"010-1111-2222");
+        assert_eq!(company_client(&json!({"settings":{"senderAddress":"unlinked"}}))["address"],"unlinked");
     }
     #[test]
     fn selected_sender_does_not_inherit_business_or_location_defaults(){

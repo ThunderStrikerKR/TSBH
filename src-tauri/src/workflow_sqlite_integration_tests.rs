@@ -679,7 +679,10 @@ fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker()
         let mut changed=expected.clone();
         changed["senderProfiles"][1]["phone"]=json!("02-2222-3333");
         let edited=bando_data_access::patch_settings_v2(&mut conn,true,&changed,&expected).unwrap();
-        assert_eq!(edited["settings"]["senderPhone"],"02-2222-3333");
+        assert_eq!(edited["settings"]["senderProfiles"][1]["phone"],"02-2222-3333");
+        assert_eq!(edited["settings"]["senderPhone"],saved["settings"]["senderPhone"],
+            "ordinary profile edits must not rewrite the preserved import evidence");
+        assert_eq!(edited["orders"],saved["orders"]);
         assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
         assert_eq!(get_snapshot(&conn).unwrap(),edited);
     }

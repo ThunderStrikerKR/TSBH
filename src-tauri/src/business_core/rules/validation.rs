@@ -584,14 +584,14 @@ pub(super) fn validate_factory_transition(state:&Value,before:&Value)->Result<()
 
 /// Exact source-equivalent sender requirements from order-types.ts.
 pub(super) fn company_sender_missing(state:&Value)->Vec<String>{
-    let settings=field(state,"settings");
+    let sender=super::reconciliation::company_client(state);
     let mut issues=Vec::new();
-    if str_field(settings,"senderAddress").trim().is_empty(){
+    if str_field(&sender,"address").trim().is_empty(){
         issues.push("설정의 반도스탠드 주소를 등록하세요.".into());
     }
-    let preferred=if str_field(settings,"senderPhone").is_empty(){
-        str_field(settings,"senderMobile")
-    }else{str_field(settings,"senderPhone")};
+    let preferred=if str_field(&sender,"phone").is_empty(){
+        str_field(&sender,"mobile")
+    }else{str_field(&sender,"phone")};
     if preferred.trim().is_empty(){
         issues.push("설정의 반도스탠드 연락처를 등록하세요.".into());
     }

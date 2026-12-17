@@ -41,6 +41,9 @@ pub use crate::rules::sender_profile::{legacy_sender,project_legacy_sender};
 /// The before-image is authoritative. An explicit order selection is not a
 /// settings reference and must not be deleted or silently disabled by a master edit.
 pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Result<(),String>{
+    if before["senderProfiles"]!=after["senderProfiles"]{
+        crate::rules::sender_profile::validate_legacy_sender_link(after)?;
+    }
     // Only a newly selected business default must be active. Existing
     // unchanged references are not reinterpreted by unrelated edits.
     for business in after["businessProfiles"].as_array().into_iter().flatten(){
@@ -1041,10 +1044,6 @@ fn apply_settings_changes_with_working_refs(
     complete_edited_legacy_sender(&mut state["settings"],changes)?;
     if let Some(before)=prior_sender_settings.as_ref(){
         validate_sender_transition(before,&state["settings"],&state["orders"])?;
-    }
-    if ["senderProfiles","senderName","senderAddress","senderPostcode","senderPhone","senderMobile","senderOfficialAddress"]
-        .iter().any(|key|changes.contains_key(*key)){
-        project_legacy_sender(&mut state["settings"])?;
     }
     if changes.contains_key("colorGuidanceGroups"){
         // Reuse the exact Rust SKU/model-family validator.
@@ -2048,6 +2047,24 @@ pub fn channel_dispatch_reference_count(settings:&Value,id:&str)->usize{
 
 #[cfg(test)]
 mod legacy_channel_migration_tests{
+    #[test]
+    fn linked_sender_settings_patch_does_not_rewrite_import_fields(){
+        use serde_json::json;
+        let original=json!([{"id":"s","name":"구 송하인","address":"구 주소","phone":"02-123-0000","legacyDefault":true}]);
+        let state=json!({"settings":{"senderName":"구 송하인","senderAddress":"구 주소","senderPhone":"02-123-0000","senderProfiles":original},
+            "orders":[{"id":"saved","senderSnapshot":{"address":"과거 발송 주소"}}]});
+        let mut profiles=original.clone();
+        profiles[0]["address"]=json!("현재 기본주소");
+        profiles[0]["detailAddress"]=json!("상세주소");
+        let expected=json!({"senderProfiles":original});
+        let next=super::apply_settings_changes_with_working_refs(state.clone(),false,&json!({"senderProfiles":profiles}),&expected,&[]).unwrap();
+        assert_eq!(next["settings"]["senderAddress"],state["settings"]["senderAddress"]);
+        assert_eq!(next["settings"]["senderProfiles"][0]["address"],"현재 기본주소");
+        assert_eq!(next["orders"],state["orders"]);
+        let mut disabled=profiles;
+        disabled[0]["active"]=json!(false);
+        assert!(super::apply_settings_changes_with_working_refs(state,false,&json!({"senderProfiles":disabled}),&expected,&[]).is_err());
+    }
     use super::*;
     use serde_json::json;
     use crate::rules::sales_channel_policy::stage_legacy_channel;

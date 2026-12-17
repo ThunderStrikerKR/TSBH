@@ -6,7 +6,7 @@ use crate::ui_layout::geometry::UiWidthPolicyExt;
 use crate::{theme,typography};
 use crate::input::{reception_recipient_text_edit,allocate_singleline_field,reception_recipient_value_hit,money_edit_text,reception_freight_money_readonly,money_unit_left,RECEPTION_MONEY_PENDING,RECEPTION_MONEY_UNIT_GAP};
 use crate::table::paint_management_table_row_rule;
-use crate::scrollbar::{scroll_area,ScrollAxes};
+use crate::scrollbar::contact_row_viewport;
 use crate::ui_layout::fixed_status_slot;
 use crate::checkbox::checkbox;
 use crate::dropdown::reception_cod_dropdown;
@@ -213,7 +213,7 @@ pub(crate) fn sender_fields(ui:&mut Ui,value:&mut Party,base:&mut String,parts:&
             };
             let (w,width,name,mobile,phone)=delivery_widths(body.available_width());
             let gap=theme::RECIPIENT_LABEL_GAP;
-            scroll_area(ScrollAxes::Horizontal).id_salt("sender-contact-row").auto_shrink([false,true]).show(body,|contacts|{
+            contact_row_viewport(body,"sender-contact-row",|contacts|{
                 contacts.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
                 contacts.horizontal(|line|{
                     line.spacing_mut().item_spacing.x=gap;
@@ -265,6 +265,7 @@ pub(crate) fn sender_fields(ui:&mut Ui,value:&mut Party,base:&mut String,parts:&
         (save,start,discard,search)
 }
 
+#[cfg(test)]
 pub fn reception_recipient_fields(
     ui: &mut Ui,
     name: &mut String,
@@ -321,11 +322,7 @@ pub(crate) fn reception_recipient_fields_with_search(
     let responses=ui.scope(|fields| {
         fields.spacing_mut().item_spacing.y = theme::RECIPIENT_ROW_GAP;
         let (label_width,row_width,name_width,mobile_width,phone_width)=delivery_widths(fields.available_width());
-        let (name_response,mobile_response, phone_response) = scroll_area(ScrollAxes::Horizontal)
-            .id_salt("recipient-contact-row")
-            .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR | egui::scroll_area::ScrollSource::MOUSE_WHEEL)
-            .auto_shrink([false, true])
-            .show(fields, |contacts| {
+        let (name_response,mobile_response, phone_response) = contact_row_viewport(fields,"recipient-contact-row",|contacts| {
                 contacts.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,row_width);
                 contacts.horizontal(|line| {
                     line.spacing_mut().item_spacing.y = 0.0;
@@ -360,7 +357,7 @@ pub(crate) fn reception_recipient_fields_with_search(
                     if let Some(role)=role{crate::highlight::field_outline(line,phone_input.rect,role);}
                     (name_input,mobile_input,phone_input)
                 }).inner
-            }).inner;
+            });
         let _base=row(fields,"기본주소",&mut base,active,1,search,&mut search_clicked);
         let address_response=row(fields,"상세주소",&mut detail,active,1,None,&mut search_clicked);
         let note_response = row(fields, "메시지", note, active,4,None,&mut search_clicked);

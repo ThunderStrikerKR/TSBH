@@ -2428,7 +2428,8 @@ impl SettingsView{
                 }
             }
             next["senderProfiles"]=json!(registry);
-            match bando_data_access::project_legacy_sender(&mut next).and_then(|_|bando_data_access::validate_business_directory(&next)){
+            match bando_data_access::validate_sender_transition(&self.draft,&next,&json!([]))
+                .and_then(|_|bando_data_access::validate_business_directory(&next)){
                 Ok(())=>{self.draft=next;self.error=None;self.notice=Some("송하인 변경 내용을 확인하고 저장하세요.".into());}
                 Err(error)=>self.error=Some(error),
             }

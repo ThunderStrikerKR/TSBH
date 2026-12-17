@@ -15,6 +15,16 @@ pub(crate) fn scroll_area(axes:ScrollAxes)->egui::ScrollArea{
     }
 }
 
+/// One fixed-height contact row. Horizontal overflow never adds a form row;
+/// keep drag gestures with the text fields rather than the viewport.
+pub(crate) fn contact_row_viewport<R>(ui:&mut Ui,id:&str,render:impl FnOnce(&mut Ui)->R)->R{
+    let height=crate::theme::INPUT_HEIGHT;
+    scroll_area(ScrollAxes::Horizontal).id_salt(id)
+        .scroll_source(egui::scroll_area::ScrollSource::SCROLL_BAR | egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+        .min_scrolled_height(height).max_height(height)
+        .auto_shrink([false,true]).show(ui,render).inner
+}
+
 /// Fixed scroll viewport: content cannot resize the containing layout.
 /// Use for bounded lists and previews whose content changes independently.
 pub(crate) fn fixed_result_viewport<R>(
