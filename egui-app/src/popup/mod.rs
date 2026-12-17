@@ -1633,16 +1633,43 @@ pub(crate) fn modal_labeled_row_with_width<'a,R>(
     render_modal_labeled_row(ui,label,label_width,grid,control)
 }
 
-/// Use the established form label, gap, and rule for a worksheet row without
-/// inheriting the finite-height sizing or section padding of a popup.
-pub(crate) fn worksheet_labeled_grid_row<R>(
-    ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+const WORKSHEET_LABEL_GRID_TAG:&str="asterism.worksheet.label_grid";
+
+/// A contiguous worksheet form owns its row spacing and label rule once.
+pub(crate) fn worksheet_labeled_grid<R>(
+    ui:&mut Ui,label_width:f32,contents:impl FnOnce(&mut Ui)->R
 )->R{
     let right=ui.available_rect_before_wrap().right().min(ui.clip_rect().right());
     let grid=std::sync::Arc::new(ModalGridContext{label_width,right,runs:std::sync::Mutex::new(Vec::new())});
-    let result=render_modal_labeled_row(ui,label,label_width,Some(grid.clone()),control);
-    paint_modal_grid_dividers(ui,&grid.runs.lock().expect("worksheet form run"));
-    result
+    let builder=egui::UiBuilder::new().ui_stack_info(
+        egui::UiStackInfo::default().with_tag_value(WORKSHEET_LABEL_GRID_TAG,grid.clone())
+    );
+    ui.scope_builder(builder,|form|{
+        modal_form_row_spacing(form);
+        let result=contents(form);
+        paint_modal_grid_dividers(form,&grid.runs.lock().expect("worksheet form runs"));
+        result
+    }).inner
+}
+
+fn worksheet_label_grid(ui:&Ui)->Option<ModalGrid>{
+    ui.stack().iter().find_map(|node|
+        node.tags().get_downcast::<ModalGrid>(WORKSHEET_LABEL_GRID_TAG).cloned()
+    )
+}
+
+/// Use the same label and rule geometry when the row is rendered alone.
+pub(crate) fn worksheet_labeled_grid_row<R>(
+    ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+)->R{
+    if let Some(grid)=worksheet_label_grid(ui){
+        render_modal_labeled_row(ui,label,label_width,Some(grid),control)
+    }else{
+        worksheet_labeled_grid(ui,label_width,|form|{
+            let grid=worksheet_label_grid(form).expect("worksheet row requires a grid");
+            render_modal_labeled_row(form,label,label_width,Some(grid),control)
+        })
+    }
 }
 
 fn render_modal_labeled_row<'a,R>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,grid:Option<ModalGrid>,

@@ -8874,98 +8874,99 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             && ship.edit_allowed("recipient")
                                             && self.workflow_freight_editor.is_none()
                                             && self.confirmed_cell.is_none();
-                                        for origin in &origins{
-                                            let label=if origins.len()==1{"운임".to_owned()}
-                                                else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))};
-                                            let amount=ship.display_charges.get(origin)
-                                                .copied().flatten();
-                                            let amount_editable=self.gateway.workflow_write_enabled()
-                                                && self.workflow_mutation_ready() && !self.reception_modal_open()
-                                                && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true)
-                                                && !self.workflow_freight_editor.as_ref().is_some_and(|e|
-                                                    e.shipment_id==ship.id && e.origin==*origin);
-                                            let required_freight=workflow_board::missing_freight_origin(group,ship,origin);
-                                            let editing_freight=self.workflow_action.is_none() && !self.workflow_read.required() &&
-                                                self.workflow_freight_editor.as_ref().is_some_and(|e|
-                                                    e.group_id.as_str()==group.id.as_str() && e.shipment_id.as_str()==ship.id.as_str() &&
-                                                    e.origin.as_str()==origin.as_str());
-                                            let freight_actions=crate::composite_reception::reception_freight_row_controls(
-                                                contents,&label,amount,collect_visible.then_some(ship.collect),
-                                                amount_editable,collect_visible,controls_editable,(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
-                                            );
-                                            if freight_actions.amount_clicked{
-                                                workflow_freight_open=Some((
-                                                    ship.id.clone(),origin.clone(),
-                                                    amount.map(|value|value.to_string()).unwrap_or_default(),
-                                                    freight_actions.amount_click_pos,
-                                                    workflow_board::missing_freight_origin(group,ship,origin)
-                                                ));
-                                            }
-                                            if freight_actions.collect_clicked{
-                                                workflow_freight_option=Some((
-                                                    origin.clone(),
-                                                    serde_json::json!({
-                                                        "freightCode":if ship.collect{"010"}else{"020"}
-                                                    })
-                                                ));
-                                            }
-                                            if self.workflow_action.is_none() &&
-                                                !self.workflow_read.required(){
-                                                if let (Some(editor),Some(rect))=(
-                                                    self.workflow_freight_editor.as_mut().filter(|editor|
-                                                        editor.group_id.as_str()==group.id.as_str() &&
-                                                        editor.shipment_id.as_str()==ship.id.as_str() &&
-                                                        editor.origin.as_str()==origin.as_str()
-                                                    ),
-                                                    freight_actions.amount_rect
-                                                ){
-                                                    let guide_focus=editor.focus_next &&
-                                                        self.workflow_freight_guidance.as_deref()==Some(group.id.as_str());
-                                                    let target=confirmed_freight_target(ship,origin);
-                                                    let navigation=cell_navigation::consume_worksheet_navigation_before_editor(contents.ctx(),confirmed_editor_slot(&ship.id,&target));
-                                                    let role=crate::highlight::freight_role(required_freight,one_touch::stage(contents).freight());
-                                                    let response=crate::input::reception_freight_inline_cell_editor_emphasized(
-                                                        contents,rect,&mut editor.text,
-                                                        editor.focus_next,editor.click_at.take(),role
-                                                    );
-                                                    cell_navigation::remember_worksheet_editor(contents.ctx(),
-                                                        confirmed_editor_slot(&ship.id,&target),response.id);
-                                                    editor.focus_next=false;
-                                                    if guide_focus{
-                                                        Self::publish_validation_focus(&response,contents.ctx(),"reception.freight",
-                                                            "배송 운임을 입력하세요.");
-                                                    }
-                                                    if overlay::take_cell_escape(&response,false){
-                                                        workflow_freight_cancel=true;
-                                                    }else if let Some(key)=navigation{
-                                                        confirmed_navigation_request=Some((target,key));
-                                                    }else if cell_navigation::worksheet_blur_finished(&response,false){
-                                                        workflow_freight_commit=true;
+                                        crate::composite_reception::reception_delivery_grid(contents,|contents|{
+                                            for origin in &origins{
+                                                let label=if origins.len()==1{"운임".to_owned()}
+                                                    else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))};
+                                                let amount=ship.display_charges.get(origin)
+                                                    .copied().flatten();
+                                                let amount_editable=self.gateway.workflow_write_enabled()
+                                                    && self.workflow_mutation_ready() && !self.reception_modal_open()
+                                                    && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true)
+                                                    && !self.workflow_freight_editor.as_ref().is_some_and(|e|
+                                                        e.shipment_id==ship.id && e.origin==*origin);
+                                                let required_freight=workflow_board::missing_freight_origin(group,ship,origin);
+                                                let editing_freight=self.workflow_action.is_none() && !self.workflow_read.required() &&
+                                                    self.workflow_freight_editor.as_ref().is_some_and(|e|
+                                                        e.group_id.as_str()==group.id.as_str() && e.shipment_id.as_str()==ship.id.as_str() &&
+                                                        e.origin.as_str()==origin.as_str());
+                                                let freight_actions=crate::composite_reception::reception_freight_row_controls(
+                                                    contents,&label,amount,collect_visible.then_some(ship.collect),
+                                                    amount_editable,collect_visible,controls_editable,(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true)
+                                                );
+                                                if freight_actions.amount_clicked{
+                                                    workflow_freight_open=Some((
+                                                        ship.id.clone(),origin.clone(),
+                                                        amount.map(|value|value.to_string()).unwrap_or_default(),
+                                                        freight_actions.amount_click_pos,
+                                                        workflow_board::missing_freight_origin(group,ship,origin)
+                                                    ));
+                                                }
+                                                if freight_actions.collect_clicked{
+                                                    workflow_freight_option=Some((
+                                                        origin.clone(),
+                                                        serde_json::json!({
+                                                            "freightCode":if ship.collect{"010"}else{"020"}
+                                                        })
+                                                    ));
+                                                }
+                                                if self.workflow_action.is_none() &&
+                                                    !self.workflow_read.required(){
+                                                    if let (Some(editor),Some(rect))=(
+                                                        self.workflow_freight_editor.as_mut().filter(|editor|
+                                                            editor.group_id.as_str()==group.id.as_str() &&
+                                                            editor.shipment_id.as_str()==ship.id.as_str() &&
+                                                            editor.origin.as_str()==origin.as_str()
+                                                        ),
+                                                        freight_actions.amount_rect
+                                                    ){
+                                                        let guide_focus=editor.focus_next &&
+                                                            self.workflow_freight_guidance.as_deref()==Some(group.id.as_str());
+                                                        let target=confirmed_freight_target(ship,origin);
+                                                        let navigation=cell_navigation::consume_worksheet_navigation_before_editor(contents.ctx(),confirmed_editor_slot(&ship.id,&target));
+                                                        let role=crate::highlight::freight_role(required_freight,one_touch::stage(contents).freight());
+                                                        let response=crate::input::reception_freight_inline_cell_editor_emphasized(
+                                                            contents,rect,&mut editor.text,
+                                                            editor.focus_next,editor.click_at.take(),role
+                                                        );
+                                                        cell_navigation::remember_worksheet_editor(contents.ctx(),
+                                                            confirmed_editor_slot(&ship.id,&target),response.id);
+                                                        editor.focus_next=false;
+                                                        if guide_focus{
+                                                            Self::publish_validation_focus(&response,contents.ctx(),"reception.freight",
+                                                                "배송 운임을 입력하세요.");
+                                                        }
+                                                        if overlay::take_cell_escape(&response,false){
+                                                            workflow_freight_cancel=true;
+                                                        }else if let Some(key)=navigation{
+                                                            confirmed_navigation_request=Some((target,key));
+                                                        }else if cell_navigation::worksheet_blur_finished(&response,false){
+                                                            workflow_freight_commit=true;
+                                                        }
                                                     }
                                                 }
                                             }
-                                            contents.add_space(theme::SPACE_8);
-                                        }
-                                        let origin=ship.recipient.get("dispatchOrigin")
-                                            .and_then(serde_json::Value::as_str);
-                                        let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
-                                            .or_else(||current_method.filter(|_|ship.recipient["_quickDeliveryEditable"]!=true).map(|_|&[][..]))
-                                            .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
-                                        let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
-                                            contents,origin,origin_editable,
-                                            Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true))),methods,
-                                            remote_origin.as_ref().map(|_|(Some(remote_checked),controls_editable&&ship.recipient["quickDelivery"]!=true))
-                                        );
-                                        if let (true,Some(origin))=(remote_changed,remote_origin){
-                                            workflow_freight_option=Some((origin,serde_json::json!({"remoteChecked":!remote_checked})));
-                                        }
-                                        if let (Some(method),Some(origin))=(method,origins.first()){
-                                            workflow_freight_option=Some((origin.clone(),serde_json::json!({"fulfillmentMethod":method})));
-                                        }
-                                        workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
-                                        if let (Some(checked),Some(origin))=(quick,origins.first()){
-                                            workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
-                                        }
+                                            let origin=ship.recipient.get("dispatchOrigin")
+                                                .and_then(serde_json::Value::as_str);
+                                            let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
+                                                .or_else(||current_method.filter(|_|ship.recipient["_quickDeliveryEditable"]!=true).map(|_|&[][..]))
+                                                .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
+                                            let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
+                                                contents,origin,origin_editable,
+                                                Some((ship.recipient["quickDelivery"]==true,controls_editable&&(current_method.is_none()||ship.recipient["_quickDeliveryEditable"]==true))),methods,
+                                                remote_origin.as_ref().map(|_|(Some(remote_checked),controls_editable&&ship.recipient["quickDelivery"]!=true))
+                                            );
+                                            if let (true,Some(origin))=(remote_changed,remote_origin){
+                                                workflow_freight_option=Some((origin,serde_json::json!({"remoteChecked":!remote_checked})));
+                                            }
+                                            if let (Some(method),Some(origin))=(method,origins.first()){
+                                                workflow_freight_option=Some((origin.clone(),serde_json::json!({"fulfillmentMethod":method})));
+                                            }
+                                            workflow_origin_change=next_origin.filter(|selected|Some(selected.as_str())!=origin);
+                                            if let (Some(checked),Some(origin))=(quick,origins.first()){
+                                                workflow_freight_option=Some((origin.clone(),serde_json::json!({"quickDelivery":checked})));
+                                            }
+                                        });
                             }
                         );
                         // Whole-order billing is rendered in its own section.
@@ -9330,18 +9331,19 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                 let collect_visible=current_method!=Some("DIRECT_HANDOVER");
                                                 let remote=row["remoteDelivery"]["checked"].as_bool().filter(|_|parcel_controls);
-                                                let _=crate::composite_reception::reception_freight_row_controls(
-                                                    contents,"운임",
-                                                    fee,
-                                                    collect_visible.then_some(collect),
-                                                    false,collect_visible,false,
-                                                    indexed_freight_exempt(quote_index.as_deref(),row)
-                                                );
-                                                contents.add_space(theme::SPACE_8);
-                                                crate::composite_reception::reception_origin_and_method(
-                                                    contents,origin,false,current_method.is_none().then_some((row["quickDelivery"]==true,false)),
-                                                    current_method.map(|method|(&[][..],method,false)),
-                                                    parcel_controls.then_some((remote,false)));
+                                                crate::composite_reception::reception_delivery_grid(contents,|contents|{
+                                                    let _=crate::composite_reception::reception_freight_row_controls(
+                                                        contents,"운임",
+                                                        fee,
+                                                        collect_visible.then_some(collect),
+                                                        false,collect_visible,false,
+                                                        indexed_freight_exempt(quote_index.as_deref(),row)
+                                                    );
+                                                    crate::composite_reception::reception_origin_and_method(
+                                                        contents,origin,false,current_method.is_none().then_some((row["quickDelivery"]==true,false)),
+                                                        current_method.map(|method|(&[][..],method,false)),
+                                                        parcel_controls.then_some((remote,false)));
+                                                });
                                             }
                                 }
                             );
@@ -9831,62 +9833,63 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         };
                                         // Adding products belongs to the section header,
                                         // not to the scrollable freight and item content.
-                                        let freight_actions=crate::composite_reception::reception_freight_row_controls(
-                                            items_ui,"운임",line_fee,cod,
-                                            editable&&!uses_item_origins(recipient),collect_visible,editable,
-                                            (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
-                                                self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
-                                                self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
-                                        );
-                                        if freight_actions.amount_clicked{
-                                            inline_open=Some((
-                                                freight_target.clone(),
-                                                line_fee.map(|n|n.to_string()).unwrap_or_default(),
-                                                freight_actions.amount_click_pos
-                                            ));
-                                        }
-                                        if freight_actions.collect_clicked{
-                                            inline_command=Some((
-                                                InlineTarget{
-                                                    recipient_id:recipient_id.to_owned(),
-                                                    item_id:None,field:"freightCode"
-                                                },
-                                                if cod.unwrap_or(false){"010"}else{"020"}.to_owned()
-                                            ));
-                                        }
-                                        if let (Some(editor),Some(rect))=(
-                                            self.inline_editor.as_mut()
-                                                .filter(|edit|edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
-                                            freight_actions.amount_rect
-                                        ){
-                                            let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));
-                                            let role=crate::highlight::freight_role(false,one_touch::stage(items_ui).freight());
-                                            let result=crate::input::reception_freight_inline_cell_editor_emphasized(
-                                                items_ui,rect,&mut editor.text,editor.focus_next,
-                                                editor.click_at.take(),role
+                                        let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
+                                            let freight_actions=crate::composite_reception::reception_freight_row_controls(
+                                                items_ui,"운임",line_fee,cod,
+                                                editable&&!uses_item_origins(recipient),collect_visible,editable,
+                                                (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
+                                                    self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
+                                                    self.order_type==OrderType::Retail,recipient["quickDelivery"]==true)
                                             );
-                                            cell_navigation::remember_worksheet_editor(
-                                                items_ui.ctx(),inline_editor_slot(&freight_target),
-                                                result.id
-                                            );
-                                            editor.focus_next=false;
-                                            Self::show_inline_validation_focus(
-                                                &mut self.inline_validation_focus,&freight_target,&result,items_ui.ctx());
-
-                                            if overlay::take_cell_escape(&result,false){
-                                                inline_cancel=true;
-                                            }else if let Some(key)=navigation{
-                                                inline_navigation_request=Some((freight_target.clone(),key));
-                                            }else if cell_navigation::worksheet_blur_finished(&result,false){
-                                                inline_commit=true;
+                                            if freight_actions.amount_clicked{
+                                                inline_open=Some((
+                                                    freight_target.clone(),
+                                                    line_fee.map(|n|n.to_string()).unwrap_or_default(),
+                                                    freight_actions.amount_click_pos
+                                                ));
                                             }
-                                        }
-                                        items_ui.add_space(theme::SPACE_8);
-                                        let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
-                                            .zip(current_method).map(|(methods,current)|(methods,current,editable));
-                                        let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
-                                            items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),methods,
-                                            parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)));
+                                            if freight_actions.collect_clicked{
+                                                inline_command=Some((
+                                                    InlineTarget{
+                                                        recipient_id:recipient_id.to_owned(),
+                                                        item_id:None,field:"freightCode"
+                                                    },
+                                                    if cod.unwrap_or(false){"010"}else{"020"}.to_owned()
+                                                ));
+                                            }
+                                            if let (Some(editor),Some(rect))=(
+                                                self.inline_editor.as_mut()
+                                                    .filter(|edit|edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
+                                                freight_actions.amount_rect
+                                            ){
+                                                let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));
+                                                let role=crate::highlight::freight_role(false,one_touch::stage(items_ui).freight());
+                                                let result=crate::input::reception_freight_inline_cell_editor_emphasized(
+                                                    items_ui,rect,&mut editor.text,editor.focus_next,
+                                                    editor.click_at.take(),role
+                                                );
+                                                cell_navigation::remember_worksheet_editor(
+                                                    items_ui.ctx(),inline_editor_slot(&freight_target),
+                                                    result.id
+                                                );
+                                                editor.focus_next=false;
+                                                Self::show_inline_validation_focus(
+                                                    &mut self.inline_validation_focus,&freight_target,&result,items_ui.ctx());
+
+                                                if overlay::take_cell_escape(&result,false){
+                                                    inline_cancel=true;
+                                                }else if let Some(key)=navigation{
+                                                    inline_navigation_request=Some((freight_target.clone(),key));
+                                                }else if cell_navigation::worksheet_blur_finished(&result,false){
+                                                    inline_commit=true;
+                                                }
+                                            }
+                                            let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
+                                                .zip(current_method).map(|(methods,current)|(methods,current,editable));
+                                            crate::composite_reception::reception_origin_and_method(
+                                                items_ui,origin,editable,Some((recipient["quickDelivery"]==true,editable&&indexed_quick_editable(quote_index.as_deref(),recipient))),methods,
+                                                parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)))
+                                        });
                                         if remote_changed{
                                             inline_command=Some((
                                                 InlineTarget{recipient_id:recipient_id.to_owned(),item_id:None,field:"remoteDelivery"},

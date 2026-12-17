@@ -2810,75 +2810,76 @@ impl ManualWorkspace {
                                                                 .unwrap_or(false);
                                                             let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                             let remote_ready=remote_value.is_some()&&parcel_controls;
-                                                            let freight=crate::composite_reception::reception_freight_row_controls(
-                                                                items_ui,"운임",
-                                                                crate::indexed_billable_freight(quote_index.as_deref(),row),
-                                                                collect_visible.then_some(code=="020"),
-                                                                can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,
-                                                                (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
-                                                            );
-                                                            if freight.amount_clicked {
-                                                                self.queue_cell_selection(
-                                                                    ManualCellTarget{
-                                                                        row:index,item:None,
-                                                                        field:"shippingCharge".into()
-                                                                    },freight.amount_click_pos,&mut submit_direct
+                                                            crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
+                                                                let freight=crate::composite_reception::reception_freight_row_controls(
+                                                                    items_ui,"운임",
+                                                                    crate::indexed_billable_freight(quote_index.as_deref(),row),
+                                                                    collect_visible.then_some(code=="020"),
+                                                                    can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,
+                                                                    (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                                 );
-                                                            }
-                                                            if self.selected_item.is_none() &&
-                                                                self.selected_field=="shippingCharge" && (code!="020" || row["quickDelivery"]==true) &&
-                                                                (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
-                                                                self.cell_editor_open() {
-                                                                if let Some(rect)=freight.amount_rect {
-                                                                    let (_,navigation,finished)=
-                                                                        self.selected_cell_editor_on_rect(
-                                                                            items_ui,rect,rect,false,busy
-                                                                        );
-                                                                    if finished && self.edit_text!=self.current_value(){
-                                                                        submit_direct=true;
-                                                                        blur_commit=true;
-                                                                    }
-                                                                    if let Some(navigation)=navigation{
-                                                                        self.queue_cell_navigation(
-                                                                            navigation,&mut submit_direct,
-                                                                            &mut navigate_now
-                                                                        );
+                                                                if freight.amount_clicked {
+                                                                    self.queue_cell_selection(
+                                                                        ManualCellTarget{
+                                                                            row:index,item:None,
+                                                                            field:"shippingCharge".into()
+                                                                        },freight.amount_click_pos,&mut submit_direct
+                                                                    );
+                                                                }
+                                                                if self.selected_item.is_none() &&
+                                                                    self.selected_field=="shippingCharge" && (code!="020" || row["quickDelivery"]==true) &&
+                                                                    (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
+                                                                    self.cell_editor_open() {
+                                                                    if let Some(rect)=freight.amount_rect {
+                                                                        let (_,navigation,finished)=
+                                                                            self.selected_cell_editor_on_rect(
+                                                                                items_ui,rect,rect,false,busy
+                                                                            );
+                                                                        if finished && self.edit_text!=self.current_value(){
+                                                                            submit_direct=true;
+                                                                            blur_commit=true;
+                                                                        }
+                                                                        if let Some(navigation)=navigation{
+                                                                            self.queue_cell_navigation(
+                                                                                navigation,&mut submit_direct,
+                                                                                &mut navigate_now
+                                                                            );
+                                                                        }
                                                                     }
                                                                 }
-                                                            }
-                                                            if freight.collect_clicked {
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{
-                                                                        "recipientId":rid,"field":"freightCode"
-                                                                    },"value":if code=="020"{"010"}else{"020"}})
-                                                                ));
-                                                            }
-                                                            items_ui.add_space(theme::SPACE_8);
-                                                            let origin=text(row,"dispatchOrigin");
-                                                            let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
-                                                                .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
-                                                            let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
-                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods,
-                                                                parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)));
-                                                            if remote_changed {
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{"recipientId":rid,"field":"remoteDelivery"},"value":!remote})));
-                                                            }
-                                                            if let Some(method)=method{
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{"recipientId":rid,"field":"fulfillmentMethod"},"value":method})));
-                                                            }
-                                                            if let Some(checked)=quick{
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));
-                                                            }
-                                                            if let Some(next_origin)=next_origin{
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{
-                                                                        "recipientId":rid,"field":"dispatchOrigin"
-                                                                    },"value":next_origin})
-                                                                ));
-                                                            }
+                                                                if freight.collect_clicked {
+                                                                    chosen=Some(("set_manual_delivery_option".into(),
+                                                                        json!({"cell":{
+                                                                            "recipientId":rid,"field":"freightCode"
+                                                                        },"value":if code=="020"{"010"}else{"020"}})
+                                                                    ));
+                                                                }
+                                                                let origin=text(row,"dispatchOrigin");
+                                                                let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
+                                                                    .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
+                                                                let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
+                                                                    items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods,
+                                                                    parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)));
+                                                                if remote_changed {
+                                                                    chosen=Some(("set_manual_delivery_option".into(),
+                                                                        json!({"cell":{"recipientId":rid,"field":"remoteDelivery"},"value":!remote})));
+                                                                }
+                                                                if let Some(method)=method{
+                                                                    chosen=Some(("set_manual_delivery_option".into(),
+                                                                        json!({"cell":{"recipientId":rid,"field":"fulfillmentMethod"},"value":method})));
+                                                                }
+                                                                if let Some(checked)=quick{
+                                                                    chosen=Some(("set_manual_delivery_option".into(),
+                                                                        json!({"cell":{"recipientId":rid,"field":"quickDelivery"},"value":checked})));
+                                                                }
+                                                                if let Some(next_origin)=next_origin{
+                                                                    chosen=Some(("set_manual_delivery_option".into(),
+                                                                        json!({"cell":{
+                                                                            "recipientId":rid,"field":"dispatchOrigin"
+                                                                        },"value":next_origin})
+                                                                    ));
+                                                                }
+                                                            });
                                                         }
                                                     );
                                                     if header_add_item {

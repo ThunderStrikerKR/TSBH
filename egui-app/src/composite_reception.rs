@@ -423,6 +423,10 @@ pub struct ReceptionFreightEdit {
 // Common label column for freight, delivery options, and dispatch origin.
 const DELIVERY_LABEL_WIDTH:f32=84.0;
 
+pub(crate) fn reception_delivery_grid<R>(ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R)->R{
+    crate::popup::worksheet_labeled_grid(ui,DELIVERY_LABEL_WIDTH,contents)
+}
+
 /// Workflow freight rows have independent permissions: the amount can be
 /// blocked for COD/waived shipments while the freight-code and locality
 /// controls remain available until the shipment is transferred.
@@ -542,7 +546,6 @@ pub(crate) fn reception_origin_and_method(
                 crate::ui_test_support::record("remote option",response.rect);
             }
         });
-        ui.add_space(theme::SPACE_4);
     }
     let origin=reception_item_origin_action_editable(ui,dispatch_origin,editable);
     (origin,quick_change,method_change,remote_clicked)
@@ -624,9 +627,12 @@ mod delivery_layout_tests{
                 },|ctx|{
                     CentralPanel::default().show(ctx,|ui|{
                         TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
-                        reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false);
-                        ui.add_space(theme::SPACE_8);
-                        results=reception_origin_and_method(ui,Some("FACTORY"),true,Some((false,true)),None,Some((Some(false),true)));
+                        // Deliberately set a mismatched parent gap; the form owns its rhythm.
+                        ui.spacing_mut().item_spacing.y=theme::SPACE_2;
+                        results=reception_delivery_grid(ui,|ui|{
+                            reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false);
+                            reception_origin_and_method(ui,Some("FACTORY"),true,Some((false,true)),None,Some((Some(false),true)))
+                        });
                         samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
                     });
                 });
@@ -634,10 +640,16 @@ mod delivery_layout_tests{
             };
             crate::ui_test_support::begin_component_geometry();
             let (_,samples)=paint(vec![]);
-            let dividers=crate::ui_test_support::finish_component_geometry(Rect::EVERYTHING)
-                .into_iter().filter(|trace|trace.role=="editor grid divider").map(|trace|trace.rect).collect::<Vec<_>>();
-            assert_eq!(dividers.len(),3);
-            assert!(dividers.iter().all(|rect|(rect.left()-dividers[0].left()).abs()<1.0));
+            let geometry=crate::ui_test_support::finish_component_geometry(Rect::EVERYTHING);
+            let rects=|role|geometry.iter().filter(|trace|trace.role==role).map(|trace|trace.rect).collect::<Vec<_>>();
+            let dividers=rects("editor grid divider");
+            let labels=rects("form label");
+            assert_eq!(dividers.len(),1,"one continuous rule at width {width}");
+            assert_eq!(labels.len(),3);
+            let spacing=theme::INPUT_HEIGHT+theme::SPACING;
+            assert!(labels.windows(2).all(|pair|(pair[1].center().y-pair[0].center().y-spacing).abs()<1.0));
+            assert!((dividers[0].top()-labels[0].top()).abs()<1.0);
+            assert!((dividers[0].bottom()-labels[2].bottom()).abs()<1.0);
             let get=|name|samples.iter().find(|s|s.0==name).unwrap().1;
             let price=get("freight amount");
             let remote=get("remote option");
