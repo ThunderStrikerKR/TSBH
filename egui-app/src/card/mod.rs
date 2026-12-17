@@ -121,9 +121,9 @@ pub(crate) fn parallel_frames(
     rects
 }
 
-fn workflow_group_card_frame(highlighted:bool)->Frame{
-    role_surface_frame(SurfaceRole::WorkflowCard,if highlighted{VisualState::Selected}else{VisualState::Normal},WORKFLOW_CARD_RADIUS)
-        .inner_margin(0)
+fn workflow_group_card_frame(selected:bool,preview:bool)->Frame{
+    let palette=theme::workflow_card_palette(selected,preview);
+    bordered_surface(palette.fill,palette.border,WORKFLOW_CARD_RADIUS).inner_margin(0)
 }
 pub(crate) fn workflow_shipment_row_frame(fill:Color32,chosen:bool)->Frame{
     // Keep the existing stroke width and inner margin in every state.
@@ -586,26 +586,26 @@ pub(crate) fn workflow_group_card<R>(
     ui:&mut Ui,selected:bool,preview:bool,target:Option<(&str,&str)>,body:impl FnOnce(&mut Ui)->R
 )->egui::InnerResponse<R>{
     let outer=ui.available_width();
-    let frame=workflow_group_card_frame(selected||preview);
-    let response=frame.show(ui,|card|{
-        // The 42pt upper/lower bands and 1pt divider own all vertical
-        // spacing. No additional automatic gap between the compact rows.
-        crate::ui_primitives::apply_explicit_vertical_spacing(card);
-        let width=crate::card::inner_width_for_insets(outer,0.0,0.0,theme::SOFT_DIVIDER_WIDTH,0.0,0.0);
-        card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
-        let builder=target.map_or_else(UiBuilder::new,|key|
-            UiBuilder::new().id_salt(("workflow-card-selection",key,preview)).sense(egui::Sense::click()));
-        // The scope registers behind its children, so buttons and shipment rows win hit testing.
-        card.scope_builder(builder,body)
-    });
+    let frame=workflow_group_card_frame(selected,preview);
+    let builder=target.map_or_else(UiBuilder::new,|key|
+        UiBuilder::new().id_salt(("workflow-card-selection",key,preview)).sense(egui::Sense::click()));
+    // Register behind the descendants, but encompass the entire painted frame.
+    // The list has explicit card gaps, so this scope must not add item spacing.
     #[cfg(test)]
-    crate::ui_test_support::record_component_geometry("workflow card",response.response.rect,ui.clip_rect(),None);
-    let state=crate::highlight::States{selected,linked:preview,..Default::default()};
-    if let Some(role)=state.resolve(){
-        crate::highlight::paint_stripe(ui.painter(),
-            crate::highlight::card_stripe_rect(response.response.rect),role);
-    }
-    response.inner
+    let clip=ui.clip_rect();
+    let response=ui.scope_builder(builder,|surface|{
+        crate::ui_primitives::apply_explicit_vertical_spacing(surface);
+        let framed=frame.show(surface,|card|{
+            crate::ui_primitives::apply_explicit_vertical_spacing(card);
+            let width=crate::card::inner_width_for_insets(outer,0.0,0.0,theme::SOFT_DIVIDER_WIDTH,0.0,0.0);
+            card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
+            body(card)
+        });
+        #[cfg(test)]
+        crate::ui_test_support::record_component_geometry("workflow card",framed.response.rect,clip,None);
+        framed.inner
+    });
+    response
 }
 
 /// Divider inside the existing workflow card band, not an extra frame.

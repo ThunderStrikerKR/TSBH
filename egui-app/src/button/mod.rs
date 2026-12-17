@@ -60,6 +60,17 @@ pub(crate) fn disclosure_at(
     response
 }
 
+/// A disclosure hint inside a larger selection surface. It has its own
+/// tooltip/preview target, but no independent click, focus or hover paint.
+pub(crate) fn disclosure_preview_at(
+    ui:&Ui,hit:Rect,id:egui::Id,center:egui::Pos2,open:bool,overflow:bool,full:&str
+)->Response{
+    paint_management_chevron(ui.painter(),center,if open{
+        ManagementChevronDirection::Down
+    }else{ManagementChevronDirection::Right});
+    crate::ui_primitives::overflow_tooltip(ui.interact(hit,id,Sense::hover()),overflow,full)
+}
+
 const NAVIGATION_PADDING_X: f32 = 12.0;
 
 /// Reserve the larger native caption width for both selection states.

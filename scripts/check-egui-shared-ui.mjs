@@ -1563,7 +1563,7 @@ const compositeContracts = {
   "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
   "main.rs:show_edit_history":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
-  "composite_workflow.rs:workflow_header":{"button::disclosure_at":1,"workflow_menu":1,"workflow_title_fit":1},
+  "composite_workflow.rs:workflow_header":{"button::disclosure_preview_at":1,"workflow_menu":1,"workflow_title_fit":1},
   "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1,"table::history_order_action_cell":1,"table::history_shipment_action_cell":1},
   "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"workflow_product_parts":1,"card::paint_workflow_band_divider":1,"shipment_row_fill":1},
   "composite_workflow.rs:workflow_details":{".apply_shared_width":1,"ui_layout::apply_spacing_role":2},
@@ -1577,6 +1577,9 @@ const compositeContracts = {
   "button/mod.rs:remove_at_response":{".interact":1,"paint_button_hover":1,".line_segment":1},
   "button/mod.rs:disclosure_at":{
     "paint_management_chevron":1,".interact":1,"ui_primitives::overflow_tooltip":1,"paint_button_hover":1
+  },
+  "button/mod.rs:disclosure_preview_at":{
+    "paint_management_chevron":1,".interact":1,"ui_primitives::overflow_tooltip":1
   },
   "table/mod.rs:paint_editable_cell_text":{
     ".layout_no_wrap":1,"reception_item_value_origin":1,".with_shared_clip":1,".galley":1
@@ -2671,7 +2674,6 @@ const highlightContracts = {
     "background":{"highlight :: paint_fill (":1},
     "outline":{"highlight :: paint_outline (":1},
     },
-  "card/mod.rs":{"workflow_group_card":{"highlight :: paint_stripe (":1,"highlight :: card_stripe_rect (":1}},
 };
 // Explicit interaction tokens used by paint/style methods, not ordinary
 // status glyphs, static frames, text coloring, or hit-test geometry.

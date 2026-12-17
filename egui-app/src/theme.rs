@@ -182,12 +182,12 @@ pub fn workflow_selected_row_fill() -> Color32 {
 // the same 6pt rhythm. Long dealer text cannot move any control.
 // Nested order cards use the internal-content tier; no second lower surface.
 const WORKFLOW_CARD_BG: Color32 = INPUT;
-const WORKFLOW_SELECTED_BG: Color32 = WORKFLOW_CARD_BG;
+const WORKFLOW_SELECTED_BG:Color32=Color32::from_rgb(47,37,27);
+const WORKFLOW_PREVIEW_BG:Color32=Color32::from_rgb(29,40,50);
 const WORKFLOW_CARD_BORDER: Color32 = DIVIDER;
 pub const WORKFLOW_CARD_PADDING_X: f32 = SPACE_6;
 pub const WORKFLOW_CARD_PADDING_Y: f32 = SPACE_8;
 pub const WORKFLOW_CARD_RADIUS: u8 = 7;
-pub const WORKFLOW_SELECTED_STRIPE: f32 = 2.0;
 pub const WORKFLOW_CARD_GAP: f32 = SPACE_8;
 // Compact title and action bands both inset their fixed controls by 6pt.
 pub const WORKFLOW_CONTROL_VERTICAL_INSET: f32 = SPACE_6;
@@ -894,11 +894,17 @@ pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->Surface
         (Button,VisualState::Selected)=>(SELECTED_BUTTON_BG,BORDER),
         (FieldAction|Button,VisualState::Disabled)=>(DISABLED_ACTION_BG,DISABLED_ACTION_BORDER),
         (NavigationSegment,VisualState::Disabled)=>(RECEPTION_RECIPIENT_NAV_DISABLED_BG,Color32::TRANSPARENT),
-        (WorkflowCard,VisualState::Selected)=>(WORKFLOW_SELECTED_BG,WORKFLOW_CARD_BORDER),
+        (WorkflowCard,VisualState::Selected)=>(WORKFLOW_SELECTED_BG,selected_palette().border),
         (WorkflowDetailRow,VisualState::Selected)=>(WORKFLOW_SELECTED_ROW_BG,WORKFLOW_SELECTED_ROW_BORDER),
         _=>(fill,border),
     };
     SurfacePalette{fill,border}
+}
+
+pub(crate) const fn workflow_card_palette(selected:bool,preview:bool)->SurfacePalette{
+    if selected{surface_palette(SurfaceRole::WorkflowCard,VisualState::Selected)}
+    else if preview{SurfacePalette{fill:WORKFLOW_PREVIEW_BG,border:linked_preview_palette().border}}
+    else{surface_palette(SurfaceRole::WorkflowCard,VisualState::Normal)}
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -1522,7 +1528,10 @@ mod workflow_role_color_tests {
         let selected=VisualState::Selected;
         let card=surface_palette(SurfaceRole::WorkflowCard,normal);
         assert_eq!((card.fill,card.border),(Color32::from_gray(34),Color32::from_gray(63)));
-        assert_eq!(surface_palette(SurfaceRole::WorkflowCard,selected),card);
+        assert_eq!(workflow_card_palette(true,false).border,selected_palette().border);
+        assert_eq!(workflow_card_palette(false,true).border,linked_preview_palette().border);
+        assert_ne!(workflow_card_palette(true,false).fill,card.fill);
+        assert_ne!(workflow_card_palette(false,true).fill,card.fill);
         assert_eq!(surface_palette(SurfaceRole::WorkflowSignalBlock,normal),card);
         let detail=surface_palette(SurfaceRole::WorkflowDetailRow,normal);
         assert_eq!((detail.fill,detail.border),(Color32::from_gray(24),Color32::from_gray(63)));

@@ -81,15 +81,6 @@ pub(crate) fn required_input_frame(rect:Rect,fill:Color32)->egui::Shape{
 pub(crate) fn prioritized_stroke(rest:Stroke,states:States)->Stroke{
     states.resolve().and_then(|role|palette(role).stroke).unwrap_or(rest)
 }
-pub(crate) fn card_stripe_rect(rect:Rect)->Rect{
-    // Inset from the structural frame and its rounded corners.
-    let inset=theme::SOFT_DIVIDER_WIDTH;
-    let ends=f32::from(theme::WORKFLOW_CARD_RADIUS);
-    Rect::from_min_max(
-        egui::pos2(rect.left()+inset,rect.top()+ends),
-        egui::pos2(rect.left()+inset+theme::WORKFLOW_SELECTED_STRIPE,rect.bottom()-ends)
-    )
-}
 pub(crate) fn calendar_widget(ui:&mut Ui,selected:bool,today:bool,in_month:bool){
     let widgets=&mut ui.visuals_mut().widgets;
     let chosen_stroke=Stroke::new(theme::SELECTION_STROKE_WIDTH,theme::border_ink(theme::BorderRole::Focus));
@@ -214,13 +205,6 @@ pub(crate) fn paint_fill(painter:&Painter,rect:Rect,geometry:Geometry,role:Role)
 }
 pub(crate) fn paint_outline(painter:&Painter,rect:Rect,geometry:Geometry,role:Role){
     paint_parts(painter,rect,geometry,None,palette(role).stroke);
-}
-/// Preserve the card's existing status stripe geometry, using the same
-/// semantic border color as the associated selection or linked preview.
-pub(crate) fn paint_stripe(painter:&Painter,rect:Rect,role:Role){
-    if let Some(stroke)=palette(role).stroke{
-        paint_parts(painter,rect,Geometry::TableRow,Some(stroke.color),None);
-    }
 }
 pub(crate) fn button_hover_palette(hovered:bool,focused:bool)->(Option<Color32>,Option<Stroke>){
     (if hovered{palette(Role::Hover).fill}else{None},

@@ -146,9 +146,9 @@ pub(crate) fn workflow_header(
         Pos2::new(text_rect.left(),text_rect.center().y-galley.size().y/2.0),
         galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
     );
-    let title_response=crate::button::disclosure_at(ui,arrow.union(title_rect),
-        workflow_widget_id("workflow-header",id,in_preview),arrow.center(),None,
-        open,allow_title_tooltip&&visible!=title,title,crate::highlight::Geometry::Control);
+    let title_response=crate::button::disclosure_preview_at(ui,arrow.union(title_rect),
+        workflow_widget_id("workflow-header",id,in_preview),arrow.center(),open,
+        allow_title_tooltip&&visible!=title,title);
 
     HeaderActions{
         title:title_response,
@@ -262,7 +262,7 @@ pub(crate) fn workflow_action_line(
 /// Inactive action rectangles also belong to the controls, not the card surface.
 pub(crate) fn workflow_card_background_clicked(card:&Response,id:&str,in_preview:bool)->bool{
     card.clicked() && !card.interact_pointer_pos().is_some_and(|pos|{
-        ["workflow-stage-button","workflow-undo-button"].into_iter().any(|kind|
+        ["workflow-menu-button","workflow-stage-button","workflow-undo-button"].into_iter().any(|kind|
             card.ctx.read_response(workflow_widget_id(kind,id,in_preview))
                 .is_some_and(|control|control.rect.contains(pos)))
     })
@@ -821,8 +821,11 @@ mod linked_highlight_palette_tests {
         use egui::Color32;
         assert_eq!(theme::selected_palette().border,Color32::from_rgb(245,158,11));
         assert_eq!(crate::highlight::palette(crate::highlight::Role::Selected).stroke.unwrap().color,theme::selected_palette().border);
-        assert_eq!(theme::WORKFLOW_SELECTED_STRIPE,2.0);
-        assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Selected).fill,theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill);
+        let selected_card=theme::workflow_card_palette(true,false);
+        let preview_card=theme::workflow_card_palette(false,true);
+        assert_eq!(selected_card.border,theme::selected_palette().border);
+        assert_eq!(preview_card.border,theme::linked_preview_palette().border);
+        assert_ne!(selected_card.fill,preview_card.fill);
         assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill);
         assert_ne!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill);
         assert_eq!(theme::surface_palette(theme::SurfaceRole::Workspace,theme::VisualState::Normal).fill,Color32::from_rgb(16,16,16));

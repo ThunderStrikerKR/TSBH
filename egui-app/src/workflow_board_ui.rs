@@ -351,7 +351,6 @@ fn group_frame(
 )->Option<Event>{
     let mut event=None;
     let active=selected.is_some_and(|s|s.group_id==group.id);
-    let mut title_clicked=false;
     let card=crate::card::workflow_group_card(ui,active && !in_preview,in_preview,
         Some(("confirmed",&group.id)),|ui|{
         let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
@@ -370,7 +369,6 @@ fn group_frame(
             BundleAction::Manage=>Event::ManageGroup(group.id.clone()),
             BundleAction::Delete=>Event::DeleteGroup(group.id.clone()),
         });
-        title_clicked=btn.title.clicked();
         let vat=if group.vat_included>0 && group.vat_excluded>0{
             "부가세 일부 포함"
         }else if group.vat_included>0{
@@ -418,9 +416,9 @@ fn group_frame(
             });
         });
     });
-    if event.is_none() && (title_clicked || crate::composite_workflow::workflow_card_background_clicked(
+    if event.is_none() && crate::composite_workflow::workflow_card_background_clicked(
         &card.response,&group.id,in_preview
-    )){
+    ){
         event=if active{Some(Event::ToggleGroup(group.id.clone()))}
             else{group.shipments.first().map(|first|Event::SelectShipment(Selection{
                 group_id:group.id.clone(),order_id:first.order_id.clone(),shipment_id:first.id.clone()
@@ -551,7 +549,6 @@ fn pending_frame(
     previews_allowed:bool
 )->Option<Event>{
     let mut event=None;
-    let mut title_clicked=false;
     let card=crate::card::workflow_group_card(ui,selected && !in_preview,in_preview,
         Some(("pending",&draft.id)),|ui|{
         let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
@@ -569,7 +566,6 @@ fn pending_frame(
         if header.title.hovered() {
             *hovered_pending=Some(PendingTarget::order(&draft.id));
         }
-        title_clicked=header.title.clicked();
         let recipients=pending_recipients(draft);
         let quote_ready=pending_quote_ready(draft);
         let quote=draft.pricing_preview.as_ref();
@@ -676,9 +672,9 @@ fn pending_frame(
             });
         });
     });
-    if event.is_none() && (title_clicked || crate::composite_workflow::workflow_card_background_clicked(
+    if event.is_none() && crate::composite_workflow::workflow_card_background_clicked(
         &card.response,&draft.id,in_preview
-    )){
+    ){
         event=Some(if selected{Event::TogglePending}else{Event::SelectPending(draft.id.clone())});
     }
     event
@@ -1044,16 +1040,17 @@ mod shipment_list_tests {
                         "raw source leaked onto a card: case {case}");
                 }
                 let role=if case<2{"workflow shipment row"}else{"pending shipment row"};
-                let rows=finish_component_geometry(screen).into_iter()
-                    .filter(|sample|sample.role==role).collect::<Vec<_>>();
+                let samples=finish_component_geometry(screen);
+                let card=samples.iter().find(|sample|sample.role=="workflow card").unwrap().rect;
+                let rows=samples.iter().filter(|sample|sample.role==role).collect::<Vec<_>>();
                 assert_eq!(rows.len(),1,"exactly one native shipment hit: case {case}");
                 assert!(rows[0].rect.is_positive()&&rows[0].clip.expand(0.5).contains_rect(rows[0].rect),
                     "row must be fully reachable: case {case}");
-                (event,rows[0].rect.center(),hovered_pending,hovered_row)
+                (event,rows[0].rect.center(),hovered_pending,hovered_row,card)
             };
             for _ in 0..4{assert!(draw(vec![]).0.is_none());}
-            let (_,pos,_,_)=draw(vec![]);
-            let (hover,_,pending,confirmed)=draw(vec![egui::Event::PointerMoved(pos)]);
+            let (_,pos,_,_,card)=draw(vec![]);
+            let (hover,_,pending,confirmed,_)=draw(vec![egui::Event::PointerMoved(pos)]);
             assert!(hover.is_none(),"hover cannot select: case {case}");
             if case==1{assert_eq!(confirmed.as_deref(),Some("shipment-synthetic"));}
             if case>=2 && case!=3{assert_eq!(pending,Some(PendingTarget::order(&draft.id)));}
@@ -1065,7 +1062,7 @@ mod shipment_list_tests {
                 pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE
             };
             assert!(draw(vec![button(true)]).0.is_none(),"pointer press alone cannot select");
-            let (event,_,_,_)=draw(vec![button(false)]);
+            let (event,_,_,_,_)=draw(vec![button(false)]);
             match case{
                 0|1=>assert!(matches!(event,Some(Event::SelectShipment(selection))
                     if selection.group_id==group.id&&selection.order_id=="order-synthetic"&&selection.shipment_id=="shipment-synthetic")),
@@ -1077,6 +1074,34 @@ mod shipment_list_tests {
                 }
             }
             assert!(draw(vec![]).0.is_none(),"selection must not repeat on the next frame");
+            let id=if case<2{group.id.as_str()}else{draft.id.as_str()};
+            let preview=case==1||case==4;
+            let title=ctx.read_response(workflow_widget_id("workflow-header",id,preview)).unwrap().rect.center();
+            let menu=ctx.read_response(workflow_widget_id("workflow-menu-button",id,preview)).unwrap().rect.center();
+            let undo=ctx.read_response(workflow_widget_id("workflow-undo-button",id,preview)).unwrap().rect.center();
+            for (pos,selects) in [
+                (title,true),
+                (egui::pos2(card.left()+18.0,card.top()+theme::WORKFLOW_TITLE_HEIGHT+12.0),true),
+                (egui::pos2(card.right()-18.0,card.top()+theme::WORKFLOW_TITLE_HEIGHT+12.0),true),
+                (egui::pos2(card.left()+1.0,card.center().y),true),
+                (undo,false),
+                (menu,false),
+            ]{
+                let mouse=|pressed|egui::Event::PointerButton{
+                    pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE
+                };
+                assert!(draw(vec![egui::Event::PointerMoved(pos),mouse(true)]).0.is_none());
+                let event=draw(vec![mouse(false)]).0;
+                if selects && case<2{
+                    assert!(matches!(event,Some(Event::SelectShipment(selection)) if selection.group_id==group.id),
+                        "card click at {pos:?}, case {case}");
+                }else if selects{
+                    assert!(matches!(event,Some(Event::SelectPending(id)) if id==draft.id),
+                        "card click at {pos:?}, case {case}");
+                }else{
+                    assert!(event.is_none(),"control must not select card at {pos:?}, case {case}");
+                }
+            }
         }
     }
     #[test]

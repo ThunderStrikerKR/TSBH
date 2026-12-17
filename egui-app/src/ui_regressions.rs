@@ -3956,7 +3956,7 @@ mod shared_composite_control_contract_tests{
         let board=include_str!("workflow_board_ui.rs");
         let workflow=include_str!("composite_workflow.rs");
         assert!(board.contains("crate::composite_workflow::workflow_header("));
-        assert!(workflow.contains("crate::button::disclosure_at("));
+        assert!(workflow.contains("crate::button::disclosure_preview_at("));
         assert!(include_str!("order_history_manager.rs").contains("crate::button::disclosure_at("));
         assert!(include_str!("composite_workflow.rs").contains("highlight::Geometry::Shipment"));
     }
