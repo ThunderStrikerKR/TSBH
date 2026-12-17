@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "reception-dispatch-review",
-  "screen": "거래처 주소와 대리발송 송하인 목록, 접수 송하인 선택",
+  "screen": "거래처 주소와 대리발송 송하인 목록, 접수 송하인 선택 및 상품 변경",
   "files": [
     "egui-app/src/settings_view.rs",
     "egui-app/src/review_panel.rs",
@@ -16,5 +16,5 @@
     "egui-app/src/card/regression_tests.rs"
   ],
   "visualStatus": "NOT_VERIFIED",
-  "reason": "Windows에서 권한 변경 시 거래처 편집창 위치 유지, 거래처 등록과 수정, 송하인 주소 입력 후 우편번호 확인, 복수 송하인 선택, 확정 후 엑셀 대조 필요."
+  "reason": "Windows에서 권한 변경 시 거래처 편집창 위치 유지, 거래처 등록과 수정, 송하인 주소 입력 후 우편번호 확인, 복수 송하인 선택, 확정 후 엑셀 대조, 두 배송 건 중 첫 상품 추천 선택 후 수량과 다른 배송 건 유지 및 재열기 확인 필요."
 }

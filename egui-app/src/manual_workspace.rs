@@ -831,6 +831,7 @@ fn assign_new_manual_product(
     }))?;
     let mut assign=payload.clone();
     assign["action"]=json!("assign_manual_block");
+    assign["assignmentOrder"]=added["assignmentOrder"].clone();
     assign["model"]=added.get("model").filter(|model|model.is_object())
         .ok_or("신규 품목을 생성하지 못했습니다.")?.clone();
     assign["cell"]=json!({"recipientId":rid,"itemId":iid,"field":"product"});
@@ -913,7 +914,7 @@ fn add_selected_manual_product(
         let cell=json!({"recipientId":recipient_id,"itemId":iid,"field":"product"});
         let selected=rule(gateway,json!({
             "action":"set_manual_product","order":order,"model":added["model"],
-            "assignmentOrder":keys,"cell":cell,"value":text(product,"name"),
+            "assignmentOrder":added.get("assignmentOrder").unwrap_or(keys),"cell":cell,"value":text(product,"name"),
             "product":product,"state":state,"preserveExistingQuantity":true
         }))?;
         let item=selected["model"]["rows"].as_array().into_iter().flatten()
@@ -928,12 +929,30 @@ fn add_selected_manual_product(
             "itemId":iid,"field":"quantity"});
         let draft=rule(gateway,json!({
             "action":"set_manual_quantity_draft","model":selected["model"],
+            "assignmentOrder":selected["assignmentOrder"],
             "cell":quantity_cell,"value":"1"
         }))?;
         rule(gateway,json!({
             "action":"confirm_manual_quantity","model":draft["model"],
-            "cell":quantity_cell,"assignmentOrder":keys
+            "cell":quantity_cell,"assignmentOrder":draft["assignmentOrder"]
         }))
+}
+
+// A reducer's model and ordered links form one snapshot. Model-only edits
+// may reuse the input order, but an explicit empty order clears the last link.
+fn updated_assignment_order(result:&Value,previous:&Value)->Result<Vec<String>,String>{
+    let error="수동 분류 원문 연결 순서가 일치하지 않습니다.";
+    let links=result["model"]["assignments"].as_object().ok_or(error)?;
+    let ids=result.get("assignmentOrder").unwrap_or(previous).as_array().ok_or(error)?;
+    let mut seen=std::collections::HashSet::new();
+    if ids.len()!=links.len(){return Err(error.into());}
+    let mut keys=Vec::with_capacity(ids.len());
+    for id in ids{
+        let key=id.as_str().ok_or(error)?;
+        if !links.contains_key(key)||!seen.insert(key){return Err(error.into());}
+        keys.push(key.to_owned());
+    }
+    Ok(keys)
 }
 
 pub fn apply_inline(
@@ -1172,16 +1191,17 @@ pub(crate) fn apply_inline_with_selection(
         json!({"model":model})
     }else if action=="native_confirm_quantity"{
         let first=rule(gateway,json!({
-            "action":"set_manual_quantity_draft","model":model,
+            "action":"set_manual_quantity_draft","model":model,"assignmentOrder":&keys,
             "cell":payload["cell"],"value":payload["value"]
         }))?;
         rule(gateway,json!({
             "action":"confirm_manual_quantity","model":first["model"],
-            "cell":payload["cell"],"assignmentOrder":&keys
+            "cell":payload["cell"],"assignmentOrder":first["assignmentOrder"]
         }))?
     }else{
         rule(gateway,payload)?
     };
+    let keys=updated_assignment_order(&response,&json!(keys))?;
     let mut next=response.get("model").filter(|v|v.is_object())
         .ok_or("수정한 내용을 확인할 수 없습니다.")?.clone();
     if selection.is_none()&&action=="set_manual_recipient_field"&&change.field=="address"{
@@ -1250,8 +1270,7 @@ pub(crate) fn apply_inline_with_selection(
         order_id:source.id.clone(),raw:source.raw.clone(),
         order_type:source.order_type.clone(),client_id:source.client_id.clone(),
         direct_input,audit_before,
-        model,assignment_order:keys.iter().filter_map(Value::as_str)
-            .map(str::to_owned).collect(),
+        model,assignment_order:keys,
         order:updated,quote,quote_error
     })
 }
@@ -2039,13 +2058,13 @@ impl ManualWorkspace {
                 }else if action=="native_confirm_quantity" {
                     let first=rule(service.as_ref(),json!({
                         "action":"set_manual_quantity_draft",
-                        "model":&model,"cell":extra.get("cell"),
+                        "model":&model,"cell":extra.get("cell"),"assignmentOrder":&keys,
                         "value":extra.get("value")
                     }))?;
                     rule(service.as_ref(),json!({
                         "action":"confirm_manual_quantity",
                         "model":first.get("model"),"cell":extra.get("cell"),
-                        "assignmentOrder":keys.clone()
+                        "assignmentOrder":first["assignmentOrder"]
                     }))?
                 }else{
                     rule(service.as_ref(),payload)?
@@ -2055,9 +2074,7 @@ impl ManualWorkspace {
                 if selection.is_none()&&matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
                     crate::address_service::enrich_manual_edits(&order,&model,&mut next);
                 }
-                let assignment_order=result.get("assignmentOrder")
-                    .and_then(Value::as_array).map(|v|v.iter().filter_map(|s|s.as_str()
-                        .map(str::to_owned)).collect()).unwrap_or_else(||keys.clone());
+                let assignment_order=updated_assignment_order(&result,&json!(keys))?;
                 let remote_rows=refresh_remote_rows(service.as_ref(),&next,&model,
                     &previous_remote_rows);
                 let view_quote=manual_view_quote(service.as_ref(),&order,&mut next,
@@ -4578,6 +4595,85 @@ mod quote_reuse_tests {
 #[cfg(test)]
 mod inline_recognition_identity_tests{
     use super::*;
+
+    #[test]
+    fn inline_product_changes_keep_reducer_link_order(){
+        struct Fixture(Value);
+        impl BandoGateway for Fixture{
+            fn load_catalog(&self)->Result<Value,String>{Ok(self.0.clone())}
+            fn load_business_state(&self)->Result<Value,String>{Ok(self.0.clone())}
+            fn load_working_source(&self)->Result<crate::preview_store::WorkingSource,String>{Err("unused".into())}
+            fn save_working_source(&self,_:&crate::preview_store::WorkingSource)->Result<u64,String>{Err("unused".into())}
+            fn execute(&self,op:ReadOperation,payload:Value)->Result<Value,String>{
+                crate::gateway::LocalGateway.execute(op,payload)
+            }
+        }
+        let product=json!({"id":"p","name":"BD SS-B / 스피커스탠드 케이스",
+            "saleStatus":"판매중","categories":["music"],"origin":"FACTORY",
+            "variants":[{"id":"v","color":"Black","wholesale":30000}]});
+        let gateway=Fixture(json!({"products":[product],"clients":[],
+            "categories":[{"id":"music","name":"스탠드"}]}));
+        let raw="반도 SSB 가방 2EA\n반도 705 보면대 1EA".to_owned();
+        let recognition=json!({"recipients":[
+            {"id":"r","name":"테스트가","sources":[],"items":[{"id":"i","name":"반도 SSB 가방",
+                "raw":"반도 SSB 가방 2EA","quantity":2,"quantityConfirmed":true,"issues":[],"sources":[]}]},
+            {"id":"s","name":"테스트나","sources":[],"items":[{"id":"j","name":"반도 705 보면대",
+                "raw":"반도 705 보면대 1EA","quantity":1,"quantityConfirmed":true,"issues":[],"sources":[]}]}
+        ],"unassigned":[]});
+        let saved=json!({"model":{"rows":recognition["recipients"],"blocks":[
+            {"id":"a","text":"반도 SSB 가방","start":0,"end":9},
+            {"id":"b","text":"2EA","start":10,"end":13},
+            {"id":"z","text":"반도 705 보면대","start":14,"end":24}],
+            "assignments":{"a":{"recipientId":"r","itemId":"i","field":"product"},
+                "b":{"recipientId":"r","itemId":"i","field":"quantity"},
+                "z":{"recipientId":"s","itemId":"j","field":"product"}}},
+            "assignmentOrder":["z","a","b"]});
+        let source=WorkingReception{
+            id:"draft-identity".into(),raw:raw.clone(),order_type:"AGENCY".into(),
+            source_input_method:None,last_input_method:None,
+            analysis_raw:Some(raw),analysis_evidence:Some(recognition),
+            analysis_view:None,client_match:None,chat_handle:None,chat_title:None,
+            client_id:None,client_selection:None, business_id:None,sales_channel_id:None,pricing_preview:None,
+            working_version:None,working_synced:false,manual_model:Some(saved),
+            folder_image_key:None,edit_history:Vec::new(),
+        };
+        for (field,value) in [
+            ("product",json!({"recommendedProductId":"p","recommendedVariantId":"v"})),
+            ("product",json!({"product":product})),("removeItem",Value::Null),
+            ("quantity",json!("3"))
+        ]{
+            let event=apply_inline(&gateway,&source,&InlineRequest{recipient_id:"r".into(),
+                item_id:Some("i".into()),field:field.into(),value}).expect("inline edit");
+            let Event::Applied{model,order,assignment_order,audit_before,..}=event else{panic!()};
+            assert_eq!(audit_before["assignmentOrder"],json!(["z","a","b"]));
+            assert_eq!(order["recipients"][1]["items"][0]["id"],"j");
+            assert_eq!(model["assignments"]["z"]["itemId"],"j");
+            if field=="product"{
+                assert_eq!(assignment_order,["z","b"]);
+                assert_eq!(order["recipients"][0]["items"][0]["productId"],"p");
+                assert_eq!(order["recipients"][0]["items"][0]["quantity"],2);
+            }else if field=="removeItem"{
+                assert_eq!(assignment_order,["z"]);
+            }else{
+                assert_eq!(assignment_order,["z","a","b"]);
+                assert_eq!(order["recipients"][0]["items"][0]["quantity"],3);
+            }
+        }
+    }
+
+    #[test]
+    fn updated_links_distinguish_empty_missing_and_invalid_order(){
+        let previous=json!(["z","b"]);
+        let mut result=json!({"model":{"assignments":{"z":{},"b":{}}}});
+        assert_eq!(updated_assignment_order(&result,&previous).unwrap(),["z","b"]);
+        for invalid in [json!(["z","z"]),json!(["z",1]),json!(["z","x"]),Value::Null]{
+            result["assignmentOrder"]=invalid;
+            assert!(updated_assignment_order(&result,&previous).is_err());
+        }
+        result["model"]["assignments"]=json!({});
+        result["assignmentOrder"]=json!([]);
+        assert!(updated_assignment_order(&result,&previous).unwrap().is_empty());
+    }
 
     #[test]
     fn inline_edit_persists_order_scoped_recipient_and_item_ids(){
