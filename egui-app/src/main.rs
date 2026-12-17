@@ -199,7 +199,7 @@ impl IntakeMethod{
     const DESCRIPTIONS:[&str;4]=[
         "복사한 텍스트와 이미지를 자동으로 구분해 인식합니다.",
         "판매 경로를 고른 뒤 목록에서 인식할 파일을 선택하세요.",
-        "화면에서 지정한 영역의 이미지를 인식합니다.",
+        "판매경로를 선택한 후 화면에서 발주서 영역을 지정하세요.",
         "상품과 주문 정보를 직접 입력합니다.",
     ];
     fn index(self)->usize{Self::ALL.iter().position(|method|*method==self).unwrap_or(0)}
@@ -8042,9 +8042,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         intake.add_space(theme::SPACE_8);
                         if self.intake_method.needs_ocr_caution(self.clipboard_monitor.kind()){
                             crate::composite_reception::intake_ocr_caution(intake);
-                            intake.add_space(theme::SPACE_8);
+                            if self.intake_method!=IntakeMethod::Capture{
+                                intake.add_space(theme::SPACE_8);
+                            }
                         }
-                        if self.intake_method==IntakeMethod::Capture||self.intake_method==IntakeMethod::Clipboard{
+                        if self.intake_method==IntakeMethod::Clipboard{
                             crate::composite_reception::reception_capture_shortcut_hint(intake);
                         }
                         if self.intake_method==IntakeMethod::Folder{
