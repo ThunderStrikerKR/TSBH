@@ -189,12 +189,25 @@ impl BoardUi{
                 self.pending_order_hover=None;
                 return;
             }
-            // Another recipient is now under the pointer. Do not leave the
-            // old recipient blue while the new target waits out its 250ms
-            // entrance delay. The 250ms exit grace applies only to genuine
-            // pointer gaps (incoming=None), not to A -> B row transitions.
-            if self.pending_visible.take().is_some(){
+            if candidate.recipient_id.is_none() && self.pending_visible.as_ref()
+                .is_some_and(|visible|visible.order_id==candidate.order_id){
+                // Returning to this overlay's title likewise must not collapse it.
+                self.pending_visible=Some(candidate);
+                self.pending_order_hover=None;
                 ctx.request_repaint();
+                return;
+            }
+            // Clear stale row highlighting immediately, but keep the same
+            // uncommitted card open while its new row waits out the entry delay.
+            // Removing the order too would unmount the very row being hovered.
+            if let Some(visible)=self.pending_visible.as_ref(){
+                let keep_order=visible.order_id==candidate.order_id && candidate.recipient_id.is_some()
+                    && !committed.is_some_and(|current|current.order_id==candidate.order_id);
+                let next=keep_order.then(||PendingTarget::order(&visible.order_id));
+                if self.pending_visible!=next{
+                    self.pending_visible=next;
+                    ctx.request_repaint();
+                }
             }
             match &self.pending_order_hover{
                 Some((pending,at)) if pending==&candidate &&
@@ -675,6 +688,18 @@ fn reserve_compact_card(ui:&mut Ui){
     ui.add_space(theme::WORKFLOW_CARD_GAP);
 }
 
+/// Keep confirmed backend tie order and append working drafts in their saved
+/// array order (new working receipts are pushed onto that array).
+fn ordinary_card_order<'a>(
+    confirmed:impl IntoIterator<Item=(&'a str,&'a str)>,
+    pending:impl IntoIterator<Item=&'a str>,
+)->Vec<String>{
+    let mut confirmed=confirmed.into_iter().collect::<Vec<_>>();
+    confirmed.sort_by(|a,b|a.1.cmp(b.1));
+    confirmed.into_iter().map(|(id,_)|id.to_owned())
+        .chain(pending.into_iter().map(|id|format!("group:{id}"))).collect()
+}
+
 /// Keep the relative order of already-visible cards. Insert new keys at
 /// their ordinary neighbors without moving the slot of a confirmed draft.
 fn sync_card_order(order:&mut Vec<String>,normal:&[String]){
@@ -687,6 +712,11 @@ fn sync_card_order(order:&mut Vec<String>,normal:&[String]){
         let next=normal[i+1..].iter().find_map(|id|order.iter().position(|s|s==id));
         order.insert(next.unwrap_or(order.len()),key.clone());
     }
+}
+
+fn preview_surface_contains(rect:Rect,clip:Rect,pointer:Option<Pos2>)->bool{
+    let visible=rect.intersect(clip);
+    visible.is_positive() && pointer.is_some_and(|pos|visible.contains(pos))
 }
 
 pub fn show(
@@ -720,10 +750,11 @@ pub fn show(
     let pending:HashMap<String,&WorkingReception>=drafts.iter()
         .filter(|d|!confirmed.contains(d.id.as_str()))
         .map(|d|(format!("group:{}",d.id),d)).collect();
-    let normal:Vec<String>=snapshot.into_iter().flat_map(|b|b.groups.iter())
-        .map(|g|g.id.clone()).chain(drafts.iter().rev()
-            .filter(|d|!confirmed.contains(d.id.as_str()))
-            .map(|d|format!("group:{}",d.id))).collect();
+    let normal=ordinary_card_order(
+        snapshot.into_iter().flat_map(|b|b.groups.iter())
+            .map(|g|(g.id.as_str(),g.created_at.as_str())),
+        drafts.iter().filter(|d|!confirmed.contains(d.id.as_str())).map(|d|d.id.as_str()),
+    );
     if state.normal_order!=normal{
         sync_card_order(&mut state.card_order,&normal);
         state.normal_order=normal;
@@ -801,6 +832,7 @@ pub fn show(
         let pane_clip=ui.clip_rect();
         let mut overlay_event=None;
         let mut overlay_hover=None;
+        let mut overlay_trigger=None;
         let area=crate::overlay::area(Id::new(("pending-card-overlay",draft.id.clone())),crate::overlay::AreaRole::Preview)
             .fixed_pos(Pos2::new(pos.x,pos.y))
             .movable(false);
@@ -809,16 +841,15 @@ pub fn show(
             overlay_ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Bounded,width);
             overlay_event=pending_frame(
                 overlay_ui,draft,false,true,true,writable,name,None,
-                state.pending_visible.as_ref(),linked_selection,&mut overlay_hover,&mut trigger,previews_allowed
+                state.pending_visible.as_ref(),linked_selection,&mut overlay_hover,&mut overlay_trigger,previews_allowed
             );
         });
-        if overlay_hover.is_some(){
-            hovered_pending=overlay_hover;
-        }else if crate::composite_workflow::workflow_menu_open(ui.ctx(),&draft.id,true)
-            || ui.ctx().input(|input|input.pointer.hover_pos()
-                .is_some_and(|pointer|response.response.rect.contains(pointer))){
-            // Whitespace between rows is still a hover-connected surface.
-            hovered_pending=state.pending_visible.clone();
+        if overlay_hover.is_some() || crate::composite_workflow::workflow_menu_open(ui.ctx(),&draft.id,true)
+            || preview_surface_contains(response.response.rect,pane_clip,ui.ctx().input(|i|i.pointer.hover_pos())){
+            // The foreground belongs to this order, including gaps between
+            // rows. Do not let triggers from covered base cards steal it.
+            hovered_pending=overlay_hover.or_else(||state.pending_visible.clone());
+            trigger=overlay_trigger;
         }
         if let Some(value)=overlay_event{event=Some(value);}
     }
@@ -857,11 +888,12 @@ pub fn show(
             );
         });
         state.preview_rect=Some(response.response.rect.intersect(pane_clip));
-        if overlay_trigger.is_some(){trigger=overlay_trigger;}
-        else if crate::composite_workflow::workflow_menu_open(ui.ctx(),&group.id,true)
-            || ui.ctx().input(|input|input.pointer.hover_pos()
-                .is_some_and(|pointer|response.response.rect.intersect(pane_clip).contains(pointer))){
-            trigger=state.preview_active.clone();
+        if overlay_trigger.is_some() || hovered_row.is_some()
+            || crate::composite_workflow::workflow_menu_open(ui.ctx(),&group.id,true)
+            || preview_surface_contains(response.response.rect,pane_clip,ui.ctx().input(|i|i.pointer.hover_pos())){
+            // An explicit title/stage action from this overlay can still
+            // change mode; otherwise retain the current mode over its rows.
+            trigger=overlay_trigger.or_else(||state.preview_active.clone());
         }
         state.update_row_hover(hovered_row,ui.ctx());
         if let Some(overlay_event)=overlay_event {
@@ -1112,6 +1144,23 @@ mod pending_matching_tests {
     }
 
     #[test]
+    fn older_cards_come_first_and_new_or_promoted_receipts_keep_their_slots(){
+        let older="2026-12-17T00:00:00Z";
+        let later="2026-12-17T01:00:00Z";
+        let loaded=[("group:later-a",later),("group:later-b",later),("group:older",older)];
+        let mut order=Vec::new();
+        sync_card_order(&mut order,&ordinary_card_order(loaded,["a","b"]));
+        assert_eq!(order,vec!["group:older","group:later-a","group:later-b","group:a","group:b"]);
+        let normal=ordinary_card_order(loaded,["a","b","new"]);
+        sync_card_order(&mut order,&normal);
+        assert_eq!(order.last().map(String::as_str),Some("group:new"));
+        let promoted=ordinary_card_order(loaded.into_iter()
+            .chain([("group:b","2026-12-17T02:00:00Z")]),["a","new"]);
+        sync_card_order(&mut order,&promoted);
+        assert_eq!(order,vec!["group:older","group:later-a","group:later-b","group:a","group:b","group:new"]);
+    }
+
+    #[test]
     fn confirmation_keeps_the_pending_card_slot(){
         let mut order=Vec::new();
         sync_card_order(&mut order,&["group:old".into(),"group:d2".into(),"group:d1".into()]);
@@ -1250,6 +1299,47 @@ mod pending_hover_navigation_tests{
         board.update_hover_at(None,&ctx,leave+HOVER_EXIT);
         assert!(board.active_preview().is_none());
     }
+    #[test]
+    fn moving_from_pending_title_to_shipment_keeps_the_overlay_mounted(){
+        let ctx=egui::Context::default();
+        let mut board=BoardUi::default();
+        let title=PendingTarget::order("hovered");
+        let first=PendingTarget::recipient("hovered","a");
+        let second=PendingTarget::recipient("hovered","b");
+        let committed=PendingTarget::order("another");
+        let start=Instant::now();
+        board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,start);
+        board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,start+PENDING_ORDER_HOVER_ENTER);
+        let mut enter=start+PENDING_ORDER_HOVER_ENTER+Duration::from_millis(1);
+        for target in [first,second]{
+            for elapsed in [Duration::ZERO,PENDING_ORDER_HOVER_ENTER-Duration::from_millis(1)]{
+                board.update_pending_order_hover_at(Some(target.clone()),Some(&committed),&ctx,enter+elapsed);
+                assert_eq!(board.pending_preview(),Some(&title),"the card survives entry; stale row highlight does not");
+            }
+            board.update_pending_order_hover_at(Some(target.clone()),Some(&committed),&ctx,enter+PENDING_ORDER_HOVER_ENTER);
+            assert_eq!(board.pending_preview(),Some(&target));
+            enter+=PENDING_ORDER_HOVER_ENTER+Duration::from_millis(1);
+        }
+        board.update_pending_order_hover_at(Some(title.clone()),Some(&committed),&ctx,enter);
+        assert_eq!(board.pending_preview(),Some(&title),"moving back to the same title keeps the overlay");
+        enter+=Duration::from_millis(1);
+        board.update_pending_order_hover_at(None,Some(&committed),&ctx,enter);
+        assert!(board.pending_preview().is_some());
+        board.update_pending_order_hover_at(None,Some(&committed),&ctx,enter+PENDING_ORDER_HOVER_EXIT);
+        assert!(board.pending_preview().is_none());
+        assert!(board.selection.is_none());
+    }
+
+    #[test]
+    fn preview_whitespace_only_owns_pointer_inside_its_clipped_surface(){
+        let rect=Rect::from_min_max(Pos2::new(8.0,20.0),Pos2::new(300.0,280.0));
+        let clip=Rect::from_min_max(Pos2::new(10.0,35.0),Pos2::new(260.0,250.0));
+        assert!(preview_surface_contains(rect,clip,Some(Pos2::new(120.0,230.0))));
+        assert!(!preview_surface_contains(rect,clip,Some(Pos2::new(120.0,260.0))));
+        assert!(!preview_surface_contains(rect,clip,Some(Pos2::new(5.0,200.0))));
+        assert!(!preview_surface_contains(rect,clip,None));
+    }
+
     #[test]
     fn pending_title_overflow_tooltip_never_preempts_recipient_preview(){
         assert!(!pending_title_tooltip_allowed(true,false,false,false));

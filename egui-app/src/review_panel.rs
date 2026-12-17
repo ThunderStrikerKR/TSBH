@@ -434,6 +434,16 @@ impl ReviewPanel {
         let body=ui.available_rect_before_wrap().intersect(ui.clip_rect());
         let sender=analysis.recognition.get("senderReview").filter(|r|
             r["spans"].as_array().is_some_and(|a|!a.is_empty()));
+        // Match the displayed tone, not the native issue severity: some
+        // blue notices still have a review action.
+        for &index in actions.iter().chain(facts).filter(|&&index|
+            !notice::review_sort_key(&self.issues[index]))
+        {
+            let issue=&self.issues[index];
+            let kind=text(issue,"kind");
+            let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
+            issue_card(ui,issue,analysis,if is_client{client_interactive}else{interactive},&mut selected);
+        }
         if let Some(list)=self.dispatch_senders.as_ref(){
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
@@ -463,7 +473,7 @@ impl ReviewPanel {
                 );
             }
         }
-        for &index in actions {
+        for &index in actions.iter().filter(|&&index|notice::review_sort_key(&self.issues[index])) {
             let issue=&self.issues[index];
             let kind=text(issue,"kind");
             let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
@@ -523,7 +533,7 @@ impl ReviewPanel {
                 });
             });
         }
-        for &index in facts {
+        for &index in facts.iter().filter(|&&index|notice::review_sort_key(&self.issues[index])) {
             issue_card(ui,&self.issues[index],analysis,interactive,&mut selected);
         }
         selected
@@ -1286,6 +1296,52 @@ mod tests {
         assert_eq!(issue_tone(&json!({"severity":"INFO","resolution":"PROVISIONALLY_APPROVED"})),ReviewTone::Info);
         assert_eq!(issue_tone(&json!({"severity":"INFO","resolution":"RESOLVED"})),ReviewTone::Complete);
         assert_eq!(issue_tone(&json!({"severity":"ACTION","kind":"CLIENT_MATCH_ERROR"})),ReviewTone::Error);
+    }
+    #[test]
+    fn review_visual_priority_keeps_blockers_ahead_of_blue_advice_in_source_order(){
+        let mut issues=[
+            json!({"kind":"SALES_DIRECTORY","severity":"ACTION","issueId":"directory"}),
+            json!({"kind":"PRICE","severity":"ACTION","issueId":"price"}),
+            json!({"kind":"OTHER","severity":"INFO","issueId":"advice"}),
+            json!({"kind":"NAME","severity":"ERROR","issueId":"name"}),
+        ];
+        issues.sort_by_key(notice::review_sort_key);
+        assert_eq!(issues.iter().map(|issue|text(issue,"issueId")).collect::<Vec<_>>(),
+            vec!["price","name","directory","advice"]);
+        assert_eq!(issues[2]["severity"],"ACTION");
+    }
+
+    #[test]
+    fn review_render_paints_action_cards_before_sender_and_advisories(){
+        let mut panel=ReviewPanel::default();
+        panel.dispatch_senders=Some(Vec::new());
+        panel.replace_issues(vec![
+            json!({"kind":"SALES_DIRECTORY","severity":"ACTION","title":"Blue directory"}),
+            json!({"kind":"FIXTURE_ACTION","severity":"ACTION","title":"Orange first"}),
+            json!({"kind":"FIXTURE_INFO","severity":"INFO","title":"Blue advisory"}),
+            json!({"kind":"FIXTURE_ACTION","severity":"ACTION","title":"Orange second"}),
+        ]);
+        let analysis=ReceptionAnalysis{
+            recognition:json!({"recipients":[]}),
+            source_recognition:None,reference:Vec::new(),client_match:json!({}),client_candidates:Vec::new(),
+            matched_client_name:None,chosen_client_name:None,directory_count:0,
+            linked_spans:Vec::new(),
+        };
+        let ctx=crate::ui_test_support::test_context();
+        let output=ctx.run(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(650.0,600.0))),
+            ..Default::default()
+        },|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                assert!(panel.show_with_client_actions(ui,&analysis,0,false,false,None).is_none());
+            });
+        });
+        let ordered=["Orange first","Orange second","대리발송 송하인","Blue directory","Blue advisory"].map(|label|{
+            let painted=crate::ui_test_support::painted_text_rects(&output,label);
+            assert_eq!(painted.len(),1,"expected one card with title {label}");
+            painted[0].0.top()
+        });
+        assert!(ordered.windows(2).all(|pair|pair[0]<pair[1]),"{ordered:?}");
     }
     #[test]
     fn review_display_partition_is_rebuilt_on_replacement_and_clear(){

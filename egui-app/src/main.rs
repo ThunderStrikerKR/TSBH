@@ -8621,7 +8621,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     Self::section(pane,"확인할 내용",review_height,|ui|{
                         crate::ui_layout::reception_section_scroll(ui,review_height,
                             ("native-workflow-issues",group.id.as_str()),|issues|{
-                                for issue in &group.issues{
+                                let mut ordered=group.issues.iter().collect::<Vec<_>>();
+                                ordered.sort_by_key(|issue|review_panel::notice::review_sort_key(issue));
+                                for issue in ordered{
                                     let Some(label)=workflow_board::workflow_issue_label(issue)else{continue};
                                     // Shared review presentation; original issue identity and
                                     // native blocker messages are preserved.

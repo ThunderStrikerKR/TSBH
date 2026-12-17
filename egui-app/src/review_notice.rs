@@ -235,6 +235,12 @@ pub(crate) fn issue_tone(issue:&Value)->ReviewTone {
     }
 }
 
+/// Stable visual partition only. Severity/evidence retain their native meaning,
+/// including blue advisory exceptions which can still offer controls.
+pub(crate) fn review_sort_key(issue:&Value)->bool{
+    matches!(issue_tone(issue),ReviewTone::Info|ReviewTone::Complete)
+}
+
 /// Shared reception/workflow guidance. The existing direct input remains
 /// available for a one-off amount; registered prices/rates are reusable.
 pub(crate) fn pricing_registration_hint(kind:&str)->Option<&'static str>{
