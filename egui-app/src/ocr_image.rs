@@ -52,11 +52,7 @@ pub fn recognize_image(image: &ClipboardImage, cancelled: &AtomicBool) -> Result
         !models.join("PP-OCRv5_mobile_det").is_dir() ||
         !models.join("korean_PP-OCRv5_mobile_rec").is_dir()
     {
-        return Err(if cfg!(debug_assertions){
-            "이미지 분석기 실행 파일 또는 한글 모델이 없습니다. 실행파일 옆 ocr 폴더 또는 개발용 이미지 분석기 경로를 확인하세요."
-        }else{
-            "이미지 분석기 실행 파일 또는 한글 모델이 없습니다. 배포 ZIP 전체를 압축 해제하고 실행파일 옆 ocr 폴더를 확인하세요."
-        }.into());
+        return Err("이미지 인식에 필요한 파일이 없습니다.".into());
     }
     use std::io::{Read,Write};
     let bmp = bmp_from_rgba(image)?;
