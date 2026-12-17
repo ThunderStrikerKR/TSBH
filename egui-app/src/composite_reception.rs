@@ -617,9 +617,12 @@ pub(crate) fn reception_origin_and_method(
             if checkbox(bar,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
         }
         bar.with_layout(Layout::right_to_left(Align::Center),|right|{
+            crate::ui_layout::apply_spacing_role(right,crate::ui_layout::SpacingRole::Toolbar);
             let button=|right:&mut Ui,label:&str,selected:bool|{
                 let review=selected && crate::one_touch::stage(right).freight();
                 let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
+                #[cfg(test)]
+                crate::ui_test_support::record("dispatch button",response.rect);
                 response.clicked()
             };
             if choices.len()>2||dispatch_origin.is_some_and(|id|!id.is_empty()&&!matches!(id,"STORE"|"FACTORY")){
@@ -638,10 +641,36 @@ pub(crate) fn reception_origin_and_method(
                 if button(right,&labels[0],dispatch_origin==Some("STORE")){selection=Some("STORE".into());}
                 if button(right,&labels[1],dispatch_origin==Some("FACTORY")){selection=Some("FACTORY".into());}
             }
-            right.label(typography::caption("출고지:"));
+            let _caption=right.label(typography::caption("출고지:"));
+            #[cfg(test)]
+            crate::ui_test_support::record("dispatch caption",_caption.rect);
         });
     });
     (selection,quick_change,method_change)
+}
+
+#[cfg(test)]
+#[test]
+fn dispatch_origin_spacing_is_independent_of_parent(){
+    use crate::ui_test_support::{test_context,TRACE};
+    for parent in [0.0,theme::SPACE_8,theme::SPACE_12] {
+        let ctx=test_context();
+        let _=ctx.run(Default::default(),|ctx|{
+            eframe::egui::CentralPanel::default().show(ctx,|ui|{
+                ui.spacing_mut().item_spacing.x=parent;
+                TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
+                reception_item_origin_action_editable(ui,Some("FACTORY"),true);
+                let samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
+                let buttons:Vec<_>=samples.iter().filter(|s|s.0=="dispatch button").map(|s|s.1).collect();
+                assert_eq!(buttons.len(),2);
+                let caption=samples.iter().find(|s|s.0=="dispatch caption").unwrap().1;
+                for gap in [buttons[0].left()-buttons[1].right(),buttons[1].left()-caption.right()] {
+                    assert!((gap-theme::SPACE_8).abs()<=0.5,"parent={parent}, gap={gap}");
+                }
+                assert_eq!(ui.spacing().item_spacing.x,parent);
+            });
+        });
+    }
 }
 
 /// In the dedicated "발주서 합계" card, show the right-aligned total amount
