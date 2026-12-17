@@ -1595,6 +1595,8 @@ impl BandoEgui {
         if let Some(action)=self.workflow_action.as_ref(){
             active.push(if action.action=="set_shipment_freight"{
                 ReceptionJob::WorkflowFreightWrite
+            }else if action.action=="confirm_reception" && action.group_id.strip_prefix("group:")!=self.active_id.as_deref(){
+                ReceptionJob::OtherDraftConfirmation
             }else{ReceptionJob::WorkflowAction});
         }
         if self.client_chooser.is_some()||self.retail_channel_chooser.is_some(){active.push(ReceptionJob::ClientChooser);}
@@ -1612,8 +1614,9 @@ impl BandoEgui {
 
     fn pending_stage_target(&self)->Option<&workflow_board_ui::PendingTarget>{
         self.pending_stage_display.as_ref().filter(|target|
-            self.confirming_order()==Some(target.order_id.as_str()) ||
-            self.pending_draft_confirmation.as_deref()==Some(target.order_id.as_str()))
+            self.active_id.as_deref().is_none_or(|active|active==target.order_id) &&
+            (self.confirming_order()==Some(target.order_id.as_str()) ||
+            self.pending_draft_confirmation.as_deref()==Some(target.order_id.as_str())))
     }
 
     fn active_confirmation_locked(&self)->bool{
@@ -1642,6 +1645,32 @@ impl BandoEgui {
         reception_jobs::admit(
             request,&self.active_reception_jobs(request),same_request
         )
+    }
+
+    /// Operations on a pending card do not own the other draft's editor.
+    /// Keep genuinely shared writes and confirmed editors in the admission check.
+    fn pending_card_job_admission(&self,request:ReceptionJob,id:&str)->JobAdmission{
+        if request==ReceptionJob::DeleteReception && self.pending_draft_delete.is_some(){
+            return JobAdmission::Conflict(ReceptionJob::DeleteReception);
+        }
+        if self.active_id.as_deref()==Some(id){
+            if request==ReceptionJob::WorkflowAction &&
+                (self.clipboard_busy || self.ocr_review.is_some() || self.ocr_processing ||
+                    self.pending_replace.is_some()){
+                return JobAdmission::Conflict(ReceptionJob::SourceReview);
+            }
+            return self.reception_job_admission(request,false);
+        }
+        let mut active=self.active_reception_jobs(request);
+        active.retain(|kind|!match kind{
+            ReceptionJob::InlineEditor=>self.confirmed_cell.is_none(),
+            ReceptionJob::InlineEdit | ReceptionJob::VatEdit | ReceptionJob::ManualWorkspace |
+            ReceptionJob::SourceEntry | ReceptionJob::SourceReview | ReceptionJob::ItemDialog |
+            ReceptionJob::VatDialog | ReceptionJob::ClientChooser=>true,
+            ReceptionJob::OtherDraftConfirmation=>request==ReceptionJob::DeleteReception,
+            _=>false,
+        });
+        reception_jobs::admit(request,&active,false)
     }
 
     fn reception_job_conflict(&mut self,request:ReceptionJob,
@@ -2125,7 +2154,9 @@ impl BandoEgui {
             self.workflow_ui.select(selection);
             if was_folded{self.workflow_ui.folded=Some(group.id.clone());}
         }
+        let active_error=(!was_active).then(||self.source_save_error.clone()).flatten();
         self.queue_source_save();
+        if active_error.is_some(){self.source_save_error=active_error;}
         ctx.request_repaint();
         true
     }
@@ -4984,15 +5015,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.reception_job_conflict(ReceptionJob::NavigateReception,blocker);
             return false;
         }
-        // Do not clear the visible order on a rejected new-order request.
-        if self.workflow_read.required() && self.workflow_error.is_none(){
-            floating_notice::publish(ctx,"reception.workflow",floating_notice::Tone::Info,
-                "주문 상태를 갱신하고 있습니다. 갱신 후 새 주문을 열어 주세요.");
-            return false;
-        }
-        if self.drafts.len()>=1000 && !self.active_id.as_deref().and_then(|id|
-            self.drafts.iter().find(|item|item.id==id))
-            .is_some_and(|item|item.raw.trim().is_empty() && item.manual_model.is_none()){
+        // Required ledger projection does not own the independent draft workspace.
+        let reuse_empty=self.active_id.as_deref()
+            .filter(|id|self.confirming_order()!=Some(*id) && !self.active_delete_locked())
+            .and_then(|id|self.drafts.iter().find(|row|row.id==id))
+            .is_some_and(|row|row.raw.trim().is_empty() && row.manual_model.is_none());
+        if self.drafts.len()>=1000 && !reuse_empty{
             self.source_save_error=Some("미확정 접수 1,000건을 초과할 수 없습니다.".into());
             return false;
         }
@@ -5004,9 +5032,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.source_hover=None;
         // An already-open empty receipt is the new order. Do not multiply
         // empty records when the user clicks "+ 새 주문" repeatedly.
-        if self.active_id.as_deref().and_then(|id|
-            self.drafts.iter().find(|item| item.id == id)
-        ).is_some_and(|item| item.raw.trim().is_empty() && item.manual_model.is_none()) {
+        if reuse_empty {
             // Clicking '+ 새 주문' on an empty direct-entry draft simply
             // returns to intake mode; it must not strand SourceEntry forever.
             self.direct_source_entry=false;
@@ -10336,7 +10362,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// overlays the full Rust Order and commits confirmation + workflow in one
     /// revision-checked SQLite transaction.
     fn start_draft_confirmation(&mut self,order_id:&str,ctx:&egui::Context){
-        match self.reception_job_admission(ReceptionJob::WorkflowAction,false){
+        match self.pending_card_job_admission(ReceptionJob::WorkflowAction,order_id){
             JobAdmission::Conflict(blocker)=>{
                 floating_notice::publish(
                     ctx,"reception.workflow",floating_notice::Tone::Error,
@@ -10664,7 +10690,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     };
                     row.pricing_preview=Some(fresh);
                     row.working_synced=false;
+                    let active_error=self.source_save_error.clone().filter(|_|self.active_id.as_deref()!=Some(row.id.as_str()));
                     self.queue_source_save();
+                    if active_error.is_some(){self.source_save_error=active_error;}
                     floating_notice::publish_from(ctx,"reception.workflow",floating_notice::Tone::Info,
                         format!("{changes} 아직 확정하지 않았습니다. 카드에서 새 내용을 확인한 뒤 ‘주문 확인 완료’를 다시 눌러 주세요."),
                         notice_origin.as_ref());
@@ -10854,8 +10882,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Never turn that unrelated metadata into a ban on deleting the
         // isolated intake draft; also never pretend to delete the other DB.
         let prior_bridge_copy=draft.working_version.is_some();
-        if let JobAdmission::Conflict(blocker)=self.reception_job_admission(
-            ReceptionJob::DeleteReception,false
+        if let JobAdmission::Conflict(blocker)=self.pending_card_job_admission(
+            ReceptionJob::DeleteReception,id
         ){
             floating_notice::publish(
                 ctx,"reception.workflow",floating_notice::Tone::Error,
@@ -10917,8 +10945,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.source_editing=false;
             self.direct_source_entry=false;
             self.clear_source_analysis();
-            if let Some(next)=self.drafts.last().map(|row|row.id.clone()){
+            if let Some(next)=self.drafts.iter().rev()
+                .find(|row|self.confirming_order()!=Some(row.id.as_str())).map(|row|row.id.clone()){
                 self.select_reception(&next,ctx);
+            }else{
+                self.queue_source_save();
             }
         }
         self.workflow_ui.stop_preview();
@@ -11141,7 +11172,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 if self.drafts.iter().any(|d|d.id==id){
                     let decision=crate::popup::show_delete_confirmation(
                         ctx,work_area,"egui-workflow-delete-pending","미확정 발주서 삭제","발주서 삭제",
-                        true,!busy,crate::popup::DeleteBody::Plain,|ui|{
+                        true,self.confirming_order()!=Some(id.as_str()) &&
+                            self.pending_card_job_admission(ReceptionJob::DeleteReception,&id)==JobAdmission::Start,
+                        crate::popup::DeleteBody::Plain,|ui|{
                             ui.label("미확정 발주서를 삭제할까요?");
                         }
                     );
@@ -11297,7 +11330,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     fn restore_failed_stage_target(&mut self,group_id:&str,ctx:&egui::Context){
         let target=self.pending_stage_display.take().filter(|target|
             group_id.strip_prefix("group:")==Some(target.order_id.as_str()));
-        if let Some(target)=target.filter(|_|self.page==Page::Reception){
+        if let Some(target)=target.filter(|target|self.page==Page::Reception &&
+            self.active_id.as_deref().is_none_or(|active|active==target.order_id)) {
             if self.select_pending_workflow_card(&target.order_id,ctx){
                 self.focus_pending_recipient(&target,ctx);
             }
@@ -14068,27 +14102,64 @@ mod reception_workflow_admission_integration_tests {
         app.workflow_action=Some(PendingWorkflowAction{group_id:"group:draft-1".into(),
             action:"confirm_reception".into(),notice_origin:None,receiver:rx});
         app.workflow_ui.stop_preview();
-        assert_eq!(app.pending_stage_target().map(|t|t.order_id.as_str()),Some("draft-1"));
+        assert!(app.pending_stage_target().is_none());
         tx.send(Ok(WorkflowActionOutcome::Committed(serde_json::json!({})))).unwrap();
         app.poll_workflow_action(&ctx);
-        assert_eq!(app.pending_stage_target().map(|t|t.order_id.as_str()),Some("draft-1"));
+        assert!(app.pending_stage_target().is_none());
         assert!(app.finish_confirmed_draft_handoff(&stage_test_board(),&ctx));
         assert_eq!(app.active_id.as_deref(),Some("draft-2"));
-        assert_eq!(app.workflow_ui.selection.as_ref().unwrap().shipment_id,"s1");
-        assert_eq!(app.workflow_ui.folded.as_deref(),Some("group:draft-1"));
+        assert!(app.workflow_ui.selection.is_none());
+        assert!(app.workflow_ui.folded.is_none());
         assert!(app.pending_stage_target().is_none());
     }
 
     #[test]
-    fn rejected_new_order_keeps_current_workflow_selection(){
+    fn distinct_pending_card_actions_do_not_block_or_switch_dirty_draft(){
+        let mut app=app();
+        let ctx=egui::Context::default();
+        app.page=Page::Reception;
+        app.inline_editor=Some(InlineReceptionEditor{
+            source_id:"draft-1".into(),
+            target:InlineTarget{recipient_id:"r1".into(),item_id:None,field:"note"},
+            original:String::new(),text:"keep this".into(),focus_next:false,click_at:None
+        });
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::WorkflowAction,"draft-2"),JobAdmission::Start);
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::DeleteReception,"draft-2"),JobAdmission::Start);
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::DeleteReception,"draft-1"),
+            JobAdmission::Conflict(ReceptionJob::InlineEditor));
+        let (tx,rx)=mpsc::channel();
+        app.pending_stage_display=Some(workflow_board_ui::PendingTarget{order_id:"draft-2".into(),recipient_id:None});
+        app.workflow_action=Some(PendingWorkflowAction{group_id:"group:draft-2".into(),
+            action:"confirm_reception".into(),notice_origin:None,receiver:rx});
+        assert_eq!(app.reception_job_admission(ReceptionJob::InlineEdit,false),JobAdmission::Start);
+        assert!(app.pending_stage_target().is_none());
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::WorkflowAction,"draft-2"),
+            JobAdmission::Conflict(ReceptionJob::OtherDraftConfirmation));
+        tx.send(Err("fixture".into())).unwrap();
+        app.poll_workflow_action(&ctx);
+        assert_eq!(app.active_id.as_deref(),Some("draft-1"));
+        assert_eq!(app.inline_editor.as_ref().unwrap().text,"keep this");
+    }
+
+    #[test]
+    fn source_acquisition_blocks_confirmation_of_its_own_draft_only(){
+        let mut app=app();
+        app.clipboard_busy=true;
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::WorkflowAction,"draft-1"),
+            JobAdmission::Conflict(ReceptionJob::SourceReview));
+        assert_eq!(app.pending_card_job_admission(ReceptionJob::WorkflowAction,"draft-2"),JobAdmission::Start);
+    }
+
+    #[test]
+    fn new_draft_opens_during_independent_workflow_projection(){
         let mut app=app();
         let ctx=egui::Context::default();
         app.workflow_snapshot=Some(Arc::new(stage_test_board()));
         app.retain_workflow_stage_target("group:draft-1");
         app.workflow_read.require();
-        app.new_reception(&ctx);
-        assert_eq!(app.workflow_ui.selection.as_ref().unwrap().shipment_id,"s1");
-        assert_eq!(app.drafts.len(),2);
+        assert!(app.new_reception(&ctx));
+        assert!(app.workflow_ui.selection.is_none());
+        assert_eq!(app.drafts.len(),3);
     }
 
     #[test]

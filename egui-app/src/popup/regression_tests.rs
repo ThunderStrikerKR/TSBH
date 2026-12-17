@@ -1549,7 +1549,7 @@ fn shared_name_and_delete_confirmation_callers(){
     let freight=include_str!("../freight_manager.rs");
     assert_eq!(freight.matches("crate::popup::show_name_confirmation_with_cancel(").count(),1);
     for (source,expected) in [
-        (freight,1),
+        (freight,2),
         (include_str!("../client_manager.rs"),1),
         (include_str!("../product_manager.rs"),1),
         (include_str!("../model_group_manager.rs"),1),

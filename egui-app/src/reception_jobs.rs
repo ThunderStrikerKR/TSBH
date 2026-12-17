@@ -27,6 +27,8 @@ pub enum Kind {
     SourceEntry,
     /// Native operational group write (revision-checked in SQLite).
     WorkflowAction,
+    /// Confirmation of a different draft, with the operational writer still held.
+    OtherDraftConfirmation,
     /// A confirmed shipment freight write, independent of the draft store.
     WorkflowFreightWrite,
     /// Deleting a draft must never race any running reception job.
@@ -64,7 +66,7 @@ impl Kind {
             Self::SourceReview=>"발주원문 검토",
             Self::SourceReplace=>"발주원문 교체",
             Self::SourceEntry=>"발주원문 직접 입력",
-            Self::WorkflowAction=>"주문 업무 변경",
+            Self::WorkflowAction | Self::OtherDraftConfirmation=>"주문 업무 변경",
             Self::WorkflowFreightWrite=>"정식 주문 운임 저장",
             Self::DeleteReception=>"발주서 삭제",
             Self::NavigateReception=>"발주서 전환",
@@ -134,7 +136,7 @@ pub fn admit(request:Kind, active:&[Kind], same_request:bool)->Admission{
                 Kind::ManualWorkspace | Kind::Analysis | Kind::RemoteRecheck |
                 Kind::NavigateReception | Kind::SourceIntake | Kind::SourceReplace |
                 Kind::SourceEntry | Kind::DeleteReception | Kind::ClientChooser |
-                Kind::ItemDialog | Kind::VatDialog, Kind::WorkflowFreightWrite)
+                Kind::ItemDialog | Kind::VatDialog, Kind::WorkflowFreightWrite | Kind::OtherDraftConfirmation)
             | (Kind::SourceReplace | Kind::DeleteReception,
                 Kind::WorkflowAction)
             // The matching modal is still visible on the employee's
