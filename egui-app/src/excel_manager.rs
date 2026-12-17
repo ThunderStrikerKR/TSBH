@@ -783,9 +783,6 @@ impl ExcelManager{
             text(&r.queue,"status")!="STORE_SENT"&&bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")).collect::<Vec<_>>();
         let sent_entries=exported_entries.iter().filter(|r|text(&r.queue,"status")=="STORE_SENT"&&
             bando_data_access::queue_dispatch_mode(&r.queue)==Some("DIRECT")&&r.shipment["delivery"].is_null()).collect::<Vec<_>>();
-        let requests=exported_entries.iter().filter(|r|
-            bando_data_access::queue_dispatch_mode(&r.queue)==Some("REQUEST")&&
-            r.queue["fileOnly"]==true&&text(&r.queue,"factoryDeliveredAt").is_empty()).collect::<Vec<_>>();
         let customer=entry.map(QueueRow::customer).unwrap_or_else(||{
             if text(order,"orderType")=="RETAIL"{crate::gateway::rules::retail_order_display_name(order).to_owned()}
             else{let name=text(&order["clientSnapshot"],"name");if name.is_empty(){"거래처 확인 필요".into()}else{name.into()}}
@@ -816,7 +813,6 @@ impl ExcelManager{
         let retail=text(order,"orderType")=="RETAIL";
         let mut action=None;
         let mut direct_entry=None;
-        let mut request_entry=None;
         let mut logistics=None;
         let mut complete=None;
         let mut handover_complete=None;
@@ -951,7 +947,8 @@ impl ExcelManager{
                                 let sid=text(ship,"id");
                                 let entries=rows(&state["workflow"]["queue"]).iter().filter(|q|
                                     text(q,"shipmentId")==sid&&text(q,"status")!="CANCELLED").collect::<Vec<_>>();
-                                if entries.is_empty(){continue;}
+                                // External parcel requests use the Excel reply flow, not manual confirmation here.
+                                if entries.is_empty()||entries.iter().any(|q| bando_data_access::queue_dispatch_mode(q)!=Some("DIRECT")){continue;}
                                 let shipment_read=rows(&snapshot.shipments["shipments"]).iter()
                                     .find(|read|text(read,"shipmentId")==sid);
                                 let ready=shipment_read.is_some_and(|read|entries.iter().all(|q|{
@@ -959,7 +956,6 @@ impl ExcelManager{
                                     let actual=crate::gateway::rules::manual_amount(&read["actualFreight"][origin]);
                                     let sent=match bando_data_access::queue_dispatch_mode(q){
                                         Some("DIRECT")=>text(q,"status")=="STORE_SENT",
-                                        Some("REQUEST")=>text(q,"status")=="EXPORTED"&&q["fileOnly"]!=true,
                                         _=>false,
                                     };
                                     sent&&bando_data_access::native_rules::valid_tracking(text(&ship["tracking"],origin))
@@ -969,27 +965,6 @@ impl ExcelManager{
                                 ui.push_id(("complete-delivery",sid),|ui|{
                                     if crate::button::action_with_min_width(ui,&format!("{name} 배송 완료 / 운임 검증"),theme::ButtonRole::Standard,
                                         writable&&ready,width).clicked(){complete=Some(sid.to_owned());}
-                                });
-                            }
-                            for request in &requests{
-                                let origin=text(&request.queue,"origin");
-                                let label=format!("{} / {} 전달 확인",origin_name(state,origin),text(&request.recipient,"name"));
-                                ui.push_id(("request-handoff",request.id()),|ui|{
-                                    if crate::button::action_with_min_width(ui,&label,theme::ButtonRole::Standard,writable,width).clicked(){
-                                        request_entry=Some((*request,"mark_factory_delivered"));
-                                    }
-                                    let sid=text(&request.shipment,"id");
-                                    let blocked=rows(&state["workflow"]["queue"]).iter().any(|q|
-                                        text(q,"shipmentId")==sid&&(
-                                            text(q,"status")=="STORE_SENT"||
-                                            (text(q,"status")=="EXPORTED"&&(bando_data_access::queue_dispatch_mode(q)!=Some("REQUEST")||
-                                                q["fileOnly"]!=true||!text(q,"factoryDeliveredAt").is_empty()))));
-                                    let shipment_has_tracking=request.shipment["tracking"].as_object()
-                                        .is_some_and(|m|m.values().any(|v|!v.is_null()));
-                                    if crate::button::action_with_min_width(ui,"전달 전 출력 취소 / 복구",
-                                        theme::ButtonRole::Standard,writable&&!blocked&&!shipment_has_tracking,width).clicked(){
-                                        request_entry=Some((*request,"reopen_unsent_export"));
-                                    }
                                 });
                             }
                         }));
@@ -1040,8 +1015,7 @@ impl ExcelManager{
                 self.task("workflow",ctx.clone(),move|gateway|
                     gateway.mutate_excel_workflow(revision,"delete_history_order","","","",json!({"orderId":id})));
             }
-        }else if let Some((request,action))=request_entry{self.start_order_management(ctx,request,action);}
-        else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
+        }else if let Some(direct)=direct_entry{self.start_order_management(ctx,direct,"mark_store_sent");}
         else if let (Some(action),Some(entry))=(action,entry){self.start_order_management(ctx,entry,action);}
         else if action==Some("restore_queued_order"){
             if let (Some(ship),Some(revision))=(quick_pending.or(handover_pending),state["revision"].as_u64()){
@@ -1406,6 +1380,18 @@ mod table_state_tests {
         let order=json!({"id":"o","recipients":[{"id":"r1","quickDelivery":true},{"id":"r2"}]});
         let state=json!({"workflow":{"shipments":[{"orderId":"o","recipientId":"r1"},{"orderId":"o","recipientId":"r2"},{"orderId":"o","recipientId":"r2","legacyArchived":true}]}});
         assert_eq!(management_delivery_summary(&state,&order),"택배 1건, 퀵 배송 1건");
+    }
+    #[test]
+    fn history_management_omits_manual_factory_parcel_controls(){
+        let source=include_str!("excel_manager.rs");
+        let (_,rest)=source.split_once(concat!("    pub(crate) fn show_", "manage_modal")).expect("order management renderer");
+        let (management,_)=rest.split_once(concat!("    pub fn show_", "page")).expect("end of order management");
+        for action in ["request-handoff","reopen_unsent_export","mark_factory_delivered"] {
+            assert!(!management.contains(action), "unexpected factory parcel control: {action}");
+        }
+        assert!(management.contains(r#"queue_dispatch_mode(q)!=Some("DIRECT")"#));
+        assert!(management.contains("direct-dispatch"));
+        assert!(management.contains("handover-complete"));
     }
     #[test]
     fn order_management_items_reserve_ten_rows_in_scrollable_popup(){

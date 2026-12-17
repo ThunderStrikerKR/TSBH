@@ -54,7 +54,7 @@ fn factory_state()->Value{
         "orders":[{"id":"o1","recipients":[recipient.clone()]}],
         "workflow":{"shipments":[{"id":"s1","orderId":"o1","recipientId":"r1",
             "tracking":{},"actualFreight":{}}],
-            "queue":[{"shipmentId":"s1","origin":"FACTORY","status":"EXPORTED",
+            "queue":[{"shipmentId":"s1","origin":"FACTORY","status":"EXPORTED","fileOnly":true,
                 "snapshot":{"recipient":recipient}}],"events":[]}})
 }
 fn analyze(bytes:&[u8])->Value{
