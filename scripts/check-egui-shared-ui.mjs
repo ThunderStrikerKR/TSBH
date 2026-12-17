@@ -932,6 +932,140 @@ function auditUiCopy(source,file,previous=""){
   }
   return violations;
 }
+
+// Scoped supplement for on-screen instructions supplied to shared reception UI.
+// Do not classify popup details, validation errors or toast payloads as standing
+// guidance. Keep the original fixed comparison baseline for direct text sinks.
+const removedStandingUiCopy=[
+  "거래처와 발주 원문을 입력하면 수취인별 배송 건이 생성됩니다.",
+  "상품과 주문 정보를 직접 입력합니다.",
+  "인식된 텍스트는 직접 수정할 수 있습니다.",
+  "상품을 검색·선택하면 전용 안내문을 등록할 수 있습니다.",
+  "설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.",
+  "첨부 이미지 {}건 · 이미지 미리보기는 아직 연결되지 않았습니다.",
+  "발주서에 명시된 송하인이 없으면 등록 송하인을 사용합니다.",
+];
+const standingGuidanceSinks=new Map([
+  ["intake_description",1],
+  ["intake_description_slot",1],
+]);
+// Exact unmodified reception status/usage text carried by this focused check.
+// This is compatibility, not retroactive user approval; do not auto-update.
+const carriedStandingUiCopy=new Map([
+  ['main.rs:source_section:intake_description_slot:"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."',1],
+  ['main.rs:source_section:intake_description_slot:"판매 경로를 고른 뒤 목록에서 인식할 파일을 선택하세요."',1],
+  ['main.rs:source_section:intake_description:"설정 · 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."',1],
+  ['main.rs:source_section:intake_description:"저장된 수신 폴더 설정을 확인하고 있습니다."',1],
+  ['main.rs:source_section:intake_description:"읽을 수 있는 새 파일이 없습니다. 파일을 넣은 뒤 판매 경로를 다시 누르세요."',1],
+  ['main.rs:source_section:intake_description:"{label} · {}개 · 인식할 파일 선택"',1],
+  ['main.rs:source_section:intake_description:"{label} · 수신 폴더 확인 중…"',1],
+  ['main.rs:source_section:intake_description:"판매 경로 설정이 변경되었습니다. 판매 경로를 다시 선택하세요."',1],
+]);
+const approvedStandingUiCopy=new Map([
+  // Exact wording approved in the capture UI proposal.
+  ['main.rs:source_section:intake_description_slot:"판매경로를 선택한 후 화면에서 발주서 영역을 지정하세요."',1],
+  // 2026-12-17: user explicitly retained this format description.
+  ['main.rs:source_section:intake_description:"판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG·JPG·BMP를 지원합니다."',1],
+]);
+function standingGuidanceCopy(source,file){
+  const tokens=productionTokens(source),v=tokens.map(t=>t.v);
+  const pairs=delimiterPairs(v);
+  const scopes=functionScopes(v,pairs);
+  const bindings=[];
+  const declaredName=/^(?:r#)?[A-Za-z_]\w*$/;
+  for(let i=0;i<v.length;i++){
+    if(v[i]!=="let"&&v[i]!=="const")continue;
+    const from=i+(v[i+1]==="mut"?2:1),name=v[from];
+    if(!declaredName.test(name??""))continue;
+    let start=-1,end=-1;
+    for(let j=from+1;j<v.length;j++){
+      if(v[j]===";"||v[j]==="}")break;
+      if(pairs.has(j)){j=pairs.get(j);continue;}
+      if(v[j]==="="){start=j+1;break;}
+    }
+    if(start<0)continue;
+    for(let j=start;j<v.length;j++){
+      if(v[j]===";"){end=j;break;}
+      if(v[j]==="}")break;
+      if(pairs.has(j))j=pairs.get(j);
+    }
+    if(end>=0)bindings.push({name,from,start,end,local:v[i]==="let",scope:scopes[i]});
+  }
+  function copyTokens(start,end,active=new Set()){
+    const result=[];
+    // Do not interpret arbitrary Rust data; just direct literals, format
+    // literals, or a same-source static/immutable alias (including arrays).
+    for(let i=start;i<end;i++){
+      if(tokens[i].literal)result.push(tokens[i]);
+      if(!declaredName.test(v[i]??"")||v[i+1]==="::"||v[i+1]==="(")continue;
+      const match=bindings.filter(binding=>binding.name===v[i]&&(!binding.local||
+        (binding.from<i&&binding.scope===scopes[i])));
+      const selected=match.findLast(binding=>binding.local)??(match.length===1?match[0]:null);
+      if(!selected||active.has(selected))continue;
+      const nested=new Set(active);nested.add(selected);
+      result.push(...copyTokens(selected.start,selected.end,nested));
+    }
+    return result;
+  }
+  const hits=[];
+  for(let i=0;i<v.length;i++){
+    if(tokens[i].literal&&removedStandingUiCopy.some(copy=>tokens[i].literal.includes(copy))){
+      hits.push({line:tokens[i].line,rule:"user-removed UI copy must not be restored: "+tokens[i].literal});
+    }
+    const pos=standingGuidanceSinks.get(v[i]);
+    if(pos===undefined||!["::","."].includes(v[i-1])||v[i+1]!=="("||!pairs.has(i+1))continue;
+    let start=i+2,n=0;
+    for(let j=start;j<=pairs.get(i+1);j++){
+      if(pairs.has(j)){j=pairs.get(j);continue;}
+      if(v[j]!==","&&j!==pairs.get(i+1))continue;
+      if(n++===pos){
+        for(const token of new Set(copyTokens(start,j))){
+          const raw=token.literal;
+          if(!/^(?:r#*|b)?"/.test(raw)||!/[가-힣]/.test(raw))continue;
+          hits.push({line:token.line,key:file+":"+scopes[i]+":"+v[i]+":"+raw});
+        }
+        break;
+      }
+      start=j+1;
+    }
+  }
+  return hits;
+}
+function auditStandingUiCopy(source,file,previous=""){
+  const allowed=new Map();
+  for(const [key,n] of [...carriedStandingUiCopy,...approvedStandingUiCopy])allowed.set(key,n);
+  for(const hit of standingGuidanceCopy(previous,file)){
+    if(hit.key)allowed.set(hit.key,(allowed.get(hit.key)||0)+1);
+  }
+  const failures=[];
+  for(const hit of standingGuidanceCopy(source,file)){
+    if(!hit.key){failures.push(hit);continue;}
+    const n=allowed.get(hit.key)||0;
+    if(n)allowed.set(hit.key,n-1);
+    else failures.push({line:hit.line,rule:"unapproved standing UI guidance: "+hit.key});
+  }
+  return failures;
+}
+function standingUiCopySelfTest(){
+  const file="new_screen.rs";
+  const check=(source,previous="")=>auditStandingUiCopy(source,file,previous).length;
+  const fresh='"판매 경로를 등록하세요."';
+  const direct='fn show(){crate::composite_reception::intake_description(ui,'+fresh+');}';
+  const constant='impl Intake{const DESCRIPTIONS:[&str;1]=['+fresh+'];} fn show(){crate::composite_reception::intake_description_slot(ui,&Intake::DESCRIPTIONS,0);}';
+  const local='fn show(){let instruction=if ready{'+fresh+'}else{""};crate::composite_reception::intake_description(ui,instruction);}';
+  assert.equal(check(direct),1);
+  assert.equal(check(constant),1);
+  assert.equal(check(local),1);
+  assert.equal(check(direct,direct),0);
+  assert.equal(check(direct.replace("fn show","fn other"),direct),1);
+  assert.equal(check('fn show(){crate::popup::modal_master_header_in_rect(ui,r,"제목",'+fresh+',"취소",true);floating_notice::publish(ctx,"source",Tone::Error,'+fresh+');}'),0);
+  const removed='fn show(){ui.label(typography::caption("'+removedStandingUiCopy[0]+'"));}';
+  assert.equal(check(removed,removed),1);
+  assert.equal(check('const DECLINED:&str="'+removedStandingUiCopy[0]+'";'),1);
+  assert.equal(check('#[cfg(test)] mod probes{'+removed+'}'),0);
+  console.log("EGUI_STANDING_UI_COPY_SELFTEST",9);
+}
+
 function uiCopyBaselineReader(root,baseline=uiCopyBaseline){
   const git=(args)=>execFileSync("git",["-C",root,...args],{encoding:"utf8",maxBuffer:16*1024*1024});
   // The existing full layout workflow checks out complete history. A missing
@@ -4935,6 +5069,7 @@ function main(){
   cardHeightSelfTest();
   indirectCardHeightSelfTest();
   cardWidthSelfTest();
+  standingUiCopySelfTest();
   if(process.argv.includes("--self-test"))return;
   const files=walkRustFiles(resolve(root,"egui-app/src"));
   const baselineCopy=uiCopyBaselineReader(root);
@@ -4948,7 +5083,8 @@ function main(){
     const file=relative(resolve(root,"egui-app/src"),path).replaceAll("\\","/");
     const source=readFileSync(path,"utf8").replace(/\r\n/g,"\n");
     if(source.startsWith("#![cfg(test)]"))continue;
-    for(const hit of auditUiCopy(source,file,baselineCopy(file,source))){
+    const beforeCopy=baselineCopy(file,source);
+    for(const hit of [...auditUiCopy(source,file,beforeCopy),...auditStandingUiCopy(source,file,beforeCopy)]){
       failures++;console.error(file+":"+hit.line+" "+hit.rule);
     }
     const compositionBefore=baselineIhc(file,source);

@@ -907,10 +907,6 @@ impl AutomaticMessageManager {
             crate::ui_test_support::record("message editor preview",preview.response.rect);
             #[cfg(not(test))]
             let _=preview;
-        }else{
-            ui.label(typography::caption(
-                "상품을 검색·선택하면 전용 안내문을 등록할 수 있습니다."
-            ));
         }
     }
     fn greeting_list(&mut self,ui:&mut Ui,target:&mut Option<Destination>,height:f32){

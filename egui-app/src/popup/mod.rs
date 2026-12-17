@@ -787,7 +787,7 @@ impl ModalMasterNotice {
         self.line_band_height()+2.0*Self::PADDING-theme::MODAL_MASTER_WORKSPACE_GAP
     }
     pub(crate) fn layout(&self,bounds:Rect)->ModalMasterLayout{
-        modal_master_layout(bounds,theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
+        modal_master_layout(bounds,theme::MODAL_HEADER_HEIGHT,
             theme::MODAL_FOOTER_HEIGHT+self.reserve(),theme::MODAL_MASTER_WORKSPACE_GAP)
     }
     fn rects(&self,layout:&ModalMasterLayout)->(Rect,Rect){

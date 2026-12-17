@@ -198,6 +198,7 @@ mod modal_safe_position_tests {
                     ));
                     assert_eq!(notice.text.rows.len()>1,wraps);
                     let layout=notice.layout(bounds);
+                    assert_eq!(layout.header.height(),theme::MODAL_HEADER_HEIGHT);
                     let (text,footer)=notice.rects(&layout);
                     let above=text.top()-layout.workspace.bottom();
                     let below=footer.top()-text.bottom();

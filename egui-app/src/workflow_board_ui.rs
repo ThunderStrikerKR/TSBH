@@ -7,7 +7,7 @@ use crate::ui_layout::geometry::UiWidthPolicyExt;
 use std::time::Instant;
 #[cfg(test)]
 use std::time::Duration;
-use crate::{preview_store::WorkingReception, theme, typography};
+use crate::{preview_store::WorkingReception, theme};
 use std::collections::{HashMap,HashSet};
 use crate::workflow_board::{BoardSnapshot, GroupRow, ShipmentRow};
 use crate::composite_workflow::{workflow_widget_id,WorkflowShipmentTarget};
@@ -713,11 +713,6 @@ pub fn show(
     let mut pending_overlay=None;
     let selected=state.selection.clone();
     let current=selected.as_ref();
-    if drafts.is_empty() && snapshot.is_none_or(|view|view.groups.is_empty()){
-        ui.label(typography::caption(
-            "거래처와 발주 원문을 입력하면 수취인별 배송 건이 생성됩니다."
-        ));
-    }
     let groups:HashMap<&str,&GroupRow>=snapshot.into_iter()
         .flat_map(|b|b.groups.iter()).map(|g|(g.id.as_str(),g)).collect();
     let confirmed:HashSet<&str>=groups.values().flat_map(|g|g.shipments.iter())
@@ -900,7 +895,7 @@ mod shipment_list_tests {
     #[test]
     fn shipment_details_keep_quantities_right_aligned_and_freight_beside_recipient(){
         let ctx=egui::Context::default();
-        typography::install(&ctx);
+        crate::typography::install(&ctx);
         theme::install(&ctx);
         let mut sizes=Vec::new();
         let output=ctx.run(egui::RawInput::default(),|ctx|{

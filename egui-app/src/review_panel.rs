@@ -438,11 +438,11 @@ impl ReviewPanel {
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
                 let hint=match list.len(){
-                    0=>"등록 송하인이 없습니다. 발주서 또는 거래처의 송하인 정보를 확인하세요.",
-                    1=>"발주서에 명시된 송하인이 없으면 등록 송하인을 사용합니다.",
-                    _=>"발주서에 명시된 송하인이 없으면 이번 발주에 사용할 등록 송하인을 선택하세요.",
+                    0=>Some("등록 송하인이 없습니다. 발주서 또는 거래처의 송하인 정보를 확인하세요."),
+                    1=>None,
+                    _=>Some("발주서에 명시된 송하인이 없으면 이번 발주에 사용할 등록 송하인을 선택하세요."),
                 };
-                crate::card::review_message(content,tone,"대리발송 송하인",[hint]);
+                crate::card::review_message(content,tone,"대리발송 송하인",hint);
                 for (index,entry) in list.iter().enumerate(){
                     let contact=if text(entry,"phone").is_empty(){text(entry,"mobile")}else{text(entry,"phone")};
                     crate::card::review_detail_line(content,tone,&format!("{} / {} / {}",text(entry,"name"),contact,text(entry,"address")));

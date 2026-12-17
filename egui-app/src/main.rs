@@ -200,7 +200,7 @@ impl IntakeMethod{
         "복사한 텍스트와 이미지를 자동으로 구분해 인식합니다.",
         "판매 경로를 고른 뒤 목록에서 인식할 파일을 선택하세요.",
         "판매경로를 선택한 후 화면에서 발주서 영역을 지정하세요.",
-        "상품과 주문 정보를 직접 입력합니다.",
+        "",
     ];
     fn index(self)->usize{Self::ALL.iter().position(|method|*method==self).unwrap_or(0)}
     fn needs_ocr_caution(self,clipboard:clipboard_intake::ClipboardKind)->bool{
@@ -6074,7 +6074,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let compare_rect=crate::ui_layout::geometry::aligned_rect(master.workspace);
                     close=crate::popup::modal_master_header_in_rect(
                         &mut master_ui,header_rect,"인식 결과 검토",
-                        "인식된 텍스트는 직접 수정할 수 있습니다.",
+                        "",
                         "취소",true
                     );
 
@@ -7557,6 +7557,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut begin_input = false;
         let mut begin_new_order = false;
         let mut start_route=None;
+        let mut missing_route_region=None;
         let mut open_client_chooser = false;
         let mut open_retail_channel_chooser=false;
         let mut open_manual_workspace = false;
@@ -8029,7 +8030,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         // One shared row for every tab. Wrapping is owned by
                         // the existing native buttons, not the chosen method.
                         if routes.is_empty()&&self.reception_metadata_ready{
-                            crate::composite_reception::intake_description(intake,"설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.");
+                            missing_route_region=Some(intake.clip_rect());
                         }
                         crate::ui_layout::wrapped_actions(intake,|row|{
                             for route in routes{
@@ -8137,6 +8138,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     });
             }
         });
+        if let Some(region)=missing_route_region{
+            floating_notice::section(ui.ctx(),"reception.route.unavailable",region);
+        }
+        floating_notice::sync(ui.ctx(),"reception.route.unavailable","reception.route.unavailable",
+            floating_notice::Tone::Validation,missing_route_region.map(|_|
+                "접수에 표시할 판매 경로가 없습니다. 설정에서 판매 경로를 등록하고 접수창 표시를 켜세요."));
         // Side effects belong after section rendering, never to the stored
         // settings. A nonexistent folder stays configured but reports why
         // Explorer could not open it. Copy always uses the full saved path.
@@ -13107,6 +13114,45 @@ mod reception_workflow_admission_integration_tests {
         assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Text));
         assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Empty));
         assert!(!IntakeMethod::Direct.needs_ocr_caution(Image));
+    }
+
+
+    #[test]
+    fn reception_missing_route_notice_is_a_deduplicated_toast_not_inline_copy(){
+        use crate::ui_test_support::{painted_text_rects,test_context};
+        let ctx=test_context();
+        let mut app=BandoEgui::default();
+        app.intake_method=IntakeMethod::Direct;
+        let text="접수에 표시할 판매 경로가 없습니다. 설정에서 판매 경로를 등록하고 접수창 표시를 켜세요.";
+        let draw=|app:&mut BandoEgui,toast:bool|{
+            ctx.run(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,600.0))),
+                ..Default::default()
+            },|ctx|{
+                floating_notice::begin_page(ctx,"reception");
+                egui::CentralPanel::default().show(ctx,|ui|app.source_section(ui,410.0));
+                if toast{floating_notice::show(ctx);}
+            })
+        };
+        let contains=|out:&egui::FullOutput|!painted_text_rects(out,text).is_empty();
+        assert!(!contains(&draw(&mut app,true)),"metadata is still loading");
+        app.reception_metadata_ready=true;
+        assert!(!contains(&draw(&mut app,false)),"not painted inside the source section");
+        assert!((0..4).any(|_|contains(&draw(&mut app,true))),"the missing route produces a toast");
+        floating_notice::clear_source(&ctx,"reception.route.unavailable");
+        assert!(!contains(&draw(&mut app,true)),"unchanged state does not recreate the toast");
+        app.business_directory=serde_json::json!({"settings":{
+            "businessProfiles":[{"id":"b","active":true}],
+            "salesChannels":[{"id":"c","name":"검증용 경로","active":true,
+                "showInReception":true,"businessId":"b","platform":"오프라인",
+                "policy":{"version":2,"transactionType":"B2C","fulfillmentMethod":"PICKUP",
+                    "pricing":"RETAIL_PRICE","sender":null,"freight":null,
+                    "vat":{"enabled":false,"rateBps":1000}}}]
+        }});
+        assert_eq!(intake_routes(&app.business_directory).len(),1);
+        assert!(!contains(&draw(&mut app,true)),"configured route clears the condition");
+        app.business_directory["settings"]["salesChannels"][0]["showInReception"]=false.into();
+        assert!((0..4).any(|_|contains(&draw(&mut app,true))),"a newly missing route can notify again");
     }
 
     #[test]
