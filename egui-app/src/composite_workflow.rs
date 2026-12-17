@@ -823,8 +823,8 @@ mod linked_highlight_palette_tests {
         assert_eq!(crate::highlight::palette(crate::highlight::Role::Selected).stroke.unwrap().color,theme::selected_palette().border);
         let selected_card=theme::workflow_card_palette(true,false);
         let preview_card=theme::workflow_card_palette(false,true);
-        assert_eq!(selected_card.border,theme::selected_palette().border);
-        assert_eq!(preview_card.border,theme::linked_preview_palette().border);
+        assert_eq!(selected_card.border,theme::ReviewTone::Action.review_card_palette().1);
+        assert_eq!(preview_card.border,theme::ReviewTone::Info.review_card_palette().1);
         assert_ne!(selected_card.fill,preview_card.fill);
         assert_eq!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal).fill);
         assert_ne!(theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill);

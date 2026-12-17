@@ -103,8 +103,8 @@ pub const fn text_ink(role:TextRole,state:TextState)->Color32{
         TextState::Complete=>ReviewTone::Complete.text_color(),
     }
 }
-// Base accents are shared app-wide. A card uses a quiet fill, while focus,
-// selection and linked previews use the same hue at higher contrast.
+// Review and workflow cards share their fill and border. Control focus
+// and linked field highlights use the same hues at higher contrast.
 const AMBER_RGB: [u8;3]=[245,158,11];
 const BLUE_RGB: [u8;3]=[117,181,255];
 const fn accent_with_alpha([r,g,b]:[u8;3],alpha:u8)->Color32{
@@ -197,8 +197,6 @@ pub fn workflow_selected_row_fill() -> Color32 {
 // the same 6pt rhythm. Long dealer text cannot move any control.
 // Nested order cards use the internal-content tier; no second lower surface.
 const WORKFLOW_CARD_BG: Color32 = INPUT;
-const WORKFLOW_SELECTED_BG:Color32=AMBER_CARD;
-const WORKFLOW_PREVIEW_BG:Color32=BLUE_CARD;
 const WORKFLOW_CARD_BORDER: Color32 = DIVIDER;
 pub const WORKFLOW_CARD_PADDING_X: f32 = SPACE_6;
 pub const WORKFLOW_CARD_PADDING_Y: f32 = SPACE_8;
@@ -909,7 +907,7 @@ pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->Surface
         (Button,VisualState::Selected)=>(SELECTED_BUTTON_BG,BORDER),
         (FieldAction|Button,VisualState::Disabled)=>(DISABLED_ACTION_BG,DISABLED_ACTION_BORDER),
         (NavigationSegment,VisualState::Disabled)=>(RECEPTION_RECIPIENT_NAV_DISABLED_BG,Color32::TRANSPARENT),
-        (WorkflowCard,VisualState::Selected)=>(WORKFLOW_SELECTED_BG,selected_palette().border),
+        (WorkflowCard,VisualState::Selected)=>(AMBER_CARD,AMBER_EDGE_QUIET),
         (WorkflowDetailRow,VisualState::Selected)=>(WORKFLOW_SELECTED_ROW_BG,WORKFLOW_SELECTED_ROW_BORDER),
         _=>(fill,border),
     };
@@ -918,7 +916,7 @@ pub(crate) const fn surface_palette(role:SurfaceRole,state:VisualState)->Surface
 
 pub(crate) const fn workflow_card_palette(selected:bool,preview:bool)->SurfacePalette{
     if selected{surface_palette(SurfaceRole::WorkflowCard,VisualState::Selected)}
-    else if preview{SurfacePalette{fill:WORKFLOW_PREVIEW_BG,border:linked_preview_palette().border}}
+    else if preview{SurfacePalette{fill:BLUE_CARD,border:BLUE_EDGE_QUIET}}
     else{surface_palette(SurfaceRole::WorkflowCard,VisualState::Normal)}
 }
 
@@ -1563,8 +1561,8 @@ mod workflow_role_color_tests {
         let selected=VisualState::Selected;
         let card=surface_palette(SurfaceRole::WorkflowCard,normal);
         assert_eq!((card.fill,card.border),(Color32::from_gray(34),Color32::from_gray(63)));
-        assert_eq!(workflow_card_palette(true,false).border,selected_palette().border);
-        assert_eq!(workflow_card_palette(false,true).border,linked_preview_palette().border);
+        assert_eq!(workflow_card_palette(true,false).border,AMBER_EDGE_QUIET);
+        assert_eq!(workflow_card_palette(false,true).border,BLUE_EDGE_QUIET);
         assert_ne!(workflow_card_palette(true,false).fill,card.fill);
         assert_ne!(workflow_card_palette(false,true).fill,card.fill);
         assert_eq!(surface_palette(SurfaceRole::WorkflowSignalBlock,normal),card);
@@ -1663,7 +1661,7 @@ pub(crate) const fn primary_action_colors()->(Color32,Color32) {
 mod final_color_role_tests {
     use super::*;
     #[test]
-    fn review_and_workflow_share_card_fills_but_keep_status_edges_distinct(){
+    fn review_and_workflow_share_card_fills_and_edges_for_both_tones(){
         let action=ReviewTone::Action.review_card_palette();
         let info=ReviewTone::Info.review_card_palette();
         let selected=workflow_card_palette(true,false);
@@ -1671,11 +1669,12 @@ mod final_color_role_tests {
         assert_eq!(selected.fill,action.0);
         assert_eq!(preview.fill,info.0);
         assert_ne!(selected.fill,preview.fill);
-        assert_ne!(selected.border,action.1);
-        assert_ne!(preview.border,info.1);
-        assert_eq!(selected.border,one_touch_palette().border);
-        assert_eq!(preview.border,linked_preview_palette().border);
-        assert_eq!(preview.border,border_ink(BorderRole::Focus));
+        assert_eq!(selected.border,action.1);
+        assert_eq!(preview.border,info.1);
+        assert_ne!(selected.border,preview.border);
+        assert_ne!(selected.border,one_touch_palette().border);
+        assert_ne!(preview.border,linked_preview_palette().border);
+        assert_ne!(preview.border,border_ink(BorderRole::Focus));
         assert_eq!(review_address_status_surface().border,action.1);
     }
 
