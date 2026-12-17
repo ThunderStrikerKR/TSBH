@@ -4165,7 +4165,7 @@ mod manual_workspace_modal_routing_tests {
         let intake=include_str!("main.rs");
         let shared_recipient=include_str!("composite_reception.rs");
         assert!(shared_recipient.contains("reception_recipient_fields_with_search(ui,name,address,mobile,phone,note,active,None).0"));
-        assert!(shared_recipient.contains(")->([Response;5],bool){"));
+        assert!(shared_recipient.contains(")->([Response;5],bool,bool){"));
         assert!(render.contains("let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search("));
         assert!(intake.contains("let (responses,search_clicked,base_hovered) = crate::composite_reception::reception_recipient_fields_with_search("));
         for shared in ["crate::table::inline(","reception_item_row(",

@@ -678,7 +678,7 @@ mod freight_issue_tests {
         });
         let issue=workflow_issues(&state,"g").unwrap().into_iter()
             .find(|i|i["kind"]=="ADDRESS").unwrap();
-        assert!(stage_issues(&state,"g",1).unwrap().iter().any(|m|m.contains("상세 배송주소")));
+        assert!(stage_issues(&state,"g",1).unwrap().iter().any(|m|m.contains("주소에 # 또는 @ 문자가 있어 확인이 필요합니다.")));
         let approved=super::super::issues::issue_action(&json!({
             "action":"approve_current_information","order":state["orders"][0],
             "issueId":issue["issueId"],"recipientId":"r","approvalBasis":issue["approvalBasis"],
@@ -686,10 +686,10 @@ mod freight_issue_tests {
         })).unwrap();
         state["orders"][0]=approved["order"].clone();
         for stage in 1..=4{
-            assert!(!stage_issues(&state,"g",stage).unwrap().iter().any(|m|m.contains("상세 배송주소")));
+            assert!(!stage_issues(&state,"g",stage).unwrap().iter().any(|m|m.contains("주소에 # 또는 @ 문자가 있어 확인이 필요합니다.")));
         }
         state["orders"][0]["recipients"][0]["address"]=json!("");
-        assert!(stage_issues(&state,"g",1).unwrap().iter().any(|m|m.contains("상세 배송주소")));
+        assert!(stage_issues(&state,"g",1).unwrap().iter().any(|m|m.contains("기본주소가 입력되지 않았습니다.")));
     }
 
     #[test]

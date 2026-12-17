@@ -919,9 +919,9 @@ fn b2c_pickup_persistence_review_does_not_reintroduce_delivery_address_gate(){
             "transactionType":"B2C","fulfillmentMethod":"PICKUP","freight":null}},
         "recipients":[{"id":"r","name":"검증","dispatchOrigin":"STORE","items":[]}]});
     let pickup=retail_issues(&order,&state);
-    assert!(!pickup.iter().any(|s|s.contains("상세 배송주소")));
+    assert!(!pickup.iter().any(|s|s.contains("기본주소가 입력되지 않았습니다.")));
     assert!(pickup.iter().any(|s|s.contains("연락처")));
     order["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=serde_json::json!("PARCEL");
     order["confirmationSnapshot"]["salesChannelTerms"]["freight"]=serde_json::json!("DELIVERY_GROUP");
-    assert!(retail_issues(&order,&state).iter().any(|s|s.contains("상세 배송주소")));
+    assert!(retail_issues(&order,&state).iter().any(|s|s.contains("기본주소가 입력되지 않았습니다.")));
 }

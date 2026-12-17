@@ -774,7 +774,7 @@ mod delivery_layout_tests{
     fn readonly_base_address_receives_and_publishes_source_hover(){
         let ctx=test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(620.0,460.0));
-        let mut frame=|pointer:Option<egui::Pos2>,linked:bool,required:bool|{
+        let frame=|pointer:Option<egui::Pos2>,linked:bool,required:bool|{
             let mut base_hovered=false;
             let mut detail=Rect::NOTHING;
             let drawn=ctx.run(RawInput{screen_rect:Some(screen),
