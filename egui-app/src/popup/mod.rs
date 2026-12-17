@@ -526,10 +526,10 @@ pub(crate) fn fixed_form_editor_window(
 pub(crate) struct ModalMasterLayout {
     pub(crate) header:Rect,
     pub(crate) workspace:Rect,
-    pub(crate) footer:Rect,
+    footer:Rect,
 }
 
-pub(crate) fn modal_master_layout(
+fn modal_master_layout(
     bounds:Rect,header_height:f32,footer_height:f32,gap:f32
 )->ModalMasterLayout {
     let h=bounds.height().max(0.0);
@@ -766,11 +766,51 @@ fn paint_modal_master_footer_surface(ui:&Ui,rect:Rect) {
     );
 }
 
-/// Canonical quiet modal footer: one upper divider and the final action
-/// anchored at the right, never an additional bottom Cancel button.
+/// Review notices and their geometry belong to the modal, not the screen.
+pub(crate) struct ModalMasterNotice {
+    text:std::sync::Arc<egui::Galley>,
+}
+impl ModalMasterNotice {
+    const PADDING:f32=theme::SPACE_8;
+
+    pub(crate) fn new(ui:&Ui,master_width:f32,text:egui::RichText)->Self{
+        let width=(master_width-2.0*theme::MODAL_MASTER_CONTENT_INSET).max(1.0);
+        let text=egui::WidgetText::from(text)
+            .into_galley(ui,Some(egui::TextWrapMode::Wrap),width,egui::TextStyle::Body);
+        Self{text}
+    }
+    pub(crate) fn reserve(&self)->f32{
+        self.text.size().y.ceil()+2.0*Self::PADDING-theme::MODAL_MASTER_WORKSPACE_GAP
+    }
+    pub(crate) fn layout(&self,bounds:Rect)->ModalMasterLayout{
+        modal_master_layout(bounds,theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
+            theme::MODAL_FOOTER_HEIGHT+self.reserve(),theme::MODAL_MASTER_WORKSPACE_GAP)
+    }
+    fn rects(&self,layout:&ModalMasterLayout)->(Rect,Rect){
+        let inset=theme::MODAL_MASTER_CONTENT_INSET;
+        let top=layout.workspace.bottom()+Self::PADDING;
+        let text=Rect::from_min_size(egui::pos2(layout.footer.left()+inset,top),
+            egui::vec2((layout.footer.width()-2.0*inset).max(1.0),self.text.size().y.ceil()));
+        let footer=Rect::from_min_max(egui::pos2(layout.footer.left(),text.bottom()+Self::PADDING),
+            layout.footer.max);
+        (text,footer)
+    }
+}
+
+/// Canonical quiet modal footer: the shared owner positions the review notice,
+/// upper divider and final action. The caller supplies content only.
 pub(crate) fn modal_master_footer_in_rect(
-    ui:&mut Ui,rect:Rect,actions:impl FnOnce(&mut Ui)
+    ui:&mut Ui,layout:&ModalMasterLayout,notice:&ModalMasterNotice,
+    validation:Option<egui::RichText>,actions:impl FnOnce(&mut Ui)
 ) {
+    let (text,rect)=notice.rects(layout);
+    let rect=crate::ui_layout::geometry::aligned_rect(rect);
+    let ink=ui.visuals().text_color();
+    let pos=egui::pos2(text.right()-notice.text.size().x,
+        text.center().y-notice.text.size().y*0.5);
+    ui.painter().with_shared_clip(text).galley(pos,notice.text.clone(),ink);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("modal master footer notice",text,ui.clip_rect(),None);
     paint_modal_master_footer_surface(ui,rect);
     // Primary actions are 36pt, but standard actions are 34pt. The
     // shared footer must reserve the taller control's ACTUAL hit/paint
@@ -787,6 +827,11 @@ pub(crate) fn modal_master_footer_in_rect(
             footer.restrict_shared_clip(clip);
             footer.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content.width());
             actions(footer);
+            if let Some(validation)=validation{
+                footer.with_layout(Layout::left_to_right(Align::Center),|remaining|{
+                    remaining.add(egui::Label::new(validation).truncate());
+                });
+            }
         },
     );
 }

@@ -6028,12 +6028,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let body_size=crate::popup::modal_master_content_from_ui(
                         ui.available_rect_before_wrap(),dialog_size
                     );
-                    let caution_inset=theme::MODAL_MASTER_CONTENT_INSET;
-                    let caution_height=crate::composite_reception::ocr_review_caution_height(
-                        ui,body_size.x-2.0*caution_inset
+                    let notice=crate::popup::ModalMasterNotice::new(
+                        ui,body_size.x,crate::composite_reception::ocr_review_caution_text()
                     );
-                    let caution_reserve=caution_height+theme::SPACE_4;
-                    if !crate::popup::modal_master_ocr_body_is_usable(body_size-Vec2::new(0.0,caution_reserve)){
+                    if !crate::popup::modal_master_ocr_body_is_usable(body_size-Vec2::new(0.0,notice.reserve())){
                         // Do not construct split viewports from tiny sizing
                         // frames. The next layout pass will have valid space.
                         ui.ctx().request_repaint();
@@ -6049,23 +6047,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let mut master_ui=crate::popup::modal_master_overlay_ui(
                         ui,bounds,"ocr-review-fixed-master"
                     );
-                    let master=crate::popup::modal_master_layout(
-                        bounds,
-                        theme::MODAL_MASTER_DESCRIPTIVE_HEADER_HEIGHT,
-                        theme::MODAL_FOOTER_HEIGHT+caution_reserve,
-                        theme::MODAL_MASTER_WORKSPACE_GAP
-                    );
+                    let master=notice.layout(bounds);
                     // Layout and hit/clip regions remain in logical points.
                     // The popup master snaps only its painted chrome.
                     let header_rect=crate::ui_layout::geometry::aligned_rect(master.header);
-                    let footer_rect=crate::ui_layout::geometry::aligned_rect(Rect::from_min_max(
-                        egui::pos2(master.footer.left(),master.footer.top()+caution_reserve),
-                        master.footer.max
-                    ));
-                    let caution_rect=Rect::from_min_size(
-                        egui::pos2(master.footer.left()+caution_inset,master.footer.top()),
-                        Vec2::new((master.footer.width()-2.0*caution_inset).max(1.0),caution_height)
-                    );
                     let compare_rect=crate::ui_layout::geometry::aligned_rect(master.workspace);
                     close=crate::popup::modal_master_header_in_rect(
                         &mut master_ui,header_rect,"인식 결과 검토",
@@ -6334,11 +6319,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         &master_ui,compare_rect,frame
                     );
 
-                    crate::composite_reception::ocr_review_caution_in_rect(&mut master_ui,caution_rect);
                     let edited=review.edited_text.trim();
                     let valid=!edited.is_empty() && edited.chars().count()<=20_000;
+                    let validation=(!valid).then(||typography::ocr_validation_hint(
+                        "인식된 텍스트를 1~20,000자로 입력해 주세요."
+                    ));
                     crate::popup::modal_master_footer_in_rect(
-                        &mut master_ui,footer_rect,|buttons|{
+                        &mut master_ui,&master,&notice,validation,|buttons|{
                             if crate::button::action(
                                 buttons,"적용",ButtonRole::Primary,valid
                             ).clicked() {
@@ -6354,25 +6341,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             }
                         }
                     );
-                    if !valid {
-                        let hint_rect=Rect::from_min_size(
-                            egui::pos2(footer_rect.left()+theme::SPACE_12,
-                                footer_rect.top()
-                                    +(theme::MODAL_FOOTER_HEIGHT-22.0)/2.0),
-                            Vec2::new((footer_rect.width()-130.0).max(1.0),22.0)
-                        );
-                        let clip=hint_rect.intersect(master_ui.clip_rect());
-                        master_ui.scope_builder(
-                            UiBuilder::new().id_salt("ocr-review-footer-error")
-                                .aligned_max_rect(hint_rect),
-                            |hint|{
-                                hint.restrict_shared_clip(clip);
-                                hint.label(typography::ocr_validation_hint(
-                                    "인식된 텍스트는 1~20,000자로 수정해 주세요."
-                                ));
-                            },
-                        );
-                    }
                 });
         }
         if let Some((raw,kind,chat,sequence,original,learned,suggestion))=apply {
@@ -8125,13 +8093,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         crate::composite_reception::intake_description(
                                             intake,&format!("{label} · {}개 · 인식할 파일 선택",files.len())
                                         );
-                                        for file in files {
-                                            let name=file.file_name();
-                                            let response=intake.push_id(&file.key,|row|
-                                                crate::button::file_selection_action(row,&name,folder_can_choose)
-                                            ).inner;
-                                            if response.clicked(){folder_file_requested=Some(file.key.clone());}
-                                        }
+                                        folder_file_requested=crate::table::received_file_table(
+                                            intake,files.map(|file|(file.key.as_str(),file.file_name())),folder_can_choose
+                                        ).map(str::to_owned);
                                     }
                                 }else{
                                     crate::composite_reception::intake_description(

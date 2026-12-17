@@ -186,6 +186,36 @@ mod modal_safe_position_tests {
         }
     }
     #[test]
+    fn ocr_review_footer_notice_has_equal_gaps_for_single_and_wrapped_text(){
+        let ctx=test_context();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,700.0));
+        let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                for (width,wraps) in [(980.0,false),(245.0,true)] {
+                    let bounds=Rect::from_min_size(ui.min_rect().min,Vec2::new(width,540.0));
+                    let notice=ModalMasterNotice::new(ui,width,egui::RichText::new(
+                        "Image analysis can misread text. Compare the result with the original image before applying."
+                    ));
+                    assert_eq!(notice.text.rows.len()>1,wraps);
+                    let layout=notice.layout(bounds);
+                    let (text,footer)=notice.rects(&layout);
+                    let above=text.top()-layout.workspace.bottom();
+                    let below=footer.top()-text.bottom();
+                    assert!((above-below).abs()<=0.5,"notice gaps: {above} / {below}");
+                    assert_eq!(above,theme::SPACE_8);
+                    assert_eq!(footer.height(),theme::MODAL_FOOTER_HEIGHT);
+                    assert_eq!(footer.bottom(),bounds.bottom());
+                    assert!(text.width()>=notice.text.size().x);
+                    modal_master_footer_in_rect(ui,&layout,&notice,None,|actions|{
+                        let response=crate::button::action(actions,"Apply",theme::ButtonRole::Primary,true);
+                        assert!(footer.contains_rect(response.rect));
+                        assert!(actions.clip_rect().contains_rect(response.rect));
+                    });
+                }
+            });
+        });
+    }
+    #[test]
     fn tiny_sizing_rect_is_not_usable_for_split_ocr_viewports(){
         let outer=Vec2::new(1400.0,900.0);
         let tiny=Rect::from_min_size(

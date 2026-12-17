@@ -644,6 +644,12 @@ def violations(name, source):
     findings = pixel_paint_violations(name, code) + pixel_math_violations(name, code)
     findings += retired_color_alias_violations(name, code)
     findings += public_color_violations(name, code)
+    # Screens must pass notices through the shared popup footer, never position
+    # detached notice/footers with the old low-level master split.
+    if name not in {"popup/mod.rs", "popup/regression_tests.rs"}:
+        for match in re.finditer(r"\b(?:modal_master_layout|ocr_review_caution_in_rect|ocr_review_caution_height)\s*\(", code):
+            findings.append((code.count("\n", 0, match.start()) + 1,
+                             "modal notice geometry belongs to the shared popup footer"))
     owner_calls = 0
     # Only the complete scoped helper may restore its captured parent clip.
     scoped_restore = list(re.finditer(r"fn\s+with_restricted_shared_clip\s*<R>\s*\(\s*&mut\s+self\s*,\s*requested\s*:\s*Rect\s*,\s*draw\s*:\s*impl\s+FnOnce\s*\(\s*&mut\s+Ui\s*\)\s*->\s*R\s*\)\s*->\s*R\s*\{\s*let\s+parent_clip\s*=\s*self\.clip_rect\(\);\s*self\.restrict_shared_clip\(requested\);\s*let\s+result\s*=\s*draw\(self\);\s*self(?P<restore>\.set_clip_rect\(parent_clip\));\s*result\s*\}", code)) if name == OWNER else []
@@ -696,6 +702,9 @@ def violations(name, source):
     return sorted(findings)
 
 def self_test():
+    assert violations("main.rs", "fn show(){popup::modal_master_layout(bounds, a, b, gap);}")
+    assert violations("composite_reception.rs", "fn show(){ocr_review_caution_in_rect(ui, rect);}")
+    assert not violations("main.rs", "fn show(){let layout=notice.layout(bounds);popup::modal_master_footer_in_rect(ui,&layout,&notice, draw);}")
     assert violations("theme.rs", "pub const NEW_COLOR: Color32 = Color32::WHITE;")
     assert violations("theme.rs", "pub(crate) const NEW_COLOR: egui::Color32 = Color32::WHITE;")
     assert violations("theme.rs", "pub(crate) static NEW_COLOR: eframe::egui::Color32 = Color32::WHITE;")

@@ -978,7 +978,6 @@ impl PreviewStore {
         Ok(())
     }
 
-    #[cfg(any(windows,test))]
     pub(crate) fn folder_image_accepted(&self,key:&str)->Result<bool,String>{
         let conn=self.open_connection()?;
         conn.query_row("SELECT EXISTS(SELECT 1 FROM folder_image_receipts WHERE image_key=?1)",[key],|row|row.get(0))

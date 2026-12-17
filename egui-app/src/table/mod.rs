@@ -615,6 +615,25 @@ pub(crate) fn registry_table_reserved_rows_with_budget<const N:usize>(
     viewport
 }
 
+/// A compact one-column file picker uses the same heading, row hit target,
+/// overflow tooltip and gutters as other selectable tables.
+pub(crate) fn received_file_table<'a>(
+    ui:&mut Ui,files:impl Iterator<Item=(&'a str,String)>,enabled:bool
+)->Option<&'a str>{
+    let files:Vec<_>=files.collect();
+    let mut chosen=None;
+    registry_table_reserved_rows(ui,"reception-received-files",["파일명"],[0.0],
+        files.len().min(4),files.len(),None,|_|RowTone::Interactive(enabled),
+        |row,[cell],index,rect|{
+            let (key,name)=&files[index];
+            let hit=registry_row_hit(row,rect,row.make_persistent_id(key),enabled);
+            registry_cell(row,cell,name,typography::ManagementTableCellRole::Text,false,(key,"filename"));
+            if hit.clicked(){chosen=Some(*key);}
+        },
+    );
+    chosen
+}
+
 pub(crate) fn registry_cell(ui:&Ui,rect:Rect,value:&str,role:typography::ManagementTableCellRole,
     center:bool,id:impl std::hash::Hash){
     crate::table::paint_management_text_cell(ui,rect.shrink2(Vec2::new(theme::SPACE_8,0.0)),

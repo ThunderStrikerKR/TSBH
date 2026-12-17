@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "reception-file-table-review-footer",
+  "screen": "접수 > 파일 수신 / 인식 결과 검토",
+  "files": [
+    "egui-app/src/button/mod.rs",
+    "egui-app/src/composite_reception.rs",
+    "egui-app/src/main.rs",
+    "egui-app/src/popup/mod.rs",
+    "egui-app/src/popup/regression_tests.rs",
+    "egui-app/src/preview_store.rs",
+    "egui-app/src/table/mod.rs"
+  ],
+  "visualStatus": "NOT_VERIFIED",
+  "reason": "격리한 Windows 개발 빌드에서 1295×720 수신 표의 두 파일, 텍스트 바깥 행 1회 클릭과 이미지 분석 시작, 1920×1080 검토 팝업의 가운데 경고와 적용 버튼을 확인했습니다. 한 줄과 여러 줄의 8pt 대칭, 적용 버튼 원래 높이는 Rust 회귀 검사로 확인했습니다. 뷰포트별 전체 체크리스트와 캡처 증거는 미완료입니다.",
+  "localBuild": {
+    "baseCommit": "051fb3c5f074af807a346b35c47f3ed13c98fb69",
+    "exeSha256": "4cf117af27b3baa15a5b1019e38550f535d9ba5500f4f55531c0d03d1d665c04",
+    "mode": "developer-test"
+  }
+}
