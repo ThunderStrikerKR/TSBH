@@ -5238,6 +5238,72 @@ fn validate_source(source: &WorkingSource) -> Result<usize, String> {
 }
 
 #[cfg(test)]
+mod autosave_reopen_tests{
+    use super::*;
+    use crate::{gateway::{BandoGateway,ReadOperation},source_autosave::{SaveStatus,SourceAutosave,SourceTextEdit}};
+
+    struct TestDirectory(PathBuf);
+    impl Drop for TestDirectory{
+        fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}
+    }
+    struct IsolatedStore(PreviewStore);
+    impl BandoGateway for IsolatedStore{
+        fn load_catalog(&self)->Result<Value,String>{Err("unused".into())}
+        fn load_working_source(&self)->Result<WorkingSource,String>{self.0.load_source()}
+        fn save_working_source(&self,source:&WorkingSource)->Result<u64,String>{self.0.save_source(source)}
+        fn execute(&self,_:ReadOperation,_:Value)->Result<Value,String>{Err("unused".into())}
+    }
+
+    #[test]
+    fn autosave_reopens_two_independent_draft_edits_from_a_real_sqlite_file(){
+        let path=TestDirectory(std::env::temp_dir().join(format!("bando-autosave-{}",uuid::Uuid::new_v4())));
+        let store=PreviewStore::initialize_at(path.0.clone()).unwrap();
+        let mut source=store.load_source().unwrap();
+        let draft=|id:&str,raw:&str|WorkingReception{
+            id:id.into(),raw:raw.into(),order_type:"AGENCY".into(),
+            source_input_method:None,last_input_method:None,
+            analysis_raw:None,analysis_evidence:None,analysis_view:None,client_match:None,
+            chat_handle:None,chat_title:None,client_id:None,client_selection:None,
+            business_id:None,sales_channel_id:None,pricing_preview:None,working_version:None,
+            working_synced:false,manual_model:None,edit_history:vec![],folder_image_key:None,
+        };
+        source.drafts=vec![draft("a","A 1개"),draft("b","B 1개")];
+        source.active_id=Some("a".into());
+        source.order_type="AGENCY".into();
+        source.raw="A 1개".into();
+        source.revision=store.save_source(&source).unwrap();
+        let worker=SourceAutosave::new(std::sync::Arc::new(IsolatedStore(store)),
+            source.clone(),eframe::egui::Context::default());
+        source.active_id=Some("b".into());
+        source.raw="B 1개".into();
+        worker.queue_with_feedback(source,vec![]).unwrap();
+        for (id,raw) in [("a","A 2개"),("b","B 3개")]{
+            worker.queue_source_edit(SourceTextEdit{
+                order_id:id.into(),raw:raw.into(),order_type:"AGENCY".into(),
+                source_input_method:Some("DIRECT".into()),last_input_method:Some("DIRECT".into()),
+            }).unwrap();
+        }
+        assert!(worker.flush());
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+        loop{
+            match worker.try_status(){
+                Some(SaveStatus::FlushFinished(result))=>{result.unwrap();break;},
+                Some(SaveStatus::Failed(error))=>panic!("isolated save failed: {error}"),
+                _=>{}
+            }
+            assert!(std::time::Instant::now()<deadline);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        drop(worker);
+        let reopened=PreviewStore::initialize_at(path.0.clone()).unwrap().load_source().unwrap();
+        assert_eq!(reopened.active_id.as_deref(),Some("b"));
+        assert_eq!(reopened.raw,"B 3개");
+        assert_eq!(reopened.drafts[0].raw,"A 2개");
+        assert_eq!(reopened.drafts[1].raw,"B 3개");
+    }
+}
+
+#[cfg(test)]
 mod ocr_layout_tests {
     use super::*;
 

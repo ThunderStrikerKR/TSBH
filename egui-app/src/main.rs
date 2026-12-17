@@ -1375,6 +1375,8 @@ struct BandoEgui {
     working_sync: Option<PendingWorkingSync>,
     working_sync_error: Option<String>,
     autosave_failed:bool,
+    autosave_failure:Option<source_autosave::SaveFailure>,
+    autosave_retry_pending:bool,
     autosave_close:AutosaveClose,
     analysis: Option<reception_service::ReceptionAnalysis>,
     review_panel: review_panel::ReviewPanel,
@@ -1534,6 +1536,8 @@ impl BandoEgui {
             working_sync: None,
             working_sync_error: None,
             autosave_failed:false,
+            autosave_failure:None,
+            autosave_retry_pending:false,
             autosave_close:AutosaveClose::Idle,
             analysis: None,
             review_panel: review_panel::ReviewPanel::default(),
@@ -5248,7 +5252,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 source_autosave::SaveStatus::Saved{revision,active_id,raw,order_type}=>{
                     let _=revision;
                     // A background acknowledgment cannot dismiss a newer editor error.
+                    // Clear only the save notice, not a later validation error.
+                    if self.autosave_failed && self.autosave_retry_pending{
+                        floating_notice::publish(ctx,"reception.workflow.autosave",floating_notice::Tone::Success,
+                            "발주서 변경 내용을 저장했습니다.");
+                    }else if self.autosave_failed{
+                        floating_notice::clear_source(ctx,"reception.workflow.autosave");
+                    }
                     self.autosave_failed=false;
+                    self.autosave_failure=None;
+                    self.autosave_retry_pending=false;
                     let saved_import=self.pending_clipboard_clear.as_ref()
                         .is_some_and(|pending|
                             active_id.as_deref()==Some(pending.order_id.as_str())
@@ -5269,11 +5282,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                     }
                 }
-                source_autosave::SaveStatus::Failed(_) => {
+                source_autosave::SaveStatus::Failed(error) => {
                     self.pending_clipboard_clear=None;
                     self.autosave_failed=true;
+                    self.autosave_retry_pending=false;
+                    let failure=source_autosave::SaveFailure::from_error(&error);
+                    self.autosave_failure=Some(failure);
+                    failure.diagnostic();
                     floating_notice::publish(ctx,"reception.workflow.autosave",floating_notice::Tone::Error,
-                        "발주서를 자동으로 저장하지 못했습니다.\n창을 닫기 전에 원문과 수정 내용을 따로 보관해 주세요.");
+                        format!("발주서를 자동으로 저장하지 못했습니다.\n{}",failure.message()));
                 }
                 source_autosave::SaveStatus::DeleteFinished{id,result}=>{
                     self.finish_pending_draft_delete(&id,result,ctx);
@@ -7824,9 +7841,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 row.manual_model.as_ref().is_some_and(|saved|
                     saved.get("mode").and_then(serde_json::Value::as_str)==Some("DIRECT")
                 ));
+        let mut retry_autosave=false;
+        let autosave_retry=self.autosave_failure.is_some_and(source_autosave::SaveFailure::can_retry);
+        let autosave_retry_enabled=!self.autosave_retry_pending&&!ocr_processing&&self.pending_draft_delete.is_none();
         Self::section_with_header(ui, "발주 원문", height, |ui| {
             if crate::button::action(ui, "+ 새 주문", ButtonRole::Emphasized, !ocr_processing).clicked() {
                 begin_new_order = true;
+            }
+            if autosave_retry{
+                retry_autosave=crate::button::action(
+                    ui,"저장 다시 시도",ButtonRole::Standard,autosave_retry_enabled
+                ).clicked();
             }
         }, |ui| {
             // Only the source-body layout owns spacing; the section header
@@ -8383,6 +8408,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     });
             }
         });
+        if retry_autosave{
+            // Resubmit the exact current set of drafts without closing the
+            // window or reapplying a destructive operation.
+            self.queue_source_save();
+            self.autosave_retry_pending=self.source_save_error.is_none();
+        }
         if let Some(region)=missing_route_region{
             floating_notice::section(ui.ctx(),"reception.route.unavailable",region);
         }

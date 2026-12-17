@@ -52,11 +52,9 @@ pub fn update_draft_source(
 
 impl SourceTextEdit{
     fn apply(self,source:&mut WorkingSource)->Result<(),String>{
-        if source.active_id.as_deref()!=Some(self.order_id.as_str()){
-            return Err(
-                "직접 입력 저장 대상이 현재 발주서와 일치하지 않습니다.".into()
-            );
-        }
+        // The active ID only identifies the restart view. A queued edit
+        // owns its draft ID even if a different draft is now selected.
+        let active=source.active_id.as_deref()==Some(self.order_id.as_str());
         let Some(row)=source.drafts.iter_mut().find(|row|
             row.id==self.order_id
         )else{
@@ -65,8 +63,10 @@ impl SourceTextEdit{
         update_draft_source(row,&self.raw,&self.order_type);
         row.source_input_method=self.source_input_method;
         row.last_input_method=self.last_input_method;
-        source.raw=self.raw;
-        source.order_type=self.order_type;
+        if active{
+            source.raw=self.raw;
+            source.order_type=self.order_type;
+        }
         Ok(())
     }
 }
@@ -141,6 +141,41 @@ fn merge_worker_command(
         for id in committed{remove_draft(source,id);}
     }
     Ok(dirty)
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum SaveFailure{
+    Busy, OtherWindow, DiskFull, Permission, DraftMismatch, StorageRead, Other,
+}
+impl SaveFailure{
+    pub(crate) fn from_error(error:&str)->Self{
+        let lower=error.to_ascii_lowercase();
+        let has=|phrases:&[&str]|phrases.iter().any(|text|lower.contains(text));
+        if has(&["database is locked","database table is locked","database is busy","sqlite_busy","sqlite_locked"]){Self::Busy}
+        else if has(&["다른 egui 창에서 원문이 변경","source autosave revision conflict"]){Self::OtherWindow}
+        else if has(&["disk is full","disk full","no space left","디스크 공간 부족"]){Self::DiskFull}
+        else if has(&["read-only","readonly","permission denied","access is denied","읽기 전용","권한이 없습니다"]){Self::Permission}
+        else if has(&["저장 대상 발주서가 없습니다","활성 접수","현재 발주서와 일치하지 않습니다",
+            "분석 근거가 일치하지 않습니다","인식 화면의 기준이 맞지 않습니다"]){Self::DraftMismatch}
+        else if has(&["disk image is malformed","file is not a database","복구하세요","열기 실패"]){Self::StorageRead}
+        else{Self::Other}
+    }
+    pub(crate) fn message(self)->&'static str{
+        match self{
+            Self::Busy=>"다른 작업이 저장 위치를 사용 중입니다. 잠시 후 ‘저장 다시 시도’를 눌러 주세요.",
+            Self::OtherWindow=>"다른 창에서 발주서를 먼저 저장했습니다. 덮어쓰지 않았습니다. 이 창을 닫기 전에 변경 내용을 따로 보관해 주세요.",
+            Self::DiskFull=>"저장 공간이 부족합니다. 공간을 확보한 뒤 ‘저장 다시 시도’를 눌러 주세요.",
+            Self::Permission=>"저장 위치에 쓰기 권한이 없습니다. 권한을 확인한 뒤 ‘저장 다시 시도’를 눌러 주세요.",
+            Self::DraftMismatch=>"수정 내용과 저장할 발주서가 일치하지 않습니다. 창을 닫지 말고 ‘저장 다시 시도’를 눌러 주세요.",
+            Self::StorageRead=>"저장된 발주서를 읽지 못했습니다. 창을 닫기 전에 변경 내용을 따로 보관하고 저장 위치를 확인해 주세요.",
+            Self::Other=>"변경 내용을 저장하지 못했습니다. 창을 닫지 말고 ‘저장 다시 시도’를 눌러 주세요.",
+        }
+    }
+    pub(crate) fn can_retry(self)->bool{!matches!(self,Self::OtherWindow|Self::StorageRead)}
+    pub(crate) fn diagnostic(self){
+        // Only an allowlisted reason, never order IDs, contents or paths.
+        eprintln!("[BANDO HUB] reception autosave failure: {self:?}");
+    }
 }
 
 #[derive(Debug)]
@@ -227,7 +262,14 @@ impl SourceAutosave {
                     next_source.drafts.iter().any(|row|row.id.as_str()==id.as_str()&&
                         row.folder_image_key.as_deref()==Some(image.key.as_str())))
                     .map(|(id,image)|(id.clone(),image.clone())).collect();
-                let status = match gateway.save_working_source_with_images(next_source,deletion.as_deref(),&images) {
+                let save=||gateway.save_working_source_with_images(next_source,deletion.as_deref(),&images);
+                let first=save();
+                let result=if deletion.is_none() && first.as_ref().err()
+                    .is_some_and(|error|SaveFailure::from_error(error)==SaveFailure::Busy){
+                    thread::sleep(Duration::from_millis(150));
+                    save()
+                }else{first};
+                let status = match result {
                     Ok(next) if next > revision => {
                         revision = next;
                         let accepted:Vec<_>=images.iter().filter(|(id,_)|
@@ -408,6 +450,23 @@ mod source_delta_tests{
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn autosave_diagnostics_are_specific_without_echoing_source_or_paths(){
+        for (raw,kind,recovery) in [
+            ("database is locked",SaveFailure::Busy,"잠시 후"),
+            ("다른 egui 창에서 원문이 변경됐습니다.",SaveFailure::OtherWindow,"덮어쓰지 않았습니다"),
+            ("database or disk is full",SaveFailure::DiskFull,"공간을 확보"),
+            ("permission denied",SaveFailure::Permission,"권한을 확인"),
+            ("직접 입력 저장 대상 발주서가 없습니다.",SaveFailure::DraftMismatch,"저장 다시 시도"),
+        ]{
+            let diagnostic=SaveFailure::from_error(&format!("{raw} [private-order-path]"));
+            assert_eq!(diagnostic,kind);
+            assert!(diagnostic.message().contains(recovery));
+            assert!(!diagnostic.message().contains("private-order-path"));
+        }
+        assert!(!SaveFailure::OtherWindow.can_retry());
+    }
+
     fn draft(id:&str)->WorkingReception{
         WorkingReception{
             id:id.into(),raw:"old".into(),order_type:"AGENCY".into(),
@@ -529,6 +588,7 @@ mod source_delta_tests{
     struct MockAutosaveGateway{
         saved:std::sync::Mutex<Vec<WorkingSource>>,
         fail_next:std::sync::atomic::AtomicBool,
+        fail_with_busy:std::sync::atomic::AtomicBool,
     }
     impl BandoGateway for MockAutosaveGateway{
         fn load_catalog(&self)->Result<Value,String>{
@@ -538,6 +598,9 @@ mod source_delta_tests{
             Err("not needed for source-only autosave".into())
         }
         fn save_working_source(&self,source:&WorkingSource)->Result<u64,String>{
+            if self.fail_with_busy.swap(false,std::sync::atomic::Ordering::SeqCst){
+                return Err("database is locked".into());
+            }
             if self.fail_next.swap(false,std::sync::atomic::Ordering::SeqCst){
                 return Err("synthetic deletion write failure".into());
             }
@@ -561,6 +624,7 @@ mod source_delta_tests{
     fn real_worker_coalesces_source_edits_and_flushes_on_drop(){
         let gateway=Arc::new(MockAutosaveGateway{
             saved:std::sync::Mutex::new(Vec::new()),
+            fail_with_busy:std::sync::atomic::AtomicBool::new(false),
             fail_next:std::sync::atomic::AtomicBool::new(false),
         });
         let adapter:Arc<dyn BandoGateway>=gateway.clone();
@@ -577,6 +641,47 @@ mod source_delta_tests{
         assert_eq!(saved[0].drafts[0].raw,"완료");
         assert_eq!(saved[0].revision,12);
         assert_eq!(saved[0].drafts[1].raw,"old");
+    }
+
+    #[test]
+    fn worker_persists_edits_by_draft_when_selection_has_already_switched(){
+        let gateway=Arc::new(MockAutosaveGateway{
+            saved:std::sync::Mutex::new(Vec::new()),
+            fail_with_busy:std::sync::atomic::AtomicBool::new(false),
+            fail_next:std::sync::atomic::AtomicBool::new(false),
+        });
+        let worker=SourceAutosave::new(gateway.clone(),snapshot(),egui::Context::default());
+        let mut switched=snapshot();
+        switched.active_id=Some("second".into());
+        worker.queue_with_feedback(switched,Vec::new()).unwrap();
+        worker.queue_source_edit(edit("first latest")).unwrap();
+        worker.queue_source_edit(SourceTextEdit{
+            order_id:"second".into(),..edit("second latest")
+        }).unwrap();
+        assert!(worker.flush());
+        wait_flush(&worker).expect("switching the visible order must not reject an edit of another live draft");
+        let saved=gateway.saved.lock().unwrap();
+        let reopened=saved.last().expect("flush committed a snapshot");
+        assert_eq!(reopened.active_id.as_deref(),Some("second"));
+        assert_eq!(reopened.raw,"second latest");
+        assert_eq!(reopened.drafts[0].raw,"first latest");
+        assert_eq!(reopened.drafts[1].raw,"second latest");
+    }
+
+    #[test]
+    fn autosave_retries_a_transient_lock_without_losing_the_pending_edit(){
+        let gateway=Arc::new(MockAutosaveGateway{
+            saved:std::sync::Mutex::new(Vec::new()),
+            fail_next:std::sync::atomic::AtomicBool::new(false),
+            fail_with_busy:std::sync::atomic::AtomicBool::new(true),
+        });
+        let worker=SourceAutosave::new(gateway.clone(),snapshot(),egui::Context::default());
+        worker.queue_source_edit(edit("saved after the lock")).unwrap();
+        assert!(worker.flush());
+        wait_flush(&worker).unwrap();
+        let saved=gateway.saved.lock().unwrap();
+        assert_eq!(saved.len(),1);
+        assert_eq!(saved[0].drafts[0].raw,"saved after the lock");
     }
 
     fn wait_status(worker:&SourceAutosave,delete:bool)->SaveStatus{
@@ -596,6 +701,7 @@ mod source_delta_tests{
     fn close_flush_retries_failed_write_without_replaying_a_delete() {
         let gateway=Arc::new(MockAutosaveGateway{
             saved:std::sync::Mutex::new(Vec::new()),
+            fail_with_busy:std::sync::atomic::AtomicBool::new(false),
             fail_next:std::sync::atomic::AtomicBool::new(true),
         });
         let worker=SourceAutosave::new(gateway.clone(),snapshot(),egui::Context::default());
@@ -629,6 +735,7 @@ mod source_delta_tests{
     fn failed_delete_is_not_replayed_and_successful_retry_cannot_be_undone_by_stale_save(){
         let gateway=Arc::new(MockAutosaveGateway{
             saved:std::sync::Mutex::new(Vec::new()),
+            fail_with_busy:std::sync::atomic::AtomicBool::new(false),
             fail_next:std::sync::atomic::AtomicBool::new(true),
         });
         let adapter:Arc<dyn BandoGateway>=gateway.clone();
