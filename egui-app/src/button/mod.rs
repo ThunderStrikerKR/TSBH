@@ -402,6 +402,7 @@ fn paint_workflow_auxiliary_content(
 #[derive(Clone, Copy)]
 pub(crate) enum WorkflowFixedAction<'a> {
     More,
+    PreviousStage,
     Stage(&'a str),
 }
 
@@ -426,6 +427,14 @@ pub(crate) fn workflow_fixed_action(
     match action{
         WorkflowFixedAction::More=>
             paint_workflow_auxiliary_content(painter,rect.center(),ink),
+        WorkflowFixedAction::PreviousStage=>{
+            let center=rect.center();
+            let p=|x,y|center+Vec2::new(x,y);
+            let stroke=Stroke::new(1.5,ink);
+            painter.add(egui::Shape::line(vec![p(-2.0,-5.0),p(-6.0,-1.0),p(-2.0,3.0)],stroke));
+            painter.add(egui::Shape::line(vec![p(-6.0,-1.0),p(1.5,-1.0),p(4.5,0.0),
+                p(6.0,2.0),p(6.0,5.0)],stroke));
+        }
         WorkflowFixedAction::Stage(text)=>{
             let galley=painter.layout_no_wrap(
                 text.to_owned(),

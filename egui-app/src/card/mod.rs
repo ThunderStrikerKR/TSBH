@@ -583,8 +583,8 @@ pub(crate) fn paint_reception_client_summary_surface(ui:&Ui,rect:Rect){
 mod regression_tests;
 
 pub(crate) fn workflow_group_card<R>(
-    ui:&mut Ui,selected:bool,preview:bool,body:impl FnOnce(&mut Ui)->R
-)->R{
+    ui:&mut Ui,selected:bool,preview:bool,target:Option<(&str,&str)>,body:impl FnOnce(&mut Ui)->R
+)->egui::InnerResponse<R>{
     let outer=ui.available_width();
     let frame=workflow_group_card_frame(selected||preview);
     let response=frame.show(ui,|card|{
@@ -593,7 +593,10 @@ pub(crate) fn workflow_group_card<R>(
         crate::ui_primitives::apply_explicit_vertical_spacing(card);
         let width=crate::card::inner_width_for_insets(outer,0.0,0.0,theme::SOFT_DIVIDER_WIDTH,0.0,0.0);
         card.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,width);
-        body(card)
+        let builder=target.map_or_else(UiBuilder::new,|key|
+            UiBuilder::new().id_salt(("workflow-card-selection",key,preview)).sense(egui::Sense::click()));
+        // The scope registers behind its children, so buttons and shipment rows win hit testing.
+        card.scope_builder(builder,body)
     });
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("workflow card",response.response.rect,ui.clip_rect(),None);

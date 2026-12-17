@@ -514,19 +514,26 @@ pub(crate) fn search_result_row(ui:&mut Ui,postcode:&str,building:&str,similar:b
     let right=(divider-pad).max(left);
     let value=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
     let secondary=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
-    let mut responses=Vec::with_capacity(lines.len());
-    for (index,line) in lines.iter().enumerate(){
+    let targets=lines.iter().enumerate().map(|(index,line)|{
         let top=rect.top()+pad+index as f32*ADDRESS_RESULT_LINE;
         let bottom=top+ADDRESS_RESULT_LINE;
         let hit=if index==0{rect}else{Rect::from_min_max(
             egui::pos2(left-pad,top),egui::pos2(divider,if !similar&&index+1==lines.len(){rect.bottom()}else{bottom}))};
-        let response=ui.interact(hit,line.id,if enabled{Sense::click()}else{Sense::hover()});
+        ui.interact(hit,line.id,if enabled{Sense::click()}else{Sense::hover()})
+    }).collect::<Vec<_>>();
+    // These are alternate forms of one search result: their click targets
+    // remain separate, but the row has one hover surface behind all columns.
+    if enabled && targets.iter().any(|response|response.contains_pointer()){
+        crate::highlight::paint(ui,rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
+    }
+    let mut responses=Vec::with_capacity(lines.len());
+    for (index,(line,response)) in lines.iter().zip(targets).enumerate(){
+        let top=rect.top()+pad+index as f32*ADDRESS_RESULT_LINE;
+        let bottom=top+ADDRESS_RESULT_LINE;
         if line.selected{
-            crate::highlight::paint(ui,hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
+            crate::highlight::paint(ui,response.rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Selected);
         }else if enabled&&response.has_focus(){
-            crate::highlight::paint_outline(ui.painter(),hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::Focus);
-        }else if enabled&&response.hovered(){
-            crate::highlight::paint(ui,hit,crate::highlight::Geometry::TableRow,crate::highlight::Role::RowHover);
+            crate::highlight::paint_outline(ui.painter(),response.rect,crate::highlight::Geometry::TableRow,crate::highlight::Role::Focus);
         }
         let text_rect=Rect::from_min_max(egui::pos2(left,top),egui::pos2(right,bottom));
         let text=if line.primary{std::borrow::Cow::Borrowed(line.address)}
@@ -554,6 +561,39 @@ pub(crate) fn search_result_row(ui:&mut Ui,postcode:&str,building:&str,similar:b
         }
     }
     responses
+}
+
+#[cfg(test)]
+#[test]
+fn address_result_hover_spans_all_columns_without_merging_hit_targets(){
+    let ctx=crate::ui_test_support::test_context();
+    let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(600.0,400.0));
+    let road=egui::Id::new("hover-test-road");
+    let parcel=egui::Id::new("hover-test-parcel");
+    let draw=|events|{
+        ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                ui.set_width(460.0);
+                let lines=[
+                    SearchResultLine{id:road,caption:"Road",address:"Street 12",selected:false,primary:true},
+                    SearchResultLine{id:parcel,caption:"Parcel",address:"Lot 34",selected:false,primary:false},
+                ];
+                search_result_row(ui,"00123","Building",false,&lines,true,true);
+            });
+        })
+    };
+    draw(vec![]);
+    let row=ctx.read_response(road).unwrap().rect;
+    let parcel_hit=ctx.read_response(parcel).unwrap().rect;
+    assert!(parcel_hit.width()<row.width());
+    let fill=crate::highlight::palette(crate::highlight::Role::RowHover).fill.unwrap();
+    for pos in [parcel_hit.center(),egui::pos2(row.left()+20.0,row.center().y),
+        egui::pos2(row.right()-20.0,row.center().y)]{
+        draw(vec![egui::Event::PointerMoved(pos)]);
+        let rendered=draw(vec![]);
+        assert!(rendered.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Rect(r)
+            if r.fill==fill && r.rect.width()>=row.width()-2.0 && r.rect.height()>=row.height()-2.0)));
+    }
 }
 
 /// Shared management page viewport; no reserved footer or detached actions.

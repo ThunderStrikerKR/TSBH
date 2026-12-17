@@ -351,14 +351,16 @@ fn group_frame(
 )->Option<Event>{
     let mut event=None;
     let active=selected.is_some_and(|s|s.group_id==group.id);
-    crate::card::workflow_group_card(ui,active && !in_preview,in_preview,|ui|{
+    let mut title_clicked=false;
+    let card=crate::card::workflow_group_card(ui,active && !in_preview,in_preview,
+        Some(("confirmed",&group.id)),|ui|{
         let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         use crate::composite_workflow::BundleAction;
         let can_undo=writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
             && !group.transferred;
         let btn=crate::composite_workflow::workflow_header(
             ui,top,&group.id,&group.dealer_name,open || in_preview,in_preview,
-            can_undo,writable && !group.transferred,false,
+            writable && !group.transferred,false,
             pending_title_tooltip_allowed(previews_allowed,active,open,in_preview)
         );
         if !active && btn.title.hovered(){
@@ -367,18 +369,8 @@ fn group_frame(
         event=btn.action.map(|action|match action{
             BundleAction::Manage=>Event::ManageGroup(group.id.clone()),
             BundleAction::Delete=>Event::DeleteGroup(group.id.clone()),
-            BundleAction::Undo=>Event::UndoGroup(group.id.clone()),
         });
-            if btn.title.clicked(){
-                if active {
-                    event=Some(Event::ToggleGroup(group.id.clone()));
-                }else if let Some(first)=group.shipments.first(){
-                    event=Some(Event::SelectShipment(Selection{
-                        group_id:group.id.clone(),order_id:first.order_id.clone(),
-                        shipment_id:first.id.clone()
-                    }));
-                }
-            }
+        title_clicked=btn.title.clicked();
         let vat=if group.vat_included>0 && group.vat_excluded>0{
             "부가세 일부 포함"
         }else if group.vat_included>0{
@@ -386,14 +378,15 @@ fn group_frame(
         }else{"부가세 별도"};
         crate::composite_workflow::workflow_summary(ui,summary,&group.id,group.shipments.len(),
             group.total,(group.vat_included>0).then_some(vat),in_preview,stage_emphasis && group.step>=3);
-        let (advance_clicked,stage_hovered)=crate::composite_workflow::workflow_action_line(
+        let (advance_clicked,stage_hovered,undo_clicked)=crate::composite_workflow::workflow_action_line(
             ui,bottom,&group.id,Some(group.stage_validity),
             Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
                 else{stage_name(group.step,group.needs_notice,group.shipments.first()
                     .and_then(|ship|ship.recipient["_stage4Action"].as_str()))}),
-            (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,in_preview
+            (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,can_undo,in_preview
         );
         if advance_clicked{event=Some(Event::AdvanceGroup(group.id.clone()));}
+        if undo_clicked{event=Some(Event::UndoGroup(group.id.clone()));}
         if stage_hovered{
             *trigger=Some(PreviewTrigger::ConfirmedStage(group.id.clone()));
         }
@@ -425,6 +418,14 @@ fn group_frame(
             });
         });
     });
+    if event.is_none() && (title_clicked || crate::composite_workflow::workflow_card_background_clicked(
+        &card.response,&group.id,in_preview
+    )){
+        event=if active{Some(Event::ToggleGroup(group.id.clone()))}
+            else{group.shipments.first().map(|first|Event::SelectShipment(Selection{
+                group_id:group.id.clone(),order_id:first.order_id.clone(),shipment_id:first.id.clone()
+            }))};
+    }
     event
 }
 /// A selected client ID is the source of truth. The automatic-match
@@ -550,12 +551,14 @@ fn pending_frame(
     previews_allowed:bool
 )->Option<Event>{
     let mut event=None;
-    crate::card::workflow_group_card(ui,selected && !in_preview,in_preview,|ui|{
+    let mut title_clicked=false;
+    let card=crate::card::workflow_group_card(ui,selected && !in_preview,in_preview,
+        Some(("pending",&draft.id)),|ui|{
         let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         let has_client=draft.order_type=="RETAIL" || draft.client_id.as_deref()
             .is_some_and(|id|!id.trim().is_empty());
         let header=crate::composite_workflow::workflow_header(
-            ui,top,&draft.id,dealer_name,open,in_preview,false,true,true,
+            ui,top,&draft.id,dealer_name,open,in_preview,true,true,
             pending_title_tooltip_allowed(previews_allowed,selected,open,in_preview)
         );
         event=match header.action{
@@ -566,10 +569,7 @@ fn pending_frame(
         if header.title.hovered() {
             *hovered_pending=Some(PendingTarget::order(&draft.id));
         }
-        if header.title.clicked(){
-            event=Some(if selected{Event::TogglePending}
-                else{Event::SelectPending(draft.id.clone())});
-        }
+        title_clicked=header.title.clicked();
         let recipients=pending_recipients(draft);
         let quote_ready=pending_quote_ready(draft);
         let quote=draft.pricing_preview.as_ref();
@@ -585,8 +585,8 @@ fn pending_frame(
         // when freight/total is pending. Rust blocks only the issues assigned
         // to this stage; freight and payment remain later workflow steps.
         crate::composite_workflow::workflow_summary(ui,summary,&draft.id,recipients.len(),total,vat,in_preview,false);
-        let (confirm_clicked,stage_hovered)=crate::composite_workflow::workflow_action_line(
-            ui,bottom,&draft.id,has_client.then_some([false;4]),button_text,quote_ready && writable,in_preview
+        let (confirm_clicked,stage_hovered,_)=crate::composite_workflow::workflow_action_line(
+            ui,bottom,&draft.id,has_client.then_some([false;4]),button_text,quote_ready && writable,false,in_preview
         );
         if stage_hovered && quote_ready{
             *stage_trigger=Some(PreviewTrigger::PendingStage(draft.id.clone()));
@@ -676,6 +676,11 @@ fn pending_frame(
             });
         });
     });
+    if event.is_none() && (title_clicked || crate::composite_workflow::workflow_card_background_clicked(
+        &card.response,&draft.id,in_preview
+    )){
+        event=Some(if selected{Event::TogglePending}else{Event::SelectPending(draft.id.clone())});
+    }
     event
 }
 /// Render once in the existing fixed pane. The floating expansion uses an egui
@@ -1697,7 +1702,7 @@ mod compact_virtualization_tests{
             egui::CentralPanel::default().show(ctx,|ui|{
                 crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::ExplicitVertical);
                 let top=ui.cursor().min.y;
-                crate::card::workflow_group_card(ui,false,false,|card|{crate::composite_workflow::workflow_compact_rows(card);});
+                crate::card::workflow_group_card(ui,false,false,None,|card|{crate::composite_workflow::workflow_compact_rows(card);});
                 ui.add_space(theme::WORKFLOW_CARD_GAP);
                 let rendered=ui.cursor().min.y-top;
                 let next=ui.cursor().min.y;

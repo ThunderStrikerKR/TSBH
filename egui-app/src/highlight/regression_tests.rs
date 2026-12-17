@@ -255,7 +255,7 @@ fn highlight_invariance_semantic_states_on_real_components(){
                             name:"분류",summary:"",depth:0,ancestor_guides:&[],is_last:true,root:true,
                             has_children:true,open:false,selected:state==1||state==5,
                         });
-                        crate::card::workflow_group_card(ui,state==1||state==5,linked,|card|{
+                        crate::card::workflow_group_card(ui,state==1||state==5,linked,None,|card|{
                             crate::button::action(card,"관리",theme::ButtonRole::Standard,true);
                         });
                         let (rect,_)=ui.allocate_exact_size(Vec2::new(128.0,42.0),Sense::hover());

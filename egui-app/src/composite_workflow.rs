@@ -74,7 +74,7 @@ fn compact_band_height()->f32{
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum BundleAction{Manage,Undo,Delete}
+pub(crate) enum BundleAction{Manage,Delete}
 pub(crate) struct HeaderActions {
     pub(crate) title: egui::Response,
     pub(crate) action: Option<BundleAction>,
@@ -87,7 +87,7 @@ pub(crate) fn workflow_menu_open(ctx:&egui::Context,id:&str,in_preview:bool)->bo
     ctx.read_response(workflow_menu_button_id(id,in_preview)).is_some_and(|response|
         crate::overlay::input_menu_open(ctx,crate::overlay::input_menu_id(&response)))
 }
-fn workflow_menu(ui:&mut Ui,id:&str,rect:Rect,in_preview:bool,can_undo:bool,can_delete:bool,draft:bool)->Option<BundleAction>{
+fn workflow_menu(ui:&mut Ui,id:&str,rect:Rect,in_preview:bool,can_delete:bool,draft:bool)->Option<BundleAction>{
     let response=crate::button::workflow_fixed_action(
         ui,workflow_menu_button_id(id,in_preview),rect,
         crate::button::WorkflowFixedAction::More,true
@@ -98,8 +98,6 @@ fn workflow_menu(ui:&mut Ui,id:&str,rect:Rect,in_preview:bool,can_undo:bool,can_
             let standard=theme::ButtonRole::Standard;
             let action=if crate::button::action(ui,"묶음 관리",standard,true).clicked(){
                 Some(BundleAction::Manage)
-            }else if can_undo && crate::button::action(ui,"이전 단계",standard,true).clicked(){
-                Some(BundleAction::Undo)
             }else if crate::button::action(ui,if draft{"발주서 삭제"}else{"묶음 삭제"},
                 theme::ButtonRole::Danger,can_delete).clicked(){
                 Some(BundleAction::Delete)
@@ -124,7 +122,7 @@ fn workflow_signal_palette(stages:Option<[bool;4]>,index:usize)->(egui::Color32,
 
 pub(crate) fn workflow_header(
     ui:&mut Ui,row:Rect,id:&str,title:&str,open:bool,in_preview:bool,
-    can_undo:bool,can_delete:bool,draft:bool,allow_title_tooltip:bool
+    can_delete:bool,draft:bool,allow_title_tooltip:bool
 )->HeaderActions{
     let content=workflow_row_content(row);
     let gap=theme::WORKFLOW_CARD_SLOT_GAP;
@@ -154,7 +152,7 @@ pub(crate) fn workflow_header(
 
     HeaderActions{
         title:title_response,
-        action:workflow_menu(ui,id,workflow_control_rect(menu),in_preview,can_undo,can_delete,draft),
+        action:workflow_menu(ui,id,workflow_control_rect(menu),in_preview,can_delete,draft),
     }
 }
 
@@ -232,22 +230,42 @@ fn workflow_primary_at(
 /// The four passive signal lamps replace the numeric step caption.
 pub(crate) fn workflow_action_line(
     ui:&mut Ui,lower:Rect,id:&str,stages:Option<[bool;4]>,
-    button_text:Option<&str>,enabled:bool,in_preview:bool
-)->(bool,bool){
+    button_text:Option<&str>,enabled:bool,can_undo:bool,in_preview:bool
+)->(bool,bool,bool){
     let content=workflow_row_content(lower);
-    let lamp_width=theme::WORKFLOW_SIGNAL_WIDTH.min(content.width());
+    let gap=theme::WORKFLOW_CARD_SLOT_GAP;
+    let undo_width=theme::WORKFLOW_MENU_WIDTH.min(content.width().max(0.0));
+    let undo=workflow_cell(content.right()-undo_width,undo_width,lower);
+    let lamp_width=theme::WORKFLOW_SIGNAL_WIDTH.min((undo.left()-gap-content.left()).max(0.0));
     let signal=workflow_cell(content.left(),lamp_width,lower);
-    let action_width=theme::WORKFLOW_CONTROL_WIDTH.min(
-        (content.right()-signal.right()-theme::WORKFLOW_CARD_SLOT_GAP).max(0.0));
-    let action=workflow_cell(content.right()-action_width,action_width,lower);
+    let action_right=(undo.left()-gap).max(signal.right());
+    let action_width=theme::WORKFLOW_CONTROL_WIDTH.min((action_right-signal.right()-gap).max(0.0));
+    let action=workflow_cell(action_right-action_width,action_width,lower);
     workflow_signals(ui,signal,stages);
+    let rect=workflow_control_rect(undo);
+    let undo_response=crate::button::workflow_fixed_action(
+        ui,workflow_widget_id("workflow-undo-button",id,in_preview),rect,
+        crate::button::WorkflowFixedAction::PreviousStage,can_undo
+    );
+    undo_response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Button,can_undo,"이전 단계"));
+    let undo_response=crate::ui_primitives::overflow_tooltip(undo_response,can_undo,"이전 단계");
+    let undo_clicked=can_undo && (undo_response.clicked() || primary_release_inside(ui,rect));
+    if undo_clicked{crate::floating_notice::action_rect(ui.ctx(),"reception.workflow",undo_response.rect);}
     if let Some(text)=button_text{
         let (response,clicked)=workflow_primary_at(
             ui,id,workflow_control_rect(action),text,enabled,in_preview
         );
         if clicked{crate::floating_notice::action_rect(ui.ctx(),"reception.workflow",response.rect);}
-        (clicked,response.hovered())
-    }else{(false,false)}
+        (clicked,response.hovered(),undo_clicked)
+    }else{(false,false,undo_clicked)}
+}
+/// Inactive action rectangles also belong to the controls, not the card surface.
+pub(crate) fn workflow_card_background_clicked(card:&Response,id:&str,in_preview:bool)->bool{
+    card.clicked() && !card.interact_pointer_pos().is_some_and(|pos|{
+        ["workflow-stage-button","workflow-undo-button"].into_iter().any(|kind|
+            card.ctx.read_response(workflow_widget_id(kind,id,in_preview))
+                .is_some_and(|control|control.rect.contains(pos)))
+    })
 }
 pub(crate) fn workflow_summary(
     ui:&Ui,row:Rect,id:&str,shipments:usize,total:Option<i64>,vat:Option<&str>,
@@ -611,9 +629,9 @@ mod compact_card_rendering_tests{
                         egui::CentralPanel::default().show(ctx,|ui|{
                             ui.set_width(width);
                             let (top,summary,strip)=workflow_compact_rows(ui);
-                            workflow_header(ui,top,"fixture","가상 거래처",true,in_preview,false,true,true,false);
+                            workflow_header(ui,top,"fixture","가상 거래처",true,in_preview,true,true,false);
                             workflow_summary(ui,summary,"fixture",1,Some(3_765_000),vat,in_preview,false);
-                            workflow_action_line(ui,strip,"fixture",Some([false;4]),Some("주문 확인 완료"),true,in_preview);
+                            workflow_action_line(ui,strip,"fixture",Some([false;4]),Some("주문 확인 완료"),true,true,in_preview);
                         });
                     });
                     let text=|label:&str|output.shapes.iter().find_map(|shape|match &shape.shape{
@@ -621,6 +639,10 @@ mod compact_card_rendering_tests{
                             Some((Rect::from_min_size(t.pos,t.galley.size()),shape.clip_rect)),
                         _=>None
                     }).expect("expected painted label");
+                    let stage=ctx.read_response(workflow_widget_id("workflow-stage-button","fixture",in_preview)).unwrap().rect;
+                    let undo=ctx.read_response(workflow_widget_id("workflow-undo-button","fixture",in_preview)).unwrap().rect;
+                    assert_eq!(stage.center().y,undo.center().y);
+                    assert_eq!(undo.left()-stage.right(),theme::WORKFLOW_CARD_SLOT_GAP);
                     let money=text("3,765,000원").0;
                     let action=text("주문 확인 완료").0;
                     let lamp=output.shapes.iter().find_map(|shape|match &shape.shape{
@@ -645,14 +667,13 @@ mod compact_card_rendering_tests{
     }
 
     #[test]
-    fn overflow_menu_dispatches_existing_commands_without_showing_pending_undo(){
+    fn overflow_menu_keeps_management_and_delete_without_undo(){
         use egui::{Event,PointerButton,Modifiers};
         let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,400.0));
-        for (preview,draft,undo,delete,label,expected) in [
-            (false,true,false,true,"묶음 관리",BundleAction::Manage),
-            (true,true,false,true,"발주서 삭제",BundleAction::Delete),
-            (false,false,true,true,"이전 단계",BundleAction::Undo),
-            (true,false,true,true,"묶음 삭제",BundleAction::Delete),
+        for (preview,draft,delete,label,expected) in [
+            (false,true,true,"묶음 관리",BundleAction::Manage),
+            (true,true,true,"발주서 삭제",BundleAction::Delete),
+            (true,false,true,"묶음 삭제",BundleAction::Delete),
         ]{
             let ctx=crate::ui_test_support::test_context();
             let draw=|events:Vec<Event>|{
@@ -661,7 +682,7 @@ mod compact_card_rendering_tests{
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(394.0);
                         let (top,_,_)=workflow_compact_rows(ui);
-                        action=workflow_header(ui,top,"menu-fixture","가상 거래처",false,preview,undo,delete,draft,false).action;
+                        action=workflow_header(ui,top,"menu-fixture","가상 거래처",false,preview,delete,draft,false).action;
                     });
                 });
                 let labels=output.shapes.iter().filter_map(|shape|match &shape.shape{
@@ -680,10 +701,70 @@ mod compact_card_rendering_tests{
             draw(vec![]);
             let (_,labels)=draw(vec![]);
             assert!(labels.iter().any(|(text,_)|text=="묶음 관리"));
-            assert_eq!(labels.iter().any(|(text,_)|text=="이전 단계"),undo);
+            assert!(!labels.iter().any(|(text,_)|text=="이전 단계"));
             let item=labels.into_iter().find(|(text,_)|text==label).unwrap().1;
             draw(vec![Event::PointerMoved(item),click(item,true)]);
             assert_eq!(draw(vec![click(item,false)]).0,Some(expected));
+        }
+    }
+
+    #[test]
+    fn whole_card_click_selects_without_stealing_stage_or_disabled_undo(){
+        use egui::{Event,PointerButton,Modifiers};
+        let ctx=crate::ui_test_support::test_context();
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,400.0));
+        let mut blank=Pos2::ZERO;
+        let mut draw=|events:Vec<Event>|{
+            let mut outcome=(false,false);
+            let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.set_width(394.0);
+                    let card=crate::card::workflow_group_card(ui,false,false,Some(("pending","surface")),|ui|{
+                        let (_,summary,strip)=workflow_compact_rows(ui);
+                        blank=summary.center();
+                        workflow_action_line(ui,strip,"surface",Some([false;4]),Some("Confirm"),true,false,false).0
+                    });
+                    outcome=(workflow_card_background_clicked(&card.response,"surface",false),card.inner);
+                });
+            });
+            (outcome,blank)
+        };
+        draw(vec![]);
+        let (_,blank)=draw(vec![]);
+        let stage=ctx.read_response(workflow_widget_id("workflow-stage-button","surface",false)).unwrap().rect.center();
+        let undo=ctx.read_response(workflow_widget_id("workflow-undo-button","surface",false)).unwrap().rect.center();
+        for (pos,expected) in [(blank,(true,false)),(stage,(false,true)),(undo,(false,false))]{
+            let click=|pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            draw(vec![Event::PointerMoved(pos),click(true)]);
+            assert_eq!(draw(vec![click(false)]).0,expected);
+        }
+    }
+
+    #[test]
+    fn undo_arrow_dispatches_only_when_enabled_in_card_and_preview(){
+        use egui::{Event,PointerButton,Modifiers};
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,400.0));
+        for (preview,enabled) in [(false,false),(false,true),(true,false),(true,true)]{
+            let ctx=crate::ui_test_support::test_context();
+            let draw=|events:Vec<Event>|{
+                let mut action=(false,false,false);
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.set_width(310.0);
+                        let (_,_,strip)=workflow_compact_rows(ui);
+                        action=workflow_action_line(ui,strip,"undo-fixture",Some([true,false,false,false]),
+                            Some("운임 적용 완료"),true,enabled,preview);
+                    });
+                });
+                action
+            };
+            draw(vec![]);
+            draw(vec![]);
+            let pos=ctx.read_response(workflow_widget_id("workflow-undo-button","undo-fixture",preview))
+                .unwrap().rect.center();
+            let click=|pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            assert_eq!(draw(vec![Event::PointerMoved(pos),click(true)]),(false,false,false));
+            assert_eq!(draw(vec![click(false)]),(false,false,enabled));
         }
     }
 
