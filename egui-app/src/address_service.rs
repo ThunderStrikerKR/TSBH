@@ -766,16 +766,18 @@ fn near_address_review(tx:&Transaction<'_>,base:&str,address:&str,end:usize,post
 
 // The existing recognizer owns the address and recipient relationship.
 // Only an independently assigned single address is eligible for enrichment.
-fn recognition_address_eligible(row:&Value)->bool{
+fn unconfirmed_recognized_address(row:&Value)->bool{
     let address=field(row,"address");
     !address.trim().is_empty()&&address.chars().count()<=240&&!address.chars().any(char::is_control)
         &&!row["confirmedFields"].as_array().is_some_and(|v|v.iter().any(|f|f=="address"||f=="postcode"))
         &&!row["officialAddress"].is_object()&&row["remoteDelivery"]["manual"]!=true
+}
+fn recognition_address_eligible(row:&Value)->bool{
+    unconfirmed_recognized_address(row)
         &&!matches!(row["sourceMaterialStates"]["address"].as_str(),
             Some("MISSING"|"UNASSIGNED"|"UNRESOLVED"|"INCOMPLETE"))
 }
-fn recognized_base(row:&Value)->Option<(&str,usize)>{
-    if !recognition_address_eligible(row){return None;}
+fn single_recognized_address_source(row:&Value)->Option<&Value>{
     let address=field(row,"address");
     let mut candidates=row["candidates"].as_array()?.iter().filter(|c|c["field"]=="address");
     let candidate=candidates.next()?;
@@ -784,6 +786,11 @@ fn recognized_base(row:&Value)->Option<(&str,usize)>{
     let source=sources.next()?;
     if sources.next().is_some()||source["recipientId"]!=row["id"]
         ||source["start"].as_u64().zip(source["end"].as_u64()).is_none_or(|(a,b)|a>=b){return None;}
+    Some(source)
+}
+fn recognized_base(row:&Value)->Option<(&str,usize)>{
+    if !recognition_address_eligible(row){return None;}
+    single_recognized_address_source(row)?;
     address_base(row)
 }
 // A local core proof is an already selected base/detail relationship,
@@ -1025,6 +1032,36 @@ pub(crate) fn verify_master_address(previous:&Value,next:&mut Value)->Result<Opt
     Ok(None)
 }
 
+// The fragment path has no write or certification capability. The original
+// UTF-16 span is checked before it becomes a user-initiated search query.
+fn fragment_source<'a>(row:&'a Value,raw:&str)->Option<&'a str>{
+    if !unconfirmed_recognized_address(row)||!row["addressReview"].is_null()
+        ||matches!(row["sourceMaterialStates"]["address"].as_str(),
+            Some("MISSING"|"UNASSIGNED"|"UNRESOLVED")){return None;}
+    let source=single_recognized_address_source(row)?;
+    let start=usize::try_from(source["start"].as_u64()?).ok()?;
+    let end=usize::try_from(source["end"].as_u64()?).ok()?;
+    let original=source["text"].as_str()?.trim();
+    if original.is_empty()||normalize(original)!=normalize(field(row,"address"))
+        ||end-start!=field(source,"text").encode_utf16().count()
+        ||!raw.encode_utf16().skip(start).take(end-start).eq(field(source,"text").encode_utf16()){
+        return None;
+    }
+    Some(original)
+}
+fn fragment_review(row:&Value,original:&str,tx:Option<&Transaction<'_>>)->Option<Value>{
+    let address=field(row,"address");
+    let postcode=field(row,"postcode");
+    let hint=crate::address_search::building_address_hint(address)?;
+    let lookup=tx.and_then(|tx|meta(tx,"date").ok().flatten().and_then(|date|
+        crate::address_search::fragmented_building_candidates(tx,&hint,postcode).ok().map(|rows|(date,rows))));
+    let available=lookup.is_some();
+    let (date,suggestions)=lookup.unwrap_or_default();
+    Some(json!({"kind":"BASE_UNVERIFIED","sourceAddress":address,"sourcePostcode":postcode,
+        "sourceAddressSpan":original,"incompleteBuildingAddress":true,"directoryAvailable":available,
+        "dataDate":date,"suggestions":suggestions,"candidates":[]}))
+}
+
 // The caller is already on a reception worker. Reuse one read transaction
 // and bounded indexed lookups on the last committed database snapshot.
 pub(crate) fn enrich_recognition(recognition:&mut Value,raw:&str,proofs:Option<&Value>)->bool{
@@ -1033,6 +1070,7 @@ pub(crate) fn enrich_recognition(recognition:&mut Value,raw:&str,proofs:Option<&
     // copy. All eligibility checks finish before opening the snapshot.
     let mut bases=BTreeMap::<String,usize>::new();
     let mut postcode_reviews=Vec::new();
+    let mut fragments=Vec::new();
     for (index,row) in recognition["recipients"].as_array().into_iter().flatten().enumerate(){
         let id=field(row,"id");
         if id.is_empty(){continue;}
@@ -1063,10 +1101,23 @@ pub(crate) fn enrich_recognition(recognition:&mut Value,raw:&str,proofs:Option<&
         let base=recognized_base(row).or_else(||proof.and_then(|p|
             recognized_multiline_base(row,p,recognition,raw)));
         if let Some((_,end))=base{bases.insert(id.to_owned(),end);}
+        else if crate::address_search::building_address_hint(field(row,"address")).is_some(){
+            if let Some(original)=fragment_source(row,raw){fragments.push((index,original.to_owned()));}
+        }
     }
-    if bases.is_empty()&&postcode_reviews.is_empty(){return false;}
+    if bases.is_empty()&&postcode_reviews.is_empty()&&fragments.is_empty(){return false;}
     let Some(rows)=recognition.get_mut("recipients").and_then(Value::as_array_mut)else{return false;};
-    let changed=!postcode_reviews.is_empty();
+    let mut changed=!postcode_reviews.is_empty();
+    if !fragments.is_empty(){
+        let mut conn=open_read().ok().filter(|c|c.busy_timeout(Duration::ZERO).is_ok());
+        let tx=conn.as_mut().and_then(|c|c.transaction().ok());
+        for (index,original) in fragments{
+            if let Some(review)=fragment_review(&rows[index],&original,tx.as_ref()){
+                rows[index]["addressReview"]=review;
+                changed=true;
+            }
+        }
+    }
     for (index,review) in postcode_reviews{
         rows[index]["addressReview"]=review;
     }
@@ -1196,6 +1247,46 @@ fn enrich_rows(rows:&mut [Value],manual_ids:Option<&std::collections::BTreeSet<S
         changed=true;
     }
     changed
+}
+
+#[cfg(test)]
+mod fragment_tests{
+    use super::*;
+
+    #[test]
+    fn address_fragment_recognizer_keeps_source_and_only_suggests_directory_rows(){
+        let original="경기도 의정부시 민락동 한빛아파트4단지I-PARK 410동 804호";
+        let raw=format!("수령자: 김가상\n휴대전화 : 010-0000-0000\n주소 : (11806) {original}");
+        let recognition=crate::gateway::analyze_learning_for_test(&raw,&json!({"products":[],"aliases":[],"clients":[]})).unwrap();
+        let row=recognition["recipients"].as_array().unwrap().iter()
+            .find(|row|field(row,"address")==original).expect(&recognition.to_string());
+        let source=fragment_source(row,&raw).expect(&row.to_string());
+        assert_eq!(source,original);
+        assert!(recognized_base(row).is_none());
+        let mut db=Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        let tx=db.transaction().unwrap();
+        set_meta(&tx,"date","2026-01-01").unwrap();
+        for (id,num,name,locality) in [
+            ("a",168,"한빛아파트4단지","민락동"),("b",170,"한빛아파트4단지 아이파크 410동","민락동"),
+            ("c",172,"한빛아파트4단지 아이파크 411동","민락동"),("d",174,"한빛아파트4단지","용현동"),
+            ("e",176,"한빛아파트3단지","민락동")]{
+            tx.execute("INSERT INTO addresses VALUES(?1,'road',0,?2,0,?3,?4,'11806','legal','경기도','의정부시',?5,'',?6,1)",
+                params![id,num,format!("경기도 의정부시 솔빛로 {num}"),format!("경기도 의정부시 {locality} 820-1"),locality,name]).unwrap();
+        }
+        let review=fragment_review(row,source,Some(&tx)).unwrap();
+        assert_eq!(review["suggestions"].as_array().unwrap().len(),2,"{review}");
+        assert_eq!(review["suggestions"][0]["dongMatched"],true);
+        assert_eq!(review["suggestions"][0]["road"],"경기도 의정부시 솔빛로 170");
+        assert_eq!(review["sourceAddress"],original);
+        assert_eq!(review["sourcePostcode"],"11806");
+        assert_eq!(review["candidates"],json!([]));
+        assert!(row["officialAddress"].is_null());
+        assert_eq!(fragment_review(row,source,None).unwrap()["directoryAvailable"],false);
+        let wrong=raw.replace("한빛","온빛");
+        assert!(fragment_source(row,&wrong).is_none());
+        assert!(crate::address_search::building_address_hint("경기도 의정부시 솔빛로 170 410동 804호").is_none());
+    }
 }
 
 // Distribution contract: a developer-published, immutable full archive and

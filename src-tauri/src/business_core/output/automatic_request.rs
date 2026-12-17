@@ -61,13 +61,28 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
     let step=payload.get("step").and_then(Value::as_i64)
         .ok_or("진행 단계를 확인하세요.")?;
     let mut lines=Vec::new();
+    let mut address_requests=Vec::new();
     let mut requires_response=false;
     for row in list(order,"recipients"){
         let mut labels=Vec::new();
         let mut custom=Vec::new();
-        let mut row_issues=Vec::new();
+        let detailed_address_review=issues.iter().any(|i|matches_issue(i,row)&&
+            s(i,"kind")=="ADDRESS_REVIEW"&&i["inquiryBasis"].is_object());
         for issue in issues.iter().filter(|issue|matches_issue(issue,row)){
-            row_issues.push(issue);
+            if s(issue,"kind")=="ADDRESS_REVIEW"&&detailed_address_review{
+                let address=s(row,"address").trim();
+                if issue["inquiryRequested"]==true&&!address.is_empty(){
+                    let postcode=s(row,"postcode").trim();
+                    let shown=if !postcode.is_empty()&&!address.contains(postcode){
+                        format!("({postcode}) {address}")
+                    }else{address.to_owned()};
+                    address_requests.push(format!("아래 배송지의 주소 확인 부탁드립니다.\n{shown}"));
+                }
+                continue;
+            }
+            // This remains a native address blocker. Do not also add a
+            // generic customer line for the same address review.
+            if s(issue,"kind")=="ADDRESS"&&detailed_address_review{continue;}
             if s(issue,"kind")=="SALE_STATUS"{
                 if issue["inquiryRequested"]==true{
                     let problem=s(&issue["inquiryBasis"],"evidence");
@@ -150,11 +165,13 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
         }))?);
         requires_response=true;
     }
+    if !lines.is_empty()&&requires_response{
+        lines.push(render(settings,"requestClosing",&Value::Null)?);
+    }
+    requires_response|=!address_requests.is_empty();
+    lines.extend(distinct(address_requests));
     let phase=if step>=2&&!requires_response{"payment"}else{"request"};
-    let request_text=if lines.is_empty(){String::new()}
-        else if requires_response{format!("{}\n\n{}",lines.join("\n\n"),
-            render(settings,"requestClosing",&Value::Null)?)}
-        else{lines.join("\n\n")};
+    let request_text=lines.join("\n\n");
     Ok(json!({"phase":phase,"requestText":request_text,
         "requiresCustomerResponse":requires_response}))
 }
@@ -162,6 +179,30 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
 #[cfg(test)]
 mod inquiry_tests{
     use super::*;
+    #[test]
+    fn explicit_address_advisory_inquiry_only_adds_source_and_approved_prompt(){
+        let order=json!({"id":"o","status":"DRAFT","recipients":[{"id":"r","name":"가상 수취인",
+            "address":"경기도 의정부시 한빛아파트","postcode":"11806","items":[],
+            "addressReview":{"kind":"BASE_UNVERIFIED","sourceAddress":"경기도 의정부시 한빛아파트","sourcePostcode":"11806",
+                "incompleteBuildingAddress":true,"suggestions":[{"road":"미확정 후보"}]}}]});
+        let rules=|operation:&str,payload|super::super::super::rules::execute(operation,payload).unwrap();
+        let issues=rules("order_issues",json!({"order":order}))["issues"].clone();
+        let before=execute(&json!({"settings":{},"order":order,"step":0,"issues":issues})).unwrap();
+        let issue=issues.as_array().unwrap().iter().find(|i|i["kind"]=="ADDRESS_REVIEW").unwrap();
+        assert_eq!(issue["canRequestInquiry"],true);
+        let updated=rules("apply_issue_action",json!({"order":order,"action":"request_customer_inquiry",
+            "recipientId":"r","issueId":issue["issueId"],"inquiryBasis":issue["inquiryBasis"],
+            "now":"2026-12-17T00:00:00Z","actor":"사용자"}))["order"].clone();
+        let issues=rules("order_issues",json!({"order":updated}))["issues"].clone();
+        let rendered=execute(&json!({"settings":{},"order":updated,"step":0,"issues":issues})).unwrap();
+        let original=before["requestText"].as_str().unwrap();
+        let request="아래 배송지의 주소 확인 부탁드립니다.\n(11806) 경기도 의정부시 한빛아파트";
+        let expected=if original.is_empty(){request.to_owned()}else{format!("{original}\n\n{request}")};
+        assert_eq!(rendered["requestText"],expected);
+        assert_eq!(rendered["requiresCustomerResponse"],true);
+        assert_eq!(updated["recipients"][0]["address"],order["recipients"][0]["address"]);
+        assert!(updated["recipients"][0]["officialAddress"].is_null());
+    }
     #[test]
     fn approved_customer_templates_preserve_missing_fields_and_exclude_internal_warnings(){
         let order=json!({"recipients":[{"id":"r","name":"","items":[{"id":"i","name":"GT-1"}]}]});

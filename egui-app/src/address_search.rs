@@ -898,6 +898,111 @@ fn expanded_search(search:&mut Search<'_,'_>,q:&Query,near:bool,
     }
     Ok(())
 }
+
+pub(crate) fn original_search_url(original:&str)->Option<reqwest::Url>{
+    if original.trim().is_empty()||original.chars().count()>255
+        ||original.chars().any(char::is_control){return None;}
+    let mut url=reqwest::Url::parse("https://search.naver.com/search.naver").ok()?;
+    url.query_pairs_mut().append_pair("query",original);
+    Some(url)
+}
+// Building-name matches can suggest a route, but cannot certify a delivery
+// address. In particular a complex can have several road numbers.
+pub(crate) struct BuildingAddressHint<'a>{
+    regions:Vec<&'a str>,
+    root:String,
+    name:String,
+    section:Option<String>,
+    dong:Option<&'a str>,
+}
+fn building_name_key(name:&str)->String{
+    name.chars().filter(|c|c.is_alphanumeric())
+        .flat_map(char::to_lowercase).collect::<String>()
+        .replace("ipark","아이파크").replace("아파트","").replace("아이파크","")
+}
+pub(crate) fn building_address_hint(address:&str)->Option<BuildingAddressHint<'_>>{
+    use std::sync::OnceLock;
+    static REGION:OnceLock<regex::Regex>=OnceLock::new();
+    static NUMBERED:OnceLock<regex::Regex>=OnceLock::new();
+    static DETAIL:OnceLock<regex::Regex>=OnceLock::new();
+    static SECTION:OnceLock<regex::Regex>=OnceLock::new();
+    static MARKER:OnceLock<regex::Regex>=OnceLock::new();
+    let address=address.trim();
+    if address.is_empty()||address.chars().count()>240||address.chars().any(char::is_control){return None;}
+    let region=REGION.get_or_init(||regex::Regex::new(r"^[가-힣]{2,}(?:시|군|구|읍|면|동|리)$").unwrap());
+    let numbered=NUMBERED.get_or_init(||regex::Regex::new(
+        r"(?:대로|로|길|동|리|읍|면)\s*(?:(?:지하|공중|수상|산)\s*)?[0-9]+(?:-[0-9]+)?(?:\s|$)"
+    ).unwrap());
+    if numbered.is_match(address){return None;}
+    let mut regions=Vec::new();
+    let mut name=address;
+    while let Some((token,rest))=name.split_once(char::is_whitespace){
+        if province(token).is_none()&&!region.is_match(token){break;}
+        regions.push(token);
+        name=rest.trim_start();
+    }
+    if !regions.iter().any(|region|region.ends_with(['시','군','구']))
+        && !regions.iter().any(|region|province(region).is_some_and(|name|name=="세종특별자치시")){
+        return None;
+    }
+    let detail=DETAIL.get_or_init(||regex::Regex::new(
+        r"(?:^|\s+)(?:([0-9]+)\s*동)?\s*(?:[0-9]+\s*층\s*)?(?:[0-9]+\s*호)?\s*$").unwrap());
+    let cap=detail.captures(name).filter(|m|m.get(0).is_some_and(|v|!v.as_str().trim().is_empty()));
+    let dong=cap.as_ref().and_then(|c|c.get(1)).map(|m|m.as_str());
+    let name=cap.as_ref().and_then(|c|c.get(0)).map_or(name,|m|name[..m.start()].trim_end());
+    let marker=MARKER.get_or_init(||regex::Regex::new(r"(?i)아파트|단지|i[\s-]?park|아이파크|빌라|빌딩|오피스텔|타워|주공").unwrap());
+    if name.is_empty()||(!marker.is_match(name)&&cap.is_none()){return None;}
+    let section_re=SECTION.get_or_init(||regex::Regex::new(r"[0-9]+단지").unwrap());
+    let name=building_name_key(name);
+    let section=section_re.find(&name).map(|m|m.as_str().to_owned());
+    let root=section_re.find(&name).map_or(name.as_str(),|m|&name[..m.start()]).to_owned();
+    if root.chars().filter(|c|('가'..='힣').contains(c)).count()<2{return None;}
+    Some(BuildingAddressHint{regions,root,name,section,dong})
+}
+
+pub(crate) fn fragmented_building_candidates(tx:&Transaction<'_>,hint:&BuildingAddressHint<'_>,
+    postcode:&str)->Result<Vec<Value>,String>{
+    const LIMIT:usize=256;
+    // Use the name-prefix index without a postcode, and narrow a postcode
+    // probe by the same name before counting the bounded set of records.
+    let prefix=key(&hint.root);
+    let upper=format!("{prefix}\u{10ffff}");
+    let range=format!("{BUILDING}>=?1 AND {BUILDING}<?2");
+    let found=if postcode.is_empty(){
+        Search::fetch(tx,Source::Building,&range,&[prefix,upper],&[],LIMIT+1)?
+    }else if postcode.len()==5&&digits(postcode){
+        Search::fetch(tx,Source::Postcode,&format!("{range} AND postcode=?3"),
+            &[prefix,upper,postcode.to_owned()],&[],LIMIT+1)?
+    }else{return Ok(Vec::new());};
+    if found.len()>LIMIT{return Ok(Vec::new());}
+    let section_re=regex::Regex::new(r"[0-9]+단지").expect("building section");
+    let dong_re=regex::Regex::new(r"(?:^|[^0-9])([0-9]+)\s*동(?:$|[^0-9])").expect("official building dong");
+    let mut ranked=BTreeMap::new();
+    for c in found{
+        if c.road.is_empty()||c.building.is_empty()||!hint.regions.iter().all(|r|
+            single_region_match(&c,r,true)||single_region_match(&c,r,false)){continue;}
+        let official=building_name_key(&c.building);
+        let section=section_re.find(&official).map(|m|m.as_str());
+        if hint.section.as_deref().zip(section).is_some_and(|(a,b)|a!=b){continue;}
+        let numbers=dong_re.captures_iter(&c.building).filter_map(|m|m.get(1).map(|m|m.as_str()))
+            .collect::<Vec<_>>();
+        let dong_confirmed=hint.dong.is_some_and(|dong|numbers.contains(&dong));
+        if hint.dong.is_some()&&!numbers.is_empty()&&!dong_confirmed{continue;}
+        let without_dong=if let Some(m)=dong_re.captures(&c.building).and_then(|m|m.get(1)){
+            building_name_key(&c.building[..m.start()])
+        }else{official};
+        let same=without_dong==hint.name;
+        // A short official alias is acceptable only inside already matched
+        // geography. Do not promote unrelated compounds with the same prefix.
+        if !same&&without_dong!=hint.root{continue;}
+        let proposed=json!({"road":c.road,"jibun":c.jibun,"postcode":c.postcode,"dongMatched":dong_confirmed});
+        ranked.insert((!dong_confirmed,!same,c.road,c.jibun,c.postcode),proposed);
+    }
+    let mut seen=BTreeSet::new();
+    Ok(ranked.into_iter().filter_map(|((_,_,road,lot,code),choice)|
+        seen.insert((road,lot,code)).then_some(choice)).take(4).collect())
+}
+
 // Keep the same indexed expression for candidate and conflict queries.
 fn exact_buildings(tx:&Transaction<'_>,base:&str)->Result<(Vec<Candidate>,bool),String>{
     let name=key(base);

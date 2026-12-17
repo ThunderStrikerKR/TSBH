@@ -317,7 +317,15 @@ impl ReviewPanel {
         self.action_indices.clear();
         self.fact_indices.clear();
         self.inherited_indices.clear();
+        let specific_addresses=issues.iter().filter(|issue|
+            text(issue,"kind")=="ADDRESS_REVIEW"&&issue["inquiryBasis"].is_object())
+            .map(|issue|text(issue,"recipientId")).collect::<std::collections::HashSet<_>>();
         for (index,issue) in issues.iter().enumerate(){
+            // Keep the native issue for input validation; show one review
+            // card per unresolved address rather than two competing prompts.
+            if text(issue,"severity")!="INFO"&&text(issue,"kind")=="ADDRESS"
+                &&!issue["canCancelInquiry"].as_bool().unwrap_or(false)
+                &&specific_addresses.contains(text(issue,"recipientId")){continue;}
             if text(issue,"severity")!="INFO"{self.action_indices.push(index);}
             else if text(issue,"kind")=="APPLIED" &&
                 text(issue,"resolutionSource")=="코어" &&
@@ -914,6 +922,70 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
         _=>for index in indexes{issues[index]["productRecommendationUnavailable"]=json!(true);}
     }
 }
+fn original_address_query(review:&Value)->String{
+    let address=review["sourceAddressSpan"].as_str().unwrap_or_else(||text(review,"sourceAddress")).trim();
+    let postcode=text(review,"sourcePostcode");
+    if !postcode.is_empty()&&!address.contains(postcode){format!("({postcode}) {address}")}
+    else{address.to_owned()}
+}
+fn address_advisory_summary(review:&Value)->(&'static str,&'static str){
+    if review["incompleteBuildingAddress"]==true{
+        return match review["suggestions"].as_array().map(Vec::len).unwrap_or(0){
+            1=>("후보 주소가 맞는지 다시 확인해 주세요.",
+                "건물은 찾았지만 발주서에 적힌 주소가 맞는지는 확인이 필요합니다."),
+            2.. =>("후보 주소 중 어느 곳이 맞는지 확인해 주세요.",
+                "건물 이름과 지역으로 찾은 주소가 여러 곳입니다."),
+            _ if review["directoryAvailable"]!=true=>
+                ("도로명과 건물번호 또는 지번을 다시 확인해 주세요.","공식 주소 자료를 조회하지 못했습니다."),
+            _=>("도로명과 건물번호 또는 지번을 다시 확인해 주세요.",
+                "지역과 건물 이름으로 찾아봤지만 주소 후보를 찾지 못했습니다."),
+        };
+    }
+    if review["kind"]=="AMBIGUOUS_ADDRESS"{
+        ("도로명과 건물번호 또는 지번을 다시 확인해 주세요.","일치하는 공식 주소가 여러 곳입니다.")
+    }else{
+        ("도로명과 건물번호 또는 지번을 다시 확인해 주세요.","입력한 주소와 일치하는 공식 기본주소를 확인하지 못했습니다.")
+    }
+}
+fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
+    enabled:bool,selected:&mut Option<Action>){
+    let rid=text(issue,"recipientId");
+    let (title,reason)=address_advisory_summary(review);
+    crate::card::review_message(ui,tone,title,[reason]);
+    let original=original_address_query(review);
+    let search=crate::address_search::original_search_url(&original);
+    ui.horizontal_wrapped(|buttons|{
+        if crate::button::review_action(buttons,"원문 주소로 검색",ButtonRole::Quiet,enabled&&search.is_some())
+            .clicked(){
+            if let Some(url)=search{buttons.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));}
+        }
+        if let Some(cancel)=show_inquiry_action(buttons,issue,enabled){
+            *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),request:inquiry_request(issue),cancel});
+        }
+    });
+    crate::button::collapsing_header("주소 분석 보기")
+        .id_salt(("address-advisory",text(issue,"orderId"),rid,&original))
+        .default_open(false).show(ui,|details|{
+            crate::card::review_detail_line(details,tone,&format!("원문 주소: {original}"));
+            if review["incompleteBuildingAddress"]==true{
+                crate::card::review_detail_line(details,tone,"도로명주소: 도로명과 건물번호가 없습니다.");
+                crate::card::review_detail_line(details,tone,"지번주소: 번지(지번)가 없습니다.");
+                if let Some(suggestions)=review["suggestions"].as_array().filter(|list|!list.is_empty()){
+                    crate::card::review_message(details,tone,"주소 후보 (미확정)",[]);
+                    for candidate in suggestions{
+                        let road=text(candidate,"road");
+                        let lot=text(candidate,"jibun");
+                        let postcode=text(candidate,"postcode");
+                        let line=if postcode.is_empty(){road.to_owned()}else{format!("({postcode}) {road}")};
+                        crate::card::review_detail_line(details,tone,&line);
+                        if !lot.is_empty(){
+                            crate::card::review_detail_line(details,tone,&format!("지번 {lot}"));
+                        }
+                    }
+                }
+            }
+        });
+}
 fn issue_card(
     ui:&mut Ui,issue:&Value,analysis:&ReceptionAnalysis,
     enabled:bool,selected:&mut Option<Action>,
@@ -938,6 +1010,10 @@ fn issue_card(
                 if !matches!(review_kind,"NEAR_ADDRESS"|"AMBIGUOUS_ADDRESS"|"POSTCODE_CONFLICT"|"BASE_UNVERIFIED"|"POSTCODE_SOURCE_CONFLICT")
                     ||review["sourceAddress"]!=row["address"]||
                     text(review,"sourcePostcode")!=text(row,"postcode"){return;}
+                if matches!(review_kind,"BASE_UNVERIFIED"|"AMBIGUOUS_ADDRESS"){
+                    address_advisory_card(cell,tone,issue,review,enabled,selected);
+                    return;
+                }
                 crate::card::review_message(cell,tone,title,[format!("{} / 원문 주소: {}",text(row,"name"),text(review,"sourceAddress")).as_str()]);
                 if review_kind=="POSTCODE_CONFLICT"{
                     crate::card::review_detail_line(cell,tone,&format!("기존 우편번호: {} / 공식 우편번호: {}",text(review,"sourcePostcode"),text(review,"officialPostcode")));
@@ -946,8 +1022,6 @@ fn issue_card(
                         .filter_map(Value::as_str).collect::<Vec<_>>().join(" / ");
                     crate::card::review_detail_line(cell,tone,&format!("인식된 우편번호: {codes}"));
                     crate::card::review_detail_line(cell,tone,"원문을 확인하고 주소 입력란에서 수정하세요.");
-                }else if matches!(review_kind,"AMBIGUOUS_ADDRESS"|"BASE_UNVERIFIED"){
-                    crate::card::review_detail_line(cell,tone,"원문과 상세주소를 확인하고 주소 입력란에서 직접 수정하세요.");
                 }
                 for candidate in review["candidates"].as_array().into_iter().flatten(){
                     if !matches!(review_kind,"NEAR_ADDRESS"|"POSTCODE_CONFLICT"){break;}
@@ -1186,6 +1260,39 @@ fn issue_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn address_advisory_promotes_action_and_keeps_analysis_collapsed(){
+        let review=json!({"incompleteBuildingAddress":true,"directoryAvailable":true,
+            "sourceAddress":"경기도 가람시 솔빛동 한빛아파트 401동 502호 &a=b",
+            "sourcePostcode":"12345","suggestions":[{"road":"경기도 가람시 솔빛로 170"}]});
+        let original=original_address_query(&review);
+        let url=crate::address_search::original_search_url(&original).unwrap();
+        assert_eq!(url.host_str(),Some("search.naver.com"));
+        assert_eq!(url.query_pairs().collect::<Vec<_>>(),vec![("query".into(),original.clone().into())]);
+        assert!(crate::address_search::original_search_url("가상 주소\n전화번호").is_none());
+        let ctx=crate::ui_test_support::test_context();
+        let mut action=None;
+        let issue=json!({"issueId":"o:r:ADDRESS_REVIEW","orderId":"o","recipientId":"r","inquiryBasis":{},
+            "canRequestInquiry":true});
+        let mut paint=|events:Vec<egui::Event>|ctx.run(egui::RawInput{
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(650.0,400.0))),
+            events,..Default::default()
+        },|ctx|{egui::CentralPanel::default().show(ctx,|ui|{
+            address_advisory_card(ui,ReviewTone::Action,&issue,&review,true,&mut action);
+        });});
+        let output=paint(vec![]);
+        let rects=|label|crate::ui_test_support::painted_text_rects(&output,label);
+        let top=rects("후보 주소가 맞는지 다시 확인해 주세요.")[0].0;
+        let button=rects("거래처에 문의")[0].0;
+        assert!(top.bottom()<button.top());
+        assert!(rects("경기도 가람시 솔빛로 170").is_empty());
+        let pos=button.center();
+        let pointer=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+            pressed,modifiers:egui::Modifiers::NONE};
+        let _=paint(vec![egui::Event::PointerMoved(pos),pointer(true)]);
+        let _=paint(vec![pointer(false)]);
+        assert!(matches!(action,Some(Action::CustomerInquiry{recipient_id,cancel:false,..}) if recipient_id=="r"));
+    }
     #[test]
     fn recommendation_button_dispatches_exact_ids_and_reducer_rechecks_sale(){
         struct Fixture(Value);

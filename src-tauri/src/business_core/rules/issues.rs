@@ -364,6 +364,9 @@ pub(super) fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Op
     let current=match kind{
         "NAME"|"CANDIDATE_name"=>field(row,"name").clone(),
         "ADDRESS"|"CANDIDATE_address"=>field(row,"address").clone(),
+        "ADDRESS_REVIEW" if matches!(str_field(active_address_review(row)?,"kind"),
+            "BASE_UNVERIFIED"|"AMBIGUOUS_ADDRESS")=>
+            json!([field(row,"address"),field(row,"postcode")]),
         "CONTACT"=>json!([field(row,"phone"),field(row,"mobile")]),
         "CANDIDATE_phone"=>field(row,"phone").clone(),
         "CANDIDATE_mobile"=>field(row,"mobile").clone(),
@@ -381,7 +384,11 @@ pub(super) fn inquiry_basis(row:&Value,item:Option<&Value>,kind:&str,evidence:Op
         _=>return None
     };
     Some(json!({"recipientId":field(row,"id"),"itemId":item.map(|i|field(i,"id")),
-        "kind":kind,"current":current,"evidence":evidence}))
+        "kind":kind,"current":current,"evidence":if kind=="ADDRESS_REVIEW"{
+            // A refreshed directory must not remove an already drafted
+            // inquiry for the same unconfirmed delivery address.
+            Some(str_field(active_address_review(row)?,"kind"))
+        }else{evidence}}))
 }
 fn emit(result:&mut Vec<Value>,order:&Value,info:Info<'_>){
     let Info{row,item,kind,title,evidence,field:field_name,stage,customer,resolution}=info;
