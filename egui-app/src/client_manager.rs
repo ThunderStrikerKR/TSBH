@@ -719,7 +719,7 @@ impl ClientManager {
                 }
             }
             let selected=field(draft,"defaultBusinessId");
-            let next=client_reference_picker(ui,"기본 사업자",selected,&business_choices);
+            let next=client_reference_picker(ui,"주 거래 사업자",selected,&business_choices);
             if next!=selected{draft["defaultBusinessId"]=json!(next);}
             crate::ui_primitives::section_divider(ui);
             crate::ui_primitives::section_title(ui,"사업자별 추천 계좌");

@@ -463,8 +463,7 @@ impl AddressSearchPopup{
                                         let id=result_id(epoch,target);
                                         let selected=self.selected==Some(index)&&self.form==form;
                                         let address=format!("{}  {}",form.label(),form.address(item).unwrap_or(""));
-                                        let postcode=(line==0).then_some(if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()});
-                                        let response=ui_layout::search_result_row(list,id,&address,postcode,selected,enabled);
+                                        let response=ui_layout::search_result_row(list,id,&address,line==0,selected,enabled);
                                         if response.clicked()&&enabled{clicked=Some(target);}
                                         if self.cursor==Some(target)&&self.scroll_selected&&enabled{
                                             response.request_focus();
@@ -472,10 +471,8 @@ impl AddressSearchPopup{
                                             self.scroll_selected=false;
                                         }
                                     }
-                                    if !item.building.is_empty(){
-                                        ui_layout::search_result_metadata(list,&format!("건물명  {}",item.building));
-                                    }
-                                    if *score>=6{ui_layout::search_result_metadata(list,"유사한 주소");}
+                                    let postcode=if item.postcode.is_empty(){"미등록"}else{item.postcode.as_str()};
+                                    ui_layout::search_result_metadata(list,postcode,&item.building,*score>=6);
                                 }
                             });
                         });
@@ -560,6 +557,14 @@ mod address_popup_interaction_tests{
         let out=draw(&mut chooser,vec![]);
         let road="도로명  경기도 의정부시 경의로75번길 54";
         let base="경기도 의정부시 경의로75번길 54";
+        let postal_label=visible_rect(&out,"우편번호");
+        let building_label=visible_rect(&out,"건물명");
+        let postal_value=visible_rect(&out,"11652");
+        let building_value=visible_rect(&out,"재훈빌라");
+        assert!((postal_label.left()-building_label.left()).abs()<=0.5);
+        assert!((postal_value.left()-building_value.left()).abs()<=0.5);
+        assert!(postal_label.right()<postal_value.left());
+        assert!(postal_value.bottom()<=building_value.top());
         assert!(painted_text_rects(&out,"적용").is_empty(),"search stage does not expose apply");
         assert!(painted_text_rects(&out,"다시 검색").is_empty());
         assert!(visible_rect(&out,"검색").bottom()<=visible_rect(&out,road).top()+1.0);

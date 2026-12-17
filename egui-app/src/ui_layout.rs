@@ -314,7 +314,6 @@ pub(crate) fn fixed_row_with_deferred_trailing<S>(
 
 
 const SEARCH_ACTION_WIDTH:f32=96.0;
-const SEARCH_POSTCODE_WIDTH:f32=76.0;
 
 // The two search toolbars share one measured caption budget per render.
 fn search_action_width(ctx:&egui::Context,style:&egui::Style)->f32{
@@ -455,33 +454,44 @@ pub(crate) fn search_detail_geometry(ctx:&egui::Context,modal_width:f32)->(f32,f
     (height,button_width)
 }
 
-pub(crate) fn search_result_metadata(ui:&mut Ui,value:&str){
+pub(crate) fn search_result_metadata(ui:&mut Ui,postcode:&str,building:&str,similar:bool){
     let width=ui.available_width().max(1.0);
     let pad=theme::SPACE_8.min(width*0.25);
-    let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
-    let galley=ui.painter().layout(value.to_owned(),typography::metadata_font(),ink,(width-2.0*pad).max(1.0));
-    let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,galley.size().y),Sense::hover());
-    ui.painter().galley(rect.min+Vec2::new(pad,0.0),galley,ink);
+    let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+    let label_width=typography::field_label_galley(ui,"우편번호").size().x+theme::SPACE_8;
+    let value_width=(width-2.0*pad-label_width).max(1.0);
+    for (label,value) in [("우편번호",postcode),("건물명",building)]{
+        if value.is_empty(){continue;}
+        let label=typography::field_label_galley(ui,label);
+        let value=ui.painter().layout(value.to_owned(),typography::body_font(),ink,value_width);
+        let height=label.size().y.max(value.size().y)+2.0*theme::SPACE_4;
+        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
+        let y=rect.top()+theme::SPACE_4;
+        ui.painter().galley(egui::pos2(rect.left()+pad,y),label,ink);
+        ui.painter().galley(egui::pos2(rect.left()+pad+label_width,y),value,ink);
+    }
+    if similar{
+        let ink=theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal);
+        let note=ui.painter().layout("유사한 주소".to_owned(),typography::metadata_font(),ink,(width-2.0*pad).max(1.0));
+        let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,note.size().y),Sense::hover());
+        ui.painter().galley(rect.min+Vec2::new(pad,0.0),note,ink);
+    }
 }
 
-/// Each result owns its wrapped text, postal metadata and native hit target.
+/// Each selectable address owns its wrapped text and native hit target.
 /// The screen supplies only display data and selection/permission state.
-pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,postcode:Option<&str>,
+pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,first:bool,
     selected:bool,enabled:bool)->egui::Response{
     let width=ui.available_width().max(1.0);
     let pad=theme::SPACE_8;
-    if postcode.is_some(){ui.add_space(theme::SPACE_8);}
-    let postcode_width=if postcode.is_some(){SEARCH_POSTCODE_WIDTH.min((width/3.0).max(1.0))}else{0.0};
-    let address_width=(width-2.0*pad-if postcode.is_some(){pad+postcode_width}else{0.0}).max(1.0);
+    if first{ui.add_space(theme::SPACE_8);}
+    let address_width=(width-2.0*pad).max(1.0);
     let selection=crate::highlight::palette(crate::highlight::Role::Selected);
     let main_ink=if selected{selection.ink.unwrap_or_else(||
         theme::text_ink(theme::TextRole::Value,theme::TextState::Normal))}
         else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-    let sub_ink=if selected{main_ink}else{
-        theme::text_ink(theme::TextRole::Metadata,theme::TextState::Normal)};
     let address=ui.painter().layout(address.to_owned(),typography::body_font(),main_ink,address_width);
-    let postal=postcode.map(|text|ui.painter().layout(text.to_owned(),typography::metadata_font(),sub_ink,postcode_width));
-    let content_height=address.size().y.max(postal.as_ref().map_or(0.0,|g|g.size().y));
+    let content_height=address.size().y;
     let height=(2.0*pad+content_height).max(theme::INPUT_HEIGHT);
     let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
     let response=ui.interact(rect,id,if enabled{Sense::click()}else{Sense::hover()});
@@ -496,10 +506,6 @@ pub(crate) fn search_result_row(ui:&mut Ui,id:egui::Id,address:&str,postcode:Opt
     let painter=ui.painter();
     let y=rect.center().y-content_height*0.5;
     painter.galley(egui::pos2(rect.left()+pad,y),address,main_ink);
-    if let Some(postal)=postal{
-        let postal_y=rect.center().y-postal.size().y*0.5;
-        painter.galley(egui::pos2(rect.right()-pad-postal.size().x,postal_y),postal,sub_ink);
-    }
     response
 }
 
