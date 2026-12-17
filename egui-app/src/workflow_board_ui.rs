@@ -582,11 +582,18 @@ fn pending_frame(
             workflow_widget_id("workflow-pending-disclosure",&draft.id,false),open,in_preview,|ui|{
             crate::composite_workflow::workflow_details(ui,|ui|{
             if recipients.is_empty(){
-                let excerpt=draft.raw.lines().find(|s|!s.trim().is_empty())
-                    .unwrap_or("새 발주서");
-                let summary=format!("원문: {excerpt}");
+                // Clipboard intake saves the source before asynchronous analysis.
+                // The card and its hover clone only show status or structured results.
+                let status=if draft.raw.trim().is_empty(){
+                    "발주서를 입력해 주세요"
+                }else if draft.analysis_raw.as_deref()==Some(draft.raw.as_str()) &&
+                    draft.analysis_evidence.is_some(){
+                    "분석된 수취인이 없습니다"
+                }else{
+                    "분석 결과 대기"
+                };
                 let response=crate::composite_workflow::workflow_shipment_row(
-                    ui,"수취인 확인",&[summary],
+                    ui,"수취인 확인",&[status.to_owned()],
                     false,false,None,false
                 );
                 let action=crate::composite_workflow::workflow_shipment_hit(
@@ -949,8 +956,9 @@ mod shipment_list_tests {
             automatic_payment_issues:vec![],issues:vec![],
         };
         let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(800.0,650.0));
-        // Confirmed base/preview rendering branches, pending empty and pending recipient.
-        for case in 0..4{
+        // Confirmed base/preview, pending analysis, analyzed recipient,
+        // analysis pending in the hover clone, stale and zero-recipient results, empty.
+        for case in 0..8{
             let ctx=test_context();
             crate::ui_effects::set_level(&ctx,crate::ui_effects::EffectLevel::Off);
             let mut draft=WorkingReception{
@@ -964,24 +972,42 @@ mod shipment_list_tests {
             if case==3{
                 draft.analysis_raw=Some(draft.raw.clone());
                 draft.manual_model=Some(json!({"model":{"rows":[{"id":"recipient-synthetic","name":"합성 수취인","items":[]}]}}));
+            }else if matches!(case,5|6){
+                draft.analysis_raw=Some(if case==5{"이전 원문".to_owned()}else{draft.raw.clone()});
+                draft.analysis_evidence=Some(json!({"recipients":[]}));
+            }else if case==7{
+                draft.raw.clear();
             }
             let draw=|events:Vec<egui::Event>|{
                 let mut event=None;
                 let mut hovered_pending=None;
                 let mut hovered_row=None;
                 begin_component_geometry();
-                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
                     egui::CentralPanel::default().show(ctx,|ui|{
                         ui.set_width(390.0);
                         event=if case<2{
                             group_frame(ui,&group,None,true,case==1,None,true,None,None,
                                 &mut None,&mut hovered_row,false,true)
                         }else{
-                            pending_frame(ui,&draft,false,true,false,true,"합성 거래처",None,None,None,
+                            pending_frame(ui,&draft,false,true,case==4,true,"합성 거래처",None,None,None,
                                 &mut hovered_pending,&mut None,true)
                         };
                     });
                 });
+                let expected=match case{
+                    2|4|5=>Some("분석 결과 대기"),
+                    3=>Some("합성 수취인"),
+                    6=>Some("분석된 수취인이 없습니다"),
+                    7=>Some("발주서를 입력해 주세요"),
+                    _=>None,
+                };
+                if let Some(label)=expected{
+                    use crate::ui_test_support::painted_text_rects;
+                    assert!(!painted_text_rects(&output,label).is_empty(),"missing {label}: case {case}");
+                    assert!(painted_text_rects(&output,"원문: 합성 주문").is_empty(),
+                        "raw source leaked onto a card: case {case}");
+                }
                 let role=if case<2{"workflow shipment row"}else{"pending shipment row"};
                 let rows=finish_component_geometry(screen).into_iter()
                     .filter(|sample|sample.role==role).collect::<Vec<_>>();
@@ -995,7 +1021,7 @@ mod shipment_list_tests {
             let (hover,_,pending,confirmed)=draw(vec![egui::Event::PointerMoved(pos)]);
             assert!(hover.is_none(),"hover cannot select: case {case}");
             if case==1{assert_eq!(confirmed.as_deref(),Some("shipment-synthetic"));}
-            if case==2{assert_eq!(pending,Some(PendingTarget::order(&draft.id)));}
+            if case>=2 && case!=3{assert_eq!(pending,Some(PendingTarget::order(&draft.id)));}
             if case==3{
                 let id=crate::gateway::rules::scope_reception_edit_ids(&draft.id,"recipient-synthetic",None).0;
                 assert_eq!(pending,Some(PendingTarget::recipient(&draft.id,&id)));
@@ -1008,7 +1034,7 @@ mod shipment_list_tests {
             match case{
                 0|1=>assert!(matches!(event,Some(Event::SelectShipment(selection))
                     if selection.group_id==group.id&&selection.order_id=="order-synthetic"&&selection.shipment_id=="shipment-synthetic")),
-                2=>assert!(matches!(event,Some(Event::SelectPending(id)) if id==draft.id)),
+                2|4..=7=>assert!(matches!(event,Some(Event::SelectPending(id)) if id==draft.id)),
                 _=>{
                     let id=crate::gateway::rules::scope_reception_edit_ids(&draft.id,"recipient-synthetic",None).0;
                     assert!(matches!(event,Some(Event::SelectPendingRecipient(target))
