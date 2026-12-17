@@ -651,17 +651,23 @@ pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:b
 }
 
 /// Dispatch-origin toggle; the reception row retains its business selection and highlight.
-pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>)->Response{
+pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>,left_segment:Option<bool>)->Response{
     let effective_enabled=editable&&right.is_enabled();
     let response=right.scope(|ui|{
         let fill=if selected{theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Normal).fill}else{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill};
         let stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,
             if selected{theme::border_ink(theme::BorderRole::Focus)}else{theme::border_ink(theme::BorderRole::Divider)});
+        let mut corners=crate::highlight::Geometry::Control.corners();
+        match left_segment {
+            Some(true)=>{corners.ne=0;corners.se=0;}
+            Some(false)=>{corners.nw=0;corners.sw=0;}
+            None=>{}
+        }
         let mut button=egui::Button::new(typography::action_label(
             label,typography::FONT_STANDARD_ACTION,false,
             if selected{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)}
         )).min_size(Vec2::new(42.0,theme::ACTION_STANDARD_HEIGHT))
-         .corner_radius(crate::highlight::Geometry::Control.corners());
+         .corner_radius(corners);
         if effective_enabled{crate::highlight::action_widget(ui,fill,stroke,(false,emphasis));}
         else{button=button.fill(fill).stroke(stroke);}
         ui.add_enabled(editable,button)

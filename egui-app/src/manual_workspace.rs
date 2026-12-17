@@ -2814,8 +2814,7 @@ impl ManualWorkspace {
                                                                 items_ui,"운임",
                                                                 crate::indexed_billable_freight(quote_index.as_deref(),row),
                                                                 collect_visible.then_some(code=="020"),
-                                                                remote_ready.then_some(remote),
-                                                                can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,parcel_controls&&can_mutate && row["quickDelivery"]!=true,parcel_controls,
+                                                                can_mutate&&!crate::uses_item_origins(row),collect_visible,can_mutate,
                                                                 (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true)
                                                             );
                                                             if freight.amount_clicked {
@@ -2854,19 +2853,17 @@ impl ManualWorkspace {
                                                                     },"value":if code=="020"{"010"}else{"020"}})
                                                                 ));
                                                             }
-                                                            if freight.remote_clicked {
-                                                                chosen=Some(("set_manual_delivery_option".into(),
-                                                                    json!({"cell":{
-                                                                        "recipientId":rid,"field":"remoteDelivery"
-                                                                    },"value":!remote})
-                                                                ));
-                                                            }
                                                             items_ui.add_space(theme::SPACE_8);
                                                             let origin=text(row,"dispatchOrigin");
                                                             let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
                                                                 .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
-                                                            let (next_origin,quick,method)=crate::composite_reception::reception_origin_and_method(
-                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods);
+                                                            let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_origin_and_method(
+                                                                items_ui,Some(origin),can_mutate,Some((row["quickDelivery"]==true,can_mutate&&crate::indexed_quick_editable(quote_index.as_deref(),row))),methods,
+                                                                parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)));
+                                                            if remote_changed {
+                                                                chosen=Some(("set_manual_delivery_option".into(),
+                                                                    json!({"cell":{"recipientId":rid,"field":"remoteDelivery"},"value":!remote})));
+                                                            }
                                                             if let Some(method)=method{
                                                                 chosen=Some(("set_manual_delivery_option".into(),
                                                                     json!({"cell":{"recipientId":rid,"field":"fulfillmentMethod"},"value":method})));

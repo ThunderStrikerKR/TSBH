@@ -45,25 +45,33 @@ pub(crate) fn dispatch_location_label(settings:&serde_json::Value,id:&str)->Stri
     bando_data_access::dispatch_location_label(settings,id)
 }
 pub(crate) fn publish_dispatch_labels(ctx:&eframe::egui::Context,settings:&serde_json::Value){
-    let labels=[dispatch_location_label(settings,"STORE"),dispatch_location_label(settings,"FACTORY")];
-    let mut choices=vec![("STORE".to_owned(),labels[0].clone()),("FACTORY".to_owned(),labels[1].clone())];
-    for row in settings["dispatchLocations"].as_array().into_iter().flatten(){
-        if row["active"]==false{continue;}
-        if let Some(id)=row["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY")){
-            choices.push((id.to_owned(),dispatch_location_label(settings,id)));
-        }
-    }
+    let mut choices:Vec<_>=if let Some(rows)=settings["dispatchLocations"].as_array(){
+        rows.iter().filter(|row|row["active"]!=false&&matches!(row["mode"].as_str(),Some("DIRECT"|"REQUEST")))
+            .filter_map(|row|row["id"].as_str().filter(|id|!id.is_empty()))
+            .map(|id|(id.to_owned(),dispatch_location_label(settings,id))).collect()
+    }else{
+        legacy_dispatch_choices()
+    };
+    // Maintain the familiar factory-left, store-right order when both exist.
+    choices.sort_by_key(|(id,_)|match id.as_str(){"FACTORY"=>0,"STORE"=>1,_=>2});
+    let names:std::collections::HashMap<String,String>=settings["dispatchLocations"].as_array()
+        .into_iter().flatten().filter_map(|row|row["id"].as_str())
+        .map(|id|(id.to_owned(),dispatch_location_label(settings,id))).collect();
     ctx.data_mut(|data|{
-        data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-labels"),labels);
+        data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-names"),names);
         data.insert_temp(eframe::egui::Id::new("saved-dispatch-location-choices"),choices);
     });
 }
-pub(crate) fn reception_dispatch_labels(ctx:&eframe::egui::Context)->[String;2]{
-    ctx.data(|data|data.get_temp(eframe::egui::Id::new("saved-dispatch-location-labels")))
-        .unwrap_or_else(||["매장".to_owned(),"공장".to_owned()])
+fn legacy_dispatch_choices()->Vec<(String,String)>{
+    vec![("FACTORY".into(),"공장".into()),("STORE".into(),"매장".into())]
+}
+pub(crate) fn reception_dispatch_name(ctx:&eframe::egui::Context,id:&str)->String{
+    ctx.data(|data|data.get_temp::<std::collections::HashMap<String,String>>(eframe::egui::Id::new("saved-dispatch-location-names")))
+        .and_then(|names|names.get(id).cloned())
+        .unwrap_or_else(||dispatch_location_label(&serde_json::Value::Null,id))
 }
 
 pub(crate) fn reception_dispatch_choices(ctx:&eframe::egui::Context)->Vec<(String,String)>{
     ctx.data(|data|data.get_temp(eframe::egui::Id::new("saved-dispatch-location-choices")))
-        .unwrap_or_else(||{let labels=reception_dispatch_labels(ctx);vec![("STORE".into(),labels[0].clone()),("FACTORY".into(),labels[1].clone())]})
+        .unwrap_or_else(legacy_dispatch_choices)
 }

@@ -1633,6 +1633,18 @@ pub(crate) fn modal_labeled_row_with_width<'a,R>(
     render_modal_labeled_row(ui,label,label_width,grid,control)
 }
 
+/// Use the established form label, gap, and rule for a worksheet row without
+/// inheriting the finite-height sizing or section padding of a popup.
+pub(crate) fn worksheet_labeled_grid_row<R>(
+    ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+)->R{
+    let right=ui.available_rect_before_wrap().right().min(ui.clip_rect().right());
+    let grid=std::sync::Arc::new(ModalGridContext{label_width,right,runs:std::sync::Mutex::new(Vec::new())});
+    let result=render_modal_labeled_row(ui,label,label_width,Some(grid.clone()),control);
+    paint_modal_grid_dividers(ui,&grid.runs.lock().expect("worksheet form run"));
+    result
+}
+
 fn render_modal_labeled_row<'a,R>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,grid:Option<ModalGrid>,
     control:impl FnOnce(&mut Ui)->R)->R{
     let start_y=ui.cursor().top();

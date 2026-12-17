@@ -7,7 +7,7 @@ use crate::{theme,typography};
 use crate::ui_primitives::*;
 use crate::status_notice::{management_body_state_overlay,body_error_overlay};
 
-use crate::composite_reception::{reception_item_row,reception_freight_row_controls,reception_item_origin_action_editable};
+use crate::composite_reception::{reception_item_row,reception_freight_row_controls};
 
 use crate::ui_layout::{fixed_row,fixed_result_viewport,management_top_content,reception_goods_viewport,reception_docked_goods_scroll};
 
@@ -722,12 +722,12 @@ mod reception_state_layout_invariance_tests{
                     ("amount",cells.amount.rect)]);
                 ui.add_space(theme::SPACE_8);
                 let freight=reception_freight_row_controls(
-                    ui,"운임",Some(3000),Some(false),Some(false),editable,true,editable,editable,true,false
+                    ui,"운임",Some(3000),Some(false),editable,true,editable,false
                 );
                 rects.push(("freight amount",freight.amount_rect.expect("freight amount slot")));
                 ui.add_space(theme::SPACE_8);
                 let origin=ui.cursor().top();
-                reception_item_origin_action_editable(ui,Some("FACTORY"),editable);
+                crate::composite_reception::reception_origin_and_method(ui,Some("FACTORY"),editable,Some((false,editable)),None,Some((Some(false),editable)));
                 rects.push(("origin row",Rect::from_min_max(
                     egui::pos2(ui.min_rect().left(),origin),
                     egui::pos2(ui.min_rect().right(),ui.cursor().top())

@@ -417,20 +417,11 @@ pub struct ReceptionFreightEdit {
     pub amount_rect:Option<Rect>,
     pub amount_clicked:bool,
     pub amount_click_pos:Option<egui::Pos2>,
-    pub remote_clicked:bool,
     pub collect_clicked:bool,
-    #[cfg(test)]
-    pub remote_rect:Option<Rect>,
 }
 
-// Combined intrinsic controls need more width than the fixed 392pt
-// product table. Above this threshold they remain in one horizontal
-// line; below it the right-hand actions get their own full-width row.
-const RECEPTION_FREIGHT_INLINE_MIN_WIDTH:f32=560.0;
-
-pub(crate) fn freight_actions_need_second_row(available_width:f32)->bool{
-    available_width<RECEPTION_FREIGHT_INLINE_MIN_WIDTH
-}
+// Common label column for freight, delivery options, and dispatch origin.
+const DELIVERY_LABEL_WIDTH:f32=84.0;
 
 /// Workflow freight rows have independent permissions: the amount can be
 /// blocked for COD/waived shipments while the freight-code and locality
@@ -454,51 +445,18 @@ impl From<(bool,bool,bool,bool,bool)> for FreightRowState{
 }
 pub fn reception_freight_row_controls(
     ui:&mut Ui,label:&str,amount:Option<i64>,collect:Option<bool>,
-    remote:Option<bool>,
-    amount_editable:bool,collect_visible:bool,collect_editable:bool,remote_editable:bool,
-    remote_visible:bool,state:impl Into<FreightRowState>
+    amount_editable:bool,collect_visible:bool,collect_editable:bool,state:impl Into<FreightRowState>
 )->ReceptionFreightEdit{
     let FreightRowState{exempt,required,editing,editable_exempt,quick}=state.into();
     let mut clicked=false;
     let mut amount_click_pos=None;
-    let mut remote_clicked=false;
-    #[cfg(test)]
-    let mut remote_rect=None;
     let mut collect_clicked=false;
     let mut amount_rect=None;
     let mut amount_text=amount
         .map(money_edit_text)
         .unwrap_or_else(||RECEPTION_MONEY_PENDING.to_owned());
-    // The item grid has a 392pt minimum horizontal scroll extent, but
-    // freight has a larger combined intrinsic control width. Never put the
-    // left-to-right price/COD group and the right-to-left actions in the
-    // same egui horizontal row unless BOTH groups physically fit.
-    // Keep the 36pt control geometry; only the row placement responds.
-    let stack_actions=freight_actions_need_second_row(ui.available_width());
-    let mut draw_price_and_cod=|line:&mut Ui|{
-        line.spacing_mut().item_spacing=Vec2::new(theme::SPACE_4,theme::SPACE_4);
-        line.shared_allocate_ui_with_layout(
-            Vec2::new(168.0,theme::INPUT_HEIGHT),
-            Layout::left_to_right(Align::Center),
-            |price|{
-                price.spacing_mut().item_spacing.x=theme::SPACE_4;
-                price.add_space(theme::SPACE_8);
-                let (label_rect,_)=price.shared_allocate_exact_size(
-                    Vec2::new(40.0,theme::INPUT_HEIGHT),Sense::hover()
-                );
-                let galley=price.painter().layout_no_wrap(
-                    label.to_owned(),
-                    egui::FontId::proportional(typography::FONT_RECEPTION_ITEM_TEXT),
-                    theme::text_ink(theme::TextRole::Value,theme::TextState::Normal),
-                );
-                let overflow=galley.size().x>label_rect.width();
-                price.painter().with_shared_clip(label_rect.intersect(price.clip_rect())).galley(
-                    egui::pos2(
-                        label_rect.left(),
-                        label_rect.center().y-galley.size().y/2.0
-                    ),galley,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
-                );
-                crate::ui_primitives::overflow_region_tooltip(price,label_rect,price.make_persistent_id(("freight-label",label)),overflow,label);
+    crate::popup::worksheet_labeled_grid_row(ui,label,DELIVERY_LABEL_WIDTH,|line|{
+        line.scope(|price|{
                 // Prevent editing without greying out an already entered
                 // amount. The disabled parent Ui was dimming valid freight.
                 let role=crate::highlight::freight_role(required,crate::one_touch::stage(price).freight());
@@ -520,8 +478,7 @@ pub fn reception_freight_row_controls(
                         amount_click_pos=hit.interact_pointer_pos();
                     }
                 }
-            }
-        );
+        });
         // A checkbox/VAT edit temporarily disables interactions while Rust
         // saves. Keep the SAME common dropdown instead of flashing "(선불)".
         let review=crate::one_touch::stage(line).freight();
@@ -531,34 +488,7 @@ pub fn reception_freight_row_controls(
             let (changed,_)=reception_cod_dropdown(slot,collect,(collect_visible&&collect_editable,review));
             collect_clicked=collect_visible&&changed;
         });
-    };
-    let mut draw_remote=|line:&mut Ui|{
-        line.spacing_mut().item_spacing.x=theme::SPACE_4;
-        // The locality checkbox owns the right edge; no factory-specific action slot.
-        line.with_layout(Layout::right_to_left(Align::Center),|right|{
-            if remote_visible{
-                let mut checked=remote.unwrap_or(false);
-                let response=checkbox(right,&mut checked,"도서/산간",
-                    remote_editable && remote.is_some());
-                #[cfg(test)]
-                {remote_rect=Some(response.rect);}
-                if response.changed(){
-                    remote_clicked=true;
-                }
-            }
-        });    };
-    if stack_actions {
-        ui.vertical(|column|{
-            column.spacing_mut().item_spacing.y=theme::SPACE_8;
-            column.horizontal(|line|draw_price_and_cod(line));
-            column.horizontal(|line|draw_remote(line));
-        });
-    }else{
-        ui.horizontal(|line|{
-            draw_price_and_cod(line);
-            draw_remote(line);
-        });
-    }
+    });
     if let Some(rect)=amount_rect{
         crate::one_touch::reveal_target(ui,crate::one_touch::Stage::Freight,rect);
     }
@@ -566,110 +496,199 @@ pub fn reception_freight_row_controls(
     if let Some(rect)=amount_rect{crate::ui_test_support::record("freight amount",rect);}
     ReceptionFreightEdit {
         amount_rect,amount_clicked:clicked,amount_click_pos,
-        remote_clicked,collect_clicked,
-        #[cfg(test)]
-        remote_rect,
+        collect_clicked,
     }
 }
 
-/// Quick delivery is left-aligned; the dispatch origin group is right-aligned below freight.
-/// A selected action remains visually active, not disabled-looking.
-pub fn reception_item_origin_action_editable(
-    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool
-)->Option<String>{
-    reception_origin_and_quick(ui,dispatch_origin,editable,None).0
-}
-pub(crate) fn reception_origin_and_quick(
-    ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>
-)->(Option<String>,Option<bool>){
-    let (origin,quick,_)=reception_origin_and_method(ui,dispatch_origin,editable,quick,None);
-    (origin,quick)
-}
+
+/// Render shared delivery options and the origin row. A missing option is hidden;
+/// a present option can remain visibly disabled while a write is pending.
 pub(crate) fn reception_origin_and_method(
     ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool,quick:Option<(bool,bool)>,
-    methods:Option<(&[serde_json::Value],&str,bool)>
-)->(Option<String>,Option<bool>,Option<String>){
-    let labels=crate::display_format::reception_dispatch_labels(ui.ctx());
-    let choices=crate::display_format::reception_dispatch_choices(ui.ctx());
-    let mut selection=None;
+    methods:Option<(&[serde_json::Value],&str,bool)>,remote:Option<(Option<bool>,bool)>
+)->(Option<String>,Option<bool>,Option<String>,bool){
     let mut quick_change=None;
     let mut method_change=None;
-    ui.horizontal(|bar|{
-        if let Some((methods,current,enabled))=methods{
-            let mut selected=current.to_owned();
-            let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
-            if methods.len()<=1{
-                bar.label(typography::caption(caption));
-            }else{
-            let width=bar.available_width().min(115.0).max(1.0);
-            crate::dropdown::management_dropdown(bar,caption,width,enabled,|menu|{
-                // Current settings only admit the five canonical choices.
-                // The frozen order may still contain either historical code.
-                for code in methods.iter().filter_map(|m|m.as_str()){
-                    if let Some(label)=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(code){
-                        crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
-                    }
+    let mut remote_clicked=false;
+    if remote.is_some()||methods.is_some()||quick.is_some(){
+        crate::popup::worksheet_labeled_grid_row(ui,"배송 옵션",DELIVERY_LABEL_WIDTH,|bar|{
+            if let Some((methods,current,enabled))=methods{
+                let mut selected=current.to_owned();
+                let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
+                if methods.len()<=1{
+                    bar.label(typography::caption(caption));
+                }else{
+                    let width=bar.available_width().min(115.0).max(1.0);
+                    crate::dropdown::management_dropdown(bar,caption,width,enabled,|menu|{
+                        for code in methods.iter().filter_map(|m|m.as_str()){
+                            if let Some(label)=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(code){
+                                crate::dropdown::management_dropdown_option(menu,&mut selected,code.to_owned(),label);
+                            }
+                        }
+                    });
+                    if selected!=current{method_change=Some(selected);}
                 }
-            });
-            if selected!=current{method_change=Some(selected);}
-            }
-        }else if let Some((mut checked,enabled))=quick{
-            if checkbox(bar,&mut checked,"퀵 배송",enabled).changed(){quick_change=Some(checked);}
-        }
-        bar.with_layout(Layout::right_to_left(Align::Center),|right|{
-            crate::ui_layout::apply_spacing_role(right,crate::ui_layout::SpacingRole::Toolbar);
-            let button=|right:&mut Ui,label:&str,selected:bool|{
-                let review=selected && crate::one_touch::stage(right).freight();
-                let response=crate::button::dispatch_origin(right,label,selected,editable,crate::highlight::freight_role(false,review));
+            }else if let Some((mut checked,enabled))=quick{
+                let response=checkbox(bar,&mut checked,"퀵 배송",enabled);
+                if response.changed(){quick_change=Some(checked);}
                 #[cfg(test)]
-                crate::ui_test_support::record("dispatch button",response.rect);
-                response.clicked()
-            };
-            if choices.len()>2||dispatch_origin.is_some_and(|id|!id.is_empty()&&!matches!(id,"STORE"|"FACTORY")){
-                let mut selected=dispatch_origin.unwrap_or("").to_owned();
-                let before=selected.clone();
-                let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.as_str())
-                    .unwrap_or(if before.is_empty(){"출고지 선택"}else{before.as_str()});
-                let width=right.available_width().min(160.0).max(1.0);
-                crate::dropdown::management_dropdown(right,caption,width,editable,|menu|{
-                    for (id,name) in &choices{
-                        crate::dropdown::management_dropdown_option(menu,&mut selected,id.clone(),name);
-                    }
-                });
-                if selected!=before{selection=Some(selected);}
-            }else{
-                if button(right,&labels[0],dispatch_origin==Some("STORE")){selection=Some("STORE".into());}
-                if button(right,&labels[1],dispatch_origin==Some("FACTORY")){selection=Some("FACTORY".into());}
+                crate::ui_test_support::record("quick option",response.rect);
             }
-            let _caption=right.label(typography::caption("출고지:"));
-            #[cfg(test)]
-            crate::ui_test_support::record("dispatch caption",_caption.rect);
+            if let Some((checked,enabled))=remote{
+                let mut value=checked.unwrap_or(false);
+                let response=checkbox(bar,&mut value,"도서/산간",enabled&&checked.is_some());
+                remote_clicked=response.changed();
+                #[cfg(test)]
+                crate::ui_test_support::record("remote option",response.rect);
+            }
         });
-    });
-    (selection,quick_change,method_change)
+        ui.add_space(theme::SPACE_4);
+    }
+    let origin=reception_item_origin_action_editable(ui,dispatch_origin,editable);
+    (origin,quick_change,method_change,remote_clicked)
 }
 
-#[cfg(test)]
-#[test]
-fn dispatch_origin_spacing_is_independent_of_parent(){
-    use crate::ui_test_support::{test_context,TRACE};
-    for parent in [0.0,theme::SPACE_8,theme::SPACE_12] {
-        let ctx=test_context();
-        let _=ctx.run(Default::default(),|ctx|{
-            eframe::egui::CentralPanel::default().show(ctx,|ui|{
-                ui.spacing_mut().item_spacing.x=parent;
-                TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
-                reception_item_origin_action_editable(ui,Some("FACTORY"),true);
-                let samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
-                let buttons:Vec<_>=samples.iter().filter(|s|s.0=="dispatch button").map(|s|s.1).collect();
-                assert_eq!(buttons.len(),2);
-                let caption=samples.iter().find(|s|s.0=="dispatch caption").unwrap().1;
-                for gap in [buttons[0].left()-buttons[1].right(),buttons[1].left()-caption.right()] {
-                    assert!((gap-theme::SPACE_8).abs()<=0.5,"parent={parent}, gap={gap}");
+pub fn reception_item_origin_action_editable(ui:&mut Ui,dispatch_origin:Option<&str>,editable:bool)->Option<String>{
+    let choices=crate::display_format::reception_dispatch_choices(ui.ctx());
+    let known=dispatch_origin.filter(|id|!id.is_empty());
+    let caption=known.map(|id|crate::display_format::reception_dispatch_name(ui.ctx(),id));
+    let selected_is_available=known.is_some_and(|id|choices.iter().any(|(choice,_)|choice==id));
+    let historical=known.is_some()&&!selected_is_available;
+    let mut selected=None;
+    crate::popup::worksheet_labeled_grid_row(ui,"출고지",DELIVERY_LABEL_WIDTH,|row|{
+        let button=|ui:&mut Ui,id:&str,label:&str,position:Option<bool>|{
+            let active=known==Some(id);
+            let review=active&&crate::one_touch::stage(ui).freight();
+            let response=crate::button::dispatch_origin(ui,label,active,editable,crate::highlight::freight_role(false,review),position);
+            #[cfg(test)]
+            crate::ui_test_support::record("dispatch button",response.rect);
+            response
+        };
+        if choices.is_empty()||(!editable&&historical){
+            let response=row.label(typography::caption(caption.as_deref().unwrap_or("등록된 출고지 없음")));
+            #[cfg(test)]
+            crate::ui_test_support::record("dispatch value",response.rect);
+            let _=response;
+        }else if choices.len()==1&&!historical{
+            let (id,label)=&choices[0];
+            if selected_is_available{
+                let response=row.label(typography::caption(label));
+                #[cfg(test)]
+                crate::ui_test_support::record("dispatch value",response.rect);
+                let _=response;
+            }else if button(row,id,label,None).clicked(){
+                selected=Some(id.clone());
+            }
+        }else if choices.len()==2&&!historical{
+            row.scope(|segments|{
+                segments.spacing_mut().item_spacing.x=0.0;
+                for (i,(id,label)) in choices.iter().enumerate(){
+                    if button(segments,id,label,Some(i==0)).clicked(){selected=Some(id.clone());}
                 }
-                assert_eq!(ui.spacing().item_spacing.x,parent);
             });
-        });
+        }else{
+            let mut next=known.unwrap_or_default().to_owned();
+            let width=row.available_width().min(160.0).max(1.0);
+            let response=crate::dropdown::management_dropdown(row,caption.as_deref().unwrap_or("출고지 선택"),width,editable,|menu|{
+                for (id,name) in &choices{
+                    crate::dropdown::management_dropdown_option(menu,&mut next,id.clone(),name);
+                }
+            });
+            #[cfg(test)]
+            crate::ui_test_support::record("dispatch menu",response.rect);
+            let _=response;
+            if Some(next.as_str())!=known&&!next.is_empty(){selected=Some(next);}
+        }
+    });
+    selected
+}
+
+
+#[cfg(test)]
+mod delivery_layout_tests{
+    use super::*;
+    use crate::ui_test_support::{test_context,painted_text_rects,TRACE};
+    use egui::{CentralPanel,PointerButton,Event,Modifiers,RawInput};
+    use serde_json::json;
+
+    #[test]
+    fn delivery_labels_share_a_grid_and_checkbox_states_are_independent(){
+        for width in [310.0,420.0,760.0]{
+            let ctx=test_context();
+            let paint=|events:Vec<Event>|{
+                let mut results=(None,None,None,false);
+                let mut samples=vec![];
+                let _=ctx.run(RawInput{
+                    screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,520.0))),
+                    events,..Default::default()
+                },|ctx|{
+                    CentralPanel::default().show(ctx,|ui|{
+                        TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
+                        reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false);
+                        ui.add_space(theme::SPACE_8);
+                        results=reception_origin_and_method(ui,Some("FACTORY"),true,Some((false,true)),None,Some((Some(false),true)));
+                        samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
+                    });
+                });
+                (results,samples)
+            };
+            crate::ui_test_support::begin_component_geometry();
+            let (_,samples)=paint(vec![]);
+            let dividers=crate::ui_test_support::finish_component_geometry(Rect::EVERYTHING)
+                .into_iter().filter(|trace|trace.role=="editor grid divider").map(|trace|trace.rect).collect::<Vec<_>>();
+            assert_eq!(dividers.len(),3);
+            assert!(dividers.iter().all(|rect|(rect.left()-dividers[0].left()).abs()<1.0));
+            let get=|name|samples.iter().find(|s|s.0==name).unwrap().1;
+            let price=get("freight amount");
+            let remote=get("remote option");
+            let quick=get("quick option");
+            let origin=get("dispatch button");
+            assert!((price.left()-quick.left()).abs()<1.0);
+            assert!(dividers[0].right()<price.left());
+            assert!((price.left()-origin.left()).abs()<1.0);
+            assert!(price.bottom()<=remote.top()&&remote.bottom()<=origin.top());
+            assert!((remote.center().y-quick.center().y).abs()<1.0&&quick.right()<remote.left());
+            let segments:Vec<_>=samples.iter().filter(|s|s.0=="dispatch button").map(|s|s.1).collect();
+            assert_eq!(segments.len(),2);
+            assert!((segments[0].right()-segments[1].left()).abs()<1.0);
+            for (rect,change) in [(remote,(None,None,None,true)),(quick,(None,Some(true),None,false)),
+                (segments[1],(Some("STORE".to_owned()),None,None,false))]{
+                let pointer=|pressed|Event::PointerButton{pos:rect.center(),button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+                let _=paint(vec![Event::PointerMoved(rect.center()),pointer(true)]);
+                assert_eq!(paint(vec![pointer(false)]).0,change);
+            }
+        }
+    }
+
+    #[test]
+    fn active_origin_counts_and_retired_selection_use_the_appropriate_control(){
+        let locations=json!([
+            {"id":"STORE","name":"매장","mode":"DIRECT","active":false},
+            {"id":"FACTORY","name":"공장","mode":"REQUEST"},
+            {"id":"EAST","name":"동부 창고","mode":"DIRECT"},
+            {"id":"WEST","name":"서부 창고","mode":"DIRECT"}
+        ]);
+        let check=|size:usize,id:Option<&str>,editable:bool,control:&str,label:&str,count:usize|{
+            let ctx=test_context();
+            crate::display_format::publish_dispatch_labels(&ctx,&json!({"dispatchLocations":&locations.as_array().unwrap()[..size]}));
+            let mut samples=vec![];
+            let output=ctx.run(Default::default(),|ctx|{
+                CentralPanel::default().show(ctx,|ui|{
+                    TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
+                    assert_eq!(reception_item_origin_action_editable(ui,id,editable),None);
+                    samples=TRACE.with(|t|t.borrow_mut().take().unwrap());
+                });
+            });
+            assert_eq!(samples.iter().filter(|s|s.0==control).count(),count);
+            assert!(!painted_text_rects(&output,label).is_empty(),"{label}");
+        };
+        check(1,None,true,"dispatch value","등록된 출고지 없음",1);
+        check(2,Some("FACTORY"),true,"dispatch value","공장",1);
+        check(2,None,true,"dispatch button","공장",1);
+        check(3,Some("EAST"),true,"dispatch button","동부 창고",2);
+        check(4,Some("EAST"),true,"dispatch menu","동부 창고",1);
+        check(4,Some("STORE"),false,"dispatch value","매장",1);
+        check(3,Some("STORE"),true,"dispatch menu","매장",1);
     }
 }
 
