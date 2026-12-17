@@ -641,8 +641,14 @@ pub(crate) fn reception_section_scroll(
     let height=docked_section_body_height(section_height)
         .min(ui.available_height().max(0.0));
     if let Some(mut child)=reception_fixed_viewport(ui,height,"reception-section-viewport"){
-        scroll_area(ScrollAxes::Vertical).id_salt(id_salt)
+        let _body = scroll_area(ScrollAxes::Vertical).id_salt(id_salt)
             .max_height(height).auto_shrink([false,false]).show(&mut child,content);
+        #[cfg(test)] {
+            crate::ui_test_support::record("reception section viewport",_body.inner_rect);
+            if _body.content_size.y>_body.inner_rect.height()+f32::EPSILON{
+                crate::ui_test_support::record("reception section vertical overflow",_body.inner_rect);
+            }
+        }
     }
 }
 

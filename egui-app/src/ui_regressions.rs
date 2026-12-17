@@ -3619,6 +3619,13 @@ pub(crate) mod general_screen_geometry_tests {
             if screen.x >= 1500.0 && screen.y >= 900.0 {
                 let recipient_card=first(&first_recipient,"recipient card");
                 let note=first(&first_recipient,"recipient note");
+                let viewport=first_recipient.iter().find(|sample|sample.0=="reception section viewport"
+                    && recipient_card.contains_rect(sample.1)).expect("recipient body viewport").1;
+                assert!(viewport.expand(0.01).contains_rect(note),
+                    "all four delivery rows must fit: {note:?} in {viewport:?}");
+                assert!(!first_recipient.iter().any(|sample|sample.0=="reception section vertical overflow"
+                    && recipient_card.contains_rect(sample.1)),
+                    "delivery must not expose a vertical scrollbar at the normal height");
                 assert!((recipient_card.height()-theme::RECEPTION_RECIPIENT_SECTION_HEIGHT).abs()<=0.5,
                     "recipient card height drifted: {recipient_card:?}");
                 assert!((recipient_card.bottom()-note.bottom()-theme::RECEPTION_PANE_PADDING_Y).abs()<=0.5,
