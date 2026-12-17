@@ -10519,6 +10519,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             return;
         }
         let dispatch_choice=self.remembered_dispatch_choice(&source).cloned();
+        // The draft only acquires a chat association at verified intake.
+        // Don't turn two simultaneously visible, identical titles into one room history.
+        let confirmed_chat_title=source.chat_title.as_ref().filter(|title|
+            source.chat_handle.as_deref().is_some_and(|handle|!handle.is_empty()) &&
+            source.order_type!="RETAIL" && !title.trim().is_empty() &&
+            self.kakao_tracker.chats().iter().filter(|chat|
+                gateway::kakao_title_key(&chat.title)==gateway::kakao_title_key(title)
+            ).take(2).count()<2
+        ).cloned();
         let expected_quote=quote.clone();
         self.discard_advisory_workflow_read();
         let gateway=Arc::clone(&self.gateway);
@@ -10567,6 +10576,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 native_order_change::attach_recognition_baseline(&mut order,&source);
                 if let Some(map)=order.as_object_mut(){
                     map.remove("dispatchSenderChoice");
+                    if let Some(title)=confirmed_chat_title{
+                        map.insert("confirmedKakaoChatTitle".into(),serde_json::json!(title));
+                    }
                     if let Some(choice)=dispatch_choice{map.insert("dispatchSenderChoice".into(),choice);}
                 }
                 let args=serde_json::json!({

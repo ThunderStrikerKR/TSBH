@@ -73,18 +73,43 @@ fn unique_title_client_id(state:&Value,title:&str)->Option<String>{
     ).collect::<Vec<_>>();
     if hits.len()==1{Some(s(hits[0],"id").to_owned())} else{None}
 }
-fn confirmed_title_count(state:&Value,title:&str,client_id:&str)->usize{
+fn confirmed_title_counts(state:&Value,title:&str)->serde_json::Map<String,Value>{
+    let title=key(title);
     if let Some(counts)=state.get("confirmedTitleCounts"){
-        return counts.get(key(title)).and_then(|v|v.get(client_id))
-            .and_then(Value::as_u64).and_then(|n|usize::try_from(n).ok()).unwrap_or(0);
+        return counts.get(&title).and_then(Value::as_object).cloned().unwrap_or_default();
     }
-    list(state,"orders").iter().filter(|order|{
-        !s(order,"confirmedAt").is_empty() && !truthy(order.get("deletedAt")) &&
-        s(order,"clientId")==client_id &&
-        ["KAKAO_REMEMBERED","KAKAO_TITLE"].contains(
-            &s(order.get("clientMatch").unwrap_or(&Value::Null),"source")) &&
-        key(s(order.get("clientMatch").unwrap_or(&Value::Null),"chatTitle"))==key(title)
-    }).count()
+    let mut counts=serde_json::Map::new();
+    for order in list(state,"orders"){
+        let matched=order.get("clientMatch").unwrap_or(&Value::Null);
+        let saved_title=s(order,"confirmedKakaoChatTitle");
+        let saved_title=if !saved_title.trim().is_empty(){saved_title}
+            else if ["KAKAO_REMEMBERED","KAKAO_TITLE"].contains(&s(matched,"source")){
+                s(matched,"chatTitle")
+            }else{continue;};
+        let id=s(order,"clientId");
+        if id.is_empty() || s(order,"confirmedAt").is_empty() ||
+            truthy(order.get("deletedAt")) || key(saved_title)!=title {continue;}
+        let count=counts.entry(id).or_insert(json!(0));
+        *count=json!(count.as_u64().unwrap_or(0).saturating_add(1));
+    }
+    counts
+}
+fn confirmed_title_choice<'a>(state:&Value,counts:&'a serde_json::Map<String,Value>)->(Option<&'a str>,bool){
+    let (mut first,mut second)=(("",0_u64),0_u64);
+    for (id,count) in counts{
+        if id.is_empty() || !list(state,"clients").iter().any(|c|eligible_client(c,id,false)){
+            continue;
+        }
+        let count=count.as_u64().unwrap_or(0);
+        if count>first.1{
+            second=first.1;
+            first=(id,count);
+        }else if count>second{second=count;}
+    }
+    // Two confirmations are enough when uncontested; a one-vote lead
+    // cannot override contrary confirmations or fall through to name matching.
+    let strong=first.1>=2 && first.1-second>=2;
+    (strong.then_some(first.0),second>0 && !strong)
 }
 fn client_name<'a>(state:&'a Value,id:&str)->&'a str{
     list(state,"clients").iter().find(|client|eligible_client(client,id,false))
@@ -148,32 +173,44 @@ fn reception_client(payload:&Value)->Result<Value,String>{
         return Ok(json!({"clientId":null,"source":"CONFLICT",
             "detail":"발주서에 서로 다른 발주처가 있습니다. 거래처를 확인하세요."}));
     }
-    let mut chat_match:Option<(String,&str,String)>=None;
+    let mut chat_match:Option<(String,&str,String,u64,bool)>=None;
     if let Some(chat)=chat{
         let title=key(s(chat,"title"));
         let title_count=chats.iter().filter(|w|key(s(w,"title"))==title).count();
         if title_count==1{
+            let counts=confirmed_title_counts(state,s(chat,"title"));
+            let (history,contested)=confirmed_title_choice(state,&counts);
+            if contested{
+                return Ok(json!({"clientId":null,"source":"CONFLICT",
+                    "detail":"이 채팅방에서 여러 거래처로 주문을 확정했습니다. 이번 거래처를 선택해 주세요."}));
+            }
+            let with_history=|id:&str|counts.get(id).and_then(Value::as_u64).unwrap_or(0);
+            if let Some(id)=history{
+                chat_match=Some((id.to_owned(),"KAKAO_REMEMBERED",s(chat,"title").to_owned(),
+                    with_history(id),true));
+            }
             let stored=state.get("settings")
                 .and_then(|v|v.get("kakaoTitleMappings"))
                 .and_then(|v|v.get(&title));
             if let Some(entry)=stored{
                 let id=s(entry,"clientId");
-                if !truthy(entry.get("ambiguous")) && list(state,"clients").iter()
+                if chat_match.is_none() && !truthy(entry.get("ambiguous")) && list(state,"clients").iter()
                     .any(|c|eligible_client(c,id,false)){
                     chat_match=Some((id.to_owned(),"KAKAO_REMEMBERED",
-                        s(chat,"title").to_owned()));
+                        s(chat,"title").to_owned(),with_history(id),false));
                 }
             }
             // A recorded ambiguous title is not permission to guess again
             // by substring. Explicit ordering-business evidence may still win.
             if chat_match.is_none() && !stored.is_some_and(|entry|truthy(entry.get("ambiguous"))){
                 if let Some(id)=unique_title_client_id(state,s(chat,"title")){
-                    chat_match=Some((id,"KAKAO_TITLE",s(chat,"title").to_owned()));
+                    let count=with_history(&id);
+                    chat_match=Some((id,"KAKAO_TITLE",s(chat,"title").to_owned(),count,false));
                 }
             }
         }
     }
-    if let Some((id,source,title))=chat_match{
+    if let Some((id,source,title,count,learned))=chat_match{
         if let Some((other,_,_,_))=raw_hits.iter().find(|hit|
             hit.3 && hit.0.as_str()!=id.as_str()){
             let dealer_name=|id:&str|list(state,"clients").iter()
@@ -183,11 +220,13 @@ fn reception_client(payload:&Value)->Result<Value,String>{
                 "detail":format!("카카오톡 거래처 ‘{}’와 발주서 발주처 ‘{}’가 다릅니다. 확인하세요.",
                     dealer_name(&id),dealer_name(other))}));
         }
-        let count=confirmed_title_count(state,&title,&id);
+        let detail=if learned{
+            format!("이 채팅방에서 같은 거래처로 주문을 {count}회 확정했습니다.")
+        }else{format!("카카오톡 창 제목 '{}'를 거래처로 인식했습니다.",title)};
         return Ok(json!({"clientId":id,"source":source,
             "chatTitle":title,"confirmedMatchCount":count,
             "clientName":client_name(state,&id),
-            "detail":format!("카카오톡 창 제목 '{}'를 거래처로 인식했습니다.",title)}));
+            "detail":detail}));
     }
     // The clipboard may contain only message 3/3: shipment details.
     // Without a verified Kakao conversation, match only an explicitly
@@ -529,6 +568,53 @@ mod title_ambiguity_regressions{
             {"kind":"CHAT","title":"등록되지 않은 대화","handle":"2"}],"activeChatHandle":"2"});
         assert_eq!(reception_client(&unknown).unwrap()["clientId"],Value::Null);
     }
+    #[test]
+    fn confirmed_history_outweighs_title_and_a_single_wrong_confirmation(){
+        let mut input=json!({"state":{"clients":[{"id":"a","name":"가상악기"},
+            {"id":"b","name":"대화방 별칭"}],
+            "settings":{"kakaoTitleMappings":{"대화방 별칭":{"clientId":"b","ambiguous":true}}},
+            "confirmedTitleCounts":{"대화방 별칭":{"a":3,"b":1}}},
+            "windows":[{"kind":"CHAT","title":"대화방 별칭","handle":"1"}]});
+        let matched=reception_client(&input).unwrap();
+        assert_eq!(matched["clientId"],"a");
+        assert_eq!(matched["source"],"KAKAO_REMEMBERED");
+        assert_eq!(matched["confirmedMatchCount"],3);
+        input["raw"]=json!("발주처: 대화방 별칭");
+        assert_eq!(reception_client(&input).unwrap()["source"],"CONFLICT");
+        input["raw"]=Value::Null;
+        for counts in [json!({"a":2,"b":2}),json!({"a":2,"b":1}),json!({"a":1,"b":1})]{
+            input["state"]["confirmedTitleCounts"]["대화방 별칭"]=counts;
+            assert_eq!(reception_client(&input).unwrap()["clientId"],Value::Null);
+        }
+        input["state"]["confirmedTitleCounts"]["대화방 별칭"]=json!({"a":2});
+        assert_eq!(reception_client(&input).unwrap()["clientId"],"a");
+        input["windows"]=json!([{"kind":"CHAT","title":"대화방 별칭","handle":"1"},
+            {"kind":"CHAT","title":"대화방 별칭","handle":"2"}]);
+        input["activeChatHandle"]=json!("1");
+        assert_eq!(reception_client(&input).unwrap()["clientId"],Value::Null);
+        input["windows"]=json!([{"kind":"CHAT","title":"대화방 별칭","handle":"1"}]);
+        input["state"]["clients"][0]["active"]=json!(false);
+        assert_eq!(reception_client(&input).unwrap()["clientId"],Value::Null);
+    }
+
+    #[test]
+    fn full_state_counts_manual_confirmations_for_the_final_client_only(){
+        let mut input=json!({"state":{"clients":[{"id":"a","name":"가상악기"},
+            {"id":"b","name":"가상문구"}],"orders":[
+            {"clientId":"a","confirmedAt":"1","confirmedKakaoChatTitle":" 별칭 ",
+                "clientMatch":{"source":"MANUAL","chatTitle":"다른 방","clientId":"b"}},
+            {"clientId":"a","confirmedAt":"2","confirmedKakaoChatTitle":"별칭"},
+            {"clientId":"b","confirmedKakaoChatTitle":"별칭"},
+            {"clientId":"b","confirmedAt":"3","deletedAt":"4","confirmedKakaoChatTitle":"별칭"},
+            {"clientId":"b","confirmedAt":"5","clientMatch":{"source":"MANUAL","chatTitle":"별칭"}}
+        ]},"windows":[{"kind":"CHAT","title":"별칭","handle":"1"}]});
+        let matched=reception_client(&input).unwrap();
+        assert_eq!(matched["clientId"],"a");
+        assert_eq!(matched["confirmedMatchCount"],2);
+        input["windows"][0]["title"]=json!("다른 방");
+        assert_eq!(reception_client(&input).unwrap()["clientId"],Value::Null);
+    }
+
     #[test]
     fn remembered_ambiguity_blocks_name_fallback_but_not_explicit_sender(){
         let state=json!({"clients":[{"id":"a","name":"가상악기"}],

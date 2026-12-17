@@ -1138,26 +1138,7 @@ fn load_projection(scope:ReadScope)->Result<Value,String>{
         ReadScope::Catalog=>bando_data_access::read_v2_catalog_snapshot(&conn)?,
         ReadScope::ReceptionCatalog=>{
             let mut catalog=bando_data_access::read_v2_catalog_snapshot(&conn)?;
-            // Only compact match metadata, not recipients/items or raw orders.
-            let mut stmt=conn.prepare("SELECT json_extract(payload,'$.clientId'),
-                json_extract(payload,'$.clientMatch.chatTitle'), COUNT(*)
-                FROM core_orders
-                WHERE coalesce(json_extract(payload,'$.confirmedAt'),'')<>'' 
-                AND coalesce(json_extract(payload,'$.deletedAt'),'')=''
-                AND json_extract(payload,'$.clientMatch.source') IN ('KAKAO_TITLE','KAKAO_REMEMBERED')
-                AND coalesce(json_extract(payload,'$.clientMatch.chatTitle'),'')<>''
-                GROUP BY 1,2").map_err(|e|e.to_string())?;
-            let records=stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,
-                row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).map_err(|e|e.to_string())?;
-            let mut counts=serde_json::Map::new();
-            for record in records{
-                let (id,title,count)=record.map_err(|e|e.to_string())?;
-                let title=crate::gateway::kakao_title_key(&title);
-                let entry=counts.entry(title).or_insert_with(||serde_json::json!({}));
-                let previous=entry.get(&id).and_then(Value::as_u64).unwrap_or(0);
-                entry[&id]=serde_json::json!(previous.saturating_add(count));
-            }
-            catalog["confirmedTitleCounts"]=Value::Object(counts);
+            catalog["confirmedTitleCounts"]=confirmed_kakao_title_counts(&conn)?;
             catalog
         },
         ReadScope::Settings=>bando_data_access::read_v2_settings_snapshot(&conn)?,
@@ -1166,6 +1147,50 @@ fn load_projection(scope:ReadScope)->Result<Value,String>{
     finish_read_projection(&conn,&state)?;
     Ok(state)
 }
+fn confirmed_kakao_title_counts(conn:&Connection)->Result<Value,String>{
+    // Only compact match metadata, not recipients/items or raw orders.
+    let mut stmt=conn.prepare("WITH confirmed AS (
+        SELECT json_extract(payload,'$.clientId') AS client_id,
+            coalesce(nullif(trim(json_extract(payload,'$.confirmedKakaoChatTitle')),''),
+                CASE WHEN json_extract(payload,'$.clientMatch.source') IN ('KAKAO_TITLE','KAKAO_REMEMBERED')
+                THEN nullif(trim(json_extract(payload,'$.clientMatch.chatTitle')),'') END) AS chat_title
+        FROM core_orders
+        WHERE coalesce(json_extract(payload,'$.confirmedAt'),'')<>''
+          AND coalesce(json_extract(payload,'$.deletedAt'),'')=''
+    ) SELECT client_id,chat_title,COUNT(*) FROM confirmed
+    WHERE coalesce(client_id,'')<>'' AND chat_title IS NOT NULL
+    GROUP BY client_id,chat_title").map_err(|e|e.to_string())?;
+    let records=stmt.query_map([],|row|Ok((row.get::<_,String>(0)?,
+        row.get::<_,String>(1)?,row.get::<_,u64>(2)?))).map_err(|e|e.to_string())?;
+    let mut counts=serde_json::Map::new();
+    for record in records{
+        let (id,title,count)=record.map_err(|e|e.to_string())?;
+        let title=crate::gateway::kakao_title_key(&title);
+        let entry=counts.entry(title).or_insert_with(||serde_json::json!({}));
+        let previous=entry.get(&id).and_then(Value::as_u64).unwrap_or(0);
+        entry[&id]=serde_json::json!(previous.saturating_add(count));
+    }
+    Ok(Value::Object(counts))
+}
+#[test]
+fn kakao_title_projection_counts_only_confirmed_non_deleted_orders_once(){
+    let conn=Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE core_orders(payload TEXT NOT NULL)").unwrap();
+    for row in [
+        serde_json::json!({"clientId":"a","confirmedAt":"1","confirmedKakaoChatTitle":"  Chat  ",
+            "clientMatch":{"source":"KAKAO_TITLE","chatTitle":"Other"}}),
+        serde_json::json!({"clientId":"a","confirmedAt":"2","clientMatch":{"source":"KAKAO_TITLE","chatTitle":"CHAT"}}),
+        serde_json::json!({"clientId":"b","confirmedAt":"3","confirmedKakaoChatTitle":"Chat","clientMatch":{"source":"MANUAL"}}),
+        serde_json::json!({"clientId":"b","confirmedKakaoChatTitle":"Chat"}),
+        serde_json::json!({"clientId":"b","confirmedAt":"4","deletedAt":"5","confirmedKakaoChatTitle":"Chat"}),
+        serde_json::json!({"confirmedAt":"6","confirmedKakaoChatTitle":"Chat"}),
+        serde_json::json!({"clientId":"a","confirmedAt":"7","clientMatch":{"source":"MANUAL","chatTitle":"Other"}}),
+    ]{
+        conn.execute("INSERT INTO core_orders VALUES (?1)",[row.to_string()]).unwrap();
+    }
+    assert_eq!(confirmed_kakao_title_counts(&conn).unwrap(),serde_json::json!({"chat":{"a":2,"b":1}}));
+}
+
 fn finish_read_projection(conn:&Connection,state:&Value)->Result<(),String>{
     let revision=state.get("revision").and_then(Value::as_u64)
         .ok_or("운영 DB revision을 확인할 수 없습니다.")?;
