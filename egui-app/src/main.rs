@@ -1188,6 +1188,7 @@ struct BandoEgui {
     kakao_tracker: KakaoTracker,
     kakao_dock: kakao_dock::KakaoDock,
     kakao_dock_error: Option<String>,
+    capture_route: Option<IntakeRoute>,
     clipboard_chat: Option<ChatWindow>,
     clipboard_busy: bool,
     ocr_processing: bool,
@@ -1347,6 +1348,7 @@ impl BandoEgui {
             kakao_tracker: KakaoTracker::default(),
             kakao_dock: kakao_dock::KakaoDock::default(),
             kakao_dock_error: None,
+            capture_route: None,
             clipboard_chat: None,
             clipboard_busy: false,
             ocr_processing: false,
@@ -5007,24 +5009,16 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if !available||self.clipboard_busy||self.folder_scan_pending(){return;}
         let job=if method==IntakeMethod::Direct{ReceptionJob::ManualWorkspace}else{ReceptionJob::SourceIntake};
         if self.reception_job_admission(job,false)!=JobAdmission::Start{return;}
-        if !self.new_reception(ctx){return;}
-        let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id))
-            .filter(|row|row.raw.trim().is_empty()&&row.manual_model.is_none())else{return;};
-        // A cancelled intake may leave an empty draft with another channel.
-        let (business,channel)=route.directory;
-        row.business_id=Some(business);
-        row.sales_channel_id=Some(channel);
-        row.pricing_preview=None;
-        row.working_synced=false;
-        self.order_type=route.kind;
-        self.reset_folder_selection(ctx);
-        self.clear_source_analysis();
-        self.queue_source_save();
-        if self.source_save_error.is_some(){return;}
+        if method==IntakeMethod::Capture {
+            self.begin_region_capture(route.kind,ctx.clone());
+            if self.clipboard_busy { self.capture_route=Some(route); }
+            return;
+        }
+        if !self.prepare_intake_route(&route,ctx){return;}
         match method{
             IntakeMethod::Clipboard=>self.begin_clipboard_intake(route.kind,ctx.clone()),
             IntakeMethod::Folder=>self.request_folder_intake(ctx),
-            IntakeMethod::Capture=>self.begin_region_capture(route.kind,ctx.clone()),
+            IntakeMethod::Capture=>return,
             IntakeMethod::Direct=>self.open_direct_workspace(ctx),
         }
     }
@@ -5637,6 +5631,23 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
     /// The capture action does NOT depend on ClipboardMonitor::kind().
     /// Select a new desktop rectangle first, then route the captured RGBA
     /// through the same PP-OCRv5 and employee approval flow as pasted images.
+    fn prepare_intake_route(&mut self,route:&IntakeRoute,ctx:&egui::Context)->bool{
+        if !self.new_reception(ctx){return false;}
+        let Some(row)=self.active_id.as_deref().and_then(|id|self.drafts.iter_mut().find(|row|row.id==id))
+            .filter(|row|row.raw.trim().is_empty()&&row.manual_model.is_none())else{return false;};
+        let (business,channel)=route.directory.clone();
+        row.business_id=Some(business);
+        row.sales_channel_id=Some(channel);
+        row.pricing_preview=None;
+        row.working_synced=false;
+        self.order_type=route.kind;
+        self.reset_folder_selection(ctx);
+        self.clear_source_analysis();
+        self.queue_source_save();
+        if self.source_save_error.is_some(){return false;}
+        true
+    }
+
     fn begin_region_capture(&mut self, order_type:OrderType,ctx:egui::Context){
         match self.reception_job_admission(
             ReceptionJob::SourceIntake,self.clipboard_busy
@@ -5873,6 +5884,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.ocr_preview_receiver=None;
                 self.ocr_processing_preview=None;
                 let intake_chat = self.clipboard_chat.take();
+                let capture_route=self.capture_route.take();
                 if self.clipboard_cancel.swap(false, Ordering::AcqRel) {
                     // User cancellation wins even if a completed OCR result
                     // raced with the Cancel click. Never open the review.
@@ -5899,6 +5911,13 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 "발주 원문은 최대 20,000자까지 입력할 수 있습니다.".into()
                             );
                             return;
+                        }
+                        if let Some(route)=capture_route {
+                            if !self.reception_metadata_ready || !intake_routes(&self.business_directory).contains(&route) {
+                                self.clipboard_error=Some("판매경로가 변경되었습니다. 다시 선택해 주세요.".into());
+                                return;
+                            }
+                            if !self.prepare_intake_route(&route,ctx){return;}
                         }
                         // Wait for manual comparison and approval. No write yet.
                         let texture=ctx.load_texture(
@@ -5940,6 +5959,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 self.ocr_processing = false;
                 self.ocr_preview_receiver=None;
                 self.ocr_processing_preview=None;
+                self.capture_route=None;
                 self.clipboard_chat = None;
                 self.finish_folder_intake(Some("이미지 접수 작업이 중단되었습니다.".into()));
                 if self.clipboard_cancel.swap(false, Ordering::AcqRel) {
@@ -13689,6 +13709,25 @@ mod reception_workflow_admission_integration_tests {
         assert!(!workflow_write_admission(None,false,false,false));
         assert!(!workflow_write_admission(Some(7),true,false,false));
         assert!(!workflow_write_admission(Some(7),false,false,true));
+    }
+
+    #[test]
+    fn capture_cancel_preserves_active_draft_and_source(){
+        let ctx=egui::Context::default();
+        let mut app=app();
+        app.raw_source="기존 발주".into();
+        let before=(app.active_id.clone(),app.drafts.len());
+        app.capture_route=Some(IntakeRoute{label:"test".into(),kind:OrderType::Agency,directory:("b".into(),"c".into())});
+        let (tx,rx)=mpsc::channel();
+        app.clipboard_receiver=Some(rx);
+        app.clipboard_busy=true;
+        app.ocr_processing=true;
+        tx.send((OrderType::Agency,Err("OCR_CANCELLED".into()))).unwrap();
+        app.poll_clipboard_intake(&ctx);
+        assert_eq!(before,(app.active_id.clone(),app.drafts.len()));
+        assert_eq!(app.raw_source,"기존 발주");
+        assert!(app.capture_route.is_none() && !app.clipboard_busy && !app.ocr_processing);
+        assert!(app.ocr_review.is_none() && app.clipboard_error.is_none());
     }
 
     #[test]

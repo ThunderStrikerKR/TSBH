@@ -47,3 +47,9 @@ Windows x64 개발 PC에서 현행 [Windows egui 배포 규격](windows-egui-rel
 - 같은 Windows 세션에서 분리 시험 시 합성 키로는 관련 프로세스를 관찰하지 못했고 ms-screenclip: 직접 호출은 ScreenClippingHost 시작을 확인했다. 이 세션에서 전경 창은 식별할 수 없었으므로 사용자 환경의 최초 발생 시점과 화면 표시 여부는 미확정이다.
 - clipboard_intake::capture_screen_region에서 ShellExecuteW 결과가 32 이하이면 대기 전에 오류를 반환한다. begin_region_capture의 창 복원, 새 이미지 판별, Esc 취소, 분석 경로는 유지한다. 오류 경계 단위 검사 통과.
 - WINDOWS/VISUAL 미검증 항목은 실제 판매경로 클릭 후 영역 표시, Esc 복원 및 선택한 이미지의 분석 검토창 진입이다. 실행 요청 수락만으로 화면 표시 성공을 판정하지 않는다.
+
+## 2026-12-17 화면 캡처 취소 및 접수 보존
+
+- 기준 main 3fe7c2a2f. start_intake_route에서 캡처 전 새 접수 생성과 저장을 보류하고, poll_clipboard_intake가 유효한 분석 결과를 받은 뒤 판매경로를 재검사하여 접수를 준비한다. 취소와 실패 시 보류한 경로를 버린다.
+- Esc 또는 취소 요청은 즉시 처리한다. 호출 전부터 보이던 창을 제외하고 새 Windows 캡처 창을 관측한 후 사라지면 이미지 게시 지연을 고려해 800ms 대기한다. 이미지가 없으면 OCR_CANCELLED로 반환하고 기존 RegionCaptureRestore로 복원한다. 창을 식별할 수 없거나 다른 캡처 창이 계속 보이는 경우 기존 75초 제한이 적용될 수 있다.
+- 회귀 검사 대상은 창 표시 전 대기, 일시적인 사라짐, 닫기 판정, 취소 시 접수 및 원문 보존이다. 실제 Windows 판매경로 클릭 → Esc/X → 창 위치와 최대화 상태 및 입력 보존, 정상 선택 → 분석 검토는 실화면 확인 전까지 미검증이다.

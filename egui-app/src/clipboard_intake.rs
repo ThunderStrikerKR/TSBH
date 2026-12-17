@@ -466,6 +466,74 @@ fn selector_rejects_shell_errors_before_waiting_for_an_image() {
     assert!(check_selector_launch(33).is_ok());
 }
 
+// Observe visible clipping windows, not the lifetime of the resident host.
+#[cfg(windows)]
+fn clipping_windows() -> Vec<isize> {
+    #[link(name="user32")]
+    unsafe extern "system" {
+        fn EnumWindows(callback:Option<unsafe extern "system" fn(isize,isize)->i32>, data:isize)->i32;
+        fn IsWindowVisible(hwnd:isize)->i32;
+        fn GetWindowThreadProcessId(hwnd:isize,pid:*mut u32)->u32;
+        fn IsIconic(hwnd:isize)->i32;
+    }
+    #[link(name="kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access:u32,inherit:i32,id:u32)->isize;
+        fn QueryFullProcessImageNameW(handle:isize,flags:u32,path:*mut u16,len:*mut u32)->i32;
+        fn CloseHandle(handle:isize)->i32;
+    }
+    unsafe extern "system" fn visit(hwnd:isize,data:isize)->i32 {
+        // SAFETY: EnumWindows calls this synchronously with a live Vec pointer.
+        unsafe {
+            if IsWindowVisible(hwnd)==0 || IsIconic(hwnd)!=0 {return 1;}
+            let mut pid=0;
+            GetWindowThreadProcessId(hwnd,&mut pid);
+            let handle=OpenProcess(0x1000,0,pid);
+            if handle==0 {return 1;}
+            let mut path=[0u16;1024];
+            let mut len=path.len() as u32;
+            let ok=QueryFullProcessImageNameW(handle,0,path.as_mut_ptr(),&mut len);
+            CloseHandle(handle);
+            if ok!=0 {
+                let name=String::from_utf16_lossy(&path[..len as usize]);
+                let exe=name.rsplit('\\').next().unwrap_or("");
+                if exe.eq_ignore_ascii_case("ScreenClippingHost.exe")
+                    || exe.eq_ignore_ascii_case("SnippingTool.exe") {
+                    (*(data as *mut Vec<isize>)).push(hwnd);
+                }
+            }
+            1
+        }
+    }
+    let mut found=Vec::<isize>::new();
+    unsafe {EnumWindows(Some(visit),std::ptr::addr_of_mut!(found) as isize);}
+    found
+}
+
+#[cfg(any(windows,test))]
+#[derive(Default)]
+struct ClipVisibility { last_visible_ms:Option<u128> }
+
+#[cfg(any(windows,test))]
+impl ClipVisibility {
+    fn closed(&mut self,visible:bool,now_ms:u128)->bool {
+        if visible {self.last_visible_ms=Some(now_ms);}
+        // A successful snip can publish its clipboard image after the overlay closes.
+        self.last_visible_ms.is_some_and(|last|now_ms.saturating_sub(last)>=800)
+    }
+}
+
+#[test]
+fn capture_close_requires_observed_window_and_allows_delayed_image(){
+    let mut state=ClipVisibility::default();
+    assert!(!state.closed(false,3000));
+    assert!(!state.closed(true,3100));
+    assert!(!state.closed(false,3800));
+    assert!(!state.closed(true,3900));
+    assert!(!state.closed(false,4699));
+    assert!(state.closed(false,4700));
+}
+
 /// Start Windows' native region selector directly, and accept ONLY
 /// an image produced after this request. Unlike clipboard paste, this
 /// operation is available even when the clipboard starts completely empty.
@@ -483,7 +551,9 @@ pub fn capture_screen_region(
     let original=clipboard_sequence()
         .ok_or("Windows 클립보드 변경 상태를 확인할 수 없습니다.")?;
     if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into());}
+    let existing=clipping_windows();
     launch_region_selector()?;
+    let mut visibility=ClipVisibility::default();
     let started=Instant::now();
     let mut esc_released=unsafe{
         (GetAsyncKeyState(VK_ESCAPE) as u16&0x8000)==0
@@ -508,6 +578,10 @@ pub fn capture_screen_region(
                 }
                 Err(_)=>{ /* Native snip can publish the image asynchronously. */ }
             }
+        }
+        let visible=clipping_windows().iter().any(|hwnd|!existing.contains(hwnd));
+        if visibility.closed(visible,started.elapsed().as_millis()){
+            return Err("OCR_CANCELLED".into());
         }
         std::thread::sleep(Duration::from_millis(35));
     }
