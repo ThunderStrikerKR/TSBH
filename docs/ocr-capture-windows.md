@@ -40,3 +40,10 @@ Windows x64 개발 PC에서 현행 [Windows egui 배포 규격](windows-egui-rel
 - 지정 폴더의 자동 OCR 감시는 이번 배포 변경 범위에 포함되지 않습니다.
 
 기술 근거: [PaddleOCR 공식 OCR 모델 경로 가이드](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/pipeline_usage/OCR.en.md), [PaddlePaddle 3.2.0 Windows 패키지](https://pypi.org/project/paddlepaddle/3.2.0/).
+
+## 2026-12-17 발주원문 화면 캡처 실행 경로
+
+- 기준 main 051fb3c5f. 접수 → 화면 캡처 → 판매경로 선택 → 창 최소화 이후 도구가 열리지 않는 사례. 최초 egui 구현 7c0f88baa와 같은 키 입력 합성 경로로, 호출 성공 여부를 확인하지 못했다.
+- 같은 Windows 세션에서 분리 시험 시 합성 키로는 관련 프로세스를 관찰하지 못했고 ms-screenclip: 직접 호출은 ScreenClippingHost 시작을 확인했다. 이 세션에서 전경 창은 식별할 수 없었으므로 사용자 환경의 최초 발생 시점과 화면 표시 여부는 미확정이다.
+- clipboard_intake::capture_screen_region에서 ShellExecuteW 결과가 32 이하이면 대기 전에 오류를 반환한다. begin_region_capture의 창 복원, 새 이미지 판별, Esc 취소, 분석 경로는 유지한다. 오류 경계 단위 검사 통과.
+- WINDOWS/VISUAL 미검증 항목은 실제 판매경로 클릭 후 영역 표시, Esc 복원 및 선택한 이미지의 분석 검토창 진입이다. 실행 요청 수락만으로 화면 표시 성공을 판정하지 않는다.

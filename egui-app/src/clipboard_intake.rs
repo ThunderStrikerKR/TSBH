@@ -435,7 +435,38 @@ pub fn read() -> Result<ClipboardPayload, String> {
     Err("클립보드에 접수할 텍스트 또는 이미지가 없습니다.".into())
 }
 
-/// Start Windows' native region selector (Win+Shift+S), and accept ONLY
+#[cfg(windows)]
+fn launch_region_selector() -> Result<(), String> {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(hwnd: isize, operation: *const u16, file: *const u16,
+            parameters: *const u16, directory: *const u16, show: i32) -> isize;
+    }
+    let uri: Vec<u16> = "ms-screenclip:\0".encode_utf16().collect();
+    let null = std::ptr::null();
+    // SAFETY: uri is NUL-terminated and remains alive through the call.
+    let status = unsafe { ShellExecuteW(0, null, uri.as_ptr(), null, null, 1) };
+    check_selector_launch(status)
+}
+
+#[cfg(windows)]
+fn check_selector_launch(status: isize) -> Result<(), String> {
+    if status <= 32 {
+        return Err(format!("Windows 캡처 도구를 열 수 없습니다. (오류 {status})"));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn selector_rejects_shell_errors_before_waiting_for_an_image() {
+    for code in [0, 2, 5, 31, 32] {
+        assert!(check_selector_launch(code).is_err());
+    }
+    assert!(check_selector_launch(33).is_ok());
+}
+
+/// Start Windows' native region selector directly, and accept ONLY
 /// an image produced after this request. Unlike clipboard paste, this
 /// operation is available even when the clipboard starts completely empty.
 /// Escape, the explicit OCR cancel button, and a 75-second timeout leave the
@@ -446,25 +477,13 @@ pub fn capture_screen_region(
 )->Result<(ClipboardImage,Option<u32>),String>{
     #[link(name="user32")]
     unsafe extern "system" {
-        fn keybd_event(key:u8,scan:u8,flags:u32,extra:usize);
         fn GetAsyncKeyState(key:i32)->i16;
     }
-    const RELEASE:u32=0x0002;
-    const VK_WIN:u8=0x5B;
-    const VK_SHIFT:u8=0x10;
-    const VK_S:u8=0x53;
     const VK_ESCAPE:i32=0x1B;
     let original=clipboard_sequence()
         .ok_or("Windows 클립보드 변경 상태를 확인할 수 없습니다.")?;
     if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into());}
-    unsafe {
-        keybd_event(VK_WIN,0,0,0);
-        keybd_event(VK_SHIFT,0,0,0);
-        keybd_event(VK_S,0,0,0);
-        keybd_event(VK_S,0,RELEASE,0);
-        keybd_event(VK_SHIFT,0,RELEASE,0);
-        keybd_event(VK_WIN,0,RELEASE,0);
-    }
+    launch_region_selector()?;
     let started=Instant::now();
     let mut esc_released=unsafe{
         (GetAsyncKeyState(VK_ESCAPE) as u16&0x8000)==0
