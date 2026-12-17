@@ -98,6 +98,24 @@ pub(crate) fn action_with_min_width(
     action_with_palette(ui, label, role, enabled, min_width, false,None,None,false)
 }
 
+/// A file name must not expand its pane; retain the full name in the shared overflow tooltip.
+pub(crate) fn file_selection_action(ui:&mut Ui,name:&str,enabled:bool)->Response{
+    let width=ui.available_width().min((ui.clip_rect().right()-ui.cursor().left()).max(0.0)).floor();
+    let role=ButtonRole::Standard;
+    let text=if registry_action_width(ui,name,role,0.0)<=width {
+        name.to_owned()
+    }else{
+        let mut cuts:Vec<_>=name.char_indices().map(|(index,_)|index).collect();
+        cuts.dedup();
+        let fitting=cuts.partition_point(|&end|
+            registry_action_width(ui,&format!("{}…",&name[..end]),role,0.0)<=width);
+        let end=fitting.checked_sub(1).map(|index|cuts[index]).unwrap_or(0);
+        format!("{}…",&name[..end])
+    };
+    let response=action_with_min_width(ui,&text,role,enabled,width);
+    crate::ui_primitives::shortened_text_tooltip(response,&text,name)
+}
+
 /// Actions embedded in colored review cards retain their original role geometry
 /// and hover behavior, but use the shared white action palette when enabled.
 pub(crate) fn review_action(ui: &mut Ui, label: &str, role: ButtonRole, enabled: bool) -> Response {

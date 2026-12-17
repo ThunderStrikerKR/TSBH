@@ -195,10 +195,10 @@ enum IntakeMethod{
 }
 impl IntakeMethod{
     const ALL:[Self;4]=[Self::Clipboard,Self::Folder,Self::Capture,Self::Direct];
-    const LABELS:[&str;4]=["클립보드","이미지 수신","화면 캡처","직접 입력"];
+    const LABELS:[&str;4]=["클립보드","파일 수신","화면 캡처","직접 입력"];
     const DESCRIPTIONS:[&str;4]=[
         "복사한 텍스트와 이미지를 자동으로 구분해 인식합니다.",
-        "새 발주서 이미지를 자동 인식하고 검토합니다.",
+        "판매 경로를 고른 뒤 목록에서 인식할 파일을 선택하세요.",
         "화면에서 지정한 영역의 이미지를 인식합니다.",
         "상품과 주문 정보를 직접 입력합니다.",
     ];
@@ -1213,6 +1213,7 @@ struct BandoEgui {
     folder_intake_requested:bool,
     intake_method:IntakeMethod,
     folder_retry_target:Option<(String,OrderType,Option<String>)>,
+    folder_retry_candidate:Option<folder_image_inbox::Candidate>,
     folder_inflight:Option<FolderIntake>,
     // One reception-wide revision check owns metadata invalidation.
     reception_metadata_read:screen_refresh::ReadRefresh<(Option<u64>,Option<gateway::ReceptionMetadata>)>,
@@ -1367,6 +1368,7 @@ impl BandoEgui {
             folder_intake_requested:false,
             intake_method:IntakeMethod::default(),
             folder_retry_target:None,
+            folder_retry_candidate:None,
             folder_inflight:None,
             reception_metadata_read:Default::default(),
             reception_metadata_last_probe:None,
@@ -1600,6 +1602,7 @@ impl BandoEgui {
                                 if self.inbox_folder_path!=path{
                                     self.inbox_folder_path=path;
                                     self.inbox_folder_open_error=None;
+                                    self.reset_folder_selection(ctx);
                                 }
                                 self.inbox_folder_loaded=true;
                                 self.inbox_folder_error=None;
@@ -2317,8 +2320,7 @@ impl BandoEgui {
         self.inline_editor=None;
         self.item_editor=None;
         self.product_picker=None;
-        self.folder_intake_requested=false;
-        self.folder_retry_target=None;
+        self.reset_folder_selection(ctx);
         self.active_id = Some(item.id);
         self.requested_recipient_focus=None;
         self.raw_source = item.raw;
@@ -4954,9 +4956,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
 
     fn new_reception_from_button(&mut self,ctx:&egui::Context){
         if self.new_reception(ctx){
-            self.folder_intake_requested=false;
-            self.folder_retry_target=None;
-            self.folder_watch.sync(None,ctx);
+            self.reset_folder_selection(ctx);
             ctx.request_repaint();
         }
     }
@@ -4967,9 +4967,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         Some((id.to_owned(),self.order_type,row.sales_channel_id.clone()))
     }
 
+    fn reset_folder_selection(&mut self,ctx:&egui::Context){
+        self.folder_intake_requested=false;
+        self.folder_retry_target=None;
+        self.folder_retry_candidate=None;
+        self.folder_watch.retry();
+        ctx.request_repaint();
+    }
+
     fn request_folder_intake(&mut self,ctx:&egui::Context){
         if let Some(target)=self.folder_target(){
             self.folder_retry_target=Some(target);
+            self.folder_retry_candidate=None;
             self.folder_watch.retry_once();
             self.folder_intake_requested=true;
             ctx.request_repaint();
@@ -4988,7 +4997,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             IntakeMethod::Folder=>self.inbox_folder_path.is_some()&&self.inbox_folder_error.is_none(),
             IntakeMethod::Capture|IntakeMethod::Direct=>true,
         };
-        if !available||self.clipboard_busy||self.folder_intake_requested{return;}
+        if !available||self.clipboard_busy||self.folder_scan_pending(){return;}
         let job=if method==IntakeMethod::Direct{ReceptionJob::ManualWorkspace}else{ReceptionJob::SourceIntake};
         if self.reception_job_admission(job,false)!=JobAdmission::Start{return;}
         if !self.new_reception(ctx){return;}
@@ -5001,7 +5010,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         row.pricing_preview=None;
         row.working_synced=false;
         self.order_type=route.kind;
-        self.folder_retry_target=None;
+        self.reset_folder_selection(ctx);
         self.clear_source_analysis();
         self.queue_source_save();
         if self.source_save_error.is_some(){return;}
@@ -5521,6 +5530,30 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }
     }
+    fn folder_scan_pending(&self)->bool{
+        self.folder_intake_requested&&self.folder_watch.snapshot().is_none()
+    }
+
+    fn folder_route_label(&self)->Option<String>{
+        let row=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))?;
+        intake_routes(&self.business_directory).into_iter().find(|route|
+            route.kind==self.order_type&&row.business_id.as_deref()==Some(route.directory.0.as_str())
+                &&row.sales_channel_id.as_deref()==Some(route.directory.1.as_str()))
+            .map(|route|route.label)
+    }
+
+    fn folder_job_ready(&self)->bool{
+        self.page==Page::Reception&&self.intake_method==IntakeMethod::Folder&&self.reception_metadata_ready
+            &&self.inbox_folder_loaded&&self.inbox_folder_error.is_none()&&self.inbox_folder_path.is_some()
+            &&self.folder_retry_target.is_some()&&self.folder_retry_target==self.folder_target()
+            &&self.workflow_ui.selection.is_none()&&!self.source_editing&&!self.direct_source_entry
+            &&self.raw_source.trim().is_empty()&&self.source_save_error.is_none()
+            &&!self.reception_metadata_read.pending()&&!self.workflow_read.required()
+            &&!self.clipboard_busy&&self.folder_inflight.is_none()&&!self.reception_modal_open()
+            &&matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start)
+            &&self.folder_route_label().is_some()
+    }
+
     fn poll_folder_intake(&mut self,ctx:&egui::Context){
         // Remote gateways do not own this PC's isolated source transaction.
         let local=std::env::var("BANDO_HUB_GATEWAY").unwrap_or_else(|_|"local".into()).trim().eq_ignore_ascii_case("local");
@@ -5530,38 +5563,42 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&!self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|row|row.id==id))
                 .is_some_and(|row|row.manual_model.is_some());
         if !initial||self.clipboard_busy||self.ocr_review.is_some()||
-            self.folder_retry_target.as_ref()!=self.folder_target().as_ref(){
+            self.folder_retry_target.as_ref()!=self.folder_target().as_ref()
+            ||(!cfg!(test)&&(!cfg!(windows)||!local||self.inbox_folder_error.is_some()||self.inbox_folder_path.is_none())){
             self.folder_intake_requested=false;
         }
         let enabled=cfg!(windows)&&!cfg!(test)&&local&&initial&&self.folder_intake_requested
             &&self.reception_metadata_ready&&self.inbox_folder_loaded&&self.inbox_folder_error.is_none();
         self.folder_watch.sync(if enabled{self.inbox_folder_path.as_deref()}else{None},ctx);
         self.folder_watch.poll();
-        if self.folder_watch.single_attempt_finished(){
-            let error=self.folder_watch.error().map(str::to_owned);
-            self.folder_intake_requested=false;
-            self.folder_watch.sync(None,ctx);
-            self.folder_watch.defer(error);
-            return;
-        }
         if self.folder_inflight.is_some()&&!self.folder_intake_valid(){
             self.clipboard_cancel.store(true,Ordering::Release);
             self.ocr_review=None;self.discard_ocr_confirm=false;
             self.finish_folder_intake(Some("접수 대상 또는 수신 폴더가 변경되었습니다. 다시 확인하세요.".into()));
         }
-        if !enabled||self.reception_metadata_read.pending()||self.folder_inflight.is_some()
-            ||self.clipboard_busy||self.reception_modal_open()||self.source_editing
-            ||self.direct_source_entry||!self.raw_source.trim().is_empty()||self.source_save_error.is_some()
-            ||self.workflow_read.required()
-            ||!matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start){
-            return;
+    }
+
+    fn select_folder_file(&mut self,key:&str,ctx:&egui::Context){
+        if !self.folder_intake_requested{return;}
+        if let Some(candidate)=self.folder_watch.selected(key){
+            self.begin_folder_candidate(candidate,ctx);
         }
-        let Some(candidate)=self.folder_watch.take() else{return;};
+    }
+
+    fn retry_folder_file(&mut self,ctx:&egui::Context){
+        if self.folder_watch.retry_available() && !self.folder_scan_pending(){
+            if let Some(candidate)=self.folder_retry_candidate.clone(){
+                self.begin_folder_candidate(candidate,ctx);
+            }
+        }
+    }
+
+    fn begin_folder_candidate(&mut self,candidate:folder_image_inbox::Candidate,ctx:&egui::Context){
+        if !self.folder_job_ready(){return;}
         let Some(configured)=self.inbox_folder_path.clone() else{return;};
-        // One OCR attempt at a time; no scan while reviewing. Explicit new
-        // order or retry starts the next scan, never application startup.
+        self.folder_retry_candidate=Some(candidate.clone());
         self.folder_intake_requested=false;
-        self.folder_watch.sync(None,ctx);
+        self.folder_watch.retry();
         let order_type=self.order_type;
         self.folder_inflight=Some(FolderIntake{candidate:candidate.clone(),configured,active_id:self.active_id.clone(),order_type});
         // Folder images have no verified Kakao sender or clipboard sequence.
@@ -5574,7 +5611,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         self.ocr_processing_preview=None;
         let ctx=ctx.clone();
         std::thread::spawn(move||{
-            let result=candidate.decode().and_then(|image|{
+            let result=(||{
+                if crate::preview_store::PreviewStore::initialize()?.folder_image_accepted(&candidate.key)?{
+                    return Err("이미 접수한 파일입니다. 판매 경로 버튼을 눌러 목록을 다시 확인하세요.".into());
+                }
+                candidate.decode()
+            })().and_then(|image|{
                 if cancelled.load(Ordering::Acquire){return Err("OCR_CANCELLED".into());}
                 let _=preview_tx.send(clipboard_intake::preview_thumbnail(&image,640));
                 ctx.request_repaint();
@@ -7518,9 +7560,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let inbox_path = self.inbox_folder_path.clone();
         let inbox_loaded = self.inbox_folder_loaded;
         let inbox_load_error = self.inbox_folder_error.clone().or_else(||self.folder_watch.error().map(str::to_owned));
-        let folder_retry_available=self.folder_watch.retry_available()&&!self.clipboard_busy&&self.folder_inflight.is_none()
-            && self.folder_retry_target.is_some()&&self.folder_retry_target.as_ref()==self.folder_target().as_ref();
+        let folder_can_choose=self.intake_method==IntakeMethod::Folder&&self.folder_job_ready();
+        let folder_retry_available=self.folder_watch.retry_available()&&self.folder_retry_candidate.is_some()
+            &&folder_can_choose&&!self.folder_scan_pending();
         let mut folder_retry_requested=false;
+        let mut folder_file_requested=None;
         let mut inbox_open_request: Option<String> = None;
         let mut inbox_copy_request: Option<String> = None;
         let has_direct_input=self.active_id.as_deref()
@@ -7969,9 +8013,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         );
                         intake.add_space(theme::SPACE_8);
                         let routes=intake_routes(&self.business_directory);
-                        let enabled=!self.clipboard_busy&&!self.folder_intake_requested&&match self.intake_method{
+                        let enabled=!self.clipboard_busy&&!self.folder_scan_pending()&&match self.intake_method{
                             IntakeMethod::Clipboard=>can_receive_clipboard,
-                            IntakeMethod::Folder=>inbox_path.is_some()&&inbox_load_error.is_none(),
+                            IntakeMethod::Folder=>inbox_path.is_some()&&self.inbox_folder_error.is_none(),
                             IntakeMethod::Capture|IntakeMethod::Direct=>true,
                         };
                         // One shared row for every tab. Wrapping is owned by
@@ -7994,7 +8038,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         if self.intake_method==IntakeMethod::Folder{
                         crate::ui_primitives::section_divider(intake);
                         let folder_heading=crate::composite_reception::intake_heading(
-                            intake,"폴더 자동 인식"
+                            intake,"수신 파일"
                         );
                         // C-type automatic failure: only surface it while the
                         // corresponding feature is visible in Reception. The
@@ -8006,22 +8050,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             intake.ctx(),"reception.folder.error","reception.folder",
                             floating_notice::Tone::Error,inbox_load_error.as_deref()
                         );
-                        let folder_message=if inbox_path.is_some(){
-                            Some("새 발주서 이미지를 자동 인식하고 검토합니다.")
-                        }else if inbox_load_error.is_some(){
-                            None
-                        }else if !inbox_loaded{
-                            Some("저장된 수신 폴더 설정을 확인하고 있습니다.")
-                        }else{
-                            Some("설정 · 파일 관리에서 발주 이미지 수신 폴더를 지정하세요.")
-                        };
-                        // Plain guidance is not an emphasized status message.
-                        // Keep the message readable at narrow widths and preserve
-                        // the action footprint while the folder is not configured.
-                        crate::composite_reception::intake_description(
-                            intake,folder_message.unwrap_or(" ")
-                        );
-                        intake.add_space(theme::SPACE_8);
                         let configured=inbox_path.is_some();
                         let (copy,open,retry)=intake.scope_builder(if configured{UiBuilder::new()}else{UiBuilder::new().invisible()},|buttons|{
                             crate::ui_layout::apply_spacing_role(buttons,crate::ui_layout::SpacingRole::WrappedActions);
@@ -8055,6 +8083,46 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         }
                         if retry.clicked(){folder_retry_requested=true;}
                         intake.add_space(theme::SPACE_8);
+                        if inbox_path.is_none(){
+                            if inbox_load_error.is_none(){
+                                let message=if inbox_loaded{"설정 · 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."}
+                                    else{"저장된 수신 폴더 설정을 확인하고 있습니다."};
+                                crate::composite_reception::intake_description(intake,message);
+                            }
+                        }else if self.folder_intake_requested{
+                            if let Some(label)=self.folder_route_label(){
+                                if let Some(files)=self.folder_watch.snapshot(){
+                                    if files.len()==0 {
+                                        if inbox_load_error.is_none(){
+                                            crate::composite_reception::intake_description(intake,
+                                                "읽을 수 있는 새 파일이 없습니다. 파일을 넣은 뒤 판매 경로를 다시 누르세요.");
+                                        }
+                                    }else{
+                                        crate::composite_reception::intake_description(
+                                            intake,&format!("{label} · {}개 · 인식할 파일 선택",files.len())
+                                        );
+                                        for file in files {
+                                            let name=file.file_name();
+                                            let response=intake.push_id(&file.key,|row|
+                                                crate::button::file_selection_action(row,&name,folder_can_choose)
+                                            ).inner;
+                                            if response.clicked(){folder_file_requested=Some(file.key.clone());}
+                                        }
+                                    }
+                                }else{
+                                    crate::composite_reception::intake_description(
+                                        intake,&format!("{label} · 수신 폴더 확인 중…")
+                                    );
+                                }
+                            }else{
+                                crate::composite_reception::intake_description(intake,
+                                    "판매 경로 설정이 변경되었습니다. 판매 경로를 다시 선택하세요.");
+                            }
+                        }else if !folder_retry_available&&inbox_load_error.is_none(){
+                            crate::composite_reception::intake_description(intake,
+                                "판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG·JPG·BMP를 지원합니다.");
+                        }
+                        intake.add_space(theme::SPACE_8);
                         }
                     });
             }
@@ -8064,7 +8132,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // Explorer could not open it. Copy always uses the full saved path.
         if cancel_ocr_requested{self.cancel_image_analysis(ui.ctx());}
         if folder_retry_requested&&folder_retry_available{
-            self.request_folder_intake(ui.ctx());
+            self.retry_folder_file(ui.ctx());
+        }
+        if let Some(key)=folder_file_requested{
+            self.select_folder_file(&key,ui.ctx());
         }
         if let Some(path) = inbox_copy_request {
             if floating_notice::copy_text(ui.ctx(),"clipboard.copy","수신 폴더 경로",Ok(path)){

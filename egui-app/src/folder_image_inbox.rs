@@ -51,6 +51,9 @@ pub(crate) struct Candidate{root:PathBuf,path:PathBuf,pub key:String}
 impl Candidate{
     pub(crate) fn inbox(&self)->String{self.root.to_string_lossy().into_owned()}
     pub(crate) fn source_path(&self)->String{self.path.to_string_lossy().into_owned()}
+    pub(crate) fn file_name(&self)->String{
+        self.path.file_name().map(|name|name.to_string_lossy().into_owned()).unwrap_or_default()
+    }
     #[cfg(test)]
     pub(crate) fn synthetic(root:PathBuf,key:String)->Self{
         Self{path:root.join("synthetic.png"),root,key}
@@ -114,7 +117,12 @@ impl Watch{
             }
         }
     }
-    pub(crate) fn take(&mut self)->Option<Candidate>{self.queue.pop_front()}
+    pub(crate) fn snapshot(&self)->Option<impl ExactSizeIterator<Item=&Candidate>>{
+        (self.single_attempt&&self.folder.is_some()&&self.receiver.is_none()).then(||self.queue.iter())
+    }
+    pub(crate) fn selected(&self,key:&str)->Option<Candidate>{
+        self.snapshot()?.find(|item|item.key==key).cloned()
+    }
     pub(crate) fn defer(&mut self,error:Option<String>){
         self.deferred=true;
         if let Some(error)=error{self.error=Some(error);}
@@ -126,11 +134,6 @@ impl Watch{
     }
     pub(crate) fn retry_once(&mut self){
         self.retry();self.single_attempt=true;
-    }
-    // A disconnected one-shot worker may still have queued a stable image.
-    // End the request only after all delivered candidates have been consumed.
-    pub(crate) fn single_attempt_finished(&self)->bool{
-        self.single_attempt&&self.folder.is_some()&&self.receiver.is_none()&&self.queue.is_empty()
     }
 }
 impl Drop for Watch{fn drop(&mut self){self.stop();}}
@@ -1413,23 +1416,30 @@ mod folder_image_inbox_tests{
         assert!(watch.error().is_none());
     }
     #[test]
-    fn one_shot_retry_finishes_only_after_worker_and_queue_are_drained(){
+    fn one_shot_lists_all_files_and_resolves_only_the_explicit_selection(){
         let mut watch=Watch::default();
         watch.retry_once();
-        assert!(!watch.single_attempt_finished());
+        assert!(watch.snapshot().is_none());
         watch.folder=Some("synthetic".into());
         let (tx,rx)=mpsc::channel();
         watch.receiver=Some(rx);
-        assert!(!watch.single_attempt_finished());
-        let item=Candidate::synthetic(PathBuf::from("synthetic"),"a".repeat(64));
-        tx.send(Ok(item)).unwrap();
+        let root=PathBuf::from("synthetic");
+        let first=Candidate{root:root.clone(),path:root.join("01.png"),key:"a".repeat(64)};
+        let second=Candidate{root:root.clone(),path:root.join("02.png"),key:"b".repeat(64)};
+        tx.send(Ok(first.clone())).unwrap();
+        watch.poll();
+        assert!(watch.snapshot().is_none());
+        assert!(watch.selected(&first.key).is_none());
+        tx.send(Ok(second.clone())).unwrap();
         drop(tx);
         watch.poll();
-        assert!(!watch.single_attempt_finished());
-        assert!(watch.take().is_some());
-        assert!(watch.single_attempt_finished());
+        assert_eq!(watch.snapshot().unwrap().map(Candidate::file_name).collect::<Vec<_>>(),["01.png","02.png"]);
+        assert_eq!(watch.selected(&second.key).unwrap().source_path(),second.source_path());
+        assert!(watch.selected("missing").is_none());
+        assert_eq!(watch.snapshot().unwrap().len(),2);
         watch.retry();
-        assert!(!watch.single_attempt_finished());
+        assert!(watch.snapshot().is_none());
+        assert!(watch.selected(&second.key).is_none());
         assert!(!watch.single_attempt);
     }
 }
