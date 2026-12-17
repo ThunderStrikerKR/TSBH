@@ -196,6 +196,60 @@ fn spell(term: &str, is_model: bool) -> String {
     }
     result
 }
+// The exact matcher remains authoritative. Only ASCII catalogue model
+// codes can relax separators; keep numeric-to-numeric variant separators
+// mandatory so 709-1 never becomes 7091 or consumes "709 1개".
+const MODEL_DASHES:&str="-‐‑‒–—−";
+fn model_separator(ch:char)->bool{
+    (ch.is_whitespace()&&!matches!(ch,'\n'|'\r'|'\u{2028}'|'\u{2029}'))||MODEL_DASHES.contains(ch)
+}
+fn separator_code(term:&str)->Option<(String,String)>{
+    const OPTIONAL:&str=r"[\p{Zs}\t]*(?:[-‐‑‒–—−][\p{Zs}\t]*)?";
+    const REQUIRED:&str=r"[\p{Zs}\t]*[-‐‑‒–—−][\p{Zs}\t]*";
+    let mut key=String::new();
+    let mut prev=None::<char>;
+    let mut separated=false;
+    let mut hyphen=false;
+    let mut numeric_separator=false;
+    let mut pattern=format!("(?:BD{OPTIONAL})?");
+    for ch in term.chars(){
+        if model_separator(ch){
+            if prev.is_none(){return None;}
+            separated=true;
+            hyphen|=MODEL_DASHES.contains(ch);
+            continue;
+        }
+        if !ch.is_ascii_alphanumeric(){return None;}
+        if let Some(previous)=prev{
+            if previous.is_ascii_digit()&&ch.is_ascii_digit(){
+                // A space-only numeric junction is not a recognized code
+                // convention: it also describes a model followed by quantity.
+                if separated&&!hyphen{return None;}
+                if hyphen{pattern.push_str(REQUIRED);numeric_separator=true;}
+            }else{pattern.push_str(OPTIONAL);}
+        }
+        key.push(ch.to_ascii_uppercase());
+        pattern.push(ch);
+        prev=Some(ch);separated=false;hyphen=false;
+    }
+    let alpha=key.bytes().filter(u8::is_ascii_alphabetic).count();
+    if separated||key.len()<3||key.len()>24||(alpha==0&&!numeric_separator)||
+        (alpha==key.len()&&alpha>8){return None;}
+    Some((key,pattern))
+}
+fn separator_occurrences<'a>(text:&str,pattern:&str,cache:&'a mut TermMatches)->&'a [(usize,usize)]{
+    &cache.entry(pattern.to_owned()).or_insert_with(||{
+        term_regex(pattern).map_or_else(Default::default,|re|re.find_iter(text)
+            .map(|m|(m.start(),m.end())).partition(|&(a,b)|is_boundary(text,a,b)
+                &&!text[..a].chars().next_back().is_some_and(|c|MODEL_DASHES.contains(c))
+                &&!text[b..].chars().next().is_some_and(|c|MODEL_DASHES.contains(c))))
+    }).0
+}
+fn separator_model_matches(p:&Value,written:&str)->bool{
+    model_names(p).last().and_then(|term|separator_code(term))
+        .and_then(|(_,pattern)|term_regex(&pattern))
+        .is_some_and(|re|re.find(written).is_some_and(|m|m.start()==0&&m.end()==written.len()))
+}
 // Dynamic patterns are reusable across orders, but catalog edits must not
 // retain every historical spelling for the lifetime of the application.
 // Limits govern retention only, never whether a pattern may be matched.
@@ -616,7 +670,8 @@ fn color_compatible(p:&Value,color:Option<&str>)->bool{
 fn independent_literal_occurrences<'a>(text:&str,entries:&[Entry<'a>])->bool{
     let literal=entries.iter().filter(|e|e.priority>=2&&
         (e.priority==3||model_names(e.p).iter().any(|name|
-            model_key(name)==model_key(&text[e.span.0..e.span.1]))))
+            model_key(name)==model_key(&text[e.span.0..e.span.1]))
+            ||separator_model_matches(e.p,&text[e.span.0..e.span.1])))
         .collect::<Vec<_>>();
     // A full model/name may contain a second model spelling; retain the
     // enclosing source interpretation, rather than manufacturing a
@@ -755,8 +810,9 @@ fn name_entries<'a>(text:&str,facts:&SourceLexicalFacts,mut entries: Vec<Entry<'
                 // family choice. Keep the normal candidate competition.
                 let has_extended_model=entries.iter().any(|e|
                     e.priority>=2&&e.span.0<=start&&e.span.1>end&&
-                    model_names(e.p).iter().any(|name|
-                        model_key(name)==model_key(&text[e.span.0..e.span.1])));
+                    (model_names(e.p).iter().any(|name|
+                        model_key(name)==model_key(&text[e.span.0..e.span.1]))
+                        ||separator_model_matches(e.p,&text[e.span.0..e.span.1])));
                 if has_extended_model{
                     return entries;
                 }
@@ -954,6 +1010,7 @@ pub(super) struct Catalog<'a>{
     ps:Vec<&'a Value>,
     verified:Arc<HashSet<String>>,
     terms:Vec<Vec<(String,u8,bool)>>,
+    separator_codes:Vec<Option<(String,String)>>,
     model_index:HashMap<String,Vec<&'a Value>>,
     by_id:HashMap<&'a str,&'a Value>,
     configuration_terms:HashMap<*const Value,Vec<(&'a str,&'a str)>>,
@@ -967,6 +1024,8 @@ impl<'a> Catalog<'a>{
         let category=Arc::new(CategoryEvidence::with_membership(state,&include));
         let verified=Arc::new(verified_bases(&ps));
         let terms=ps.iter().map(|p|terms(p,&category)).collect::<Vec<_>>();
+        let separator_codes=ps.iter().map(|p|model_names(p).last().and_then(|term|
+            separator_code(term))).collect();
         let mut model_index=HashMap::<String,Vec<&Value>>::new();
         let mut by_id=HashMap::new();
         for (&p,terms) in ps.iter().zip(&terms){
@@ -987,7 +1046,7 @@ impl<'a> Catalog<'a>{
             }).collect::<Vec<_>>();
             (!terms.is_empty()).then_some((p as *const Value,terms))
         }).collect();
-        Self{category,ps,verified,terms,model_index,by_id,configuration_terms}
+        Self{category,ps,verified,terms,separator_codes,model_index,by_id,configuration_terms}
     }
     fn models(&self)->impl Iterator<Item=&str>{
         self.terms.iter().flat_map(|terms|registered_terms(terms))
@@ -1007,8 +1066,24 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
     let verified=Arc::clone(&catalog.verified);
     let mut cache=TermMatches::new();
     let mut family=Vec::new();
-    let names=ps.iter().zip(&catalog.terms).flat_map(|(&p,terms)|
+    let mut names=ps.iter().zip(&catalog.terms).flat_map(|(&p,terms)|
         evidence(text,p,terms,&verified,&mut family,&mut cache)).collect::<Vec<_>>();
+    let exact_spans=names.iter().filter(|e|e.priority>=2).map(|e|e.span).collect::<HashSet<_>>();
+    let compact=text.chars().filter(|&ch|!model_separator(ch))
+        .map(|ch|ch.to_ascii_uppercase()).collect::<String>();
+    let mut separator_spans=Vec::new();
+    for (&p,code) in ps.iter().zip(&catalog.separator_codes){
+        let Some((key,pattern))=code else{continue;};
+        if !compact.contains(key){continue;}
+        for &span in separator_occurrences(text,pattern,&mut cache){
+            // A catalogue spelling written exactly at this occurrence
+            // wins; otherwise keep all normalized candidates for review.
+            if !exact_spans.contains(&span){
+                names.push(Entry{p,priority:2,span});
+                separator_spans.push(span);
+            }
+        }
+    }
     let aliases=alias_entries(text,state,client_id,&catalog.by_id,&mut cache,&catalog.category);
     let lead_spans=ps.iter().filter_map(|p|
         all_terms(text,lead(p),true,&mut cache).first().copied()
@@ -1034,7 +1109,7 @@ pub(super) fn collect_prepared<'a>(text:&str,state:&'a Value,client_id:&str,cata
         lexical.extend(spans.iter().map(|&span|("color_word",span)));
     }
     let model_spans=catalog.models().flat_map(|name|
-        all_terms(text,name,true,&mut cache).to_vec()).collect::<Vec<_>>();
+        all_terms(text,name,true,&mut cache).to_vec()).chain(separator_spans).collect::<Vec<_>>();
     let registered_model=!model_spans.is_empty();
     let proof=qualifiers_observed(text,&model_spans,Some(&mut dependencies));
     let lower=text.to_lowercase();
@@ -2221,6 +2296,51 @@ mod option_boundary_tests {
         assert!(d.product_id.is_none());
         assert_eq!(d.candidates.len(),1);
         assert_eq!(decide("GT-1",&state,"").product_id.as_deref(),Some("a"));
+    }
+    #[test]
+    fn separator_tolerant_registered_codes_preserve_exact_codes_and_numeric_variants(){
+        let mut state=json!({"products":[
+            {"id":"bag","name":"SS-B / 가방","variants":[{"id":"bag-v"}]},
+            {"id":"stand","name":"BD 705 / 보면대","variants":[{"id":"stand-v"}]},
+            {"id":"panel","name":"BD 709-1 / 비타공 상판","variants":[{"id":"panel-v"}]}
+        ],"aliases":[]});
+        for (raw,written) in [("반도 SSB가방 2EA","SSB"),("반도 SS B 가방 2EA","SS B"),
+            ("반도 S S B 가방 2EA","S S B"),("반도 SS‑B 가방 2EA","SS‑B"),("반도 SS - B 가방 2EA","SS - B")]{
+            let d=decide(raw,&state,"");
+            assert_eq!(d.product_id.as_deref(),Some("bag"),"{raw}: {:?}",d.reason);
+            assert_eq!(d.variant_id.as_deref(),Some("bag-v"));
+            let (a,b)=d.span.unwrap();
+            assert_eq!(&raw[a..b],written);
+        }
+        for raw in ["XSSB 가방", "SSB2 가방","SSB-2 가방","SS\nB 가방","7091 2개","709 1개"]{
+            assert!(decide(raw,&state,"").product_id.is_none(),"{raw}");
+        }
+        assert_eq!(decide("709 – 1 2개",&state,"").product_id.as_deref(),Some("panel"));
+        state["products"].as_array_mut().unwrap().push(json!({"id":"exact","name":"SSB / 가방","variants":[{"id":"exact-v"}]}));
+        assert_eq!(decide("SSB가방 2EA",&state,"").product_id.as_deref(),Some("exact"));
+        assert_eq!(decide("SS-B 가방 2EA",&state,"").product_id.as_deref(),Some("bag"));
+        assert!(decide("S S B 가방 2EA",&state,"").product_id.is_none());
+    }
+    #[test]
+    fn order_analysis_recognizes_ssb_in_a_multi_recipient_order(){
+        let state=json!({"products":[
+            {"id":"bag","name":"SS-B / 가방","variants":[{"id":"bag-v"}]},
+            {"id":"stand","name":"BD 705 / 보면대","variants":[{"id":"stand-v"}]}
+        ],"aliases":[],"clients":[]});
+        let raw=concat!("안녕하세요 발주입니다\n\n",
+            "반도 SSB가방    2EA\n수령자: 김가상    010-0000-0000\n",
+            "서울특별시 중구 가상로 12\n택배 선불\n\n",
+            "반도 705 보면대    1EA\n수령자: 이가상    010-0000-0001\n",
+            "서울특별시 종로구 가상길 50\n택배 선불입니다.");
+        let result=super::super::execute("analyze_order",json!({"raw":raw,"state":state})).unwrap();
+        let rows=result["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2,"{result}");
+        let bag=rows[0]["items"].as_array().unwrap().iter()
+            .find(|item|item["productId"]=="bag").expect(&result.to_string());
+        assert_eq!(bag["variantId"],"bag-v","{result}");
+        assert_eq!(bag["quantity"],2,"{result}");
+        assert!(rows[1]["items"].as_array().unwrap().iter()
+            .any(|item|item["productId"]=="stand"&&item["quantity"]==1),"{result}");
     }
     #[test]
     fn prepared_catalog_shares_model_terms_in_original_order_and_verified_set(){
