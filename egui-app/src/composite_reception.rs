@@ -472,11 +472,28 @@ pub(crate) struct DeliveryChange{
     pub quick:Option<bool>,pub method:Option<String>,pub remote_clicked:bool,
 }
 
-// Common label column for freight and dispatch origin.
-const DELIVERY_LABEL_WIDTH:f32=84.0;
+const FREIGHT_LABEL:&str="운임";
+const DISPATCH_ORIGIN_LABEL:&str="출고지";
+// Only custom multi-origin captions need this much space. The standard form
+// must not reserve it: size once from the shared label font, not from the pane.
+const DELIVERY_LABEL_MAX_WIDTH:f32=84.0;
+
+fn delivery_label_width<'a>(ui:&Ui,freight_labels:impl IntoIterator<Item=&'a str>)->f32{
+    crate::popup::compact_worksheet_label_width(
+        ui,[FREIGHT_LABEL,DISPATCH_ORIGIN_LABEL].into_iter().chain(freight_labels),
+        DELIVERY_LABEL_MAX_WIDTH
+    )
+}
 
 pub(crate) fn reception_delivery_grid<R>(ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R)->R{
-    crate::popup::worksheet_labeled_grid(ui,DELIVERY_LABEL_WIDTH,contents)
+    reception_delivery_grid_with_freight_labels(ui,std::iter::empty(),contents)
+}
+
+pub(crate) fn reception_delivery_grid_with_freight_labels<'a,R>(
+    ui:&mut Ui,labels:impl IntoIterator<Item=&'a str>,contents:impl FnOnce(&mut Ui)->R
+)->R{
+    let width=delivery_label_width(ui,labels);
+    crate::popup::worksheet_labeled_grid(ui,width,contents)
 }
 
 /// Workflow freight rows have independent permissions: the amount can be
@@ -514,7 +531,8 @@ pub fn reception_freight_row_controls(
     let mut amount_text=amount
         .map(money_edit_text)
         .unwrap_or_else(||RECEPTION_MONEY_PENDING.to_owned());
-    crate::popup::worksheet_labeled_grid_row(ui,label,DELIVERY_LABEL_WIDTH,|line|{
+    let label_width=delivery_label_width(ui,[label]);
+    crate::popup::worksheet_labeled_grid_row(ui,label,label_width,|line|{
         line.scope(|price|{
                 // Prevent editing without greying out an already entered
                 // amount. The disabled parent Ui was dimming valid freight.
@@ -569,7 +587,8 @@ pub fn reception_freight_row_controls(
 /// narrow pane keep the options reachable on an unlabeled continuation line.
 pub(crate) fn reception_delivery_options_only(ui:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
     if options.minimum_width()<=0.0{return DeliveryChange::default();}
-    crate::popup::worksheet_labeled_grid_row(ui,"",DELIVERY_LABEL_WIDTH,|bar|delivery_option_controls(bar,options))
+    let label_width=delivery_label_width(ui,std::iter::empty());
+    crate::popup::worksheet_labeled_grid_row(ui,"",label_width,|bar|delivery_option_controls(bar,options))
 }
 
 fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
@@ -616,7 +635,8 @@ pub fn reception_item_origin_action_editable(ui:&mut Ui,dispatch_origin:Option<&
     let selected_is_available=known.is_some_and(|id|choices.iter().any(|(choice,_)|choice==id));
     let historical=known.is_some()&&!selected_is_available;
     let mut selected=None;
-    crate::popup::worksheet_labeled_grid_row(ui,"출고지",DELIVERY_LABEL_WIDTH,|row|{
+    let label_width=delivery_label_width(ui,std::iter::empty());
+    crate::popup::worksheet_labeled_grid_row(ui,DISPATCH_ORIGIN_LABEL,label_width,|row|{
         let button=|ui:&mut Ui,id:&str,label:&str,position:Option<bool>|{
             let active=known==Some(id);
             let review=active&&crate::one_touch::stage(ui).freight();
@@ -805,6 +825,57 @@ mod delivery_layout_tests{
                 let pointer=|pressed|Event::PointerButton{pos:rect.center(),button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
                 let _=paint(vec![Event::PointerMoved(rect.center()),pointer(true)]);
                 assert_eq!(paint(vec![pointer(false)]).0,change);
+            }
+        }
+    }
+
+    #[test]
+    fn freight_and_dispatch_captions_keep_left_gutter_compact(){
+        use crate::ui_test_support::{painted_text_rects,begin_component_geometry,finish_component_geometry};
+        for (width,labels) in [
+            (590.0,vec!["운임"]),
+            (760.0,vec!["공장 운임","매장 운임"]),
+            (350.0,vec!["아주 길게 지정한 첫 번째 출고지의 운임","매장 운임"]),
+        ]{
+            let ctx=test_context();
+            let mut column_width=0.0;
+            begin_component_geometry();
+            let out=ctx.run(RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,580.0))),
+                ..Default::default()
+            },|ctx|{
+                CentralPanel::default().show(ctx,|ui|{
+                    column_width=delivery_label_width(ui,labels.iter().copied());
+                    reception_delivery_grid_with_freight_labels(ui,labels.iter().copied(),|form|{
+                        for &name in &labels{
+                            reception_freight_row_controls(form,name,Some(3000),Some(false),true,true,true,false,Default::default());
+                        }
+                        reception_item_origin_action_editable(form,Some("FACTORY"),true);
+                    });
+                });
+            });
+            let geometry=finish_component_geometry(Rect::EVERYTHING);
+            let divider:Vec<_>=geometry.iter().filter(|trace|trace.role=="editor grid divider").collect();
+            assert_eq!(divider.len(),1);
+            let form_labels:Vec<_>=geometry.iter().filter(|trace|trace.role=="form label").collect();
+            let left=form_labels[0].rect.left();
+            assert!(form_labels.iter().all(|trace|
+                (trace.rect.left()-left).abs()<1.0
+                    && (trace.rect.right()+theme::MODAL_FORM_GRID_GAP*0.5-divider[0].rect.center().x).abs()<1.0
+                    && (trace.rect.width()-column_width).abs()<1.0
+            ),"width {column_width}, labels {form_labels:?}, divider {:?}",divider[0].rect);
+            assert!(column_width<=DELIVERY_LABEL_MAX_WIDTH);
+            let long_caption=labels[0];
+            let [(ink,clip)]=painted_text_rects(&out,long_caption).try_into().expect("one painted freight caption");
+            let ink:Rect=ink;
+            let clip:Rect=clip;
+            assert!(ink.left()-left<24.0,"freight caption must not drift right: {width}, {ink:?}, start {left}");
+            assert!(clip.right()<=form_labels[0].rect.right()+1.0,"caption is clipped before inputs");
+            if labels.len()==1{
+                let dispatch=painted_text_rects(&out,DISPATCH_ORIGIN_LABEL);
+                assert_eq!(dispatch.len(),1);
+                assert!(dispatch[0].0.left()-left<12.0,"dispatch caption leaves too much blank space");
+                assert!(column_width<56.0,"short labels must not reserve the multi-origin column");
             }
         }
     }

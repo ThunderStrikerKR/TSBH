@@ -1635,6 +1635,19 @@ pub(crate) fn modal_labeled_row_with_width<'a,R>(
 
 const WORKSHEET_LABEL_GRID_TAG:&str="asterism.worksheet.label_grid";
 
+/// Size a compact worksheet column with the same font as its right-aligned
+/// form labels. Limit custom captions so they cannot crowd out controls;
+/// the row renderer already clips overflow and shows its full text on hover.
+pub(crate) fn compact_worksheet_label_width<'a>(
+    ui:&Ui,labels:impl IntoIterator<Item=&'a str>,max_width:f32
+)->f32{
+    let text_width=labels.into_iter().map(|label|
+        typography::field_label_galley(ui,label).size().x
+    ).fold(0.0,f32::max);
+    (text_width.ceil()+theme::SPACE_4)
+        .min(max_width.min(ui.available_width()/3.0).max(1.0))
+}
+
 /// A contiguous worksheet form owns its row spacing and label rule once.
 pub(crate) fn worksheet_labeled_grid<R>(
     ui:&mut Ui,label_width:f32,contents:impl FnOnce(&mut Ui)->R

@@ -204,12 +204,10 @@ impl IntakeMethod{
         "",
     ];
     fn index(self)->usize{Self::ALL.iter().position(|method|*method==self).unwrap_or(0)}
-    fn needs_ocr_caution(self,clipboard:clipboard_intake::ClipboardKind)->bool{
-        match self{
-            Self::Folder|Self::Capture=>true,
-            Self::Clipboard=>matches!(clipboard,clipboard_intake::ClipboardKind::Image),
-            Self::Direct=>false,
-        }
+    // Warn before an image can be submitted. The clipboard monitor reports a
+    // snapshot, not the set of inputs this tab accepts.
+    fn needs_ocr_caution(self)->bool{
+        matches!(self,Self::Clipboard|Self::Folder|Self::Capture)
     }
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -8145,7 +8143,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 }
                             }
                         });
-                        if self.intake_method.needs_ocr_caution(self.clipboard_monitor.kind()){
+                        if self.intake_method.needs_ocr_caution(){
                             intake.add_space(theme::SPACE_12);
                             crate::composite_reception::intake_ocr_caution(intake);
                         }
@@ -8986,7 +8984,12 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             && ship.edit_allowed("recipient")
                                             && self.workflow_freight_editor.is_none()
                                             && self.confirmed_cell.is_none();
-                                        crate::composite_reception::reception_delivery_grid(contents,|contents|{
+                                        let freight_labels:Vec<_>=origins.iter().map(|origin|{
+                                            if origins.len()==1{"운임".to_owned()}
+                                            else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))}
+                                        }).collect();
+                                        crate::composite_reception::reception_delivery_grid_with_freight_labels(
+                                            contents,freight_labels.iter().map(String::as_str),|contents|{
                                             let methods=ship.recipient["_fulfillmentMethods"].as_array().map(Vec::as_slice)
                                                 .or_else(||current_method.filter(|_|ship.recipient["_quickDeliveryEditable"]!=true).map(|_|&[][..]))
                                                 .zip(current_method).map(|(methods,current)|(methods,current,controls_editable));
@@ -8998,9 +9001,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             if origins.is_empty(){
                                                 delivery=crate::composite_reception::reception_delivery_options_only(contents,options);
                                             }
-                                            for (index,origin) in origins.iter().enumerate(){
-                                                let label=if origins.len()==1{"운임".to_owned()}
-                                                    else{format!("{} 운임",crate::display_format::dispatch_location_label(&self.business_directory["settings"],origin))};
+                                            for (index,(origin,label)) in origins.iter().zip(&freight_labels).enumerate(){
                                                 let amount=ship.display_charges.get(origin)
                                                     .copied().flatten();
                                                 let amount_editable=self.gateway.workflow_write_enabled()
@@ -9014,7 +9015,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                         e.group_id.as_str()==group.id.as_str() && e.shipment_id.as_str()==ship.id.as_str() &&
                                                         e.origin.as_str()==origin.as_str());
                                                 let freight_actions=crate::composite_reception::reception_freight_row_controls(
-                                                    contents,&label,amount,collect_visible.then_some(ship.collect),
+                                                    contents,label,amount,collect_visible.then_some(ship.collect),
                                                     amount_editable,collect_visible,controls_editable,(ship.freight_exempt,required_freight,editing_freight,group.is_direct_shipment(),ship.recipient["quickDelivery"]==true),
                                                     if index==0{options}else{Default::default()}
                                                 );
@@ -13290,14 +13291,33 @@ mod reception_workflow_admission_integration_tests {
     }
 
     #[test]
-    fn ocr_caution_distinguishes_images_from_exact_text_entry(){
-        use clipboard_intake::ClipboardKind::{Empty,Image,Text};
-        assert!(IntakeMethod::Folder.needs_ocr_caution(Empty));
-        assert!(IntakeMethod::Capture.needs_ocr_caution(Empty));
-        assert!(IntakeMethod::Clipboard.needs_ocr_caution(Image));
-        assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Text));
-        assert!(!IntakeMethod::Clipboard.needs_ocr_caution(Empty));
-        assert!(!IntakeMethod::Direct.needs_ocr_caution(Image));
+    fn image_capable_reception_tabs_paint_caution_before_any_image_is_available(){
+        use crate::ui_test_support::{painted_text_rects,test_context};
+        let message="이미지 분석기는 글자를 잘못 읽을 수 있습니다. 적용 전에 반드시 원본 이미지와 대조하세요.";
+        for method in IntakeMethod::ALL{
+            let ctx=test_context();
+            let mut app=BandoEgui::default();
+            app.intake_method=method;
+            assert_eq!(app.clipboard_monitor.kind(),clipboard_intake::ClipboardKind::Empty);
+            let draw=||egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(480.0,660.0))),
+                ..Default::default()
+            };
+            let mut out=egui::FullOutput::default();
+            for _ in 0..3{
+                out=ctx.run(draw(),|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|app.source_section(ui,540.0));
+                });
+            }
+            let warning=painted_text_rects(&out,message);
+            if method==IntakeMethod::Direct{
+                assert!(warning.is_empty(),"text-only tab has no image caution");
+            }else{
+                assert_eq!(warning.len(),1,"{method:?}: caution should render exactly once");
+                let (text,clip)=warning[0];
+                assert!(clip.expand(1.0).contains_rect(text),"{method:?}: {text:?} outside {clip:?}");
+            }
+        }
     }
 
 
