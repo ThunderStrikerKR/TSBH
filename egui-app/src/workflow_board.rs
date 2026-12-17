@@ -95,7 +95,33 @@ impl GroupRow {
 pub struct BoardSnapshot {
     pub revision: Option<u64>,
     pub groups: Vec<GroupRow>,
+    pub confirmed_draft_sources: HashMap<String,[u8;32]>,
 }
+
+fn receipt_digest(raw:&str)->[u8;32]{
+    use sha2::{Digest,Sha256};
+    Sha256::digest(raw.as_bytes()).into()
+}
+
+fn confirmed_draft_sources(orders:&Value)->HashMap<String,[u8;32]>{
+    rows(orders).iter().filter_map(|order|{
+        let id=order["id"].as_str().filter(|id|id.starts_with("egui-"))?;
+        let confirmed_at=order["confirmedAt"].as_str().filter(|at|!at.is_empty())?;
+        let receipt=&order["receipt"];
+        if order["receptionVersion"]!=1 || receipt["legacy"]!=false ||
+            receipt["at"].as_str()!=Some(confirmed_at){return None;}
+        Some((id.to_owned(),receipt_digest(receipt["original"].as_str()?)))
+    }).collect()
+}
+
+impl BoardSnapshot {
+    /// The immutable native receipt, not a display group, proves the draft
+    /// was committed. Display groups can disappear on transfer or regroup.
+    pub fn confirms_draft_source(&self,id:&str,raw:&str)->bool{
+        self.confirmed_draft_sources.get(id).is_some_and(|digest|*digest==receipt_digest(raw))
+    }
+}
+
 /// Locate the evidence-owned shipment across ALL groups of the same order.
 /// A recipient name is not an identity. If one recipient has multiple packages,
 /// preserve the committed package when it is still a valid candidate.
@@ -318,6 +344,9 @@ pub fn after_freight_edit(gateway:&dyn BandoGateway,mut state:Value,
                 board.groups.sort_by(|a,b|b.created_at.cmp(&a.created_at)
                     .then_with(||positions.get(a.id.as_str()).cmp(&positions.get(b.id.as_str()))));
                 board.revision=updated.revision;
+                // A scoped projection sees only a subset of native orders,
+                // so add positive proofs without discarding previous ones.
+                board.confirmed_draft_sources.extend(updated.confirmed_draft_sources);
                 return Ok(board);
             }
         }
@@ -527,13 +556,34 @@ fn project_state(gateway:&dyn BandoGateway,state:&Value,scope:Option<&HashSet<St
             started.elapsed().as_secs_f64()*1000.0,groups.len(),scope.is_some());
     }
     Ok(BoardSnapshot{
-        revision:state["revision"].as_u64(),groups
+        revision:state["revision"].as_u64(),groups,
+        confirmed_draft_sources:confirmed_draft_sources(orders),
     })
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn confirmed_draft_proof_uses_immutable_receipt_not_order_or_shipment_projection(){
+        let orders=json!([
+            {"id":"egui-finished","receptionVersion":1,"confirmedAt":"now","raw":"new view",
+                "receipt":{"at":"now","legacy":false,"original":"original"}},
+            {"id":"egui-unconfirmed","receptionVersion":1,"confirmedAt":null,"raw":"original"},
+            {"id":"egui-legacy","receptionVersion":1,"confirmedAt":"now",
+                "receipt":{"at":"now","legacy":true,"original":"original"}},
+            {"id":"egui-wrong-receipt","receptionVersion":1,"confirmedAt":"later",
+                "receipt":{"at":"now","legacy":false,"original":"original"}}
+        ]);
+        let snapshot=BoardSnapshot{confirmed_draft_sources:confirmed_draft_sources(&orders),..Default::default()};
+        assert!(snapshot.groups.is_empty());
+        assert!(snapshot.confirms_draft_source("egui-finished","original"));
+        assert!(!snapshot.confirms_draft_source("egui-finished","new view"));
+        assert!(!snapshot.confirms_draft_source("egui-unconfirmed","original"));
+        assert!(!snapshot.confirms_draft_source("egui-legacy","original"));
+        assert!(!snapshot.confirms_draft_source("egui-wrong-receipt","original"));
+    }
+
     #[test]
     fn formatted_workflow_rows_are_not_prices(){
         let row=json!({"name":"708","quantity":3});
@@ -596,7 +646,7 @@ mod linked_recipient_selection_tests{
         second.source_id="src1".into();
         let mut other=group("c",vec![shipment("s3","o2","r3")]);
         other.source_id="src2".into();
-        let previous=BoardSnapshot{revision:Some(7),groups:vec![first,second,other]};
+        let previous=BoardSnapshot{revision:Some(7),groups:vec![first,second,other],..Default::default()};
         let mut state=json!({"revision":8,"workflow":{
             "sources":[{"id":"src1","orderId":"o1"},{"id":"src2","orderId":"o2"}],
             "groups":[{"id":"a","sourceId":"src1"},{"id":"b","sourceId":"src1"},
@@ -776,6 +826,7 @@ mod linked_recipient_selection_tests{
     fn finds_recipient_in_another_group_without_matching_duplicate_names(){
         let board=BoardSnapshot{
             revision:None,
+            confirmed_draft_sources:HashMap::new(),
             groups:vec![
                 group("g1",vec![shipment("s1","order1","r1")]),
                 group("g2",vec![
@@ -794,7 +845,7 @@ mod linked_recipient_selection_tests{
     #[test]
     fn preserves_clicked_package_for_recipient_with_multiple_shipments(){
         let board=BoardSnapshot{
-            revision:None,groups:vec![
+            revision:None,confirmed_draft_sources:HashMap::new(),groups:vec![
                 group("g1",vec![shipment("s1","order1","r1")]),
                 group("g2",vec![shipment("s2","order1","r1")]),
             ],

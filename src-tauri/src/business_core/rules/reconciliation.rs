@@ -215,12 +215,21 @@ fn independent_sender(base:&Value)->Value{
 }
 fn selected_client_sender<'a>(order:&Value,base:&'a Value)->Option<&'a Value>{
     let list=base.get("dispatchSenders")?.as_array()?;
-    let selected=match list.as_slice(){
-        [only]=>only,
-        _=>list.iter().find(|s|*s==field(order,"dispatchSenderChoice"))?,
+    let choice=field(order,"dispatchSenderChoice");
+    let selected=if choice.is_null(){
+        let [only]=list.as_slice()else{return None;};
+        only
+    }else{
+        let id=str_field(choice,"id");
+        if id.trim().is_empty(){return None;}
+        let mut matching=list.iter().filter(|sender|str_field(sender,"id")==id);
+        let sender=matching.next()?;
+        if matching.next().is_some()||sender!=choice{return None;}
+        sender
     };
     super::sender_profile::sender_complete(selected).then_some(selected)
 }
+const STALE_CLIENT_SENDER:&str="선택한 송하인 정보가 바뀌었습니다. 이 주문을 열고 송하인을 다시 선택하거나 이전 선택을 해제하세요.";
 fn current_client_sender(order:&Value,base:&Value)->Result<Value,String>{
     use super::sender_profile::{current_sender_snapshot,export_sender_postcode,sender_complete};
     if let Some(review)=active_sender_review(order){
@@ -256,6 +265,10 @@ fn current_client_sender(order:&Value,base:&Value)->Result<Value,String>{
             return Err("발주서의 송하인 분석을 다시 확인하세요.".into());
         }
     }
+    if !field(order,"dispatchSenderChoice").is_null(){
+        return selected_client_sender(order,base).map(current_sender_snapshot)
+            .ok_or_else(||STALE_CLIENT_SENDER.to_owned());
+    }
     match base.get("dispatchSenders"){
         Some(Value::Array(list)) if !list.is_empty()=>return selected_client_sender(order,base)
             .map(current_sender_snapshot).ok_or_else(||
@@ -268,8 +281,13 @@ fn current_client_sender(order:&Value,base:&Value)->Result<Value,String>{
 }
 fn client_sender(order:&Value,base:&Value)->Option<Value>{
     if str_field(order,"orderType")!="AGENCY"{return None;}
-    base.get("dispatchSenders")?.as_array()?;
-    let Some(selected)=selected_client_sender(order,base)else{return Some(json!({}));};
+    let list=base.get("dispatchSenders")?.as_array()?;
+    // Historical display/export inference remains unchanged; first approval
+    // independently validates any stale employee choice before using it.
+    let selected=if let [only]=list.as_slice(){
+        super::sender_profile::sender_complete(only).then_some(only)
+    }else{selected_client_sender(order,base)};
+    let Some(selected)=selected else{return Some(json!({}));};
     let mut identity=json!({});
     for key in ["id","name","postcode","address","phone","mobile"]{
         identity[key]=json!(str_field(selected,key));
@@ -281,7 +299,8 @@ pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Res
     let current=super::sales_channel_decision::current_reception_policy(state,order,base)?;
     if let Some(policy)=current.as_ref(){
         if !matches!(policy.sender,Some(super::sales_channel_policy::SenderPolicy::RecognizedClient)){return Ok(());}
-    }else if str_field(order,"orderType")!="AGENCY" || base.get("dispatchSenders").is_none(){
+    }else if str_field(order,"orderType")!="AGENCY" ||
+        (base.get("dispatchSenders").is_none() && field(order,"dispatchSenderChoice").is_null()){
         // A genuinely historical receipt retains its previous behavior.
         return Ok(());
     }
@@ -295,6 +314,9 @@ pub(super) fn validate_client_sender(state:&Value,order:&Value,base:&Value)->Res
     }
     if !parcel{return Ok(());}
     if current.is_some(){return current_client_sender(order,base).map(|_|());}
+    if !field(order,"dispatchSenderChoice").is_null() && selected_client_sender(order,base).is_none(){
+        return Err(STALE_CLIENT_SENDER.to_owned());
+    }
     if rows(field(base,"dispatchSenders")).is_empty(){return Err("거래처에 대리발송 송하인을 등록하세요.".into());}
     if selected_client_sender(order,base).is_none(){
         return Err("이번 발주에 사용할 송하인을 선택하세요. 등록 정보가 변경되었다면 다시 선택하세요.".into());
@@ -1251,6 +1273,7 @@ mod retired_sender_name_tests{
         assert!(validate_client_sender(&state,&order,&client).is_err());
         assert_eq!(sender_for_export(&state,&order,&frozen),frozen);
         client["dispatchSenders"]=json!([a]);
+        assert_eq!(validate_client_sender(&state,&order,&client).unwrap_err(),STALE_CLIENT_SENDER);
         assert_eq!(recognized_sender(&order,&client).unwrap()["name"],"본점");
         client["dispatchSenders"]=json!([]);
         assert!(validate_client_sender(&state,&order,&client).is_err());
@@ -1709,6 +1732,12 @@ mod current_channel_sender_tests{
         order["dispatchSenderChoice"]=registered.clone();
         validate_client_sender(&state,&order,base).unwrap();
         let po=sender_for_confirmation(&state,&order);
+        let mut stale=order.clone();
+        stale["dispatchSenderChoice"]["name"]=json!("Stale profile");
+        // A valid explicitly named sender in the PO is independent of this
+        // stale fallback and must still be used intact.
+        validate_client_sender(&state,&stale,base).unwrap();
+        assert_eq!(sender_for_confirmation(&state,&stale),po);
         assert_eq!(po["name"],"원문 상호","explicit PO sender wins even when a registered sender is selected");
         assert_eq!(delivery_sender_snapshots(&state,&order).unwrap()["r"]["FACTORY"],po);
         assert_eq!(super::super::sender_profile::export_sender_postcode(&po),"",
@@ -1724,9 +1753,22 @@ mod current_channel_sender_tests{
         validate_client_sender(&state,&order,base).unwrap();
         let sender=sender_for_confirmation(&state,&order);
         assert_eq!(sender["name"],"등록 송하인");
-        assert_eq!(current_client_sender(&order,&master).unwrap()["address"],"거래처 주소");
+        assert_eq!(current_client_sender(&order,&master).unwrap_err(),STALE_CLIENT_SENDER);
         let mut empty=master.clone();empty["dispatchSenders"]=json!([]);
-        assert_eq!(current_client_sender(&order,&empty).unwrap()["address"],"거래처 주소");
+        assert_eq!(current_client_sender(&order,&empty).unwrap_err(),STALE_CLIENT_SENDER);
+        let mut reordered=base.clone();
+        reordered["dispatchSenders"].as_array_mut().unwrap().reverse();
+        assert_eq!(current_client_sender(&order,&reordered).unwrap(),sender);
+        let mut other_only=base.clone();
+        other_only["dispatchSenders"]=json!([base["dispatchSenders"][1]]);
+        assert_eq!(current_client_sender(&order,&other_only).unwrap_err(),STALE_CLIENT_SENDER);
+        let mut edited=base.clone();
+        edited["dispatchSenders"][0]["phone"]=json!("02-999-9999");
+        assert_eq!(current_client_sender(&order,&edited).unwrap_err(),STALE_CLIENT_SENDER);
+        let mut no_choice=order.clone();
+        no_choice.as_object_mut().unwrap().remove("dispatchSenderChoice");
+        assert_eq!(current_client_sender(&no_choice,&master).unwrap()["address"],"거래처 주소");
+        assert_eq!(current_client_sender(&no_choice,&empty).unwrap()["address"],"거래처 주소");
         assert_eq!(sender["postcode"],"01234");
         assert_eq!(super::super::sender_profile::export_sender_postcode(&sender),"01234");
         assert_eq!(delivery_sender_snapshots(&state,&order).unwrap()["r"]["FACTORY"],sender);

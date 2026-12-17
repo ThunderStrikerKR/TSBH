@@ -35,6 +35,12 @@ pub(crate) fn set_level(ctx:&Context,value:EffectLevel){
 }
 pub(crate) fn full_motion(ctx:&Context)->bool{level(ctx)==EffectLevel::Normal}
 
+/// A monitor scale change invalidates a captured animation frame. This
+/// exact discriminator is not a measurement or a layout coordinate.
+pub(crate) fn cached_paint_scale_key(ui:&egui::Ui)->u32{
+    ui.pixels_per_point().to_bits()
+}
+
 // Distinct approved timing profiles, not a single universal hover delay.
 pub(crate) const SOURCE_LINK_ENTER:Duration=Duration::from_millis(50);
 pub(crate) const SOURCE_LINK_EXIT:Duration=Duration::from_millis(150);
@@ -238,7 +244,7 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
     }
     let rect=ui.available_rect_before_wrap().intersect(ui.clip_rect());
     // Invalidate cached paint when DPI changes; never use DPI for layout.
-    let scale_key=ui.pixels_per_point().to_bits();
+    let scale_key=cached_paint_scale_key(ui);
     let layer=ui.layer_id();
     let outgoing=ctx.data_mut(|data|{
         let history=data.get_temp_mut_or_default::<SlidePaint>(id);

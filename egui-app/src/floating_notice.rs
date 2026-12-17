@@ -267,29 +267,59 @@ pub fn publish_from(ctx:&Context,source:&'static str,tone:Tone,
     ctx.request_repaint();
 }
 
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum CopyFailure{Missing,NotPrepared,Occupied,Unsupported,Other}
+
+fn write_copy_payload(text:Result<String,String>,
+    write:impl FnOnce(String)->Result<(),arboard::Error>)->Result<(),CopyFailure>{
+    // A provider can fail before the OS clipboard is even opened. Do not
+    // forward details that could contain the message, a path, or a recipient.
+    let text=text.map_err(|_|CopyFailure::NotPrepared)?;
+    if text.trim().is_empty(){return Err(CopyFailure::Missing);}
+    write(text).map_err(|error|match error{
+        arboard::Error::ClipboardOccupied=>CopyFailure::Occupied,
+        arboard::Error::ClipboardNotSupported=>CopyFailure::Unsupported,
+        _=>CopyFailure::Other,
+    })
+}
+
+fn copy_retry_button(source:&str,label:&str)->&'static str{
+    if source=="reception.automatic.copy"{return "‘그대로 복사’ 또는 ‘인사말 포함 복사’를 다시 눌러 주세요.";}
+    match label{
+        "운송장 번호"=>"‘운송장 복사’를 다시 눌러 주세요.",
+        "Excel 저장 경로"|"수신 폴더 경로"=>"‘경로 복사’를 다시 눌러 주세요.",
+        "배송 정보"|"기사 연락처"=>"‘복사’를 다시 눌러 주세요.",
+        "출고 요청"=>"‘출고 요청 복사’를 다시 눌러 주세요.",
+        _=>"복사 버튼을 다시 눌러 주세요.",
+    }
+}
+
+fn copy_error_message(source:&str,label:&str,failure:CopyFailure)->String{
+    let retry=copy_retry_button(source,label);
+    match failure{
+        CopyFailure::Missing|CopyFailure::NotPrepared=>{
+            let guidance=if source=="reception.automatic.copy"{"안내 메시지가 화면에 표시되는지 확인한 뒤"}
+                else{"화면에 복사할 내용이 있는지 확인한 뒤"};
+            format!("{label} 내용을 준비하지 못했습니다. {guidance} {retry}")
+        }
+        CopyFailure::Occupied=>format!("다른 프로그램이 클립보드를 사용 중이라 {label} 내용을 복사하지 못했습니다. 잠시 뒤 {retry}"),
+        CopyFailure::Unsupported=>format!("현재 환경에서 클립보드를 사용할 수 없습니다. 클립보드를 지원하는 환경에서 다시 시도해 주세요."),
+        CopyFailure::Other=>format!("{label} 내용을 클립보드에 복사하지 못했습니다. {retry}"),
+    }
+}
+
 /// Explicit copy commands must report the actual OS clipboard write result.
 /// The same action anchor and single active notice are reused for repeat clicks.
 pub(crate) fn copy_text(ctx:&Context,source:&'static str,label:&str,text:Result<String,String>)->bool{
     dispatch_pointer(ctx,source);
-    let result=text.and_then(|text|{
-        if text.trim().is_empty(){return Err("복사할 내용이 없습니다.".into());}
-        arboard::Clipboard::new()
-            .and_then(|mut clipboard|clipboard.set_text(text))
-            .map_err(|error|match error{
-                arboard::Error::ClipboardOccupied=>"클립보드를 다른 프로그램에서 사용 중입니다.".into(),
-                arboard::Error::ClipboardNotSupported=>"현재 환경에서 클립보드를 사용할 수 없습니다.".into(),
-                arboard::Error::ConversionFailure=>"클립보드에 기록할 형식으로 변환하지 못했습니다.".into(),
-                other=>crate::user_error::display("clipboard.copy",&other.to_string()).into_owned(),
-            })
-    });
-    match result{
+    match write_copy_payload(text,|text|arboard::Clipboard::new()
+        .and_then(|mut clipboard|clipboard.set_text(text))){
         Ok(())=>{
             publish(ctx,source,Tone::Success,format!("{label} 복사 완료."));
             true
         }
-        Err(error)=>{
-            let reason=crate::user_error::display("clipboard.copy",&error);
-            publish(ctx,source,Tone::Error,format!("{label} 복사 실패. {reason}"));
+        Err(failure)=>{
+            publish(ctx,source,Tone::Error,copy_error_message(source,label,failure));
             false
         }
     }
@@ -668,6 +698,22 @@ pub fn show(ctx: &Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_copy_does_not_echo_details_and_points_at_the_matching_button(){
+        let invalid=write_copy_payload(Err("개인 파일: C:\\Users\\private\\note.txt".into()),|_|panic!("must not touch clipboard"));
+        assert_eq!(invalid,Err(CopyFailure::NotPrepared));
+        let message=copy_error_message("reception.automatic.copy","계좌 안내 메시지",invalid.unwrap_err());
+        assert!(message.contains("‘그대로 복사’"));
+        assert!(message.contains("‘인사말 포함 복사’"));
+        assert!(!message.contains("private"));
+        assert_eq!(write_copy_payload(Ok(" ".into()),|_|panic!("must not touch clipboard")),Err(CopyFailure::Missing));
+        let occupied=write_copy_payload(Ok("0123".into()),|text|{
+            assert_eq!(text,"0123");Err(arboard::Error::ClipboardOccupied)
+        }).unwrap_err();
+        assert!(copy_error_message("clipboard.copy","운송장 번호",occupied).contains("‘운송장 복사’"));
+        assert!(copy_error_message("clipboard.copy","Excel 저장 경로",CopyFailure::Other).contains("‘경로 복사’"));
+    }
+
     #[test]
     fn notice_motion_grows_only_on_entry_and_fades_at_full_size(){
         let start=2.0;

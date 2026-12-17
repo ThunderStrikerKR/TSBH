@@ -360,6 +360,31 @@ fn workflow_write_admission(revision:Option<u64>,writing:bool,
     screen_refresh::write_admitted(revision.is_some(),writing,refresh_required,failed)
 }
 
+// This is employee intent for an unconfirmed draft, not a persisted contact.
+struct DraftDispatchChoice {
+    raw:String,
+    order_type:String,
+    client_id:Option<String>,
+    business_id:Option<String>,
+    sales_channel_id:Option<String>,
+    candidate:serde_json::Value,
+}
+
+impl DraftDispatchChoice {
+    fn new(source:&WorkingReception,candidate:serde_json::Value)->Self{
+        Self{
+            raw:source.raw.clone(),order_type:source.order_type.clone(),client_id:source.client_id.clone(),
+            business_id:source.business_id.clone(),sales_channel_id:source.sales_channel_id.clone(),candidate,
+        }
+    }
+
+    fn for_source(&self,source:&WorkingReception)->Option<&serde_json::Value>{
+        (self.raw==source.raw && self.order_type==source.order_type && self.client_id==source.client_id
+            && self.business_id==source.business_id && self.sales_channel_id==source.sales_channel_id)
+            .then_some(&self.candidate)
+    }
+}
+
 struct PendingWorkflowAction {
     group_id: String,
     action: String,
@@ -1353,6 +1378,7 @@ struct BandoEgui {
     autosave_close:AutosaveClose,
     analysis: Option<reception_service::ReceptionAnalysis>,
     review_panel: review_panel::ReviewPanel,
+    draft_dispatch_choices:HashMap<String,DraftDispatchChoice>,
     pending_review_panel:review_panel::ReviewPanel,
     confirmed_review_motion:std::cell::RefCell<review_panel::ReviewListHistory>,
     analysis_error: Option<String>,
@@ -1511,6 +1537,7 @@ impl BandoEgui {
             autosave_close:AutosaveClose::Idle,
             analysis: None,
             review_panel: review_panel::ReviewPanel::default(),
+            draft_dispatch_choices:HashMap::new(),
             pending_review_panel:review_panel::ReviewPanel::default(),
             confirmed_review_motion:Default::default(),
             analysis_error: None,
@@ -1603,6 +1630,10 @@ impl BandoEgui {
         if self.vat_dialog.is_some(){active.push(ReceptionJob::VatDialog);}
         if self.workflow_dialog.is_some(){active.push(ReceptionJob::WorkflowDialog);}
         active
+    }
+
+    fn remembered_dispatch_choice(&self,source:&WorkingReception)->Option<&serde_json::Value>{
+        self.draft_dispatch_choices.get(&source.id).and_then(|choice|choice.for_source(source))
     }
 
     fn confirming_order(&self)->Option<&str>{
@@ -2117,8 +2148,7 @@ impl BandoEgui {
         ctx:&egui::Context)->bool{
         let Some(group_id)=self.committed_draft_handoff.as_deref()else{return true;};
         let Some(order_id)=group_id.strip_prefix("group:")else{return false;};
-        let Some(group)=snapshot.groups.iter().find(|g|g.id==group_id&&g.step>=1)
-            else{return false;};
+        let group=snapshot.groups.iter().find(|g|g.id==group_id&&g.step>=1);
         let was_active=self.active_id.as_deref()==Some(order_id);
         let clicked=self.pending_stage_target().filter(|target|target.order_id==order_id);
         let preferred=clicked.and_then(|target|target.recipient_id.as_deref())
@@ -2126,18 +2156,23 @@ impl BandoEgui {
                 self.analysis.as_ref().and_then(|a|reception_service::recipients(a)
                     .get(self.selected_recipient)).and_then(|r|r["id"].as_str())
             }else{None});
-        let target=group.shipments.iter().find(|s|s.order_id==order_id&&
-            preferred.is_some_and(|id|s.recipient_id==id))
-            .or_else(||group.shipments.iter().find(|s|s.order_id==order_id));
-        let Some(target)=target else{return false;};
-        let selection=workflow_board_ui::Selection{
-            group_id:group.id.clone(),order_id:target.order_id.clone(),shipment_id:target.id.clone()
-        };
+        let selection=group.and_then(|group|
+            group.shipments.iter().find(|s|s.order_id==order_id&&
+                preferred.is_some_and(|id|s.recipient_id==id))
+                .or_else(||group.shipments.iter().find(|s|s.order_id==order_id))
+                .map(|target|workflow_board_ui::Selection{
+                    group_id:group.id.clone(),order_id:target.order_id.clone(),shipment_id:target.id.clone()
+                }));
+        // Another operator can already have transferred or regrouped the
+        // shipment. Its exact committed original is still authoritative.
+        if selection.is_none() && !self.drafts.iter().find(|row|row.id==order_id)
+            .is_some_and(|row|snapshot.confirms_draft_source(order_id,&row.raw)){return false;}
         let order_id=order_id.to_owned();
         let keep_selected=clicked.is_some() || (was_active&&self.workflow_ui.selection.is_none());
         let was_folded=self.workflow_ui.folded.as_deref()==Some(format!("pending:{order_id}").as_str()) ||
             (clicked.is_some() && (!was_active || self.workflow_ui.selection.is_some()));
         self.drafts.retain(|d|d.id!=order_id);
+        self.draft_dispatch_choices.remove(&order_id);
         self.committed_draft_handoff=None;
         self.pending_stage_display=None;
         self.pending_display=None;
@@ -2150,15 +2185,50 @@ impl BandoEgui {
             self.requested_recipient_focus=None;
             self.clear_source_analysis();
         }
-        if keep_selected{
+        if let Some(selection)=selection.filter(|_|keep_selected){
+            let group_id=selection.group_id.clone();
             self.workflow_ui.select(selection);
-            if was_folded{self.workflow_ui.folded=Some(group.id.clone());}
+            if was_folded{self.workflow_ui.folded=Some(group_id);}
         }
         let active_error=(!was_active).then(||self.source_save_error.clone()).flatten();
         self.queue_source_save();
         if active_error.is_some(){self.source_save_error=active_error;}
         ctx.request_repaint();
         true
+    }
+
+    /// A restart may occur after native confirmation but before its local
+    /// working copy was retired. Only discard a positively proven original,
+    /// never infer completion from absence on the processing board.
+    fn retire_recovered_confirmed_drafts(&mut self,snapshot:&workflow_board::BoardSnapshot,ctx:&egui::Context){
+        if snapshot.confirmed_draft_sources.is_empty() || self.drafts.is_empty(){return;}
+        let active_id=self.active_id.as_deref();
+        let active_busy=self.inline_editor.is_some() || self.inline_change.is_some() ||
+            self.manual_workspace.is_some() || self.vat_change.is_some() ||
+            self.client_change.is_some() || self.clipboard_busy || self.ocr_processing ||
+            self.direct_source_entry || self.reception_modal_open();
+        let retired:Vec<String>=self.drafts.iter().filter(|row|
+            self.confirming_order()!=Some(row.id.as_str()) &&
+            !self.pending_draft_delete.as_ref().is_some_and(|(id,_)|id==&row.id) &&
+            (active_id!=Some(row.id.as_str())||(!active_busy&&self.raw_source==row.raw)) &&
+            snapshot.confirms_draft_source(&row.id,&row.raw)
+        ).map(|row|row.id.clone()).collect();
+        if retired.is_empty(){return;}
+        let active_retired=active_id.is_some_and(|id|retired.iter().any(|item|item==id));
+        self.drafts.retain(|row|!retired.contains(&row.id));
+        self.draft_dispatch_choices.retain(|id,_|!retired.contains(id));
+        if active_retired{
+            self.active_id=None;
+            self.raw_source.clear();
+            self.source_editing=false;
+            self.direct_source_entry=false;
+            self.requested_recipient_focus=None;
+            self.clear_source_analysis();
+        }
+        let active_error=(!active_retired).then(||self.source_save_error.clone()).flatten();
+        self.queue_source_save();
+        if active_error.is_some(){self.source_save_error=active_error;}
+        ctx.request_repaint();
     }
 
     // Never fall back to an unrelated order when a refreshed projection
@@ -2229,6 +2299,7 @@ impl BandoEgui {
                         ctx.request_repaint();
                         return;
                     }
+                    self.retire_recovered_confirmed_drafts(&snapshot,ctx);
                     self.reconcile_workflow_selection(&snapshot);
                     self.workflow_snapshot=Some(Arc::new(snapshot));
                     self.workflow_source_display=None;
@@ -3724,8 +3795,24 @@ impl BandoEgui {
             }
         }
         match action{
-            review_panel::Action::SelectDispatchSender(index)=>{
-                self.review_panel.select_dispatch_sender(index);
+            review_panel::Action::SelectDispatchSender(sender_id)=>{
+                let Some(row)=self.active_id.as_deref()
+                    .and_then(|id|self.drafts.iter().find(|row|row.id==id))else{return;};
+                let Some(candidate)=self.review_panel.dispatch_candidate_for(row,&sender_id) else{
+                    self.report_review_action_error(ctx,"송하인 목록이 바뀌었습니다. 이 주문에서 송하인을 다시 선택하세요.");
+                    return;
+                };
+                let choice=DraftDispatchChoice::new(row,candidate);
+                self.review_panel.restore_dispatch_choice(row,Some(&choice.candidate));
+                self.draft_dispatch_choices.insert(row.id.clone(),choice);
+            }
+            review_panel::Action::ClearDispatchSenderChoice=>{
+                let Some(row)=self.active_id.as_deref()
+                    .and_then(|id|self.drafts.iter().find(|row|row.id==id))else{return;};
+                if self.review_panel.can_clear_dispatch_choice(row){
+                    self.draft_dispatch_choices.remove(&row.id);
+                    self.review_panel.restore_dispatch_choice(row,None);
+                }
             }
             review_panel::Action::ToggleSender=>{
                 let (client_id,mut review)=match self.sender_toggle_context(){
@@ -5689,7 +5776,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             &&self.folder_retry_target.is_some()&&self.folder_retry_target==self.folder_target()
             &&self.workflow_ui.selection.is_none()&&!self.source_editing&&!self.direct_source_entry
             &&self.raw_source.trim().is_empty()&&self.source_save_error.is_none()&&!self.autosave_failed
-            &&!self.workflow_read.required()
+            // The folder candidate is owned by this exact draft and route,
+            // not by a pending refresh of another confirmed order.
             &&!self.clipboard_busy&&self.folder_inflight.is_none()&&!self.reception_modal_open()
             &&matches!(self.reception_job_admission(ReceptionJob::SourceIntake,false),JobAdmission::Start)
             &&self.folder_route_label().is_some()
@@ -10430,7 +10518,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 "저장된 주문 상태를 갱신하고 있습니다. 갱신 후 주문을 확정하세요.");
             return;
         }
-        let dispatch_choice=self.review_panel.dispatch_choice_for(&source);
+        let dispatch_choice=self.remembered_dispatch_choice(&source).cloned();
         let expected_quote=quote.clone();
         self.discard_advisory_workflow_read();
         let gateway=Arc::clone(&self.gateway);
@@ -10922,6 +11010,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let image_key=self.drafts.iter().find(|row|row.id==id).and_then(|row|row.folder_image_key.clone());
         let was_active=self.active_id.as_deref()==Some(id);
         self.drafts.retain(|row|row.id!=id);
+        self.draft_dispatch_choices.remove(id);
         if let Some(key)=image_key{
             let order_id=id.to_owned();
             let context=ctx.clone();
@@ -11954,6 +12043,14 @@ impl eframe::App for BandoEgui {
                 self.review_panel.refresh(
                     ctx,Arc::clone(&self.gateway),active,self.analysis.as_ref(),self.reception_metadata_revision
                 );
+                if let Some(row)=active{
+                    if self.draft_dispatch_choices.get(&row.id).is_some_and(|choice|choice.for_source(row).is_none()){
+                        self.draft_dispatch_choices.remove(&row.id);
+                    }
+                    self.review_panel.restore_dispatch_choice(
+                        row,self.draft_dispatch_choices.get(&row.id).and_then(|choice|choice.for_source(row))
+                    );
+                }
             }
             self.poll_input_guidance(ctx);
         }else{
@@ -13517,6 +13614,7 @@ mod reception_workflow_admission_integration_tests {
         app.reception_metadata_revision=Some(7);
         app.reception_metadata_last_probe=Some(Instant::now());
         let finish=app.reception_metadata_read.test_advisory_read();
+        app.workflow_read.require();
         assert!(app.folder_job_ready());
         app.begin_folder_candidate(folder_image_inbox::Candidate::synthetic("synthetic-inbox".into(),"selected".into()),&ctx);
         assert_eq!(app.folder_waiting.as_ref().unwrap().key,"selected");
@@ -13809,7 +13907,7 @@ mod reception_workflow_admission_integration_tests {
     fn unchanged_workflow_revision_keeps_current_snapshot_and_selection(){
         let ctx=egui::Context::default();
         let mut app=app();
-        app.workflow_snapshot=Some(Arc::new(workflow_board::BoardSnapshot{revision:Some(7),groups:vec![]}));
+        app.workflow_snapshot=Some(Arc::new(workflow_board::BoardSnapshot{revision:Some(7),..Default::default()}));
         app.workflow_ui.selection=Some(workflow_board_ui::Selection{
             group_id:"g1".into(),order_id:"o1".into(),shipment_id:"s1".into()
         });
@@ -13861,7 +13959,7 @@ mod reception_workflow_admission_integration_tests {
             stage_validity:[true,false,false,false],needs_notice:false,total:None,vat_included:0,vat_excluded:0,shipments:vec![ship],
             automatic_text:None,automatic_text_with_links:None,automatic_error:None,automatic_phase:None,automatic_signature:None,copy_greeting:None,
             payment_copied:false,automatic_payment_issues:vec![],issues:vec![]
-        }]}
+        }],..Default::default()}
     }
 
     #[test]
@@ -14027,6 +14125,40 @@ mod reception_workflow_admission_integration_tests {
         assert!(app.workflow_ui.selection.is_none());
     }
 
+    #[test]
+    fn dispatch_sender_choice_stays_with_exact_background_draft_not_visible_review_panel(){
+        use serde_json::json;
+        let mut app=app();
+        // Sender IDs are unique per client; legacy clients can each have "original".
+        let mut a=app.drafts[0].clone();
+        let mut b=app.drafts[1].clone();
+        a.client_id=Some("client-a".into());b.client_id=Some("client-b".into());
+        a.business_id=Some("business".into());b.business_id=a.business_id.clone();
+        a.sales_channel_id=Some("channel".into());b.sales_channel_id=a.sales_channel_id.clone();
+        let sender_a=json!({"id":"original","name":"Sender A"});
+        let sender_b=json!({"id":"original","name":"Sender B"});
+        app.draft_dispatch_choices.insert(a.id.clone(),DraftDispatchChoice::new(&a,sender_a.clone()));
+        app.draft_dispatch_choices.insert(b.id.clone(),DraftDispatchChoice::new(&b,sender_b.clone()));
+
+        app.review_panel.clear();
+        app.active_id=Some(a.id.clone());
+        assert_eq!(app.remembered_dispatch_choice(&b),Some(&sender_b));
+        app.active_id=Some(b.id.clone());
+        app.review_panel.clear();
+        assert_eq!(app.remembered_dispatch_choice(&a),Some(&sender_a));
+
+        let mut wrong=b.clone();wrong.raw.push('!');
+        assert!(app.remembered_dispatch_choice(&wrong).is_none());
+        let mut wrong=b.clone();wrong.client_id=a.client_id.clone();
+        assert!(app.remembered_dispatch_choice(&wrong).is_none());
+        let mut wrong=b.clone();wrong.order_type="RETAIL".into();
+        assert!(app.remembered_dispatch_choice(&wrong).is_none());
+        let mut wrong=b.clone();wrong.business_id=Some("other".into());
+        assert!(app.remembered_dispatch_choice(&wrong).is_none());
+        let mut wrong=b.clone();wrong.sales_channel_id=Some("other".into());
+        assert!(app.remembered_dispatch_choice(&wrong).is_none());
+    }
+
     fn saved_card_quote(row:&mut WorkingReception)->serde_json::Value{
         use serde_json::json;
         row.client_id=Some("client".into());
@@ -14187,6 +14319,33 @@ mod reception_workflow_admission_integration_tests {
     }
 
     #[test]
+    fn confirmed_receipt_can_finish_or_recover_without_a_visible_workflow_group(){
+        use sha2::{Digest,Sha256};
+        let ctx=egui::Context::default();
+        for inflight in [false,true]{
+            let mut app=app();
+            let visible=app.raw_source.clone();
+            app.drafts[1].id="egui-transferred".into();
+            let digest=Sha256::digest(app.drafts[1].raw.as_bytes()).into();
+            let board=workflow_board::BoardSnapshot{
+                confirmed_draft_sources:HashMap::from([("egui-transferred".into(),digest)]),
+                ..Default::default()
+            };
+            if inflight{
+                app.committed_draft_handoff=Some("group:egui-transferred".into());
+                assert!(app.finish_confirmed_draft_handoff(&board,&ctx));
+                assert!(app.committed_draft_handoff.is_none());
+            }else{
+                app.retire_recovered_confirmed_drafts(&board,&ctx);
+            }
+            assert_eq!(app.drafts.len(),1);
+            assert_eq!(app.active_id.as_deref(),Some("draft-1"));
+            assert_eq!(app.raw_source,visible);
+            assert!(app.workflow_ui.selection.is_none());
+        }
+    }
+
+    #[test]
     fn confirmation_autosave_restores_last_survivor_without_switching_the_visible_order(){
         for (raw,kind) in [("남은 테스트 발주서","DEALER"),("","RETAIL")]{
             let mut app=app();
@@ -14226,7 +14385,7 @@ mod reception_workflow_admission_integration_tests {
     fn periodic_workflow_read_is_advisory_but_post_commit_refresh_is_mandatory(){
         let mut app=app();
         app.workflow_snapshot=Some(Arc::new(workflow_board::BoardSnapshot{
-            revision:Some(7),groups:vec![]
+            revision:Some(7),..Default::default()
         }));
         let _finish=app.workflow_read.test_advisory_read();
         assert!(app.workflow_mutation_ready());

@@ -139,7 +139,7 @@ impl ReviewListFrame {
         }
         if !verified {return None;}
         let width=ui.available_width();
-        let scale=ui.pixels_per_point().to_bits();
+        let scale=crate::ui_effects::cached_paint_scale_key(ui);
         let origin=ui.cursor().min.y;
         let origin_x=ui.cursor().min.x;
         let now=ui.input(|i|i.time);
@@ -253,6 +253,7 @@ pub struct ReviewPanel {
     pending:crate::screen_refresh::ReadRefresh<(Vec<Value>,Result<(String,String),String>,Option<Vec<Value>>)>,
     dispatch_senders:Option<Vec<Value>>,
     dispatch_choice:Option<Value>,
+    dispatch_choice_stale:bool,
     draft_message:Option<Result<(String,String),String>>,
     issues:Vec<Value>,
     action_indices:Vec<usize>,
@@ -265,7 +266,8 @@ pub struct ReviewPanel {
 #[derive(Debug)]
 pub enum Action {
     ToggleSender,
-    SelectDispatchSender(usize),
+    SelectDispatchSender(String),
+    ClearDispatchSenderChoice,
     OpenAliases(String),
     Navigate{kind:String,recipient_id:String,item_id:Option<String>,
         link_key:Option<String>},
@@ -280,17 +282,36 @@ pub enum Action {
     ValidationApproval{recipient_id:String,request:Value,cancel:bool},
     CustomerInquiry{recipient_id:String,request:Value,cancel:bool},
 }
+fn find_dispatch_candidate<'a>(list:&'a [Value],id:&str)->Option<&'a Value>{
+    if id.trim().is_empty(){return None;}
+    let mut matches=list.iter().filter(|entry|text(entry,"id")==id);
+    let first=matches.next()?;
+    matches.next().is_none().then_some(first)
+}
 impl ReviewPanel {
     pub fn clear(&mut self){*self=Self::default();}
-    pub fn select_dispatch_sender(&mut self,index:usize){
-        self.dispatch_choice=self.dispatch_senders.as_ref().and_then(|v|v.get(index)).cloned();
-    }
-    pub fn dispatch_choice_for(&self,source:&WorkingReception)->Option<Value>{
+    fn dispatch_choices_for(&self,source:&WorkingReception)->Option<&[Value]>{
         let key=self.key.as_ref()?;
         if !self.ready()||key.id!=source.id||key.raw!=source.raw||key.client_id!=source.client_id||
             key.order_type!=source.order_type||key.directory.0!=source.business_id||
             key.directory.1!=source.sales_channel_id{return None;}
-        self.dispatch_choice.clone()
+        self.dispatch_senders.as_deref()
+    }
+    pub fn dispatch_candidate_for(&self,source:&WorkingReception,id:&str)->Option<Value>{
+        find_dispatch_candidate(self.dispatch_choices_for(source)?,id).cloned()
+    }
+    pub fn restore_dispatch_choice(&mut self,source:&WorkingReception,remembered:Option<&Value>){
+        let Some(list)=self.dispatch_choices_for(source)else{
+            self.dispatch_choice=None;
+            self.dispatch_choice_stale=false;
+            return;
+        };
+        self.dispatch_choice=remembered.and_then(|saved|
+            find_dispatch_candidate(list,text(saved,"id")).filter(|current|*current==saved)).cloned();
+        self.dispatch_choice_stale=remembered.is_some()&&self.dispatch_choice.is_none();
+    }
+    pub fn can_clear_dispatch_choice(&self,source:&WorkingReception)->bool{
+        self.dispatch_choice_stale&&self.dispatch_choices_for(source).is_some_and(|list|list.is_empty())
     }
     fn replace_issues(&mut self,issues:Vec<Value>){
         self.action_indices.clear();
@@ -499,8 +520,8 @@ impl ReviewPanel {
         }
         match self.pending.poll(){
             Some(Ok((items,message,choices)))=>{
-                self.dispatch_choice=self.dispatch_choice.take().filter(|s|
-                    choices.as_ref().is_some_and(|list|list.len()>1&&list.contains(s)));
+                self.dispatch_choice=None;
+                self.dispatch_choice_stale=false;
                 self.dispatch_senders=choices;
                 self.replace_issues(items);self.draft_message=Some(message);
                 self.pending.verified();self.ready=true;self.error=None;
@@ -660,20 +681,27 @@ impl ReviewPanel {
                     let Some(list)=self.dispatch_senders.as_ref() else{return;};
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
-                let hint=match list.len(){
+                let hint=if self.dispatch_choice_stale{
+                    Some("이전에 선택한 송하인 정보가 바뀌었습니다.")
+                }else{match list.len(){
                     0=>Some("등록 송하인이 없습니다. 발주서 또는 거래처의 송하인 정보를 확인하세요."),
                     1=>None,
                     _=>Some("발주서에 명시된 송하인이 없으면 이번 발주에 사용할 등록 송하인을 선택하세요."),
-                };
+                }};
                 crate::card::review_message(content,tone,"대리발송 송하인",hint);
-                for (index,entry) in list.iter().enumerate(){
+                if self.dispatch_choice_stale&&list.is_empty()&&crate::button::review_action(
+                    content,"이전 송하인 선택 해제",ButtonRole::Standard,row_interactive
+                ).clicked(){
+                    selected=Some(Action::ClearDispatchSenderChoice);
+                }
+                for entry in list{
                     let contact=if text(entry,"phone").is_empty(){text(entry,"mobile")}else{text(entry,"phone")};
                     crate::card::review_detail_line(content,tone,&format!("{} / {} / {}",text(entry,"name"),contact,text(entry,"address")));
-                    if list.len()>1{
+                    if list.len()>1||self.dispatch_choice_stale{
                         let picked=self.dispatch_choice.as_ref()==Some(entry);
                         if crate::button::review_action(content,if picked{"선택됨"}else{"이 송하인 사용"},
-                            ButtonRole::Standard,row_interactive&&!picked).clicked(){
-                            selected=Some(Action::SelectDispatchSender(index));
+                            ButtonRole::Standard,row_interactive&&!picked&&!text(entry,"id").is_empty()).clicked(){
+                            selected=Some(Action::SelectDispatchSender(text(entry,"id").to_owned()));
                         }
                     }
                 }
@@ -1626,6 +1654,16 @@ mod tests {
             assert!(crate::ui_test_support::painted_text_rects(&back,"Reduced").is_empty());
         }
     }
+    #[test]
+    fn sender_choice_is_resolved_by_unique_id_not_display_position(){
+        let a=json!({"id":"a","name":"First","address":"A Street"});
+        let b=json!({"id":"b","name":"Second","address":"B Street"});
+        assert_eq!(find_dispatch_candidate(&[a.clone(),b.clone()],"b"),Some(&b));
+        assert_eq!(find_dispatch_candidate(&[b.clone(),a.clone()],"b"),Some(&b));
+        assert!(find_dispatch_candidate(&[b.clone(),b],"b").is_none());
+        assert!(find_dispatch_candidate(&[a],"").is_none());
+    }
+
     #[test]
     fn review_display_partition_is_rebuilt_on_replacement_and_clear(){
         let mut panel=ReviewPanel::default();

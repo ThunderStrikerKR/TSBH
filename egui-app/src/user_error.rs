@@ -32,6 +32,8 @@ fn technical(raw:&str)->bool{
     }
     if ["리비전","스냅샷","트랜잭션","마이그레이션","스키마","직렬화","역직렬화",
         "게이트웨이","롤백","개발자 모드","개발용 db","내부 id","배정 id","파일 시스템 오류",
+        "접수 id","주문 묶음 id","발송 건 id","배송 건 id","스냅샷","운임 계산 필드",
+        "authorityrevision","recipientid","shipmentid","workingsource",
         "database is locked","database is busy","sqlite_busy","sqlite_locked","database disk image","constraint failed","no such table",
         "no such column","permission denied","access is denied","os error",
         "thread '","failed to","connection refused","unexpected eof","syntax error",
@@ -67,7 +69,9 @@ fn fallback(context:&str)->&'static str{
 }
 fn translated(context:&str,raw:&str)->&'static str{
     let lower=raw.to_ascii_lowercase();
-    if ["revision","리비전","cas"].iter().any(|term|lower.contains(term))&&
+    if context=="reception.workflow.autosave" && ["접수 id","운임 계산 필드"].iter().any(|term|lower.contains(term)){
+        "발주서 초안을 자동으로 저장하지 못했습니다. 창을 닫기 전에 발주 원문과 수정 내용을 따로 보관해 주세요."
+    }else if ["revision","리비전","cas"].iter().any(|term|lower.contains(term))&&
        ["충돌","변경","불일치","stale","conflict","mismatch"].iter().any(|term|lower.contains(term)){
         "다른 작업에서 정보가 변경되었습니다. 최신 정보를 불러온 뒤 다시 시도해 주세요."
     }else if ["database is locked","database is busy","sqlite_busy","sqlite_locked"].iter().any(|term|lower.contains(term)){
@@ -144,6 +148,19 @@ mod tests{
         assert_eq!(display("status",result.as_ref()).as_ref(),result.as_ref());
         assert!(!display("status","배송 운임을 확인하세요.\nSomething went wrong").contains("Something"));
     }
+    #[test]
+    fn korean_internal_draft_diagnostics_never_ask_staff_to_fix_an_id_or_field(){
+        for raw in ["활성 접수 ID가 없습니다.","허용되지 않은 운임 계산 필드입니다."]{
+            let shown=display("reception.workflow.autosave",raw);
+            assert!(shown.contains("초안을 자동으로 저장하지 못했습니다"));
+            assert!(shown.contains("창을 닫기 전에"));
+            assert!(!shown.contains("ID")&&!shown.contains("필드"));
+        }
+        let mixed=display("reception.workflow","상품 수량을 확인해 주세요.\n발송 건 ID가 없습니다.");
+        assert!(mixed.contains("상품 수량을 확인해 주세요."));
+        assert!(!mixed.contains("ID"));
+    }
+
     #[test]
     fn raw_debug_and_path_details_are_not_echoed(){
         for raw in ["{\"secret\":\"내부 자료\"}","panic: backtrace\n내부 자료","파일 접근 실패 C:\\Users\\name\\data.sqlite",

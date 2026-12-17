@@ -640,10 +640,10 @@ impl ExcelManager{
                         format!("{} 발송",origin_name(&result["state"],origin)),count
                     ));
                     self.selected.clear();
-                    if let Some(warning)=result["folderWarning"].as_str(){
-                        self.notice=Some(format!(
-                            "Excel과 출력 이력은 저장됐지만 폴더를 열지 못했습니다: {warning}"
-                        ));
+                    if result["folderWarning"]==true{
+                        self.notice=Some(
+                            "Excel 파일과 출력 이력을 저장했습니다. 폴더만 열지 못했습니다. ‘엑셀 작성 이력’에서 ‘파일 열기’를 눌러 주세요.".into()
+                        );
                     }
                     // A committed export must not be reported as failed due to a later read.
                     self.refresh_job.cancel();
@@ -657,7 +657,9 @@ impl ExcelManager{
                     }else{
                         self.refresh_job.require();
                         self.reply_refresh_pending=true;
-                        self.error=result["projectionError"].as_str().map(str::to_owned);
+                        // A follow-up read will refresh the list. Do not
+                        // replace the completed export with a raw read error.
+                        self.error=None;
                     }
                     if result["folderOpened"]==true{
                         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -698,18 +700,14 @@ impl ExcelManager{
             // A failed follow-up read cannot undo a committed file and history.
             match g.execute(ReadOperation::ReadShipments,json!({"state":&result["state"]})){
                 Ok(projection)=>result["shipmentReads"]=projection,
-                Err(reason)=>result["projectionError"]=json!(reason),
+                Err(_)=>result["projectionError"]=json!(true),
             }
             // Both origins open the recorded output directory.
             // Keep the app visible if the folder could not be opened.
-            let folder=match result["exportId"].as_str(){
-                Some(export_id)=>g.open_excel_folder(Some(export_id),None),
-                None=>Err("저장된 Excel 출력 이력 ID가 없습니다.".into()),
-            };
-            match folder{
-                Ok(())=>result["folderOpened"]=json!(true),
-                Err(reason)=>result["folderWarning"]=json!(reason),
-            }
+            let opened=result["exportId"].as_str()
+                .is_some_and(|export_id|g.open_excel_folder(Some(export_id),None).is_ok());
+            if opened{result["folderOpened"]=json!(true);}
+            else{result["folderWarning"]=json!(true);}
             Ok(result)
         });
     }
@@ -1432,9 +1430,9 @@ mod table_state_tests {
         let end=start+source[start..].find("/// Review only unresolved").unwrap();
         let worker=&source[start..end];
         assert!(worker.find("g.export_excel(").unwrap()<worker.find("g.open_excel_folder(").unwrap());
-        assert!(worker.contains("Ok(())=>result[\"folderOpened\"]=json!(true)"));
-        assert!(worker.contains("Err(reason)=>result[\"folderWarning\"]=json!(reason)"));
-        assert!(worker.contains("Err(reason)=>result[\"projectionError\"]=json!(reason)"));
+        assert!(worker.contains("if opened{result[\"folderOpened\"]=json!(true);}"));
+        assert!(worker.contains("else{result[\"folderWarning\"]=json!(true);}"));
+        assert!(worker.contains("Err(_)=>result[\"projectionError\"]=json!(true)"));
         assert!(!worker.contains("json!({\"state\":&result[\"state\"]}))?;"));
         let start=source.find("}else if operation==\"export\"{").unwrap();
         let end=start+source[start..].find("요청한 Excel 작업").unwrap();
@@ -1640,7 +1638,19 @@ mod table_state_tests {
             assert!(manager.result.is_some());
             assert!(manager.refresh_job.required());
             assert!(manager.reply_refresh_pending);
-            assert_eq!(manager.error.as_deref(),Some("synthetic"));
+            assert!(manager.error.is_none(),"a later projection read does not override the committed export");
+            let (sender,receiver)=mpsc::channel();
+            manager.operation=Some(receiver);
+            manager.operation_name=Some("export".into());
+            sender.send(Ok(json!({"origin":origin,"count":1,"state":{"revision":9},
+                "projectionError":"개인 경로: C:\\Users\\private","folderWarning":true}))).unwrap();
+            let _=ctx.run(Default::default(),|ctx|manager.poll(ctx));
+            let notice=manager.notice.as_deref().unwrap();
+            assert!(notice.contains("Excel 파일과 출력 이력을 저장했습니다"));
+            assert!(notice.contains("‘엑셀 작성 이력’에서 ‘파일 열기’"));
+            assert!(!notice.contains("private"));
+            assert!(manager.error.is_none());
+            assert!(manager.refresh_job.required());
         }
     }
 
