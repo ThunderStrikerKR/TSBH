@@ -74,45 +74,6 @@ pub fn positioned_text_overflow(text:Rect,visible:Rect,elided:bool)->bool{
     elided || !visible.expand(0.5).contains_rect(text)
 }
 
-#[derive(Clone, Copy)]
-pub enum WorkflowIcon {
-    PreviousStage,
-    Trash,
-}
-
-/// Draw workflow glyphs as stable vectors; the UI font may not contain
-/// Unicode chevrons, trash or curved-arrow symbols on Windows.
-pub fn paint_workflow_icon(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    icon: WorkflowIcon,
-    ink: Color32,
-) {
-    let stroke = Stroke::new(1.55_f32, ink);
-    let p = |x: f32, y: f32| egui::pos2(center.x + x, center.y + y);
-    match icon {
-        WorkflowIcon::PreviousStage => {
-            painter.line_segment([p(-5.3, -1.6), p(-1.5, -5.2)], stroke);
-            painter.line_segment([p(-5.3, -1.6), p(-1.0, 1.8)], stroke);
-            painter.add(egui::Shape::line(
-                vec![p(-4.4,-1.6), p(1.2,-1.6), p(4.2,1.0),p(4.2,5.0)],
-                stroke
-            ));
-        }
-        WorkflowIcon::Trash => {
-            for (a,b) in [
-                (p(-5.0,-4.1),p(5.0,-4.1)),
-                (p(-2.9,-6.9),p(2.9,-6.9)),
-                (p(-4.3,-1.5),p(-3.4,6.2)),
-                (p(4.3,-1.5),p(3.4,6.2)),
-                (p(-3.4,6.2),p(3.4,6.2)),
-                (p(-1.3,-1.2),p(-1.3,3.9)),
-                (p(1.3,-1.2),p(1.3,3.9))
-            ] {painter.line_segment([a,b],stroke);}
-        }
-    }
-}
-
 /// One 10pt / 1.8pt-stroke chevron for selectors, date stepping and
 /// expand/collapse affordances. Rotate this same vector for every screen.
 /// Draw the TWO diagonal arms as ONE continuous path. Separate

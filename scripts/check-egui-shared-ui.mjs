@@ -99,11 +99,6 @@ const tableOwnerContracts = {
   "table/mod.rs:history_detail_product_text":{shipment_detail_product_galley:1,paint_shipment_detail_products:1},
   "table/mod.rs:shipment_detail_cells":{management_table_cells:1,shipment_detail_content:1},
   "table/mod.rs:paint_shipment_detail_products":{paint_table_galley:1},
-  "table/mod.rs:workflow_shipment_header":{
-    management_inline_list_table_header:1,master_header_begin:1,
-    shipment_detail_cells:1,paint_table_galley:1,management_table_column_rules:1,
-    header_finish:1
-  },
   "table/mod.rs:show":{"TableGeometry::new":1,".paint":1,"GridEdgeCapture::begin":1,".finish":1},
   "table/mod.rs:registry_table":{registry_table_inner:1},
   "table/mod.rs:registry_table_min_rows":{registry_table_inner:1,".max":1},
@@ -267,8 +262,6 @@ const retiredControlAliases = {
     "shortened_text_tooltip",
     "overflow_region_tooltip",
     "positioned_text_overflow",
-    "WorkflowIcon",
-    "paint_workflow_icon",
     "ManagementChevronDirection",
     "paint_chevron_at_angle",
     "paint_chevron_at_angle_scaled",
@@ -398,7 +391,6 @@ const retiredControlAliases = {
     "management_date_segment_corners",
     "ManagementDateSegmentEdge",
     "WorkflowFixedAction",
-    "WorkflowAuxiliaryAction",
     "workflow_fixed_action",
     "paint_workflow_auxiliary_content"
   ]
@@ -1349,7 +1341,6 @@ const compositeContracts = {
   "table/mod.rs:reception_item_row_layout":{"reception_item_layout":1,"reception_item_text_clip":1,"highlight::item_cell_rect":1},
   "table/mod.rs:reception_item_value":{"text_fit::cached_reception_product":1,"text_fit::reception_compact_quantity":1,"text_fit::reception_pending_money_marker":1,"paint_editable_cell_text":1},
   "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
-  "table/mod.rs:workflow_shipment_header":{"workflow_shipment_freight_x":1},
   "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1,"ui_layout::freight_assignment_toolbar_slot":2},
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
@@ -1483,7 +1474,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope.startsWith("composite_workflow.rs:")),
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
     scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
-    scope==="table/mod.rs:workflow_shipment_header"||scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
+    scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "address_search_popup.rs:show","address_search_popup.rs:detail_controls",
@@ -1537,7 +1528,7 @@ const compositeRawBans = {
     ".shrink2","table::reception_item_columns","table::reception_item_text_clip","table::paint_editable_cell_text"
   ],
 
-  "composite_workflow.rs:workflow_header":[".interact","button::paint_button_hover","ui_primitives::paint_workflow_icon"],
+  "composite_workflow.rs:workflow_header":[".interact","button::paint_button_hover"],
   "composite_workflow.rs:workflow_shipment_row":[".rect_stroke"],
   "workflow_board_ui.rs:group_frame":[".interact","table::inline","composite_workflow::workflow_shipment_hover"],
   "workflow_board_ui.rs:pending_frame":[".interact","table::inline","composite_workflow::workflow_shipment_hover"],

@@ -7,11 +7,6 @@ use crate::{theme,typography};
 use crate::ui_primitives::text_exceeds_rect;
 use crate::card::paint_shipment_detail_surface;
 use crate::table::{paint_table_galley,shipment_detail_product_galley};
-#[cfg(test)]
-use crate::table::{shipment_detail_cells,workflow_shipment_columns};
-#[cfg(test)]
-use crate::table::management_inline_list_table_header;
-
 const STEP_NAMES:[&str;4]=["주문 확인","운임 적용","계좌 안내","입금 확인"];
 
 /// The base card and its foreground hover preview are both painted within
@@ -95,7 +90,7 @@ pub(crate) fn workflow_menu_open(ctx:&egui::Context,id:&str,in_preview:bool)->bo
 fn workflow_menu(ui:&mut Ui,id:&str,rect:Rect,in_preview:bool,can_undo:bool,can_delete:bool,draft:bool)->Option<BundleAction>{
     let response=crate::button::workflow_fixed_action(
         ui,workflow_menu_button_id(id,in_preview),rect,
-        crate::button::WorkflowFixedAction::Auxiliary(crate::button::WorkflowAuxiliaryAction::More),true
+        crate::button::WorkflowFixedAction::More,true
     );
     let response=crate::ui_primitives::overflow_tooltip(response,true,"묶음 작업 더 보기");
     crate::overlay::show_menu(&response,Some(egui::RectAlign::BOTTOM_END),|ui|{
@@ -474,34 +469,6 @@ pub fn workflow_shipment_row(
 #[cfg(test)]
 mod workflow_freight_typography_tests{
     use super::*;
-    #[test]
-    fn nested_shipment_header_uses_master_height_and_shared_detail_columns(){
-        let ctx=egui::Context::default();
-        typography::install(&ctx);
-        theme::install(&ctx);
-        let _=ctx.run(egui::RawInput::default(),|ctx|{
-            egui::CentralPanel::default().show(ctx,|ui|{
-                ui.set_width(390.0);
-                let header=management_inline_list_table_header(ui);
-                assert_eq!(header.header_rect.height(),theme::MANAGEMENT_TABLE_HEADER_HEIGHT);
-                assert_eq!(header.scrollbar_gutter,0.0);
-                assert_eq!(header.header_content_rect,header.header_rect);
-                let area=crate::table::master_header_begin(ui,header.header_rect,header.header_content_rect);
-                let (widths,gap)=workflow_shipment_columns(header.table_width);
-                let headings=shipment_detail_cells(area,&widths,gap);
-                let block=Rect::from_min_size(
-                    egui::pos2(header.header_rect.left(),header.header_rect.bottom()+8.0),
-                    Vec2::new(header.table_width,90.0)
-                );
-                let body=shipment_detail_cells(block,&widths,gap);
-                for (heading,cell) in headings.iter().zip(&body){
-                    assert_eq!(heading.left(),cell.left());
-                    assert_eq!(heading.right(),cell.right());
-                }
-                assert!((body[2].right()-(block.right()-theme::SPACE_12)).abs()<0.01);
-            });
-        });
-    }
     #[test]
     fn freight_uses_semantic_money_and_stable_layout_in_both_states(){
         let text="4,000원 / —";

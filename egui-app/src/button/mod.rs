@@ -6,7 +6,7 @@ use crate::{theme,typography};
 use crate::theme::{
     ButtonRole, ACTION_QUIET_HEIGHT, ACTION_STANDARD_HEIGHT, SPACE_4, SPACE_8,
 };
-use crate::ui_primitives::{paint_workflow_icon,WorkflowIcon,ManagementChevronDirection,paint_management_chevron,paint_management_chevron_with_color,paint_chevron_at_angle_scaled};
+use crate::ui_primitives::{ManagementChevronDirection,paint_management_chevron,paint_management_chevron_with_color,paint_chevron_at_angle_scaled};
 
 /// Register the interaction, then delegate painting to the highlight owner.
 pub(crate) fn paint_button_hover(ui:&Ui,response:&Response,geometry:crate::highlight::Geometry){
@@ -383,35 +383,12 @@ fn navigation_native_button(
 }
 
 
-/// Neutral secondary actions inside a workflow card share one compact
-/// Standard-size control. Keep their existing disabled functionality.
-#[derive(Clone, Copy)]
-pub(crate) enum WorkflowAuxiliaryAction {
-    More,
-    Manage,
-    Delete,
-    PreviousStage,
-}
-
-/// Shared label and glyph painting for allocated and fixed-rectangle workflow controls.
+/// Paint the more-actions glyph without depending on an ellipsis font.
 fn paint_workflow_auxiliary_content(
-    painter:&egui::Painter,center:egui::Pos2,
-    action:WorkflowAuxiliaryAction,ink:Color32
+    painter:&egui::Painter,center:egui::Pos2,ink:Color32
 ){
-    match action{
-        WorkflowAuxiliaryAction::More=>{
-            for offset in [-theme::SPACE_4,0.0,theme::SPACE_4]{
-                painter.circle_filled(center+Vec2::new(offset,0.0),1.0,ink);
-            }
-        }
-        WorkflowAuxiliaryAction::Manage=>{
-            painter.text(center,egui::Align2::CENTER_CENTER,"관리",
-                egui::FontId::proportional(typography::FONT_STANDARD_ACTION),ink);
-        }
-        WorkflowAuxiliaryAction::Delete=>
-            paint_workflow_icon(painter,center,WorkflowIcon::Trash,ink),
-        WorkflowAuxiliaryAction::PreviousStage=>
-            paint_workflow_icon(painter,center,WorkflowIcon::PreviousStage,ink),
+    for offset in [-theme::SPACE_4,0.0,theme::SPACE_4]{
+        painter.circle_filled(center+Vec2::new(offset,0.0),1.0,ink);
     }
 }
 
@@ -420,7 +397,7 @@ fn paint_workflow_auxiliary_content(
 /// they also open the existing order preview.
 #[derive(Clone, Copy)]
 pub(crate) enum WorkflowFixedAction<'a> {
-    Auxiliary(WorkflowAuxiliaryAction),
+    More,
     Stage(&'a str),
 }
 
@@ -443,8 +420,8 @@ pub(crate) fn workflow_fixed_action(
     crate::highlight::fixed_action_surface(ui,&response,crate::highlight::Geometry::Navigation,fill,rest_stroke,light_surface,enabled||stage);
     let painter=ui.painter();
     match action{
-        WorkflowFixedAction::Auxiliary(action)=>
-            paint_workflow_auxiliary_content(painter,rect.center(),action,ink),
+        WorkflowFixedAction::More=>
+            paint_workflow_auxiliary_content(painter,rect.center(),ink),
         WorkflowFixedAction::Stage(text)=>{
             let galley=painter.layout_no_wrap(
                 text.to_owned(),

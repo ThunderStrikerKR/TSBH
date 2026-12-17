@@ -744,7 +744,6 @@ impl ReceptionInlineRail{
 pub(crate) enum InlineHeader<'a>{
     Reception{editable:bool},
     ReceptionDocked{editable:bool,rail:&'a ReceptionInlineRail},
-    Shipment,
 }
 pub(crate) fn inline<R>(
     ui:&mut Ui,header:InlineHeader<'_>,draw:impl FnOnce(&mut Ui)->R
@@ -753,7 +752,6 @@ pub(crate) fn inline<R>(
     let (rect,rail)=match header{
         InlineHeader::Reception{editable}=>(reception_items_header(ui,editable),None),
         InlineHeader::ReceptionDocked{editable,rail}=>(reception_items_header(ui,editable),Some(rail)),
-        InlineHeader::Shipment=>(workflow_shipment_header(ui),None),
     };
     let result=draw(ui);
     if let Some(rail)=rail{
@@ -1117,12 +1115,6 @@ fn allocate_management_table_header(
     allocate_management_table_header_with_gutter(ui,viewport_width,min_table_width,scrollbar_gutter)
 }
 
-/// Nested tables scroll with their enclosing pane, so no second native
-/// scrollbar gutter belongs to the header or the detail rows.
-pub(crate) fn management_inline_list_table_header(ui:&mut Ui)->ManagementTableHeader{
-    let width=ui.available_width().max(1.0);
-    allocate_management_table_header_with_gutter(ui,width,width,0.0)
-}
 fn allocate_management_table_header_with_gutter(
     ui:&mut Ui,viewport_width:f32,min_table_width:f32,scrollbar_gutter:f32
 )->ManagementTableHeader{
@@ -1605,41 +1597,6 @@ pub(crate) fn paint_shipment_detail_products(
         cell.intersect(ui.clip_rect()),galley.elided);
     paint_table_galley(ui,cell,x,galley,ink);
     overflow
-}
-
-/// Only the responsive widths differ from History: this nested list has
-/// no tracking column or management action column.
-pub(crate) fn workflow_shipment_columns(outer:f32)->([f32;3],f32){
-    let inside=(outer-2.0*theme::SPACE_12).max(0.0);
-    let gap=theme::SPACE_8.min(inside*0.04);
-    let name=96.0_f32.min(inside*0.25);
-    let freight=116.0_f32.min(inside*0.23);
-    let product=(inside-name-freight-2.0*gap).max(0.0);
-    ([name,product,freight],gap)
-}
-
-const WORKFLOW_SHIPMENT_FREIGHT_INSET:f32=theme::SPACE_8;
-pub(crate) fn workflow_shipment_freight_width(width:f32)->f32{
-    (width-2.0*WORKFLOW_SHIPMENT_FREIGHT_INSET).max(1.0)
-}
-pub(crate) fn workflow_shipment_freight_x(cell:Rect,glyph_width:f32)->f32{
-    cell.right()-WORKFLOW_SHIPMENT_FREIGHT_INSET-glyph_width
-}
-pub(crate) fn workflow_shipment_header(ui:&mut Ui)->Rect{
-    let layout=management_inline_list_table_header(ui);
-    let area=master_header_begin(ui,layout.header_rect,layout.header_content_rect);
-    let (widths,gap)=workflow_shipment_columns(layout.table_width);
-    let cells=shipment_detail_cells(area,&widths,gap);
-    for (index,label) in ["수취인","품목","운임"].iter().enumerate(){
-        let cell=cells[index];
-        let galley=typography::management_table_header_galley(ui,label);
-        let x=if index==2{workflow_shipment_freight_x(cell,galley.size().x)}
-            else{cell.left()+theme::SPACE_12/2.0};
-        paint_table_galley(ui,cell,x,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-    }
-    management_table_column_rules(ui,area,&cells,gap);
-    header_finish(ui,layout.header_rect);
-    layout.header_rect
 }
 
 /// The three compact columns keep fixed widths; the address gets all spare

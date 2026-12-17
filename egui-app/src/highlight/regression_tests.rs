@@ -151,7 +151,7 @@ fn actual_fixed_workflow_action_and_cod_dropdown_use_single_perimeter(){
             let output=frame(&ctx,550.0,events,|ui|{
                 let (rect,_)=ui.allocate_exact_size(egui::vec2(140.0,34.0),Sense::hover());
                 let response=crate::button::workflow_fixed_action(ui,egui::Id::new("outline-workflow"),
-                    rect,crate::button::WorkflowFixedAction::Auxiliary(crate::button::WorkflowAuxiliaryAction::Manage),true);
+                    rect,crate::button::WorkflowFixedAction::More,true);
                 fixed=response.rect;hovered=response.hovered();
                 dropdown=crate::dropdown::reception_cod_dropdown(ui,Some(false),(true,true)).1.rect;
             });

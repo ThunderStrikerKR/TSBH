@@ -46,8 +46,7 @@
   "button/mod.rs": [
     "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum DateNavigationSegmentGlyph { CountStep { increase : bool } , Chevron ( ManagementChevronDirection ) , CompactVerticalChevron { up : bool } , }",
     "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum WindowControl { Minimize , Maximize , Close , }",
-    "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum WorkflowAuxiliaryAction { Manage , Delete , PreviousStage , }",
-    "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum WorkflowFixedAction < ' a > { Auxiliary ( WorkflowAuxiliaryAction ) , Stage ( & ' a str ) , }",
+    "module | # [ derive ( Clone , Copy ) ] pub ( crate ) enum WorkflowFixedAction < ' a > { More , Stage ( & ' a str ) , }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ManagementDateSegmentEdge { Leading , Middle , Trailing }",
     "module | pub ( crate ) fn action ( ui : & mut Ui , label : & str , role : ButtonRole , enabled : bool ) -> Response {",
     "module | pub ( crate ) fn action_style ( role : ButtonRole , enabled : bool , review_white : bool ) -> ( f32 , Color32 , Color32 , Stroke ) {",
