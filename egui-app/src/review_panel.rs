@@ -63,6 +63,190 @@ impl ReviewKey {
         }
     }
 }
+
+#[derive(Clone,Copy)]
+enum ReviewListRow {
+    Issue(usize),
+    Dispatch,
+    Sender,
+    Remote,
+    Inherited(usize),
+}
+pub(crate) fn review_issue_key(issue:&Value)->egui::Id{
+    let issue_id=text(issue,"issueId");
+    if !issue_id.is_empty(){
+        return egui::Id::new(("review-issue-id",issue_id));
+    }
+    egui::Id::new(("review-issue-fields",text(issue,"orderId"),text(issue,"recipientId"),
+        text(issue,"itemId"),text(issue,"kind"),text(issue,"linkKey"),text(issue,"resolutionSource")))
+}
+pub(crate) fn distinct_review_keys(keys:impl IntoIterator<Item=egui::Id>)->Vec<egui::Id>{
+    let mut seen=std::collections::HashMap::new();
+    keys.into_iter().map(|key|{
+        let count=seen.entry(key).or_insert(0usize);
+        let unique=key.with(*count);
+        *count+=1;
+        unique
+    }).collect()
+}
+
+// A review update may remove a row entirely. Keep only its paint during the
+// transition, never its old controls or an executable issue snapshot.
+const REVIEW_MOVE_SECONDS:f64=0.60;
+const REVIEW_EXIT_SECONDS:f64=0.45;
+const REVIEW_ENTER_SECONDS:f64=0.54;
+#[derive(Clone)]
+struct ReviewCardPaint {
+    top:f32,
+    shapes:std::sync::Arc<[egui::epaint::ClippedShape]>,
+}
+#[derive(Clone,Default)]
+pub(crate) struct ReviewListHistory {
+    scope:Option<egui::Id>,
+    origin_x:f32,
+    width:f32,
+    scale:u32,
+    keys:Vec<egui::Id>,
+    cards:std::collections::HashMap<egui::Id,ReviewCardPaint>,
+    motion:Option<ReviewListTransition>,
+}
+#[derive(Clone)]
+struct ReviewListTransition {
+    started:f64,
+    previous_keys:Vec<egui::Id>,
+    previous:std::collections::HashMap<egui::Id,ReviewCardPaint>,
+}
+pub(crate) struct ReviewListFrame {
+    scope:egui::Id,
+    origin_x:f32,
+    width:f32,
+    scale:u32,
+    origin:f32,
+    keys:Vec<egui::Id>,
+    cards:std::collections::HashMap<egui::Id,ReviewCardPaint>,
+    motion:Option<ReviewListTransition>,
+    elapsed:f64,
+}
+impl ReviewListFrame {
+    pub(crate) fn begin(ui:&Ui,history:&std::cell::RefCell<ReviewListHistory>,scope:egui::Id,
+        keys:Vec<egui::Id>,enabled:bool,verified:bool)->Option<Self>{
+        // Hover previews neither animate nor disturb the live pane's history.
+        if !enabled{return None;}
+        // Keep captured paint and per-frame copying bounded in unusually long lists.
+        if keys.len()>64 || !crate::ui_effects::full_motion(ui.ctx()){
+            history.replace(ReviewListHistory::default());
+            return None;
+        }
+        if !verified {return None;}
+        let width=ui.available_width();
+        let scale=ui.pixels_per_point().to_bits();
+        let origin=ui.cursor().min.y;
+        let origin_x=ui.cursor().min.x;
+        let now=ui.input(|i|i.time);
+        let old=history.take();
+        let mut motion=(old.scope==Some(scope)&&(old.width-width).abs()<=1.0&&old.scale==scale
+            &&(old.origin_x-origin_x).abs()<=1.0)
+            .then(||{
+                if old.keys!=keys{
+                    Some(ReviewListTransition{started:now,previous_keys:old.keys,previous:old.cards})
+                }else{old.motion}
+            }).flatten();
+        let elapsed=motion.as_ref().map_or(REVIEW_MOVE_SECONDS,|m|(now-m.started).max(0.0));
+        if elapsed>=REVIEW_MOVE_SECONDS{motion=None;}else{ui.ctx().request_repaint();}
+        Some(Self{scope,origin_x,width,scale,origin,keys,cards:Default::default(),motion,elapsed})
+    }
+    pub(crate) fn row(frame:Option<&mut Self>,ui:&mut Ui,key:egui::Id,draw:impl FnOnce(&mut Ui,bool)){
+        let Some(frame)=frame else{
+            ui.push_id(key,|ui|draw(ui,true));
+            return;
+        };
+        let ctx=ui.ctx().clone();
+        let layer=ui.layer_id();
+        let local_top=ui.cursor().min.y-frame.origin;
+        let clip=ui.clip_rect();
+        let start=ctx.graphics_mut(|g|g.entry(layer).next_idx());
+        let (delta,alpha)=frame.motion.as_ref().map_or((0.0,1.0),|motion|{
+            if let Some(old)=motion.previous.get(&key){
+                let remaining=1.0-review_ease(frame.elapsed,REVIEW_MOVE_SECONDS);
+                ((old.top-local_top)*remaining,1.0)
+            }else{
+                let enter=review_ease(frame.elapsed,REVIEW_ENTER_SECONDS);
+                (6.0*(1.0-enter),enter)
+            }
+        });
+        // Only visibly displaced/entering cards are noninteractive. A stable
+        // card and the panel header remain usable throughout nearby motion.
+        let still=delta.abs()<=0.5&&alpha>=0.99;
+        ui.push_id(key,|ui|{
+            if !still{
+                let opacity=ui.opacity();
+                ui.disable();
+                ui.set_opacity(opacity);
+            }
+            draw(ui,still);
+        });
+        if delta.abs()>0.0 || alpha<1.0{
+            ctx.graphics_mut(|g|{
+                let list=g.entry(layer);
+                let end=list.next_idx();
+                for index in start.0..end.0{
+                    list.mutate_shape(egui::layers::ShapeIdx(index),|entry|{
+                        let shift=egui::vec2(0.0,delta);
+                        entry.clip_rect=entry.clip_rect.translate(shift).intersect(clip);
+                        entry.shape.translate(shift);
+                        crate::ui_effects::fade_paint_shape(&mut entry.shape,alpha);
+                    });
+                }
+            });
+        }
+        // Capture what is actually visible, so a second accepted update can
+        // start from the displayed positions even if this motion is unfinished.
+        let shapes=ctx.graphics(|g|{
+            g.get(layer).filter(|list|list.next_idx().0.saturating_sub(start.0)<=128)
+                .map(|list|list.all_entries().skip(start.0)
+                .filter(|entry|entry.clip_rect.intersect(clip).is_positive())
+                .map(|entry|{
+                    let mut entry=entry.clone();
+                    let shift=egui::vec2(0.0,-frame.origin);
+                    entry.shape.translate(shift);
+                    entry.clip_rect=entry.clip_rect.translate(shift);
+                    entry
+                }).collect::<Vec<_>>().into())
+                .unwrap_or_else(||Vec::new().into())
+        });
+        frame.cards.insert(key,ReviewCardPaint{top:local_top+delta,shapes});
+    }
+    pub(crate) fn finish(self,ui:&Ui,history:&std::cell::RefCell<ReviewListHistory>){
+        if let Some(motion)=self.motion.as_ref().filter(|_|self.elapsed<REVIEW_EXIT_SECONDS){
+            let clip=ui.clip_rect();
+            let exit=review_ease(self.elapsed,REVIEW_EXIT_SECONDS);
+            let offset=egui::vec2(0.0,self.origin-6.0*exit);
+            let alpha=1.0-exit;
+            ui.ctx().graphics_mut(|g|{
+                let list=g.entry(ui.layer_id());
+                for key in &motion.previous_keys{
+                    if self.cards.contains_key(key){continue;}
+                    let Some(old)=motion.previous.get(key)else{continue;};
+                    for entry in old.shapes.iter(){
+                        let clipped=entry.clip_rect.translate(offset).intersect(clip);
+                        if !clipped.is_positive(){continue;}
+                        let mut shape=entry.shape.clone();
+                        shape.translate(offset);
+                        crate::ui_effects::fade_paint_shape(&mut shape,alpha);
+                        list.add(clipped,shape);
+                    }
+                }
+            });
+        }
+        history.replace(ReviewListHistory{
+            scope:Some(self.scope),origin_x:self.origin_x,width:self.width,scale:self.scale,keys:self.keys,
+            cards:self.cards,motion:self.motion,
+        });
+    }
+}
+fn review_ease(elapsed:f64,duration:f64)->f32{
+    crate::ui_effects::ease_out_cubic(crate::ui_effects::progress(elapsed,0.0,duration))
+}
 #[derive(Default)]
 pub struct ReviewPanel {
     key:Option<ReviewKey>,
@@ -74,6 +258,7 @@ pub struct ReviewPanel {
     action_indices:Vec<usize>,
     fact_indices:Vec<usize>,
     inherited_indices:Vec<usize>,
+    list_motion:std::cell::RefCell<ReviewListHistory>,
     ready:bool,
     error:Option<String>,
 }
@@ -333,7 +518,7 @@ impl ReviewPanel {
         // state. A separate panel instance owns this advisory query.
         if self.key.as_ref().is_some_and(|key|key.matches(source,analysis))&&
             (self.ready()||self.error.is_some()){
-            let _=self.show_with_client_actions(ui,analysis,selected_recipient,false,false,None);
+            let _=self.show_with_client_actions(ui,analysis,selected_recipient,false,false,None,false);
         }else{
             crate::status_notice::management_body_state_overlay(ui,
                 ui.available_rect_before_wrap(),Some("확인할 내용을 조회 중입니다."));
@@ -410,7 +595,7 @@ impl ReviewPanel {
     /// Other issue actions still require the ordinary edit admission policy.
     pub fn show_with_client_actions(&self,ui:&mut Ui,analysis:&ReceptionAnalysis,
                 selected_recipient:usize,enabled:bool,client_enabled:bool,
-                sender_blocker:Option<&str>)->Option<Action>{
+                sender_blocker:Option<&str>,animate:bool)->Option<Action>{
         let mut selected=None;
         let interactive=self.ready() && enabled;
         let client_interactive=self.ready() && client_enabled;
@@ -427,24 +612,52 @@ impl ReviewPanel {
             }
             return None;
         }
-        let actions=&self.action_indices;
-        let facts=&self.fact_indices;
-        let inherited=&self.inherited_indices;
         let remote=remote_notice(analysis,selected_recipient);
         let body=ui.available_rect_before_wrap().intersect(ui.clip_rect());
         let sender=analysis.recognition.get("senderReview").filter(|r|
             r["spans"].as_array().is_some_and(|a|!a.is_empty()));
-        // Match the displayed tone, not the native issue severity: some
-        // blue notices still have a review action.
-        for &index in actions.iter().chain(facts).filter(|&&index|
-            !notice::review_sort_key(&self.issues[index]))
-        {
-            let issue=&self.issues[index];
-            let kind=text(issue,"kind");
-            let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
-            issue_card(ui,issue,analysis,if is_client{client_interactive}else{interactive},&mut selected);
+        let groups=inherited_message_groups(&self.issues,&self.inherited_indices,&analysis.recognition);
+        let mut rows=Vec::new();
+        if self.dispatch_senders.is_some(){rows.push(ReviewListRow::Dispatch);}
+        rows.extend(self.action_indices.iter().copied().map(ReviewListRow::Issue));
+        if sender.is_some(){rows.push(ReviewListRow::Sender);}
+        if remote.is_some(){rows.push(ReviewListRow::Remote);}
+        rows.extend((0..groups.len()).map(ReviewListRow::Inherited));
+        rows.extend(self.fact_indices.iter().copied().map(ReviewListRow::Issue));
+        rows.sort_by_key(|row|match *row{
+            ReviewListRow::Issue(index)=>notice::review_sort_key(&self.issues[index]),
+            _=>true,
+        });
+        let keys=distinct_review_keys(rows.iter().map(|row|match *row{
+            ReviewListRow::Issue(index)=>review_issue_key(&self.issues[index]),
+            ReviewListRow::Dispatch=>egui::Id::new("review-dispatch-senders"),
+            ReviewListRow::Sender=>egui::Id::new("review-source-sender"),
+            ReviewListRow::Remote=>egui::Id::new(("review-remote",selected_recipient)),
+            ReviewListRow::Inherited(index)=>egui::Id::new((
+                "review-inherited",review_issue_key(&self.issues[groups[index].1[0]]))),
+        }));
+        let scope=self.key.as_ref().map(|key|egui::Id::new((&key.id,&key.raw)));
+        let mut motion=scope.and_then(|scope|ReviewListFrame::begin(
+            ui,&self.list_motion,scope,keys.clone(),animate,self.ready()));
+        if rows.is_empty() && !motion.as_ref().is_some_and(|frame|frame.motion.is_some()){
+            if let Some(viewport)=review_empty_overlay_rect(body){
+                crate::status_notice::management_body_state_overlay(
+                    ui,viewport,Some("확인할 내용 없음")
+                );
+            }
         }
-        if let Some(list)=self.dispatch_senders.as_ref(){
+        for (row,key) in rows.into_iter().zip(keys){
+            ReviewListFrame::row(motion.as_mut(),ui,key,|ui,still|{
+                let row_interactive=interactive&&still;
+                match row {
+                ReviewListRow::Issue(index)=>{
+                    let issue=&self.issues[index];
+                    let kind=text(issue,"kind");
+                    let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
+                    issue_card(ui,issue,analysis,if is_client{client_interactive&&still}else{row_interactive},&mut selected);
+                },
+                ReviewListRow::Dispatch=>{
+                    let Some(list)=self.dispatch_senders.as_ref() else{return;};
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
                 let hint=match list.len(){
@@ -459,27 +672,15 @@ impl ReviewPanel {
                     if list.len()>1{
                         let picked=self.dispatch_choice.as_ref()==Some(entry);
                         if crate::button::review_action(content,if picked{"선택됨"}else{"이 송하인 사용"},
-                            ButtonRole::Standard,interactive&&!picked).clicked(){
+                            ButtonRole::Standard,row_interactive&&!picked).clicked(){
                             selected=Some(Action::SelectDispatchSender(index));
                         }
                     }
                 }
             });
-        }
-        if self.dispatch_senders.is_none()&&actions.is_empty() && facts.is_empty() && inherited.is_empty() && remote.is_none()&&sender.is_none(){
-            if let Some(viewport)=review_empty_overlay_rect(body){
-                crate::status_notice::management_body_state_overlay(
-                    ui,viewport,Some("확인할 내용 없음")
-                );
-            }
-        }
-        for &index in actions.iter().filter(|&&index|notice::review_sort_key(&self.issues[index])) {
-            let issue=&self.issues[index];
-            let kind=text(issue,"kind");
-            let is_client=kind=="CLIENT" || kind.starts_with("CLIENT_MATCH_");
-            issue_card(ui,issue,analysis,if is_client{client_interactive}else{interactive},&mut selected);
-        }
-        if let Some(sender)=sender{
+                },
+                ReviewListRow::Sender=>{
+                    let Some(sender)=sender else{return;};
             let released=sender["released"]==true;
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
@@ -501,7 +702,7 @@ impl ReviewPanel {
                 content.horizontal(|buttons|{
                     if crate::button::review_action(buttons,
                         if released{"송하인으로 다시 분류"}else{"송하인 정보가 아님"},
-                        ButtonRole::Standard,interactive&&sender_blocker.is_none()).clicked(){
+                        ButtonRole::Standard,row_interactive&&sender_blocker.is_none()).clicked(){
                         selected=Some(Action::ToggleSender);
                     }
                 });
@@ -509,8 +710,9 @@ impl ReviewPanel {
                     crate::card::review_detail_line(content,tone,reason);
                 }
             });
-        }
-        if let Some(remote)=remote{
+                },
+                ReviewListRow::Remote=>{
+                    let Some(remote)=remote else{return;};
             // Locality uncertainty remains a blue advisory per reception
             // policy; the user chooses the checkbox, not a new stage gate.
             let tone=ReviewTone::Info;
@@ -521,21 +723,21 @@ impl ReviewPanel {
                             "배송주소가 도서·산간 지역에 해당하는지 판단하지 못했습니다. 해당하는 경우 도서/산간을 체크해 주세요."
                         }]);
                 });
-        }
-        for (caption,indices) in inherited_message_groups(
-            &self.issues,inherited,&analysis.recognition
-        ){
+                },
+                ReviewListRow::Inherited(index)=>{
+                    let (caption,indices)=&groups[index];
             crate::card::review_issue_card(ui,ReviewTone::Info,|content|{
-                crate::button::collapsing_header(typography::review_title(&caption,ReviewTone::Info)).show(content,|details|{
-                    for index in indices {
-                        issue_card(details,&self.issues[index],analysis,interactive,&mut selected);
+                crate::button::collapsing_header(typography::review_title(caption,ReviewTone::Info)).show(content,|details|{
+                    for &index in indices {
+                        issue_card(details,&self.issues[index],analysis,row_interactive,&mut selected);
                     }
                 });
             });
+                }
+                }
+            });
         }
-        for &index in facts.iter().filter(|&&index|notice::review_sort_key(&self.issues[index])) {
-            issue_card(ui,&self.issues[index],analysis,interactive,&mut selected);
-        }
+        if let Some(frame)=motion{frame.finish(ui,&self.list_motion);}
         selected
     }
 }
@@ -1333,7 +1535,7 @@ mod tests {
             ..Default::default()
         },|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
-                assert!(panel.show_with_client_actions(ui,&analysis,0,false,false,None).is_none());
+                assert!(panel.show_with_client_actions(ui,&analysis,0,false,false,None,true).is_none());
             });
         });
         let ordered=["Orange first","Orange second","대리발송 송하인","Blue directory","Blue advisory"].map(|label|{
@@ -1342,6 +1544,87 @@ mod tests {
             painted[0].0.top()
         });
         assert!(ordered.windows(2).all(|pair|pair[0]<pair[1]),"{ordered:?}");
+    }
+
+    fn frame_for_review_motion(ctx:&egui::Context,history:&std::cell::RefCell<ReviewListHistory>,
+        source:&str,labels:&[&str],time:f64,animate:bool
+    )->(egui::FullOutput,Vec<bool>){
+        let mut available=Vec::new();
+        let output=ctx.run(egui::RawInput{
+            time:Some(time),
+            screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(400.0,400.0))),
+            ..Default::default()
+        },|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                let keys=labels.iter().map(egui::Id::new).collect::<Vec<_>>();
+                let mut motion=ReviewListFrame::begin(ui,history,egui::Id::new(source),keys.clone(),animate,true);
+                for (&label,key) in labels.iter().zip(keys){
+                    ReviewListFrame::row(motion.as_mut(),ui,key,|ui,still|{
+                        available.push(still);
+                        ui.label(label);
+                        ui.add_space(26.0);
+                    });
+                }
+                if let Some(frame)=motion{frame.finish(ui,history);}
+            });
+        });
+        (output,available)
+    }
+    fn single_review_y(output:&egui::FullOutput,text:&str)->f32{
+        let rows=crate::ui_test_support::painted_text_rects(output,text);
+        assert_eq!(rows.len(),1,"expected one painted card: {text}");
+        rows[0].0.top()
+    }
+    #[test]
+    fn review_motion_uses_separate_exit_and_move_clocks_and_leaves_stationary_actions_available(){
+        let ctx=crate::ui_test_support::test_context();
+        let history=Default::default();
+        let (before,enabled)=frame_for_review_motion(
+            &ctx,&history,"order A",&["Removed","Stationary","Moving"],0.0,true);
+        assert_eq!(enabled,[true,true,true]);
+        let (first,enabled)=frame_for_review_motion(
+            &ctx,&history,"order A",&["Moving","Stationary","Entering"],0.1,true);
+        assert_eq!(enabled,[false,true,false]);
+        assert_eq!(single_review_y(&first,"Moving"),single_review_y(&before,"Moving"));
+        assert_eq!(single_review_y(&first,"Removed"),single_review_y(&before,"Removed"));
+        assert!(crate::ui_test_support::painted_text_rects(&first,"Entering").is_empty());
+
+        let (hover,_)=frame_for_review_motion(&ctx,&history,"preview only",&["Preview"],0.30,false);
+        assert!(crate::ui_test_support::painted_text_rects(&hover,"Removed").is_empty());
+        let (during,_)=frame_for_review_motion(
+            &ctx,&history,"order A",&["Moving","Stationary","Entering"],0.39,true);
+        assert_eq!(crate::ui_test_support::painted_text_rects(&during,"Removed").len(),1);
+        let (after_exit,_)=frame_for_review_motion(
+            &ctx,&history,"order A",&["Moving","Stationary","Entering"],0.57,true);
+        assert!(crate::ui_test_support::painted_text_rects(&after_exit,"Removed").is_empty());
+
+        let (settled,enabled)=frame_for_review_motion(
+            &ctx,&history,"order A",&["Moving","Stationary","Entering"],0.71,true);
+        assert_eq!(enabled,[true,true,true]);
+        assert!(single_review_y(&after_exit,"Moving")>single_review_y(&settled,"Moving")+0.1);
+        assert_eq!(single_review_y(&settled,"Stationary"),single_review_y(&before,"Stationary"));
+    }
+    #[test]
+    fn review_motion_scopes_snapshots_to_current_source_and_honors_disabled_effects(){
+        let ctx=crate::ui_test_support::test_context();
+        let history=Default::default();
+        frame_for_review_motion(&ctx,&history,"first order",&["Old card"],0.0,true);
+        let (different,enabled)=frame_for_review_motion(&ctx,&history,"other order",&["Live card"],0.1,true);
+        assert_eq!(enabled,[true]);
+        assert!(crate::ui_test_support::painted_text_rects(&different,"Old card").is_empty());
+        for (i,level) in [crate::ui_effects::EffectLevel::Off,crate::ui_effects::EffectLevel::Simple]
+            .into_iter().enumerate()
+        {
+            crate::ui_effects::set_level(&ctx,level);
+            let time=0.2+i as f64;
+            let (off,enabled)=frame_for_review_motion(&ctx,&history,"other order",&["Reduced"],time,true);
+            assert_eq!(enabled,[true]);
+            assert!(crate::ui_test_support::painted_text_rects(&off,"Live card").is_empty());
+            crate::ui_effects::set_level(&ctx,crate::ui_effects::EffectLevel::Normal);
+            let (back,enabled)=frame_for_review_motion(&ctx,&history,"other order",&["Live card"],time+0.1,true);
+            assert_eq!(enabled,[true]);
+            assert!(crate::ui_test_support::painted_text_rects(&back,"Reduced").is_empty());
+        }
     }
     #[test]
     fn review_display_partition_is_rebuilt_on_replacement_and_clear(){

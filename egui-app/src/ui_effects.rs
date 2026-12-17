@@ -215,7 +215,7 @@ fn same_view(snapshot:&PaintSnapshot,rect:egui::Rect,scale_key:u32)->bool{
 }
 /// Paint-only fade using the same color transform as egui's Painter.
 /// Preserve placeholder glyph colors and the original cached shapes.
-fn fade_slide_shape(shape:&mut egui::Shape,opacity:f32){
+pub(crate) fn fade_paint_shape(shape:&mut egui::Shape,opacity:f32){
     if opacity<=0.0{*shape=egui::Shape::Noop;}
     else if opacity<1.0{
         egui::epaint::shape_transform::adjust_colors(shape,move |color|{
@@ -280,7 +280,7 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
         for index in start.0..end.0{
             list.mutate_shape(egui::layers::ShapeIdx(index),|entry|{
                 entry.shape.translate(incoming);
-                fade_slide_shape(&mut entry.shape,enter);
+                fade_paint_shape(&mut entry.shape,enter);
                 entry.clip_rect=entry.clip_rect.intersect(rect).translate(incoming).intersect(rect);
             });
         }
@@ -290,7 +290,7 @@ pub(crate) fn recipient_slide_body(ui:&mut egui::Ui,frame:SlideFrame,pane:SlideP
                 if clip.is_positive(){
                     let mut shape=entry.shape.clone();
                     shape.translate(leaving);
-                    fade_slide_shape(&mut shape,1.0-out);
+                    fade_paint_shape(&mut shape,1.0-out);
                     list.add(clip,shape);
                 }
             }

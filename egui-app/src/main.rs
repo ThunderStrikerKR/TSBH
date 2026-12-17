@@ -1327,6 +1327,7 @@ struct BandoEgui {
     analysis: Option<reception_service::ReceptionAnalysis>,
     review_panel: review_panel::ReviewPanel,
     pending_review_panel:review_panel::ReviewPanel,
+    confirmed_review_motion:std::cell::RefCell<review_panel::ReviewListHistory>,
     analysis_error: Option<String>,
     selected_recipient: usize,
     requested_recipient_focus:Option<(String,String)>,
@@ -1484,6 +1485,7 @@ impl BandoEgui {
             analysis: None,
             review_panel: review_panel::ReviewPanel::default(),
             pending_review_panel:review_panel::ReviewPanel::default(),
+            confirmed_review_motion:Default::default(),
             analysis_error: None,
             selected_recipient: 0,
             requested_recipient_focus:None,
@@ -8621,10 +8623,18 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     Self::section(pane,"확인할 내용",review_height,|ui|{
                         crate::ui_layout::reception_section_scroll(ui,review_height,
                             ("native-workflow-issues",group.id.as_str()),|issues|{
-                                let mut ordered=group.issues.iter().collect::<Vec<_>>();
-                                ordered.sort_by_key(|issue|review_panel::notice::review_sort_key(issue));
-                                for issue in ordered{
-                                    let Some(label)=workflow_board::workflow_issue_label(issue)else{continue};
+                                let mut ordered=group.issues.iter().filter_map(|issue|
+                                    workflow_board::workflow_issue_label(issue).map(|label|(issue,label))
+                                ).collect::<Vec<_>>();
+                                ordered.sort_by_key(|(issue,_)|review_panel::notice::review_sort_key(issue));
+                                let keys=review_panel::distinct_review_keys(ordered.iter().map(|(issue,_)|
+                                    review_panel::review_issue_key(issue)));
+                                let mut motion=review_panel::ReviewListFrame::begin(
+                                    issues,&self.confirmed_review_motion,egui::Id::new((&group.id,"confirmed-review")),
+                                    keys.clone(),self.workflow_ui.active_preview().is_none(),
+                                    self.workflow_read_error.is_none());
+                                for ((issue,label),key) in ordered.into_iter().zip(keys){
+                                    review_panel::ReviewListFrame::row(motion.as_mut(),issues,key,|issues,_|{
                                     // Shared review presentation; original issue identity and
                                     // native blocker messages are preserved.
                                     let recognition=group.shipments.iter().find(|s|
@@ -8764,7 +8774,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }
                                     });
+                                    });
                                 }
+                                if let Some(frame)=motion{frame.finish(issues,&self.confirmed_review_motion);}
                                 for message in workflow_board::workflow_review_extra_messages(
                                     group,None
                                 ){
@@ -9591,7 +9603,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             .filter(|r|r["spans"].as_array().is_some_and(|spans|!spans.is_empty()))
                             .and_then(|_|self.sender_toggle_context().err());
                         review_action=self.review_panel.show_with_client_actions(
-                            ui,analysis,visible_index,can_act,client_can_act,sender_blocker.as_deref()
+                            ui,analysis,visible_index,can_act,client_can_act,sender_blocker.as_deref(),true
                         );
                     }
                         });
