@@ -334,6 +334,7 @@ pub const RECEPTION_MESSAGE_ACTION_GAP: f32 = RECEPTION_SECTION_DIVIDER_HEIGHT;
 // The reception intake free-space calculator uses this instead of a plain
 // metadata text line, keeping three section groups vertically balanced.
 pub const RECEPTION_SHORTCUT_ROW_HEIGHT:f32 = 30.0;
+pub const RECEPTION_SHORTCUT_SINGLE_ROW_WIDTH:f32 = 380.0;
 // Passive, low-angle 3D keycap illustrations. The 5pt exposed bottom lip
 // makes their underside visible, unlike the flat reception action buttons.
 pub const RECEPTION_KEYCAP_HEIGHT:f32 = 27.0;

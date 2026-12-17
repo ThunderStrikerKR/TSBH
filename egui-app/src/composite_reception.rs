@@ -27,14 +27,20 @@ pub(crate) fn intake_description(ui:&mut Ui,message:&str)->Response{
     ui.add(egui::Label::new(typography::caption(message)).wrap())
 }
 
-const OCR_REVIEW_CAUTION:&str="이미지 분석기가 글자를 잘못 읽을 수 있습니다. 적용 전에 반드시 원본 이미지와 대조하세요.";
+const OCR_REVIEW_CAUTION:&str="이미지 분석기는 글자를 잘못 읽을 수 있습니다. 적용 전에 반드시 원본 이미지와 대조하세요.";
 
 pub(crate) fn ocr_review_caution_text()->egui::RichText{
     typography::body_with_state(OCR_REVIEW_CAUTION,theme::TextState::ActionRequired).strong()
 }
 
-pub(crate) fn intake_ocr_caution(ui:&mut Ui)->Response{
-    ui.add(egui::Label::new(ocr_review_caution_text()).wrap())
+pub(crate) fn intake_ocr_caution(ui:&mut Ui){
+    crate::card::review_issue_card(ui,theme::ReviewTone::Action,|content|{
+        content.add(egui::Label::new(ocr_review_caution_text()).wrap());
+    });
+}
+
+fn intake_intro(message:&str)->egui::RichText{
+    typography::body(message).color(theme::text_ink(theme::TextRole::Label,theme::TextState::Normal))
 }
 
 /// Reserve the largest actual wrapped caption before drawing any tab.
@@ -42,13 +48,13 @@ pub(crate) fn intake_ocr_caution(ui:&mut Ui)->Response{
 pub(crate) fn intake_description_slot(ui:&mut Ui,messages:&[&str],selected:usize){
     let width=ui.available_width().max(1.0);
     let height=messages.iter().filter(|message|!message.is_empty()).map(|message|{
-        egui::WidgetText::from(typography::caption(message)).into_galley(
+        egui::WidgetText::from(intake_intro(message)).into_galley(
             ui,Some(egui::TextWrapMode::Wrap),width,egui::TextStyle::Body
         ).size().y
     }).fold(0.0,f32::max);
     crate::ui_layout::fixed_row(ui,Vec2::new(width,height),Layout::top_down(Align::Min),|slot|{
         if let Some(message)=messages.get(selected).filter(|message|!message.is_empty()){
-            intake_description(slot,message);
+            slot.add(egui::Label::new(intake_intro(message)).wrap());
         }
     });
 }
@@ -149,20 +155,33 @@ fn reception_keycap(ui:&mut Ui,key:&str){
 /// Reuse the same 4pt key grouping on every reception layout. Unlike plain
 /// prose, each shortcut key has its own bordered background and hit-free box.
 pub fn reception_capture_shortcut_hint(ui:&mut Ui){
-    ui.horizontal_wrapped(|line|{
-        crate::ui_layout::geometry::reserve_min_height(line,theme::RECEPTION_SHORTCUT_ROW_HEIGHT);
-        line.spacing_mut().item_spacing=egui::vec2(
-            theme::SPACE_4,theme::SPACE_4
-        );
-        line.label(typography::caption("이미지 캡처:"));
-        reception_keycap(line,"Win");
-        line.label(typography::caption("+"));
-        reception_keycap(line,"Shift");
-        line.label(typography::caption("+"));
-        reception_keycap(line,"S");
+    crate::ui_primitives::section_divider_symmetric(ui,theme::SPACE_8);
+    let primary=|line:&mut Ui|{
+        line.label(typography::body("이미지 캡처").strong());
+        line.horizontal(|chord|{
+            chord.spacing_mut().item_spacing.x=theme::SPACE_4;
+            reception_keycap(chord,"Win");
+            chord.label(typography::caption("+"));
+            reception_keycap(chord,"Shift");
+            chord.label(typography::caption("+"));
+            reception_keycap(chord,"S");
+        });
+    };
+    let alternative=|line:&mut Ui|{
         line.label(typography::caption("또는"));
         reception_keycap(line,"Print Screen");
+    };
+    let wide=ui.available_width()>=theme::RECEPTION_SHORTCUT_SINGLE_ROW_WIDTH;
+    ui.horizontal_wrapped(|line|{
+        crate::ui_layout::geometry::reserve_min_height(line,theme::RECEPTION_SHORTCUT_ROW_HEIGHT);
+        line.spacing_mut().item_spacing=egui::vec2(theme::SPACE_8,theme::SPACE_4);
+        primary(line);
+        if wide{alternative(line);}
     });
+    if !wide{
+        ui.add_space(theme::SPACE_4);
+        ui.horizontal(alternative);
+    }
 }
 
 /// Draw BEFORE TextEdit renders its glyphs: egui's normal TextEdit background
@@ -628,6 +647,35 @@ mod delivery_layout_tests{
     use crate::ui_test_support::{test_context,painted_text_rects,TRACE};
     use egui::{CentralPanel,PointerButton,Event,Modifiers,RawInput};
     use serde_json::json;
+
+    #[test]
+    fn intake_guidance_keeps_shared_route_alignment_and_visible_shortcuts(){
+        for width in [320.0,465.0]{
+            let ctx=test_context();
+            let mut baselines=Vec::new();
+            for tab in 0..4{
+                let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(width,360.0));
+                let drawn=ctx.run(RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    CentralPanel::default().show(ctx,|ui|{
+                        crate::ui_layout::apply_spacing_role(ui,crate::ui_layout::SpacingRole::DocumentBody);
+                        intake_description_slot(ui,&crate::IntakeMethod::DESCRIPTIONS,tab);
+                        baselines.push(ui.cursor().top());
+                        if tab!=3{intake_ocr_caution(ui);}
+                        if tab==0{reception_capture_shortcut_hint(ui);}
+                    });
+                });
+                if tab==0{
+                    let labels=["이미지 캡처","Shift","S","또는","Print Screen"];
+                    for label in labels{
+                        assert!(painted_text_rects(&drawn,label).iter().any(|(r,clip)|
+                            r.left()>=clip.left()-0.5 && r.right()<=clip.right()+0.5
+                        ),"{label} clipped at {width}");
+                    }
+                }
+            }
+            assert!(baselines.iter().all(|y|(*y-baselines[0]).abs()<0.5));
+        }
+    }
 
     #[test]
     fn delivery_contacts_show_complete_numbers_with_shared_rules(){

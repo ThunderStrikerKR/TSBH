@@ -8116,12 +8116,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 }
                             }
                         });
-                        intake.add_space(theme::SPACE_8);
                         if self.intake_method.needs_ocr_caution(self.clipboard_monitor.kind()){
+                            intake.add_space(theme::SPACE_12);
                             crate::composite_reception::intake_ocr_caution(intake);
-                            if self.intake_method!=IntakeMethod::Capture{
-                                intake.add_space(theme::SPACE_8);
-                            }
                         }
                         if self.intake_method==IntakeMethod::Clipboard{
                             crate::composite_reception::reception_capture_shortcut_hint(intake);
