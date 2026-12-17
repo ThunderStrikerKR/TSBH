@@ -249,15 +249,24 @@ fn pending_legacy_candidate(settings:&Value,shipping:&Value,row:&Value,key:&str)
     if assigned_stand&&candidate.get("platform").is_none_or(|v|v.as_str()==Some("")){
         candidate["platform"]=serde_json::json!("발주서 접수");
     }
-    if key!="AGENCY"&&candidate.get("senderId").is_none_or(|v|v.as_str()==Some("")){
-        if let Some(sender)=crate::rules::sender_profile::selectable_legacy_sender_id(settings){
-            candidate["senderId"]=serde_json::json!(sender);
-        }
-    }
     let business=dispatch_list(&settings["businessProfiles"]).iter().find(|business|
         business["active"]!=false&&!dispatch_text(&candidate,"businessId").is_empty()&&
         dispatch_text(business,"id")==dispatch_text(&candidate,"businessId"));
     if let Some(owner)=business{
+        if key!="AGENCY"&&candidate.get("senderId").is_none_or(|v|v.as_str()==Some("")){
+            // A previously imported sender preserves the old work route.
+            // If that source is missing, reuse the known Bando seller's
+            // explicitly configured default, never another seller's profile.
+            let sender=crate::rules::sender_profile::selectable_legacy_sender_id(settings)
+                .or_else(||{
+                    if !assigned_stand{return None;}
+                    let id=dispatch_text(owner,"senderId");
+                    dispatch_list(&settings["senderProfiles"]).iter().find(|row|
+                        !id.is_empty()&&dispatch_text(row,"id")==id&&row["active"]!=false&&
+                        crate::rules::sender_profile::sender_complete(row)).map(|_|id)
+                });
+            if let Some(id)=sender{candidate["senderId"]=serde_json::json!(id);}
+        }
         if matches!(key,"AGENCY"|"DEALER"){apply_legacy_b2b_account(settings,owner,&mut candidate);}
         let can_complete=key=="AGENCY"||(key=="DEALER"&&!dispatch_text(&candidate,"senderId").is_empty())||
             (key==LEGACY_DIRECT_ROUTE&&!dispatch_text(&candidate,"senderId").is_empty()&&
@@ -2063,6 +2072,51 @@ mod legacy_channel_migration_tests{
         assert_eq!(state["settings"]["salesChannels"][0]["id"],next["salesChannels"][0]["id"]);
         next["businessProfiles"][0]["senderId"]=json!("");
         assert!(validate_sales_channel_transition(&state,&next).is_err());
+    }
+    #[test]
+    fn bando_first_upgrade_and_pending_recovery_activate_all_three_routes(){
+        use crate::rules::sales_channel_policy::{LEGACY_DIRECT_ROUTE,LEGACY_TEMPLATES};
+        use crate::rules::amount_freight::{LEGACY_DIRECT_TARIFF_ID,LEGACY_DIRECT_TARIFF};
+        let state=json!({"settings":{"defaultBusinessId":"stand","businessProfiles":[
+                {"id":"stand","name":"반도스탠드","legacyCatalogKey":"BANDOSTAND","senderId":"s","active":true},
+                {"id":"other","name":"다른 사업자","senderId":"other-s","active":true}],
+            "senderProfiles":[{"id":"s","name":"반도 발송처","address":"가상로 1","phone":"02-010-0000","active":true},
+                {"id":"other-s","name":"다른 곳","address":"가상로 2","phone":"02-020-0000","active":true}]},
+            "shipping":{"amountTariffs":[{"id":LEGACY_DIRECT_TARIFF_ID,"name":"기본 소매 운임",
+                "current":{"version":"v1","at":"t1","freeThreshold":LEGACY_DIRECT_TARIFF.free_threshold,
+                    "baseFee":LEGACY_DIRECT_TARIFF.base_fee},"history":[]}]},
+            "orders":[{"id":"historical","senderSnapshot":{"address":"보존 주소"}}]});
+        for recovering in [false,true]{
+            let mut old=state.clone();
+            if recovering{
+                old["settings"]["legacySalesRoutesMigrated"]=json!(true);
+                old["settings"]["salesChannels"]=json!(LEGACY_TEMPLATES.iter().map(|(key,label)|json!({
+                    "id":legacy_intake_id(key),"name":label,"legacyIntakeRoute":key,"active":false,
+                    "showInReception":true,"businessId":"stand","platform":"발주서 접수"
+                })).collect::<Vec<_>>());
+            }
+            let next=prepare_legacy_sales_routes(&old).unwrap().unwrap();
+            for key in ["AGENCY","DEALER",LEGACY_DIRECT_ROUTE]{
+                let row=dispatch_list(&next["settings"]["salesChannels"]).iter().find(|r|r["legacyIntakeRoute"]==key && r["businessId"]=="stand").unwrap_or_else(|| panic!("missing {key}: {}",next["settings"]["salesChannels"]));
+                assert_eq!(row["active"],true,"{key}");
+                assert_eq!(row["showInReception"],true);
+                assert_eq!(row["businessId"],"stand");
+                assert_eq!(row["policy"]["version"],2);
+                if key=="AGENCY"{assert!(row.get("senderId").is_none());}
+                else{assert_eq!(row["senderId"],"s");}
+            }
+            assert_eq!(next["orders"],old["orders"]);
+            assert!(prepare_legacy_sales_routes(&next).unwrap().is_none());
+        }
+        let mut missing=state;
+        missing["settings"]["businessProfiles"][0]["senderId"]=json!("");
+        let next=prepare_legacy_sales_routes(&missing).unwrap().unwrap();
+        for row in dispatch_list(&next["settings"]["salesChannels"]){
+            if row["legacyIntakeRoute"]==LEGACY_DIRECT_ROUTE || row["legacyIntakeRoute"]=="DEALER"{
+                assert_eq!(row["active"],false);
+                assert!(row.get("senderId").is_none(),"do not borrow the other seller's sender");
+            }
+        }
     }
     #[test]
     fn direct_migration_requires_registered_tariff_and_inactive_new_row(){

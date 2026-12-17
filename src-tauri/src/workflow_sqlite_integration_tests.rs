@@ -573,6 +573,44 @@ fn corrected_legacy_sender_is_registered_by_normal_settings_save(){
 }
 
 #[test]
+fn pending_bando_routes_use_configured_sender_and_reopen_without_manual_migration(){
+    let (isolated,mut conn)=IsolatedDatabase::open();
+    let initial=get_snapshot(&conn).unwrap();
+    let mut fixture=stage_three(&initial,"POSTPAID");
+    fixture["settings"]["legacySalesRoutesMigrated"]=json!(true);
+    fixture["settings"]["defaultBusinessId"]=json!("business:synthetic");
+    fixture["settings"]["businessProfiles"][0]["legacyCatalogKey"]=json!("BANDOSTAND");
+    fixture["settings"]["businessProfiles"][0]["senderId"]=json!("sender:current");
+    fixture["settings"]["senderProfiles"]=json!([{"id":"sender:current","name":"반도 발송처",
+        "address":"가상로 1","phone":"02-1111-0000","active":true}]);
+    let pending=[
+        ("AGENCY","대리발송"),("DEALER","대리점 납품"),("DIRECT_SHIPMENT_V1","직접발송")
+    ].map(|(key,name)|json!({"id":format!("legacy-intake:{key}"),"legacyIntakeRoute":key,
+        "name":name,"active":false,"showInReception":true,"platform":"발주서 접수","businessId":"business:synthetic"}));
+    fixture["settings"]["salesChannels"].as_array_mut().unwrap().extend(pending);
+    let before=write_snapshot(&mut conn,fixture,initial["revision"].as_u64().unwrap(),true).unwrap();
+    let metadata=bando_data_access::read_v2_settings_snapshot(&conn).unwrap();
+    assert!(bando_data_access::legacy_directory_upgrade_needed(&metadata["settings"]));
+    assert!(bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+    let saved=get_snapshot(&conn).unwrap();
+    let routes=saved["settings"]["salesChannels"].as_array().unwrap();
+    assert_eq!(routes.len(),4);
+    assert_eq!(routes[0],before["settings"]["salesChannels"][0]);
+    for row in &routes[1..]{
+        assert_eq!(row["active"],true,"{}",row["name"]);
+        assert_eq!(row["showInReception"],true);
+        assert_eq!(row["policy"]["version"],2);
+        if row["legacyIntakeRoute"]!="AGENCY"{assert_eq!(row["senderId"],"sender:current");}
+    }
+    assert_eq!(saved["orders"],before["orders"]);
+    assert_eq!(saved["workflow"],before["workflow"]);
+    drop(conn);
+    let mut conn=initialize_database(&isolated.root.join("state.sqlite")).unwrap();
+    assert_eq!(get_snapshot(&conn).unwrap(),saved);
+    assert!(!bando_data_access::migrate_legacy_sales_routes(&mut conn,&isolated.root).unwrap());
+}
+
+#[test]
 fn legacy_sender_fields_upgrade_and_reopen_independently_of_sales_route_marker(){
     for (already_migrated,reuse,stored_name) in [
         (false,false,Some("합성 기존 송하인")),(true,false,Some("합성 기존 송하인")),
