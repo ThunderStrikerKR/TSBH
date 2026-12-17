@@ -600,7 +600,7 @@ fn draw_line(ui:&mut Ui,rect:Rect,line:HistoryLine,snapshot:&HistorySnapshot,
             }else if freight=="운임 미확인"{freight.clone()}else{format!("운임 {freight}")};
             let handover=shipment.is_some_and(|s|s["fulfillmentSnapshot"].is_object());
             let tracking_label=if handover{
-                if shipment.is_some_and(|s|s["delivery"].is_object()){"인도 완료".to_owned()}else{"인도 대기".to_owned()}
+                if shipment.is_some_and(|s|s["delivery"].is_object()){"인계 완료".to_owned()}else{"인계 대기".to_owned()}
             }else if quick{
                 let phone=shipment.map(|s|field(s,"quickDriverPhone")).unwrap_or("");
                 if phone.is_empty(){"기사 미등록".into()}else{format!("기사 {phone}")}

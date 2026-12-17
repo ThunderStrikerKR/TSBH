@@ -29,7 +29,7 @@ fn management_delivery_summary(state:&Value,order:&Value)->String{
         text(s,"orderId")==text(order,"id")&&s["legacyArchived"]!=true){
         if ship["fulfillmentSnapshot"].is_object(){
             let method=text(&ship["fulfillmentSnapshot"],"method");
-            let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
+            let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인계");
             *handover.entry(label).or_default()+=1;
         }else if ship["quickSnapshot"]["recipient"]["quickDelivery"]==true ||
             find(&order["recipients"],text(ship,"recipientId")).is_some_and(|r|r["quickDelivery"]==true){
@@ -620,7 +620,7 @@ impl ExcelManager{
                         "mark_store_sent"=>"직접 발송을 확인했습니다.",
                         "record_direct_dispatch"=>"운송장번호와 발생 운임을 저장했습니다.",
                         "complete_delivery" if find(&result["state"]["workflow"]["shipments"],text(&result,"shipmentId"))
-                            .is_some_and(|s|s["fulfillmentSnapshot"].is_object())=>"상품 인도 완료 기록을 저장했습니다.",
+                            .is_some_and(|s|s["fulfillmentSnapshot"].is_object())=>"상품 인계 완료 기록을 저장했습니다.",
                         "complete_delivery"=>"배송 완료 및 운임 검증을 기록했습니다.",
                         "record_actual_freight"=>"발생 운임을 저장했습니다.",
                         _=>"Excel 관리 변경사항을 저장했습니다.",
@@ -862,7 +862,7 @@ impl ExcelManager{
                                 let sid=text(ship,"id");
                                 let name=find(&order["recipients"],text(ship,"recipientId")).map(|r|text(r,"name")).unwrap_or("");
                                 let method=text(&ship["fulfillmentSnapshot"],"method");
-                                let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인도");
+                                let label=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(method).unwrap_or("상품 인계");
                                 if let Some(modes)=ship["fulfillmentSnapshot"]["dispatchModes"].as_object(){
                                     for (origin,mode) in modes{
                                         let key=format!("handover:{sid}:{origin}");
@@ -898,10 +898,10 @@ impl ExcelManager{
                                 }
                                 if ship["delivery"].is_null(){
                                     ui.push_id(("handover-complete",sid),|ui|{
-                                        if crate::button::action_with_min_width(ui,&format!("{name} / {label} 인도 완료 확인"),
+                                        if crate::button::action_with_min_width(ui,&format!("{name} / {label} 인계 완료 확인"),
                                             theme::ButtonRole::Standard,writable,width).clicked(){handover_complete=Some(sid.to_owned());}
                                     });
-                                }else{ui.label(typography::caption(&format!("{name} / {label} 인도 완료")));}
+                                }else{ui.label(typography::caption(&format!("{name} / {label} 인계 완료")));}
                             }
                             for direct in &direct_entries{
                                 let origin=text(&direct.queue,"origin");

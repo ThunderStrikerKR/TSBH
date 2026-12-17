@@ -211,7 +211,7 @@ fn export_row(state: &Value, entry: &Value, origin: &str) -> Result<Value, Strin
             method.actual(row)?
         }else{method.actual(&Value::Null)?};
         if actual!="PARCEL"{
-            return Err("택배 인도 방식의 배송 건만 택배 엑셀로 출력할 수 있습니다.".into());
+            return Err("택배 인계 방식의 배송 건만 택배 엑셀로 출력할 수 있습니다.".into());
         }
     }
     let required_step=if super::super::rules::legacy_direct_payment(state,order){2}else{4};
@@ -413,7 +413,7 @@ mod sender_review_tests {
         for method in ["QUICK","CARGO","SELF_DELIVERY","PICKUP","DIRECT_HANDOVER","OTHER"]{
             state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["fulfillmentMethod"]=json!(method);
             state["orders"][0]["confirmationSnapshot"]["salesChannelTerms"]["freight"]=serde_json::Value::Null;
-            assert!(prepare(&state,&json!(["q"]),"STORE").unwrap_err().contains("택배 인도 방식"));
+            assert!(prepare(&state,&json!(["q"]),"STORE").unwrap_err().contains("택배 인계 방식"));
         }
         state["orders"][0].as_object_mut().unwrap().remove("confirmationSnapshot");
         assert!(prepare(&state,&json!(["q"]),"STORE").is_err());

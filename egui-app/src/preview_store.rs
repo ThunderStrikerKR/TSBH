@@ -5085,7 +5085,7 @@ fn validate_cached_quote(draft: &WorkingReception, price: &Value) -> Result<(), 
                line.get("fulfillmentMethods").is_some_and(|v|
                    v.as_array().is_none_or(|methods|!methods.iter().all(valid_method))) ||
                line.get("quickDeliveryEditable").is_some_and(|v|!v.is_boolean()) {
-                return Err("운임의 상품 인도 방식이 올바르지 않습니다.".into());
+                return Err("운임의 상품 인계 방식이 올바르지 않습니다.".into());
             }
             if !line["origin"].as_str().is_some_and(|id|!id.trim().is_empty()){
                 return Err("계산된 운임 발송지를 확인하세요.".into());

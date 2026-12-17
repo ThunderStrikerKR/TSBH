@@ -48,10 +48,10 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
                 Some("B2B")=>TransactionType::B2B,Some("B2C")=>TransactionType::B2C,
                 _=>return Err("확정 거래 유형 근거 누락".into()),
             };
-            let methods=FulfillmentMethods::parse(terms).map_err(|_|"확정 상품 인도 방식 근거 누락".to_owned())?;
+            let methods=FulfillmentMethods::parse(terms).map_err(|_|"확정 상품 인계 방식 근거 누락".to_owned())?;
             let freight=if methods.has("PARCEL"){Some(parse_freight(terms)?)}else{
                 if !terms.get("freight").is_some_and(Value::is_null){
-                    return Err("확정 운임 기준이 인도 방식과 일치하지 않습니다.".into());
+                    return Err("확정 운임 기준이 인계 방식과 일치하지 않습니다.".into());
                 }
                 None
             };
@@ -117,7 +117,7 @@ pub fn payment_method<'a>(state:&Value,order:&Value,client:&'a Value)->Result<&'
 pub fn validate_first_confirmation_terms(state:&Value,order:&Value,draft:&Value,party:&Value)->Result<Option<Value>,String>{
     let expected_terms=confirmation_terms(state,draft,party)?;
     if order.pointer("/confirmationSnapshot/salesChannelTerms")!=expected_terms.as_ref(){
-        return Err("최초 확정 판매 경로의 거래 유형 / 인도 방식 / 운임 기준이 일치하지 않습니다.".into());
+        return Err("최초 확정 판매 경로의 거래 유형 / 인계 방식 / 운임 기준이 일치하지 않습니다.".into());
     }
     if expected_terms.is_some(){
         let expected_payment=payment_method(state,draft,party)?;

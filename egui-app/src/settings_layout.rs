@@ -266,18 +266,30 @@ pub(super) fn business_lookup_controls(
         }).1
 }
 
+// Present the common options in reading order without changing the order
+// stored in existing policies or used to pick an implicit non-parcel method.
+const FULFILLMENT_DISPLAY_ORDER:[usize;5]=[0,3,2,1,4];
+
+fn fulfillment_display_labels()->[&'static str;5]{
+    FULFILLMENT_DISPLAY_ORDER.map(|index|bando_data_access::DISPATCH_FULFILLMENT_METHODS[index].1)
+}
+
 /// Capability choices share the existing modal label, responsive pair and
 /// checkbox owners. A narrow viewport falls back to one column.
 pub(super) fn fulfillment_choices<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,selected:&mut [bool;5]){
-    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+    let labels=fulfillment_display_labels();
+    let mut display_selected=FULFILLMENT_DISPLAY_ORDER.map(|index|selected[index]);
     crate::popup::modal_grid_row(ui,label,|line|{
-        crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",selected,&labels,true);
+        crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",&mut display_selected,&labels,true);
     });
+    for (index,checked) in FULFILLMENT_DISPLAY_ORDER.into_iter().zip(display_selected){
+        selected[index]=checked;
+    }
 }
 
 // Both directory and channel editors render the same five native choices.
 fn fulfillment_choice_height(ctx:&Context,value_width:f32)->f32{
-    let labels=bando_data_access::DISPATCH_FULFILLMENT_METHODS.map(|(_,label)|label);
+    let labels=fulfillment_display_labels();
     crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2
         .max(theme::INPUT_HEIGHT)
 }

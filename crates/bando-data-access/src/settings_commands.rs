@@ -88,17 +88,17 @@ pub use crate::rules::sales_channel_policy::FULFILLMENT_METHODS as DISPATCH_FULF
 /// empty list, null, non-string, unknown code or duplicate is never valid.
 pub fn validate_dispatch_fulfillment(row:&Value,required:bool)->Result<(),String>{
     let Some(value)=row.get("fulfillmentMethods") else{
-        return if required{Err("상품 인도 방식을 하나 이상 선택하세요.".into())}else{Ok(())};
+        return if required{Err("상품 인계 방식을 하나 이상 선택하세요.".into())}else{Ok(())};
     };
-    let methods=value.as_array().ok_or("상품 인도 방식 목록 형식 오류")?;
-    if methods.is_empty(){return Err("상품 인도 방식을 하나 이상 선택하세요.".into());}
+    let methods=value.as_array().ok_or("상품 인계 방식 목록 형식 오류")?;
+    if methods.is_empty(){return Err("상품 인계 방식을 하나 이상 선택하세요.".into());}
     let mut seen=std::collections::HashSet::new();
     for method in methods{
-        let code=method.as_str().ok_or("상품 인도 방식 코드 형식 오류")?;
+        let code=method.as_str().ok_or("상품 인계 방식 코드 형식 오류")?;
         if crate::rules::sales_channel_policy::fulfillment_label(code).is_none(){
-            return Err("등록되지 않은 상품 인도 방식입니다.".into());
+            return Err("등록되지 않은 상품 인계 방식입니다.".into());
         }
-        if !seen.insert(code){return Err("상품 인도 방식이 중복되었습니다.".into());}
+        if !seen.insert(code){return Err("상품 인계 방식이 중복되었습니다.".into());}
     }
     Ok(())
 }
@@ -159,7 +159,7 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
             if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
                 dispatch_text(r,"id")==origin&&r["active"]!=false&&
                 p.fulfillment_methods.supports_location(r)){
-                return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
+                return Err("선택한 상품 인계 방식을 지원하는 출고지를 확인하세요.".into());
             }
         }
         _=>{}

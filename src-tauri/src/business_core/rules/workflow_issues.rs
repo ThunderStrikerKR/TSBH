@@ -482,7 +482,7 @@ pub(super) fn workflow_issues(state:&Value,group_id:&str)->Result<Vec<Value>,Str
                 }
                 if terms.as_ref().is_some_and(|(_,method,_)|(method=="QUICK")!=flag(row,"quickDelivery")){
                     issues.push(operational(shipment_order,Some(row),group_id,"FREIGHT",
-                        "판매 경로의 인도 방식과 배송 건을 확인하세요".into(),1,"freight"));
+                        "판매 경로의 인계 방식과 배송 건을 확인하세요".into(),1,"freight"));
                 }
             }
             Err(reason)=>{

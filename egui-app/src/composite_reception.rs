@@ -647,7 +647,7 @@ fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryCh
     let mut remote_clicked=false;
     if let Some((methods,current,enabled))=methods{
         let mut selected=current.to_owned();
-        let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인도 방식 선택");
+        let caption=bando_data_access::native_rules::sales_channel_policy::fulfillment_label(current).unwrap_or("인계 방식 선택");
         if methods.len()<=1{
             bar.label(typography::caption(caption));
         }else{

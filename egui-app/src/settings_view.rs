@@ -18,7 +18,7 @@ use settings_layout::{FieldRow,FormTextRole,FormSelectionRole};
 pub enum SettingsTab { Basic, Business, Accounts, Senders, Channels, Files, System, Origins }
 impl SettingsTab{
     // Display order follows the approved setup workflow; fixture indices retain their historical meaning.
-    const DISPLAY_ORDER:[Self;8]=[Self::Accounts,Self::Origins,Self::Senders,Self::Business,Self::Channels,Self::Basic,Self::Files,Self::System];
+    const DISPLAY_ORDER:[Self;8]=[Self::Basic,Self::Files,Self::Business,Self::Accounts,Self::Senders,Self::Origins,Self::Channels,Self::System];
     #[cfg(test)]
     const ALL:[Self;8]=[Self::Basic,Self::Business,Self::Accounts,Self::Senders,Self::Channels,Self::Files,Self::System,Self::Origins];
     fn page_role(self)->settings_layout::PageRole{
@@ -1278,7 +1278,7 @@ impl SettingsView{
             if added{
                 open=Some(DispatchModal{address_parts:None,row:json!({"mode":"DIRECT","active":true}),mode_locked:false,transfer:None,pending:None,error:None});
             }
-            settings_registry::detail_rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인도 방식"],
+            settings_registry::detail_rows(form,settings_registry::Role::Dispatch,"dispatch-registry",["입출고지 명칭","주소","출고 처리 방식","상품 인계 방식"],
                 crate::table::RegistryColumns::balanced_text(theme::SETTINGS_DISPATCH_COLUMNS,4).left_text_headings(),
                 rows.len(),editable,None,|row,cells,i,clicked|{
                     let location=&rows[i];let id=field(location,"id");
@@ -1385,7 +1385,7 @@ impl SettingsView{
                                         if mode!=field(&modal.row,"mode"){modal.row["mode"]=json!(mode);}
                                         let before=dispatch_fulfillment_selection(&modal.row);
                                         let mut selected=before;
-                                        let label=if allow_unconfigured{"상품 인도 방식".into()}else{FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v))};
+                                        let label=if allow_unconfigured{"상품 인계 방식".into()}else{FormLabel::required("상품 인계 방식",!before.iter().any(|v|*v))};
                                         settings_layout::fulfillment_choices(ui,label,&mut selected);
                                         if selected!=before{
                                             if allow_unconfigured&&!selected.iter().any(|checked|*checked){
@@ -2011,10 +2011,10 @@ impl SettingsView{
                                 });
                             }
                             if current_policy&&modal.tab==2{
-                                sections.section("상품 인도 설정",|ui|{
+                                sections.section("상품 인계 설정",|ui|{
                                     let before=channel_fulfillment_selection(&modal.row);
                                     let mut selected=before;
-                                    settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인도 방식",!before.iter().any(|v|*v)),&mut selected);
+                                    settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인계 방식",!before.iter().any(|v|*v)),&mut selected);
                                     if selected!=before{
                                         modal.pending_direct_tariff=false;
                                         channel_set_fulfillments(&mut modal.row,selected);
@@ -2903,6 +2903,11 @@ impl SettingsView{
 
 #[cfg(test)]
 mod management_async_layout_tests{
+    #[test]
+    fn settings_tabs_show_business_and_prerequisites_before_sales_channels(){
+        assert_eq!(super::SettingsTab::DISPLAY_ORDER.map(super::SettingsTab::label),
+            ["기본 설정","파일 관리","사업자 관리","계좌 관리","송하인 관리","입출고지 관리","판매 경로 관리","시스템"]);
+    }
     use super::*;
 
     #[test]

@@ -66,10 +66,10 @@ fn validate_shipment_row(state:&Value,w:&Value,s:&Value)->Result<(),String>{
             origins.iter().any(|o|!matches!(str_field(modes,o),"DIRECT"|"REQUEST"))||
             ["total","subtotal","shipping","vat"].iter().any(|k|safe(field(snapshot,k)).is_none())||
             rows(field(w,"queue")).iter().any(|q|str_field(q,"shipmentId")==str_field(s,"id")&&str_field(q,"status")!="CANCELLED"){
-            return Err("상품 인도 기록과 확정 판매 경로가 일치하지 않습니다.".into());
+            return Err("상품 인계 기록과 확정 판매 경로가 일치하지 않습니다.".into());
         }
         if has_value(field(s,"delivery"))&&str_field(field(s,"delivery"),"fulfillmentMethod")!=method{
-            return Err("상품 인도 완료 기록이 일치하지 않습니다.".into());
+            return Err("상품 인계 완료 기록이 일치하지 않습니다.".into());
         }
     }
     let group = find_by_id(field(w,"groups"),str_field(s,"groupId"));
@@ -338,7 +338,7 @@ pub(super) fn validate_with_prior_core(state:&Value,before:Option<&Value>,
                 }
                 if field(old,"fulfillmentSnapshot").is_object() && flag(current,"transferred") &&
                     field(old,"fulfillmentSnapshot")!=field(current,"fulfillmentSnapshot") && !history_delete{
-                    return Err("최초 상품 인도 기록은 보존해야 합니다.".into());
+                    return Err("최초 상품 인계 기록은 보존해야 합니다.".into());
                 }
                 if has_value(field(old,"delivery")) &&
                     field(old,"delivery") != field(current,"delivery") && !history_delete {

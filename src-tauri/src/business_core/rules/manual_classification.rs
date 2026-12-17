@@ -353,18 +353,18 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 return Err("확정 배송은 처리 중 주문에서 수정하세요.".into());
             }
             let (_,methods,_)=terms.as_ref().ok_or("판매 경로를 선택하세요.")?;
-            let method=value.as_str().ok_or("상품 인도 방식을 선택하세요.")?;
+            let method=value.as_str().ok_or("상품 인계 방식을 선택하세요.")?;
             super::set_fulfillment_method(recipient,methods,method)?;
             return Ok(json!({"model":model}));
         }
         let actual=terms.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?;
         if option=="quickDelivery"&&terms.as_ref().is_some_and(|(_,methods,_)|
             !methods.is_legacy_pair()&&value.as_bool()!=actual.map(|method|method=="QUICK")){
-            return Err("판매 경로의 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
+            return Err("판매 경로의 상품 인계 방식은 운임 편집에서 변경할 수 없습니다.".into());
         }
         let nonparcel=actual.is_some_and(|method|method!="PARCEL");
         if option=="remoteDelivery"&&nonparcel{
-            return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
+            return Err("택배가 아닌 인계 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
         }
         match option {
             "dispatchOrigin" => {

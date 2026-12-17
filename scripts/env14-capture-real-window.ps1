@@ -9,6 +9,8 @@ param(
     [switch]$Reopen
 )
 $ErrorActionPreference = 'Stop'
+# Sampled active top-level navigation background, not a management subtab.
+$MainNavigationActiveRgb = '23,67,109'
 # APPDATA/LOCALAPPDATA are intentionally isolated by the Rust fixture.
 # Use framework cryptography directly; do not depend on PowerShell module discovery.
 function Get-EvidenceSha256([string]$Path) {
@@ -343,7 +345,7 @@ function Capture-TableScroll([string]$page) {
     $top=if ($page -eq 'products') {430} else {386}
     $end=if ($page -eq 'products') {870} else {879}
     $navX=if ($page -eq 'products') {710} else {826}
-    if ((Read-Pixel $bounds $navX 15) -ne '41,72,92' -or
+    if ((Read-Pixel $bounds $navX 15) -ne $MainNavigationActiveRgb -or
         (Read-Pixel $bounds $x ($top+20)) -ne '60,60,60' -or
         (Read-Pixel $bounds $x ($end-20)) -ne '255,255,255') { throw "Reviewed scroll rail start mismatch: $page" }
     Invoke-ObservedRailDrag $bounds $x ($top+20) ($end-2)
@@ -393,7 +395,7 @@ function Invoke-ObservedNavigation([string]$page,[int]$x,[int]$fromX,[int]$width
     }
     # Selected and idle backgrounds were measured on both original captures.
     # Verify the starting page and the destination's unselected state first.
-    $selected='41,72,92'
+    $selected=$MainNavigationActiveRgb
     $idle='27,27,27'
     if ((Read-Pixel $bounds $fromX 15) -ne $selected -or
         (Read-Pixel $bounds $x 15) -ne $idle) {
@@ -438,7 +440,7 @@ function Invoke-ReceptionWheel([int]$delta) {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
         $bounds.Width -ne 1440 -or $bounds.Height -ne 900 -or
         [BandoEvidenceWin32]::GetDpiForWindow($handle) -ne 96 -or
-        (Read-Pixel $bounds 262 15) -ne '41,72,92') { throw 'Reception wheel precondition mismatch' }
+        (Read-Pixel $bounds 262 15) -ne $MainNavigationActiveRgb) { throw 'Reception wheel precondition mismatch' }
     $point=New-Object BandoEvidenceWin32+POINT
     $point.X=$bounds.X+650; $point.Y=$bounds.Y+420
     Assert-Foreground $bounds
@@ -587,7 +589,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $null=Invoke-ObservedNavigation 'reception' 262 826 1920 1080
         $null=Invoke-ObservedNavigation 'products' 710 262 1920 1080
         $bounds=Get-ClientBounds
-        if ((Read-Pixel $bounds 710 15) -ne '41,72,92' -or
+        if ((Read-Pixel $bounds 710 15) -ne $MainNavigationActiveRgb -or
             (Read-Pixel $bounds 1853 294) -ne '255,255,255' -or
             (Read-Pixel $bounds 1815 307) -ne '255,255,255' -or
             (Read-Pixel $bounds 1891 307) -ne '255,255,255' -or
@@ -598,7 +600,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $deadline=(Get-Date).AddSeconds(10)
         do {
             Start-Sleep -Milliseconds 250
-            $modalChanged=(Read-Pixel $bounds 710 15) -ne '41,72,92' -and (Read-Pixel $bounds 1853 294) -ne '255,255,255'
+            $modalChanged=(Read-Pixel $bounds 710 15) -ne $MainNavigationActiveRgb -and (Read-Pixel $bounds 1853 294) -ne '255,255,255'
         } until ($modalChanged -or (Get-Date) -ge $deadline)
         if (!$modalChanged) { throw 'Product add click did not produce expected modal backdrop change' }
         Start-Sleep -Milliseconds 750
@@ -628,7 +630,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $deadline=(Get-Date).AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 250
-            $productClosed=(Read-Pixel $bounds 710 15) -eq '41,72,92'
+            $productClosed=(Read-Pixel $bounds 710 15) -eq $MainNavigationActiveRgb
         } until ($productClosed -or (Get-Date) -ge $deadline)
         if (!$productClosed) { throw 'Product registration did not close its editor' }
         Start-Sleep -Milliseconds 750
@@ -652,7 +654,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $deadline=(Get-Date).AddSeconds(10)
         do {
             Start-Sleep -Milliseconds 250
-            $groupModal=(Read-Pixel $bounds 826 15) -ne '41,72,92' -and (Read-Pixel $bounds 1356 294) -ne '255,255,255'
+            $groupModal=(Read-Pixel $bounds 826 15) -ne $MainNavigationActiveRgb -and (Read-Pixel $bounds 1356 294) -ne '255,255,255'
         } until ($groupModal -or (Get-Date) -ge $deadline)
         if (!$groupModal) { throw 'Freight add click did not produce expected modal backdrop' }
         Start-Sleep -Milliseconds 750
@@ -687,7 +689,7 @@ if (@($navigation | Where-Object {$_.status -eq 'NATIVE_NAV_CAPTURED_NOT_REVIEWE
         $deadline=(Get-Date).AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 250
-            $groupClosed=(Read-Pixel $bounds 826 15) -eq '41,72,92' -and
+            $groupClosed=(Read-Pixel $bounds 826 15) -eq $MainNavigationActiveRgb -and
                 (Read-Pixel $bounds 620 120) -eq '41,41,41'
         } until ($groupClosed -or (Get-Date) -ge $deadline)
         if (!$groupClosed) { throw 'Freight registration did not close its editor' }

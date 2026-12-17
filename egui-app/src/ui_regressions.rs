@@ -911,7 +911,7 @@ mod shared_selection_interaction_tests {
                     assert!((union.center().y-header.center().y).abs()<=0.5,"main tabs must share the brand slot center");
                     assert!(union.top()>=header.top()+theme::HEADER_DRAG_STRIP-0.5,"tab hit area must avoid header drag strip");
                 }
-                fn collect(shape:&egui::Shape,clip:Rect,union:Rect,selected:Rect,strip:&mut usize,active:&mut usize){
+                fn collect(shape:&egui::Shape,clip:Rect,union:Rect,selected:Rect,expected_fill:egui::Color32,strip:&mut usize,active:&mut usize){
                     match shape{
                         egui::Shape::Rect(r)=>{
                             if r.fill==egui::Color32::from_rgb(41,41,41)&&r.stroke.width==0.0
@@ -923,16 +923,17 @@ mod shared_selection_interaction_tests {
                                 }
                                 *strip+=1;
                             }
-                            if r.fill==egui::Color32::from_rgb(41,72,92)&&r.stroke.width==0.0
+                            if r.fill==expected_fill&&r.stroke.width==0.0
                                 &&(r.rect.left()-selected.left()).abs()<=0.5
                                 &&(r.rect.right()-selected.right()).abs()<=0.5{*active+=1;}
                         }
-                        egui::Shape::Vec(shapes)=>for s in shapes{collect(s,clip,union,selected,strip,active);},
+                        egui::Shape::Vec(shapes)=>for s in shapes{collect(s,clip,union,selected,expected_fill,strip,active);},
                         _=>{},
                     }
                 }
                 let (mut strips,mut active)=(0,0);
-                for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,union,buttons[selected],&mut strips,&mut active);}
+                let expected_fill=if kind==0{theme::linked_preview_palette().fill}else{egui::Color32::from_rgb(41,72,92)};
+                for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,union,buttons[selected],expected_fill,&mut strips,&mut active);}
                 assert_eq!(strips,1,"one resting shared navigation strip");
                 assert_eq!(active,1,"selected tab must paint without a resting border");
             }
@@ -1668,7 +1669,7 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
                     "modal tabs-to-content gap: {:?} {:?}",strip,first);
                 assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
-                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인도 방식"};
+                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인계 방식"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
                 assert!(painted_text_rects(&output,"*").is_empty(),"completed draft has no required mark on tab {tab}");
                 assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
@@ -1676,6 +1677,18 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
                     "normal current-channel editor must not expose migration mapping");
                 if tab==2{
+                    let options=["택배","퀵 배송","직접 인계","화물","기타"].map(|label|
+                        painted_text_rects(&output,label).into_iter().find(|(rect,_)|rect.is_positive())
+                            .unwrap_or_else(||panic!("missing handover option {label}")).0.left_center());
+                    let [parcel,quick,handover,cargo,other]=options;
+                    if (parcel.y-quick.y).abs()<1.0{
+                        assert!(parcel.x<quick.x && handover.x<cargo.x);
+                        assert!((handover.y-cargo.y).abs()<1.0);
+                        assert!(parcel.y<handover.y && handover.y<other.y);
+                        assert!((parcel.x-handover.x).abs()<3.0);
+                    }else{
+                        assert!(options.windows(2).all(|pair|pair[0].y<pair[1].y));
+                    }
                     assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
                     assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
                 }

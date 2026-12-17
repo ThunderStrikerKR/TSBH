@@ -85,6 +85,9 @@ pub mod terminology {
             "실제 출고 운임 입력"=>"발생 운임 입력",
             "실제 입금 기록"=>"입금 기록",
             "실제 배송 완료 / 운임 검증"=>"배송 완료 / 운임 검증",
+            "처리완료 / 상품 인도 대기"=>"처리완료 / 상품 인계 대기",
+            "상품 인도 접수 복귀"=>"상품 인계 접수 복귀",
+            "상품 인도 완료"=>"상품 인계 완료",
             _=>canonical_event_action(action),
         }
     }
@@ -131,6 +134,8 @@ pub mod terminology {
             assert_eq!(canonical_event_action("공장 전달"),"공장 전달");
             assert_eq!(display_event_action("실제 출고 운임 입력"),"발생 운임 입력");
             assert_eq!(display_event_action("실제 입금 기록"),"입금 기록");
+            assert_eq!(display_event_action("상품 인도 완료"),"상품 인계 완료");
+            assert_eq!(canonical_event_action("상품 인도 완료"),"상품 인도 완료");
             assert_eq!(display_event_action("실제 배송 완료 / 운임 검증"),"배송 완료 / 운임 검증");
             assert_eq!(display_factory_issue("기존 송장 / 실제 운임과 충돌합니다. 직원 확인 필요"),"기존 송장 / 발생 운임과 충돌합니다. 확인 필요");
             assert_eq!(display_factory_field("실제 운임 변경"),"발생 운임 변경");
@@ -199,7 +204,7 @@ pub(super) fn set_quick_delivery(recipient:&mut Value,quick:bool)->Result<(),Str
 /// Apply an explicit actual-method edit through the existing freight owner.
 pub(super) fn set_fulfillment_method(recipient:&mut Value,methods:&sales_channel_policy::FulfillmentMethods,method:&str)->Result<bool,String>{
     if !matches!(methods,sales_channel_policy::FulfillmentMethods::Choices(_))||!methods.has(method){
-        return Err("판매 경로에서 허용하는 상품 인도 방식을 선택하세요.".into());
+        return Err("판매 경로에서 허용하는 상품 인계 방식을 선택하세요.".into());
     }
     let previous=methods.actual(recipient).ok();
     let changed=previous!=Some(method);

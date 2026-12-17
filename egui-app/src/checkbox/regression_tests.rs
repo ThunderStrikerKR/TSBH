@@ -241,7 +241,7 @@ mod shared_checkbox_rendered_geometry_tests{
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects};
         let ctx=test_context();
         let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,1600.0));
-        let labels=["택배","긴 상품 인도 방식 설명을 모두 확인합니다","두 줄\n선택 항목"];
+        let labels=["택배","긴 상품 인계 방식 설명을 모두 확인합니다","두 줄\n선택 항목"];
         for width in [64.0,96.0,160.0,500.0]{
             let mut baseline:Option<Vec<Rect>>=None;
             for (checked,enabled) in [(false,true),(true,true),(true,false)]{

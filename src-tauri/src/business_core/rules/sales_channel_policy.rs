@@ -246,24 +246,24 @@ impl FulfillmentMethods{
         match (value.get("fulfillmentMethod"),value.get("fulfillmentMethods")){
             (Some(old),None)=>{
                 let method=old.as_str().filter(|m|valid_policy_fulfillment(m))
-                    .ok_or("상품 인도 방식을 선택하세요.")?;
+                    .ok_or("상품 인계 방식을 선택하세요.")?;
                 Ok(Self::Legacy(method.to_owned()))
             }
             (None,Some(selected))=>{
                 let entries=selected.as_array().filter(|rows|!rows.is_empty())
-                    .ok_or("상품 인도 방식을 하나 이상 선택하세요.")?;
+                    .ok_or("상품 인계 방식을 하나 이상 선택하세요.")?;
                 let mut methods=Vec::new();
                 for entry in entries{
                     let code=entry.as_str().filter(|code|fulfillment_label(code).is_some())
-                        .ok_or("상품 인도 방식 선택값을 확인하세요.")?;
+                        .ok_or("상품 인계 방식 선택값을 확인하세요.")?;
                     if methods.iter().any(|m:&String|m==code){
-                        return Err("상품 인도 방식 선택값이 중복되었습니다.".into());
+                        return Err("상품 인계 방식 선택값이 중복되었습니다.".into());
                     }
                     methods.push(code.to_owned());
                 }
                 Ok(Self::Choices(methods))
             }
-            _=>Err("상품 인도 방식 설정 형식을 확인하세요.".into()),
+            _=>Err("상품 인계 방식 설정 형식을 확인하세요.".into()),
         }
     }
     pub fn has(&self,code:&str)->bool{
@@ -292,13 +292,13 @@ impl FulfillmentMethods{
                 if let Some(selected)=row.get("fulfillmentMethod").filter(|v|!v.is_null()){
                     return methods.iter().find(|m|selected.as_str().is_some_and(|code|
                         code==m.as_str()||m.as_str()==DIRECT_HANDOVER&&canonical_fulfillment(code)==DIRECT_HANDOVER))
-                        .map(String::as_str).ok_or_else(||"배송 건의 상품 인도 방식을 확인하세요.".into());
+                        .map(String::as_str).ok_or_else(||"배송 건의 상품 인계 방식을 확인하세요.".into());
                 }
                 // Match the old parcel/quick behavior when a prior draft has
                 // no explicit method. Otherwise use the first selected method.
                 let preferred=if quick&&self.has("QUICK"){"QUICK"}else{"PARCEL"};
                 methods.iter().find(|m|m.as_str()==preferred).or_else(||methods.first())
-                    .map(String::as_str).ok_or_else(||"상품 인도 방식을 선택하세요.".into())
+                    .map(String::as_str).ok_or_else(||"상품 인계 방식을 선택하세요.".into())
             }
         }
     }

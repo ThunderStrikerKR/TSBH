@@ -157,12 +157,12 @@ pub(super) fn validate_current_transfer(state:&Value,order:&Value,row:&Value)->R
         if origins.is_empty()||origins.iter().any(|origin|
             !super::shipping::active_dispatch_location(state,origin) ||
             !super::shipping::fulfillment_location_supported(state,origin,&method)){
-            return Err("선택한 상품 인도 방식을 지원하는 출고지를 확인하세요.".into());
+            return Err("선택한 상품 인계 방식을 지원하는 출고지를 확인하세요.".into());
         }
         // Non-parcel handover uses the existing order-detail completion
         // action, not an Excel queue or a quick-driver registration.
         if (method=="QUICK")!=flag(row,"quickDelivery"){
-            return Err("판매 경로의 인도 방식과 배송 건을 확인하세요.".into());
+            return Err("판매 경로의 인계 방식과 배송 건을 확인하세요.".into());
         }
     }
     Ok(())
@@ -174,7 +174,7 @@ fn validate_current_completion(state:&Value,order:&Value,row:&Value,expected:&st
     let client=party(state,order).unwrap_or(&Value::Null);
     if super::sales_channel_decision::current_shipment_terms(state,order,client,row)?
         .is_some_and(|(_,method,_)|method!=expected){
-        return Err("판매 경로에 지정된 상품 인도 방식과 완료 처리가 일치하지 않습니다.".into());
+        return Err("판매 경로에 지정된 상품 인계 방식과 완료 처리가 일치하지 않습니다.".into());
     }
     Ok(())
 }
@@ -878,7 +878,7 @@ fn record_actual_freight(state:&mut Value,payload:&Value,explicit:bool)->Result<
     let frozen_origin=matches!(str_field(field(field(ship,"fulfillmentSnapshot"),"dispatchModes"),origin),"DIRECT"|"REQUEST");
     if handover && (!flag(ship,"transferred")||flag(ship,"legacyArchived")||
         has_value(field(&state["orders"][oi],"deletedAt"))||!frozen_origin){
-        return Err("인도 대상과 출고지를 확인하세요.".into());
+        return Err("인계 대상과 출고지를 확인하세요.".into());
     }
     if !frozen_origin && !super::shipping::registered_dispatch_location(state,origin) &&
         !rows(field(&state["workflow"],"queue")).iter().any(|q|
@@ -1234,8 +1234,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let requested_code=payload.get("freightCode");
             let requested_remote=payload.get("remoteChecked");
             let requested_quick=payload.get("quickDelivery").map(|v|v.as_bool().ok_or("퀵 배송 선택값 오류")).transpose()?;
-            let requested_method=payload.get("fulfillmentMethod").map(|v|v.as_str().ok_or("상품 인도 방식 선택값 오류")).transpose()?;
-            if requested_method.is_some()&&requested_quick.is_some(){return Err("상품 인도 방식은 하나만 선택하세요.".into());}
+            let requested_method=payload.get("fulfillmentMethod").map(|v|v.as_str().ok_or("상품 인계 방식 선택값 오류")).transpose()?;
+            if requested_method.is_some()&&requested_quick.is_some(){return Err("상품 인계 방식은 하나만 선택하세요.".into());}
             if !has_amount && requested_code.is_none() && requested_remote.is_none() && requested_quick.is_none()&&requested_method.is_none(){
                 return Err("변경할 운임 정보가 없습니다.".into());
             }
@@ -1294,12 +1294,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             let actual=terms.as_ref().map(|(_,methods,_)|methods.actual_with_quick(&recipient,next_quick)).transpose()?;
             let nonparcel=actual.is_some_and(|method|method!="PARCEL");
             if nonparcel&&requested_remote.is_some(){
-                return Err("택배가 아닌 인도 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
+                return Err("택배가 아닌 인계 방식에는 도서/산간 운임을 적용하지 않습니다.".into());
             }
             if let Some(quick)=requested_quick{
                 if terms.as_ref().is_some_and(|(_,methods,_)|
                     !methods.is_legacy_pair()&&actual.is_some_and(|method|(method=="QUICK")!=quick)){
-                    return Err("판매 경로에 지정된 상품 인도 방식은 운임 편집에서 변경할 수 없습니다.".into());
+                    return Err("판매 경로에 지정된 상품 인계 방식은 운임 편집에서 변경할 수 없습니다.".into());
                 }
             }
             if let Some(code)=requested_code {
@@ -1588,7 +1588,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }
                 set(&mut state["workflow"]["shipments"][si],"transferred",json!(true))?;
             }
-            let event=if handover_count>0{"처리완료 / 상품 인도 대기"}
+            let event=if handover_count>0{"처리완료 / 상품 인계 대기"}
                 else if quick_count==0{"처리완료 / 엑셀 관리 목록 이관"}
                 else if entries.is_empty(){"처리완료 / 퀵 발송 대기"}
                 else{"처리완료 / 엑셀 관리 목록 이관 및 퀵 발송 대기"};
@@ -1868,7 +1868,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             if !str_field(&state["workflow"]["shipments"][si],"quickDriverPhone").is_empty(){return Err("퀵 발송 완료 건은 접수로 되돌릴 수 없습니다.".into());}
             if field(&state["workflow"]["shipments"][si],"fulfillmentSnapshot").is_object() &&
                 has_value(field(&state["workflow"]["shipments"][si],"delivery")){
-                return Err("이미 상품을 인도한 건은 접수로 되돌릴 수 없습니다.".into());
+                return Err("이미 상품을 인계한 건은 접수로 되돌릴 수 없습니다.".into());
             }
             let group_id=str_field(&state["workflow"]["shipments"][si],"groupId").to_string();
             let affected=rows(field(&state["workflow"],"queue")).iter().enumerate()
@@ -1883,7 +1883,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
             set(&mut state["workflow"]["shipments"][si],"transferred",json!(false))?;
             let handover=field(&state["workflow"]["shipments"][si],"fulfillmentSnapshot").is_object();
             if let Some(map)=state["workflow"]["shipments"][si].as_object_mut(){map.remove("quickSnapshot");map.remove("fulfillmentSnapshot");}
-            append_event(&mut state,payload,if handover{"상품 인도 접수 복귀"}else if quick{"퀵 배송 접수 복귀"}else{"엑셀 이관 복구"},&[id.to_string()],
+            append_event(&mut state,payload,if handover{"상품 인계 접수 복귀"}else if quick{"퀵 배송 접수 복귀"}else{"엑셀 이관 복구"},&[id.to_string()],
                 Value::Null,Value::Null,&group_id)?;
             Ok(json!({"state":state,"restored":true}))
         }
@@ -2192,11 +2192,11 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 let method=str_field(snapshot,"method");
                 if !super::sales_channel_policy::is_noncarrier_handover(method) ||
                     flag(ship,"legacyArchived")||has_value(field(&order,"deletedAt")){
-                    return Err("인도 완료할 주문을 확인하세요.".into());
+                    return Err("인계를 완료할 주문을 확인하세요.".into());
                 }
                 validate_current_completion(&state,&order,&recipient,method)?;
                 if !flag(field(payload,"value"),"handoverConfirmed"){
-                    return Err("상품 인도 여부를 확인하세요.".into());
+                    return Err("상품 인계 여부를 확인하세요.".into());
                 }
                 let origins=row_origins(&recipient);
                 let modes=field(snapshot,"dispatchModes");
@@ -2204,7 +2204,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     origins.iter().any(|origin|!matches!(str_field(modes,origin),"DIRECT"|"REQUEST"))||
                     rows(field(&state["workflow"],"queue")).iter().any(|q|
                         str_field(q,"shipmentId")==shipment_id&&str_field(q,"status")!="CANCELLED"){
-                    return Err("최초 인도 방식 및 출고지 기록을 확인하세요.".into());
+                    return Err("최초 인계 방식 및 출고지 기록을 확인하세요.".into());
                 }
                 // Actual costs are independent evidence. Do not fabricate a
                 // zero, infer from customer charges, or learn parcel tariffs.
@@ -2217,7 +2217,7 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     "actor":if actor.is_empty(){super::terminology::UNASSIGNED_ACTOR}else{actor},
                     "fulfillmentMethod":method,"actual":actual,"versions":{},"recordIds":[]});
                 set(&mut state["workflow"]["shipments"][si],"delivery",delivery.clone())?;
-                append_event(&mut state,payload,"상품 인도 완료",&[shipment_id.to_string()],
+                append_event(&mut state,payload,"상품 인계 완료",&[shipment_id.to_string()],
                     Value::Null,delivery,&group_id)?;
                 return Ok(json!({"state":state,"completed":true}));
             }
