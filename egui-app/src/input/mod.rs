@@ -1231,22 +1231,27 @@ fn reception_money_editor_at_rect(
 const RECEPTION_FREIGHT_MONEY_WIDTH:f32=104.0;
 
 pub(crate) struct FreightAmountState{
-    exempt:bool,role:Option<crate::highlight::Role>,editor_owns:bool,
+    exempt:bool,role:Option<crate::highlight::Role>,editor_owns:bool,joined:bool,
 }
 impl From<bool> for FreightAmountState{
-    fn from(exempt:bool)->Self{Self{exempt,role:None,editor_owns:false}}
+    fn from(exempt:bool)->Self{Self{exempt,role:None,editor_owns:false,joined:false}}
 }
 impl From<(bool,Option<crate::highlight::Role>,bool)> for FreightAmountState{
-    fn from((exempt,role,editor_owns):(bool,Option<crate::highlight::Role>,bool))->Self{Self{exempt,role,editor_owns}}
+    fn from((exempt,role,editor_owns):(bool,Option<crate::highlight::Role>,bool))->Self{Self{exempt,role,editor_owns,joined:false}}
+}
+impl From<(bool,Option<crate::highlight::Role>,bool,bool)> for FreightAmountState{
+    fn from((exempt,role,editor_owns,joined):(bool,Option<crate::highlight::Role>,bool,bool))->Self{
+        Self{exempt,role,editor_owns,joined}
+    }
 }
 pub(crate) fn reception_freight_money_readonly(ui:&mut Ui,value:&mut String,state:impl Into<FreightAmountState>)->Response{
-    let FreightAmountState{exempt,role,editor_owns}=state.into();
+    let FreightAmountState{exempt,role,editor_owns,joined}=state.into();
     let role=if editor_owns{None}else{role};
     let size=Vec2::new(RECEPTION_FREIGHT_MONEY_WIDTH,theme::INPUT_HEIGHT);
     if let Some(role)=role{
         crate::highlight::field_background(ui,Rect::from_min_size(ui.cursor().min,size),role,true);
     }
-    let frame=role.is_none()&&!editor_owns;
+    let frame=role.is_none()&&!editor_owns&&!joined;
     let response=if exempt{
         let mut label="면제".to_owned();
         let edit=singleline_editor(&mut label,reception_money_font(),

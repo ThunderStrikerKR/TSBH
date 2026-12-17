@@ -44,7 +44,7 @@ pub(crate) fn management_dropdown<'a>(
     options:impl FnOnce(&mut Ui)
 )->Response {
     let label=label.into();
-    management_dropdown_inner(ui,label.label,label.label,width,enabled,false,None,None,label.placeholder,None,options)
+    management_dropdown_inner(ui,label.label,label.label,width,enabled,false,None,None,label.placeholder,(None,false),options)
 }
 /// Same management dropdown master, with an optional colored status mark.
 /// This only changes the glyph painting; popup placement, hover and row
@@ -54,7 +54,7 @@ pub(crate) fn management_status_dropdown(
     status_color:Color32,options:impl FnOnce(&mut Ui)
 )->Response {
     management_dropdown_inner(
-        ui,label,label,width,enabled,false,Some(status_color),None,false,None,options
+        ui,label,label,width,enabled,false,Some(status_color),None,false,(None,false),options
     )
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn management_dropdown_compact(
     ui:&mut Ui,label:&str,width:f32,enabled:bool,
     options:impl FnOnce(&mut Ui)
 )->Response {
-    management_dropdown_inner(ui,label,label,width,enabled,true,None,None,false,None,options)
+    management_dropdown_inner(ui,label,label,width,enabled,true,None,None,false,(None,false),options)
 }
 
 /// A mixed label keeps the common trigger, menu, selection and overflow
@@ -74,7 +74,7 @@ pub(crate) fn management_dropdown_values(
     ui:&mut Ui,label:&egui::text::LayoutJob,width:f32,enabled:bool,placeholder:bool,
     options:impl FnOnce(&mut Ui)
 )->Response{
-    management_dropdown_inner(ui,&label.text,&label.text,width,enabled,false,None,Some(label),placeholder,None,options)
+    management_dropdown_inner(ui,&label.text,&label.text,width,enabled,false,None,Some(label),placeholder,(None,false),options)
 }
 
 /// Shared 34pt management trigger; the hierarchical category popup and
@@ -91,19 +91,23 @@ pub(crate) fn management_dropdown_trigger_full_label(
     ui:&mut Ui,label:&str,full_label:&str,width:f32,enabled:bool,
     indicator:Option<Color32>,placeholder:bool,
 )->Response {
-    management_dropdown_trigger_inner(ui,label,full_label,width,enabled,indicator,None,placeholder,None)
+    management_dropdown_trigger_inner(ui,label,full_label,width,enabled,indicator,None,placeholder,(None,false))
 }
 
 fn management_dropdown_trigger_inner(
     ui:&mut Ui,label:&str,full_label:&str,width:f32,enabled:bool,
-    indicator:Option<Color32>,values:Option<&egui::text::LayoutJob>,placeholder:bool,emphasis:Option<crate::highlight::Role>,
+    indicator:Option<Color32>,values:Option<&egui::text::LayoutJob>,placeholder:bool,chrome:(Option<crate::highlight::Role>,bool),
 )->Response {
     // Keep exact toolbar/cell width without stretching the subsequent action
     // or exceeding a narrow selector slot.
     let width=width.min(ui.available_width()).max(1.0);
     // Parent Ui may be disabled independently of the explicit enabled flag.
     let interactive=enabled && ui.is_enabled();
+    let (emphasis,joined)=chrome;
     let (fill,_,stroke)=crate::button::field_action_palette(interactive,theme::text_ink(theme::TextRole::Value,theme::TextState::Normal));
+    let stroke=if joined{Stroke::NONE}else{stroke};
+    let mut corners=crate::highlight::Geometry::Control.corners();
+    if joined{corners.nw=0;corners.sw=0;}
     let arrow_ink=theme::icon_ink(theme::IconRole::Secondary,theme::VisualState::enabled(interactive));
     // Inline modal rows opt into the 36pt form interaction height;
     // standard management toolbars retain their 34pt minimum.
@@ -111,7 +115,7 @@ fn management_dropdown_trigger_inner(
     let trigger=ui.scope(|ui|{
         let mut button=egui::Button::new("")
             .min_size(Vec2::new(width,height))
-            .corner_radius(crate::highlight::Geometry::Control.corners());
+            .corner_radius(corners);
         if interactive{
             crate::highlight::action_widget(ui,fill,stroke,(false,emphasis));
         }else{
@@ -155,11 +159,11 @@ fn management_dropdown_trigger_inner(
                 +typography::MANAGEMENT_DROPDOWN_TEXT_OPTICAL_Y),
         caption,caption_ink
     );
-    painter.line_segment(
+    if !joined{painter.line_segment(
         [egui::pos2(arrow_left,rect.top()+5.0),
          egui::pos2(arrow_left,rect.bottom()-5.0)],
         Stroke::new(theme::SOFT_DIVIDER_WIDTH,theme::border_ink(theme::BorderRole::Divider))
-    );
+    );}
     // Restore the pre-enlargement dropdown chevron dimensions; the date
     // prev/next controls rotate this same shared shape.
     paint_management_chevron_with_color(
@@ -184,12 +188,12 @@ fn configure_option_rows(ui:&mut Ui){
 
 fn management_dropdown_inner(
     ui:&mut Ui,label:&str,full_label:&str,width:f32,enabled:bool,
-    compact:bool,indicator:Option<Color32>,values:Option<&egui::text::LayoutJob>,placeholder:bool,emphasis:Option<crate::highlight::Role>,
+    compact:bool,indicator:Option<Color32>,values:Option<&egui::text::LayoutJob>,placeholder:bool,chrome:(Option<crate::highlight::Role>,bool),
     options:impl FnOnce(&mut Ui)
 )->Response {
     let width=width.min(ui.available_width()).max(1.0);
     let trigger=management_dropdown_trigger_inner(
-        ui,label,full_label,width,enabled,indicator,values,placeholder,emphasis
+        ui,label,full_label,width,enabled,indicator,values,placeholder,chrome
     );
     crate::overlay::show_menu(&trigger,None,|menu|{
             // Every selectable row reports its parent trigger, never its
@@ -529,17 +533,20 @@ pub(crate) fn management_dropdown_compact_option<T:PartialEq>(
 /// Do not swap the COD selector for a textual caption during a Rust save.
 /// The shared dropdown keeps its width, baseline, outline and chevron in
 /// BOTH states; only hit-testing is disabled while another edit is pending.
-pub(crate) struct CodState{editable:bool,review:bool}
+pub(crate) struct CodState{editable:bool,review:bool,joined:bool}
 impl From<bool> for CodState{
-    fn from(editable:bool)->Self{Self{editable,review:false}}
+    fn from(editable:bool)->Self{Self{editable,review:false,joined:false}}
 }
 impl From<(bool,bool)> for CodState{
-    fn from((editable,review):(bool,bool))->Self{Self{editable,review}}
+    fn from((editable,review):(bool,bool))->Self{Self{editable,review,joined:false}}
+}
+impl From<(bool,bool,bool)> for CodState{
+    fn from((editable,review,joined):(bool,bool,bool))->Self{Self{editable,review,joined}}
 }
 pub(crate) fn reception_cod_dropdown(
     ui:&mut Ui,collect:Option<bool>,state:impl Into<CodState>
 )->(bool,Response){
-    let CodState{editable,review}=state.into();
+    let CodState{editable,review,joined}=state.into();
     let mut selected=collect.unwrap_or(false);
     let label=match collect {
         Some(true)=>"착불",
@@ -548,7 +555,7 @@ pub(crate) fn reception_cod_dropdown(
         None=>"—",
     };
     let response=management_dropdown_inner(ui,label,label,90.0,editable,true,None,None,false,
-        crate::highlight::freight_role(false,review),|menu|{
+        (crate::highlight::freight_role(false,review),joined),|menu|{
         management_dropdown_compact_option(menu,&mut selected,false,"선불",90.0);
         management_dropdown_compact_option(menu,&mut selected,true,"착불",90.0);
     });

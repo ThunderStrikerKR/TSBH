@@ -93,6 +93,14 @@ fn compact_group<R>(ui:&mut Ui,render:impl FnOnce(&mut Ui)->R)->R{
 const COMPACT_CHOICE_COLUMN_MIN_WIDTH:f32=112.0;
 const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;
 
+/// Width of the native single-line checkbox used by responsive option groups.
+pub(crate) fn checkbox_inline_width(ui:&Ui,label:&str)->f32{
+    let spacing=ui.spacing();
+    let text=egui::WidgetText::from(label).into_galley_impl(ui.ctx(),ui.style(),
+        egui::text::TextWrapping::no_max_width(),egui::FontSelection::default(),Align::Min);
+    (text.size().x+spacing.icon_width+spacing.icon_spacing).max(spacing.interact_size.y).ceil()
+}
+
 // Match egui 0.33 native checkbox typography (default font) and keep the
 // approved conservative column footprint. Multi-line choices use one column.
 fn compact_choice_column_metrics(ctx:&egui::Context,style:&egui::Style,labels:&[&str])->(f32,bool){

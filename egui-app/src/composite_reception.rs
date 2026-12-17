@@ -462,9 +462,12 @@ pub(crate) struct DeliveryOptions<'a>{
     pub remote:Option<(Option<bool>,bool)>,
 }
 impl DeliveryOptions<'_>{
-    fn minimum_width(self)->f32{
-        let primary=if self.methods.is_some(){120.0}else if self.quick.is_some(){80.0}else{0.0};
-        primary+self.remote.map_or(0.0,|_|94.0)+if primary>0.0&&self.remote.is_some(){theme::SPACING}else{0.0}
+    fn minimum_width(self,ui:&Ui)->f32{
+        let primary=if self.methods.is_some(){120.0}else if self.quick.is_some(){
+            crate::checkbox::checkbox_inline_width(ui,"퀵 배송")
+        }else{0.0};
+        primary+self.remote.map_or(0.0,|_|crate::checkbox::checkbox_inline_width(ui,"도서/산간"))
+            +if primary>0.0&&self.remote.is_some(){theme::SPACE_12}else{0.0}
     }
 }
 #[derive(Default)]
@@ -533,11 +536,14 @@ pub fn reception_freight_row_controls(
         .unwrap_or_else(||RECEPTION_MONEY_PENDING.to_owned());
     let label_width=delivery_label_width(ui,[label]);
     crate::popup::worksheet_labeled_grid_row(ui,label,label_width,|line|{
-        line.scope(|price|{
+        line.scope(|compound|{
+            compound.spacing_mut().item_spacing.x=0.0;
+            let backing=collect_visible.then(||compound.painter().add(egui::Shape::Noop));
+            let amount=compound.scope(|price|{
                 // Prevent editing without greying out an already entered
                 // amount. The disabled parent Ui was dimming valid freight.
                 let role=crate::highlight::freight_role(required,crate::one_touch::stage(price).freight());
-                let displayed=reception_freight_money_readonly(price,&mut amount_text,(exempt,role,editing));
+                let displayed=reception_freight_money_readonly(price,&mut amount_text,(exempt,role,editing,collect_visible));
                 amount_rect=Some(displayed.rect);
                 if amount_editable && (collect!=Some(true) || quick) && (!exempt || editable_exempt){
                     let hit=price.interact(
@@ -555,19 +561,33 @@ pub fn reception_freight_row_controls(
                         amount_click_pos=hit.interact_pointer_pos();
                     }
                 }
-        });
-        // A checkbox/VAT edit temporarily disables interactions while Rust
-        // saves. Keep the SAME common dropdown instead of flashing "(선불)".
-        let review=crate::one_touch::stage(line).freight();
-        // Keep the fixed geometry, but never expose a carrier payment
-        // selector for a delivery method that cannot use it.
-        line.scope_builder(if collect_visible{egui::UiBuilder::new()}else{egui::UiBuilder::new().invisible()},|slot|{
-            let (changed,_)=reception_cod_dropdown(slot,collect,(collect_visible&&collect_editable,review));
+                displayed.rect
+            }).inner;
+            // Keep the slot even for methods without a carrier payment selector.
+            let review=crate::one_touch::stage(compound).freight();
+            let (changed,selector)=compound.scope_builder(
+                if collect_visible{egui::UiBuilder::new()}else{egui::UiBuilder::new().invisible()},
+                |slot|reception_cod_dropdown(slot,collect,(collect_visible&&collect_editable,review,collect_visible))
+            ).inner;
             collect_clicked=collect_visible&&changed;
+            if let Some(backing)=backing{
+                let bounds=amount.union(selector.rect);
+                let painter=compound.painter().with_shared_clip(bounds);
+                let palette=theme::surface_palette(theme::SurfaceRole::Input,theme::VisualState::Normal);
+                let corners=crate::highlight::Geometry::Control.corners();
+                painter.set(backing,egui::Shape::rect_filled(bounds,corners,palette.fill));
+                painter.rect_stroke(bounds,corners,Stroke::new(theme::FRAME_STROKE_WIDTH,palette.border),egui::StrokeKind::Inside);
+                painter.line_segment([egui::pos2(selector.rect.left(),bounds.top()+theme::SPACE_2),
+                    egui::pos2(selector.rect.left(),bounds.bottom()-theme::SPACE_2)],
+                    Stroke::new(theme::SOFT_DIVIDER_WIDTH,theme::border_ink(theme::BorderRole::Divider)));
+                #[cfg(test)]
+                crate::ui_test_support::record("compound freight",bounds);
+            }
         });
-        if options.minimum_width()>0.0{
-            needs_option_line=line.available_size_before_wrap().x<options.minimum_width();
-            if !needs_option_line{delivery=delivery_option_controls(line,options);}
+        let width=options.minimum_width(line);
+        if width>0.0{
+            needs_option_line=line.available_size_before_wrap().x<width+theme::SPACE_16;
+            if !needs_option_line{delivery=right_aligned_delivery_options(line,options,width);}
         }
     });
     if needs_option_line{delivery=reception_delivery_options_only(ui,options);}
@@ -586,9 +606,26 @@ pub fn reception_freight_row_controls(
 /// The ordinary inline row owns both freight and its options. On a genuinely
 /// narrow pane keep the options reachable on an unlabeled continuation line.
 pub(crate) fn reception_delivery_options_only(ui:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
-    if options.minimum_width()<=0.0{return DeliveryChange::default();}
+    if options.minimum_width(ui)<=0.0{return DeliveryChange::default();}
     let label_width=delivery_label_width(ui,std::iter::empty());
-    crate::popup::worksheet_labeled_grid_row(ui,"",label_width,|bar|delivery_option_controls(bar,options))
+    crate::popup::worksheet_labeled_grid_row(ui,"",label_width,|bar|{
+        let width=options.minimum_width(bar);
+        right_aligned_delivery_options(bar,options,width)
+    })
+}
+
+fn right_aligned_delivery_options(bar:&mut Ui,options:DeliveryOptions<'_>,width:f32)->DeliveryChange{
+    // Keep the tab/pointer order left-to-right, even as the pair is end-aligned.
+    let row=bar.available_rect_before_wrap();
+    let height=theme::INPUT_HEIGHT;
+    let bounds=Rect::from_min_max(row.min,
+        egui::pos2((row.right()-theme::SPACE_8).max(row.left()),row.top()+height));
+    let slot=crate::ui_layout::management_toolbar_trailing_rect(bounds,width+theme::SPACE_2,0.0,height);
+    crate::ui_layout::management_toolbar_slot(bar,"delivery-options",slot,Layout::left_to_right(Align::Center),
+        false,false,|controls|{
+            controls.spacing_mut().item_spacing.x=theme::SPACE_12;
+            delivery_option_controls(controls,options)
+        })
 }
 
 fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryChange{
@@ -795,7 +832,8 @@ mod delivery_layout_tests{
             let dividers=rects("editor grid divider");
             let labels=rects("form label");
             assert_eq!(dividers.len(),1,"one continuous rule at width {width}");
-            assert_eq!(labels.len(),if width>=590.0{2}else{3});
+            if width>=590.0{assert_eq!(labels.len(),2);}
+            if width<=310.0{assert_eq!(labels.len(),3);}
             let spacing=theme::INPUT_HEIGHT+theme::SPACING;
             assert!(labels.windows(2).all(|pair|(pair[1].center().y-pair[0].center().y-spacing).abs()<1.0));
             assert!((dividers[0].top()-labels[0].top()).abs()<1.0);
@@ -805,14 +843,19 @@ mod delivery_layout_tests{
             let remote=get("remote option");
             let quick=get("quick option");
             let origin=get("dispatch button");
-            if width>=590.0{
+            let compound=get("compound freight");
+            let dropdown=rects("dropdown");
+            assert_eq!(dropdown.len(),1);
+            assert!((price.right()-dropdown[0].left()).abs()<1.0,"amount must meet the selector");
+            assert_eq!(compound,price.union(dropdown[0]));
+            if labels.len()==2{
                 assert!((price.center().y-quick.center().y).abs()<1.0);
-                assert!(quick.left()>price.right());
+                assert!(quick.left()-compound.right()>=theme::SPACE_12);
             }else{
                 assert!(price.bottom()<=quick.top());
-                assert!((price.left()-quick.left()).abs()<1.0);
             }
-            assert!(remote.right()<width);
+            assert!((width-remote.right()-2.0*theme::SPACE_8).abs()<4.0,
+                "options should align to the right inset at {width}: {remote:?}");
             assert!(dividers[0].right()<price.left());
             assert!((price.left()-origin.left()).abs()<1.0);
             assert!(remote.bottom()<=origin.top());

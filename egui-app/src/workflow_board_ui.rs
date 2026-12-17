@@ -41,6 +41,16 @@ enum PreviewTrigger{
     ConfirmedStage(String),
     PendingStage(String),
 }
+impl PreviewTrigger{
+    fn same_card(&self,other:&Self)->bool{
+        match (self,other){
+            (Self::ConfirmedTitle(a)|Self::ConfirmedStage(a),
+                Self::ConfirmedTitle(b)|Self::ConfirmedStage(b))=>a==b,
+            (Self::PendingStage(a),Self::PendingStage(b))=>a==b,
+            _=>false,
+        }
+    }
+}
 #[derive(Default)]
 pub struct BoardUi {
     pub selection:Option<Selection>,
@@ -60,9 +70,6 @@ pub struct BoardUi {
     pending_order_hover:Option<(PendingTarget,Instant)>,
     pending_visible:Option<PendingTarget>,
     pending_release:Option<Instant>,
-    // Source, recipient and goods panes can temporarily retain a pending
-    // card's read-only foreground preview without committing selection.
-    pending_content_hovered:Option<String>,
     pending_stage_target:Option<PendingTarget>,
 }
 pub enum Event {
@@ -91,14 +98,7 @@ impl BoardUi{
         self.pending_order_hover=None;
         self.pending_visible=None;
         self.pending_release=None;
-        self.pending_content_hovered=None;
         self.pending_stage_target=None;
-    }
-    pub fn note_pending_content_hover(&mut self,order_id:&str,hovered:bool){
-        if hovered && self.pending_visible.as_ref()
-            .is_some_and(|visible|visible.order_id==order_id){
-            self.pending_content_hovered=Some(order_id.to_owned());
-        }
     }
     pub fn select(&mut self,selection:Selection){
         self.selection=Some(selection);
@@ -169,9 +169,6 @@ impl BoardUi{
         &mut self,incoming:Option<PendingTarget>,committed:Option<&PendingTarget>,
         ctx:&egui::Context,now:Instant
     ){
-        let keep_content=self.pending_content_hovered.take()
-            .is_some_and(|order|self.pending_visible.as_ref()
-                .is_some_and(|visible|visible.order_id==order));
         if let Some(candidate)=incoming{
             self.pending_release=None;
             if candidate.recipient_id.is_none() &&
@@ -226,10 +223,6 @@ impl BoardUi{
             }
         }else{
             self.pending_order_hover=None;
-            if keep_content {
-                self.pending_release=None;
-                return;
-            }
             if self.pending_visible.is_some(){
                 let until=*self.pending_release
                     .get_or_insert(now+PENDING_ORDER_HOVER_EXIT);
@@ -253,9 +246,28 @@ impl BoardUi{
         let over_overlay=self.preview_rect
             .zip(ctx.input(|i|i.pointer.hover_pos()))
             .is_some_and(|(rect,pointer)|rect.contains(pointer));
-        if let Some(group)=incoming.filter(|_|true)
-            .or_else(||over_overlay.then(||self.preview_active.clone()).flatten()){
+        let incoming=incoming.or_else(||over_overlay.then(||self.preview_active.clone()).flatten());
+        let still_owned=self.preview_active.as_ref().zip(incoming.as_ref())
+            .is_some_and(|(active,target)|active.same_card(target));
+        if still_owned{
             self.preview_leave=None;
+        }else if self.preview_active.is_some(){
+            // Other cards cannot keep the departed card open while their
+            // own preview waits for a continuous hover.
+            let until=*self.preview_leave.get_or_insert(now+HOVER_EXIT);
+            if now>=until{
+                self.preview_active=None;
+                self.preview_leave=None;
+                self.preview_rect=None;
+                self.preview_shipment=None;
+                self.row_pending=None;
+                self.row_release=None;
+                ctx.request_repaint();
+            }else{
+                ctx.request_repaint_after(until-now);
+            }
+        }
+        if let Some(group)=incoming{
             if self.preview_active.as_ref()==Some(&group){
                 self.preview_pending=None;
                 return;
@@ -265,6 +277,7 @@ impl BoardUi{
                     now.duration_since(*at)>=HOVER_ENTER=>{
                         self.preview_active=Some(group);
                         self.preview_pending=None;
+                        self.preview_leave=None;
                         self.preview_shipment=None;
                         ctx.request_repaint();
                 }
@@ -278,15 +291,6 @@ impl BoardUi{
             }
         }else{
             self.preview_pending=None;
-            if self.preview_active.is_some(){
-                let until=*self.preview_leave.get_or_insert(now+HOVER_EXIT);
-                if now>=until {
-                    self.preview_active=None;self.preview_pending=None;self.preview_leave=None;
-                    self.preview_rect=None;self.preview_shipment=None;self.row_pending=None;self.row_release=None;
-                    ctx.request_repaint();
-                }
-                else{ctx.request_repaint_after(HOVER_EXIT);}
-            }
         }
     }
 }
@@ -866,7 +870,6 @@ pub fn show(
         state.pending_order_hover=None;
         state.pending_visible=None;
         state.pending_release=None;
-        state.pending_content_hovered=None;
     }
     if let Some((group,pos,width))=overlay{
         let pane_clip=ui.clip_rect();
@@ -1393,21 +1396,35 @@ mod pending_hover_navigation_tests{
         assert_eq!(PENDING_ORDER_HOVER_EXIT,Duration::from_millis(250));
     }
     #[test]
-    fn source_and_detail_hover_retain_pending_preview_across_panel_transition(){
+    fn leaving_card_and_overlay_expires_pending_preview_without_committing_selection(){
         let ctx=egui::Context::default();
         let mut board=BoardUi::default();
         let preview=PendingTarget::recipient("order-b","r2");
         board.pending_visible=Some(preview.clone());
-        board.note_pending_content_hover("order-a",true);
-        board.update_pending_order_hover(None,None,&ctx);
-        assert!(board.pending_release.is_some());
-        board.note_pending_content_hover("order-b",true);
-        board.update_pending_order_hover(None,None,&ctx);
+        let start=Instant::now();
+        board.update_pending_order_hover_at(None,None,&ctx,start);
+        board.update_pending_order_hover_at(None,None,&ctx,start+PENDING_ORDER_HOVER_EXIT-Duration::from_millis(1));
         assert_eq!(board.pending_preview(),Some(&preview));
-        assert!(board.pending_release.is_none());
-        // The source-panel keepalive cannot turn a preview into a click.
+        board.update_pending_order_hover_at(None,None,&ctx,start+PENDING_ORDER_HOVER_EXIT);
+        assert!(board.pending_preview().is_none());
         assert!(board.selection.is_none());
-        assert!(board.pending_content_hovered.is_none());
+    }
+
+    #[test]
+    fn leaving_confirmed_card_expires_even_while_crossing_other_card_triggers(){
+        let ctx=egui::Context::default();
+        let mut board=BoardUi::default();
+        board.preview_active=Some(PreviewTrigger::ConfirmedTitle("old".into()));
+        let start=Instant::now();
+        let b=PreviewTrigger::ConfirmedTitle("b".into());
+        let c=PreviewTrigger::ConfirmedStage("c".into());
+        board.update_hover_at(Some(b),&ctx,start);
+        board.update_hover_at(Some(c.clone()),&ctx,start+HOVER_EXIT-Duration::from_millis(1));
+        assert_eq!(board.active_preview(),Some("old"));
+        board.update_hover_at(Some(c.clone()),&ctx,start+HOVER_EXIT);
+        assert!(board.active_preview().is_none());
+        board.update_hover_at(Some(c),&ctx,start+HOVER_EXIT-Duration::from_millis(1)+HOVER_ENTER);
+        assert_eq!(board.active_stage_preview(),Some("c"));
     }
 
     #[test]

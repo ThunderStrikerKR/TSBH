@@ -7421,10 +7421,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         // without replacing the employee's editable reception or autosave.
         if let Some((draft,index))=self.visible_pending_other(){
             let recognition=&draft.recognition;
-            self.workflow_ui.note_pending_content_hover(
-                &draft.id,ui.ctx().input(|input|input.pointer.hover_pos()
-                    .is_some_and(|point|ui.clip_rect().contains(point)))
-            );
             let spans=&draft.spans;
             let selected_id=reception_service::recipients(&recognition).get(index)
                 .and_then(|row|row["id"].as_str()).map(str::to_owned);
@@ -9304,10 +9300,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }else{one_touch::Stage::None};
             one_touch::set(ui.ctx(),hover_stage,false);
             let recognition=&draft.recognition;
-            self.workflow_ui.note_pending_content_hover(
-                &draft.id,ui.ctx().input(|input|input.pointer.hover_pos()
-                    .is_some_and(|point|ui.clip_rect().contains(point)))
-            );
             let spans=&draft.spans;
             let linked_active=self.link_hover.active_for(&draft.id).cloned()
                 .filter(|key|spans.iter().any(|span|span.key==*key));
