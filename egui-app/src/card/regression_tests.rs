@@ -49,6 +49,22 @@ mod shared_review_card_contract_tests {
     }
 
     #[test]
+    fn review_action_and_info_share_neutral_surface_without_changing_error_cards(){
+        let action=review_issue_frame(theme::ReviewTone::Action);
+        let info=review_issue_frame(theme::ReviewTone::Info);
+        let neutral=theme::role_surface_frame(
+            theme::SurfaceRole::Summary,theme::VisualState::Normal,theme::CONTROL_RADIUS);
+        for frame in [action,info]{
+            assert_eq!(frame.fill,neutral.fill);
+            assert_eq!(frame.stroke.color,neutral.stroke.color);
+        }
+        assert_ne!(theme::ReviewTone::Action.text_color(),theme::ReviewTone::Info.text_color());
+        let error=review_issue_frame(theme::ReviewTone::Error);
+        assert_eq!(error.fill,theme::ReviewTone::Error.palette().0);
+        assert_eq!(error.stroke.color,theme::ReviewTone::Error.palette().1);
+    }
+
+    #[test]
     fn record_and_review_identity_stay_above_wrapped_secondary_information(){
         use crate::ui_test_support::painted_text_rects;
         for width in [240.0,600.0]{

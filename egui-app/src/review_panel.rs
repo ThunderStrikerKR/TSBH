@@ -975,6 +975,7 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
             *selected=Some(Action::CustomerInquiry{recipient_id:rid.to_owned(),request:inquiry_request(issue),cancel});
         }
     });
+    crate::ui_primitives::soft_divider(ui);
     crate::button::collapsing_header("주소 분석 보기")
         .id_salt(("address-advisory",text(issue,"orderId"),rid,&original))
         .default_open(false).show(ui,|details|{
@@ -983,16 +984,22 @@ fn address_advisory_card(ui:&mut Ui,tone:ReviewTone,issue:&Value,review:&Value,
                 crate::card::review_detail_line(details,tone,"도로명주소: 도로명과 건물번호가 없습니다.");
                 crate::card::review_detail_line(details,tone,"지번주소: 번지(지번)가 없습니다.");
                 if let Some(suggestions)=review["suggestions"].as_array().filter(|list|!list.is_empty()){
-                    crate::card::review_message(details,tone,"주소 후보 (미확정)",[]);
-                    for candidate in suggestions{
+                    crate::ui_primitives::soft_divider(details);
+                    crate::card::review_detail_line(details,tone,"주소 후보 (미확정)");
+                    let shared_lot=text(&suggestions[0],"jibun");
+                    let display_shared_lot=suggestions.len()>1 && !shared_lot.is_empty()
+                        && suggestions.iter().all(|entry|text(entry,"jibun")==shared_lot);
+                    for (index,candidate) in suggestions.iter().enumerate(){
+                        if index!=0{crate::ui_primitives::soft_divider(details);}
                         let road=text(candidate,"road");
                         let lot=text(candidate,"jibun");
                         let postcode=text(candidate,"postcode");
                         let line=if postcode.is_empty(){road.to_owned()}else{format!("({postcode}) {road}")};
-                        crate::card::review_detail_line(details,tone,&line);
-                        if !lot.is_empty(){
-                            crate::card::review_detail_line(details,tone,&format!("지번 {lot}"));
-                        }
+                        let lot_line=if display_shared_lot || lot.is_empty(){String::new()}else{format!("지번 {lot}")};
+                        crate::card::record_heading(details,&line,&lot_line);
+                    }
+                    if display_shared_lot{
+                        crate::card::review_detail_line(details,tone,&format!("공통 지번 {shared_lot}"));
                     }
                 }
             }
@@ -1305,6 +1312,45 @@ mod tests {
         let _=paint(vec![pointer(false)]);
         assert!(matches!(action,Some(Action::CustomerInquiry{recipient_id,cancel:false,..}) if recipient_id=="r"));
     }
+    #[test]
+    fn expanded_address_advisory_paints_distinct_candidates_and_one_shared_lot(){
+        let review=json!({"incompleteBuildingAddress":true,"sourceAddress":"Original address",
+            "suggestions":[{"road":"Candidate road 168","postcode":"12345","jibun":"Shared lot 694"},
+                           {"road":"Candidate road 170","postcode":"12345","jibun":"Shared lot 694"}]});
+        let issue=json!({"issueId":"o:r:ADDRESS_REVIEW","orderId":"o","recipientId":"r","canRequestInquiry":true});
+        for width in [290.0,600.0]{
+            let ctx=crate::ui_test_support::test_context();
+            let paint=|time,events|ctx.run(egui::RawInput{
+                screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,540.0))),
+                time:Some(time),events,..Default::default()
+            },|ctx|{egui::CentralPanel::default().show(ctx,|ui|{
+                use crate::card::review_issue_card;
+                review_issue_card(ui,ReviewTone::Action,|ui|{
+                    address_advisory_card(ui,ReviewTone::Action,&issue,&review,true,&mut None);
+                });
+            });});
+            let output=paint(0.0,vec![]);
+            let disclosure=crate::ui_test_support::painted_text_rects(&output,"주소 분석 보기")[0].0;
+            let pos=disclosure.center();
+            let pointer=|pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                pressed,modifiers:egui::Modifiers::NONE};
+            paint(0.1,vec![egui::Event::PointerMoved(pos),pointer(true)]);
+            paint(0.2,vec![pointer(false)]);
+            let output=paint(1.0,vec![]);
+            let rect=|label:&str|{
+                let rows=crate::ui_test_support::painted_text_rects(&output,label);
+                assert_eq!(rows.len(),1,"{label} at width {width}");
+                let (ink,clip)=rows[0];
+                assert!(ink.right()<=clip.right()+1.0,"{label} is clipped");
+                ink
+            };
+            let first=rect("(12345) Candidate road 168");
+            let second=rect("(12345) Candidate road 170");
+            assert!(first.bottom()<second.top());
+            assert!(second.bottom()<rect("공통 지번 Shared lot 694").top());
+        }
+    }
+
     #[test]
     fn recommendation_button_dispatches_exact_ids_and_reducer_rechecks_sale(){
         struct Fixture(Value);

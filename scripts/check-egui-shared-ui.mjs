@@ -15,7 +15,10 @@ const compact = new Map(Object.entries({
   "order_history_detail.rs:payment_panel:ui":1,
   "category_dropdown.rs:menu_body:menu":1,
   "category_dropdown.rs:explorer_body:menu":1, // existing picker divider moved into shared body
-  "navigation.rs:date_calendar:calendar":1
+  "navigation.rs:date_calendar:calendar":1,
+  // Separate the expandable address analysis and its read-only candidate rows.
+  "review_panel.rs:address_advisory_card:ui":1,
+  "review_panel.rs:address_advisory_card:details":2
 }));
 const scrollConstructors = ["vertical","horizontal","both","new","neither"];
 const headerScreens = new Set(["product_manager.rs","excel_manager.rs",
@@ -1960,7 +1963,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
     flag(v.indexOf("ToolbarPair"),"management toolbar role: raw policy is private");
   const recordPatterns={
     "card/mod.rs:record_heading":[
-      ["ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());ui.add(egui::Label::new(typography::caption(metadata)).wrap());",1]
+      ["ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());if !metadata.is_empty(){ui.add(egui::Label::new(typography::caption(metadata)).wrap());}",1]
     ],
     "card/mod.rs:review_message":[
       ["ui.add(egui::Label::new(typography::review_title(title,tone)).wrap());for detail in details{review_detail_line(ui,tone,detail);}",1]
@@ -1977,7 +1980,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ['crate::card::record_heading(card,text("title"),text("at"));card.horizontal(|row|{row.with_layout(',1]
     ],
     "review_panel.rs:issue_card":[["card::review_message(",7],["card::review_detail_line(",13],["typography::review_title(",0],["typography::review_detail(",0]],
-    "review_panel.rs:address_advisory_card":[["card::review_message(",2],["card::review_detail_line(",5],["typography::review_title(",0],["typography::review_detail(",0]],
+    "review_panel.rs:address_advisory_card":[["card::review_message(",1],["card::review_detail_line(",5],["card::record_heading(",1],["typography::review_title(",0],["typography::review_detail(",0]],
     "review_panel.rs:show_with_client_actions":[["card::review_message(",3],["card::review_detail_line(",4],["typography::review_title(",1],["typography::review_detail(",0]]
   };
   for(const [scope,patterns] of Object.entries(recordPatterns)){
@@ -2097,7 +2100,7 @@ function compositeSelfTest(){
   assert.ok(roleHits(toolbarRoleSample.replace("ToolbarRole::Client","ToolbarPair{}"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","fixed_status_slot(panel,500.0,30.0,notice,notice,ink)"),"client_manager.rs").length>0);
   assert.ok(roleHits(toolbarRoleSample.replace("management_status_line(panel,notice,notice,false)","management_status_line(panel,notice,notice,true)"),"client_manager.rs").length>0);
-  const recordSample="fn record_heading(){ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());ui.add(egui::Label::new(typography::caption(metadata)).wrap());}";
+  const recordSample="fn record_heading(){ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());if !metadata.is_empty(){ui.add(egui::Label::new(typography::caption(metadata)).wrap());}}";
   const recordHits=source=>auditComposite(source,"card/mod.rs").filter(hit=>hit.rule.startsWith("record information hierarchy")&&hit.rule.includes(":record_heading "));
   assert.equal(recordHits(recordSample).length,0);
   assert.ok(recordHits(recordSample.replace("subsection_heading(title)","caption(title)")).length>0);

@@ -172,11 +172,15 @@ pub(crate) fn freight_summary_frame() -> Frame {
 }
 
 pub(crate) fn review_issue_frame(tone: ReviewTone) -> Frame {
-    let (background, border, _, _) = tone.palette();
-    bordered_surface(background,border,CONTROL_RADIUS)
-        .inner_margin(egui::Margin::symmetric(
-            SPACE_8 as i8, SPACE_8 as i8
-        ))
+    let frame = match tone {
+        ReviewTone::Action | ReviewTone::Info =>
+            role_surface_frame(SurfaceRole::Summary, VisualState::Normal, CONTROL_RADIUS),
+        _ => {
+            let (background, border, _, _) = tone.palette();
+            bordered_surface(background, border, CONTROL_RADIUS)
+        }
+    };
+    frame.inner_margin(egui::Margin::same(SPACE_8 as i8))
 }
 
 /// Fill the available row width rather than sizing the notice to its text.
@@ -193,7 +197,7 @@ pub(crate) fn review_issue_card(ui: &mut Ui, tone: ReviewTone, add_contents: imp
 /// or actions. Both lines use the available content width and can wrap.
 pub(crate) fn record_heading(ui:&mut Ui,title:&str,metadata:&str){
     ui.add(egui::Label::new(typography::subsection_heading(title)).wrap());
-    ui.add(egui::Label::new(typography::caption(metadata)).wrap());
+    if !metadata.is_empty(){ui.add(egui::Label::new(typography::caption(metadata)).wrap());}
 }
 
 /// The same title/detail hierarchy is used for all ordinary review messages.
