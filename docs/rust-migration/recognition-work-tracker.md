@@ -3578,3 +3578,8 @@ ui/popup-workflow-audit-67 354fd176fea44ae5e704756148430644354bdaed
 - PATCH: egui-app/src/main.rs 동일 거래처 및 직접발송 판매 경로 명시적 재선택 시 재계산. 승인 시 새 견적 전체, revision, 주문 동일성 및 SQLite 검증 유지. 편집 성공 후 재계산 실패는 이유를 표시하고 연속 확정 중단. 버전 누락 구분. 팝업 충돌 시 같은 주문의 확정 실패 통지. 자동저장 응답과 현재 셀 오류 분리.
 - manual_workspace.rs / native_order_change.rs: 수동 분류, 즉시 편집, 거래처 재계산에서 원문 키 확인. 누락 순서는 연결 0~1개만 복원, 복수 연결 추측 금지. 명시된 빈 배열과 키 불일치, 중복 거절. 직접 입력의 빈 원문 계약 유지.
 - STATIC: 병행 변경 보존 확인. UNIT/ACTION: same_client_refresh_still_requires_revision, autosave_ack_preserves_newer_cell_error, legacy_binding_order_never_guesses_or_repairs_explicit_corruption 추가. CI는 이 변경의 자동 checkpoint 결과로 판정. WINDOWS 미검증: 같은 거래처와 직접발송 재계산, 금액 오류와 자동저장 실패, 팝업 경합, 기존 작업본 재열기 및 확정. 운영 DB 변경, 새 브랜치, 수동 실행 없음.
+
+### 접수 차단 감사 후속 자동 검사 증거 2026-12-17
+- PATCH 20c0766db687f49af2c7f64423f58497deb74c30. Native CI 49972532279 success (12 success, integration-release-build skipped), history 49972532307 / dependency 49972532390 success.
+- UNIT/ACTION job 154034016781 success. inline_recognition_identity_tests 4개, reception_workflow_admission_integration_tests 중복 제외 52개 ok. 자동저장 응답과 셀 오류 분리, 순서 불명 또는 중복 거절, 상품 교체 및 수량 보존 포함. same_client_refresh_still_requires_revision은 테스트 컴파일에 포함되나 개별 실행 로그 미확인. 수동 CI 미실행.
+- WINDOWS job 154034016833 실제 Rust / SQLite 영속성, 격리 운임 및 백업 검사 success. Windows 사용자 화면 재선택, 재계산 실패, 동시 팝업, 기존 주문 재열기 시각 검증 및 패키지 미검증. 현재 커밋 증거를 다른 SHA 또는 제품 배포 승인으로 승계하지 않는다.
