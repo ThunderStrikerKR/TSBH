@@ -4273,7 +4273,7 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     const render=contractRange(manual,"pub fn show(","fn manual_hover_target(");
     const activeIntake=contractRange(intake,"fn details_and_freight(","fn request_draft_confirmation(");
     expect(render,"reception_section_with_header(",3);
-    for(const [ui,title] of [["source_ui","발주 원문"],["sheet","수취인별 주문 정보"],["sheet","품목 및 운임"]])
+    for(const [ui,title] of [["source_ui","발주 원문"],["sheet","배송 정보"],["sheet","품목 및 운임"]])
       expect(render,"crate::card::reception_section_with_header("+ui+","+JSON.stringify(title)+",");
     required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_origin_and_method(","reception_recipient_navigator_with_feedback("]);
     for(const shared of ["crate::table::inline(","reception_item_row(","reception_item_numeric_editor(","reception_freight_row_controls(","show_selection_modal("]){
@@ -4600,7 +4600,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["active.recipient_editor_owns(index)",1]
   ]);
   check("composite_reception.rs","reception_recipient_fields_with_search",[
-    ["active.recipient_read_role(",2],["active.recipient_editor_owns(",2],
+    ["active.recipient_read_role(",3],["active.recipient_editor_owns(",3],
     ["active.role(",0],["active.editor_owns(",0]
   ]);
   check("main.rs","details_and_freight",[
@@ -4614,7 +4614,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   ]);
   check("manual_workspace.rs","show",[
     ["recipient_highlights.states(field_index,crate::one_touch::recipient(fields,field_index))",1],
-    ["recipient_highlights,Some(cfg!(windows)",1],
+    ["recipient_highlights,Some((crate::delivery_information::split(row),cfg!(windows)",1],
     ["selected_cell_editor_on_rect(fields,response.rect,response.interact_rect,",1],
     ["manual_assignment_drop_hit(fields,response.interact_rect,drag_pointer)",1],
     ["paint_manual_assignment_recommendation(fields,response.interact_rect,hovered)",1]

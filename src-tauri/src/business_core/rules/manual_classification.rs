@@ -189,6 +189,31 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
         let mut model = req(payload,"model")?.clone();
         let cell = req(payload,"cell")?;
         let field_name = required_str(cell,"field")?;
+        if field_name=="deliverySender"{
+            let order=req(payload,"order")?;
+            if has_value(field(order,"confirmedAt"))||has_value(field(order,"deletedAt"))||field(order,"pricesLocked")==true{
+                return Err("확정된 주문의 송하인은 변경할 수 없습니다.".into());
+            }
+            let rid=required_str(cell,"recipientId")?;
+            let row=model["rows"].as_array_mut().and_then(|rows|rows.iter_mut().find(|r|str_field(r,"id")==rid))
+                .ok_or("배송 행을 선택하세요.")?;
+            let value=payload.get("value").ok_or("송하인 정보가 없습니다.")?;
+            if value.is_null(){
+                row.as_object_mut().ok_or("배송 정보 오류")?.remove("deliverySender");
+            }else{
+                if !super::sender_profile::sender_complete(value){return Err("송하인 이름, 주소와 연락처를 확인하세요.".into());}
+                let mut sender=json!({});
+                for key in ["name","phone","mobile","address","postcode","officialAddress"]{
+                    sender[key]=field(value,key).clone();
+                }
+                let snapshot=super::sender_profile::current_sender_snapshot(&sender);
+                if !sender["officialAddress"].is_null()&&snapshot["officialAddress"].is_null(){
+                    return Err("송하인 주소를 다시 검색하세요.".into());
+                }
+                row["deliverySender"]=snapshot;
+            }
+            return Ok(json!({"model":model}));
+        }
         if !["name","address","phone","mobile","note"].contains(&field_name) {
             return Err("입력 필드를 확인하세요.".into());
         }

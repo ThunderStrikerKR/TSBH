@@ -19,6 +19,7 @@ mod business_registration_service;
 mod composite_workflow;
 mod composite_client;
 mod composite_reception;
+mod delivery_information;
 mod text_fit;
 mod window_state;
 mod launch_profile;
@@ -415,7 +416,7 @@ fn inline_navigation_entries(recipient:&serde_json::Value,editable:bool)->Vec<In
     };
     for (order,field) in cell_navigation::RECIPIENT_FIELDS.into_iter().enumerate(){
         let (row,column)=cell_navigation::recipient_visual_position(field);
-        push(None,field,row,column,order,editable);
+        push(None,field,row,column,order,editable&&(field!="address"||address_search_popup::AddressParts::restore(recipient).is_some()));
     }
     let items=recipient["items"].as_array().map(Vec::as_slice).unwrap_or(&[]);
     for (index,item) in items.iter().enumerate(){
@@ -447,7 +448,7 @@ fn confirmed_freight_target(ship:&workflow_board::ShipmentRow,origin:&str)->Inli
 fn confirmed_navigation_entries(ship:&workflow_board::ShipmentRow,editable:bool,freight_editable:bool)
     ->Vec<InlineNavigationEntry>{
     let mut entries=inline_navigation_entries(&ship.recipient,editable);
-    entries.retain(|entry|entry.target.field!="shippingCharge");
+    entries.retain(|entry|!matches!(entry.target.field,"shippingCharge"|"address"));
     for entry in &mut entries{
         entry.target.recipient_id=ship.recipient_id.clone();
         entry.cell.id=inline_target_key(&entry.target);
@@ -491,7 +492,7 @@ fn reception_arrow_navigation_preserves_section_local_geometry(){
         recipient_id:"r1".into(),item_id:item.map(str::to_owned),field
     };
     let phone=target(None,"phone");
-    assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Up),Some(target(None,"address")));
+    assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Up),None);
     assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Down),Some(target(None,"note")));
     assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Left),Some(target(None,"mobile")));
     assert_eq!(resolve_inline_navigation(&entries,&target(None,"note"),CellNavigationKey::Right),None);
@@ -542,7 +543,7 @@ fn confirmed_navigation_uses_shared_geometry_and_skips_ineligible_freight(){
     };
     let entries=confirmed_navigation_entries(&ship,true,true);
     let phone=InlineTarget{recipient_id:"r1".into(),item_id:None,field:"phone"};
-    assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Up).unwrap().field,"address");
+    assert_eq!(resolve_inline_navigation(&entries,&phone,CellNavigationKey::Up),None);
     let note=InlineTarget{recipient_id:"r1".into(),item_id:None,field:"note"};
     let first_qty=InlineTarget{recipient_id:"r1".into(),item_id:Some("i1".into()),field:"quantity"};
     let first_price=InlineTarget{recipient_id:"r1".into(),item_id:Some("i1".into()),field:"unitPrice"};
@@ -1245,6 +1246,7 @@ struct BandoEgui {
     item_editor:Option<item_editor::ItemEditor>,
     product_picker:Option<(String,String,String,product_manager::ProductManager)>,
     inline_editor:Option<InlineReceptionEditor>,
+    sender_panel:crate::delivery_information::SenderPanel,
     reception_address_popup:Option<(String,Option<u64>,String,String,String,crate::address_search_popup::AddressSearchPopup)>,
     inline_validation_focus:Option<(InlineTarget,String)>,
     guided_inline_target:Option<InlineTarget>,
@@ -1400,7 +1402,7 @@ impl BandoEgui {
             manual_workspace: None,
             item_editor:None,
             product_picker:None,
-            inline_editor:None,reception_address_popup:None,
+            inline_editor:None,reception_address_popup:None,sender_panel:Default::default(),
             inline_validation_focus:None,
             guided_inline_target:None,
             pending_input_guidance:None,
@@ -1479,7 +1481,7 @@ impl BandoEgui {
         if self.vat_change.is_some(){active.push(ReceptionJob::VatEdit);}
         if self.working_sync.is_some(){active.push(ReceptionJob::WorkingSync);}
         if self.manual_workspace.is_some(){active.push(ReceptionJob::ManualWorkspace);}
-        if self.item_editor.is_some() || self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some(){active.push(ReceptionJob::ItemDialog);}
+        if self.item_editor.is_some() || self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some()||self.sender_panel.searching(){active.push(ReceptionJob::ItemDialog);}
         // A changed cell is uncommitted employee input. A clean, unchanged
         // editor may be dismissed by navigation or an approved draft delete;
         // other actions keep their existing edit-focus protection.
@@ -4206,14 +4208,12 @@ impl BandoEgui {
             );
             return;
         }
-        if target.field=="address" && self.analysis.as_ref().is_some_and(|analysis|
-            reception_service::recipients(analysis).iter().any(|row|
-                reception_service::text(row,"id")==target.recipient_id.as_str()
-                && address_search_popup::bound_address(row))){
-            self.inline_editor=None;
-            self.source_save_error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
-            return;
-        }
+        let original=if target.field=="address"{
+            let Some(parts)=self.analysis.as_ref().and_then(|analysis|reception_service::recipients(analysis).iter()
+                .find(|r|reception_service::text(r,"id")==target.recipient_id)).and_then(address_search_popup::AddressParts::restore)
+            else{self.source_save_error=Some("기본주소를 먼저 검색하세요.".into());return;};
+            parts.detail
+        }else{original};
         // Compare the same display representation before/after editing,
         // so adding separators alone never creates a native write.
         let original=if matches!(target.field,"unitPrice"|"shippingCharge"){
@@ -4337,7 +4337,7 @@ impl BandoEgui {
         let request=manual_workspace::InlineRequest{
             recipient_id:editor.target.recipient_id.clone(),
             item_id:editor.target.item_id.clone(),
-            field:field.to_string(),value
+            field:if field=="address"{"addressDetail"}else{field}.to_string(),value
         };
         let order_id=source.id.clone();
         let raw=source.raw.clone();
@@ -6947,7 +6947,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             self.client_chooser.is_some() || self.retail_channel_chooser.is_some() || self.manual_workspace.is_some() ||
             self.edit_history_open || self.workflow_dialog.is_some() ||
             self.vat_dialog.is_some() || self.item_editor.is_some() ||
-            self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some()
+            self.product_picker.is_some() || self.reception_rate_editor.is_some() || self.reception_address_popup.is_some()||self.sender_panel.searching()
     }
 
     fn reception(&mut self, ctx: &egui::Context) {
@@ -8705,7 +8705,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         .position(|item|item.id==ship.id).unwrap_or(0);
                     let name=reception_service::text(&ship.recipient,"name");
                     Self::section_with_recipient_slide(
-                        pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                         |header|{
                             next_ship=crate::navigation::reception_recipient_navigator(
                                 header,name,index,count,confirmed_cell_idle
@@ -8713,6 +8713,10 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         },|ui|{
                         crate::ui_layout::reception_section_scroll(ui,recipient_height,
                             ("native-workflow-recipient-readonly",ship.id.as_str()),|contents|{
+                                if crate::card::sender_tab(contents){
+                                    crate::delivery_information::SenderPanel::default().show(contents,&ship.order_id,&ship.recipient,None,false);
+                                    return;
+                                }
                                 let mut name = reception_service::text(&ship.recipient,"name").to_owned();
                                 let mut address = reception_service::text(&ship.recipient,"address").to_owned();
                                 let mut mobile = reception_service::text(&ship.recipient,"mobile").to_owned();
@@ -8726,16 +8730,15 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     fields.map(|field|self.confirmed_cell.as_ref().is_some_and(|e|
                                         e.target.selection.shipment_id==ship.id && e.cell.target.recipient_id==id &&
                                         e.cell.target.item_id.is_none() && e.cell.target.field==field)));
-                                let responses=crate::composite_reception::reception_recipient_fields(
+                                let responses=crate::composite_reception::reception_recipient_fields_with_search(
                                     contents,&mut name,&mut address,&mut mobile,
-                                    &mut phone,&mut note,recipient_highlights
-                                );
+                                    &mut phone,&mut note,recipient_highlights,Some((crate::delivery_information::split(&ship.recipient),false))).0;
                                 let values=[name,address,mobile,phone,note];
                                 for (field_index,((response,field),initial)) in responses.iter().zip(fields).zip(values).enumerate(){
                                     let key=source_highlight::key(id,id,field);
                                     if response.hovered(){hovered_detail=Some(key.clone());}
                                     let target=InlineTarget{recipient_id:id.into(),item_id:None,field};
-                                    if confirmed_editable && response.clicked() && !self.confirmed_cell.as_ref().is_some_and(|e|e.cell.target==target){
+                                    if field!="address" && confirmed_editable && response.clicked() && !self.confirmed_cell.as_ref().is_some_and(|e|e.cell.target==target){
                                         confirmed_open=Some((target.clone(),initial,response.interact_pointer_pos()));
                                     }
                                     if let Some(editor)=self.confirmed_cell.as_mut().filter(|e|
@@ -9250,7 +9253,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                     crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
                     Self::section_with_recipient_slide(
-                        pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                        pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                         |header|{
                             if !recipients.is_empty(){
                                 let name=recipient.map(|row|
@@ -9269,7 +9272,11 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             if let Some(row)=recipient{
                                 crate::ui_layout::reception_section_scroll(ui,recipient_height,
                                     ("pending-hover-recipient",draft.id.as_str()),|contents|{
-                                        let mut name=reception_service::text(row,"name").to_owned();
+                                        if crate::card::sender_tab(contents){
+                                    crate::delivery_information::SenderPanel::default().show(contents,&draft.id,row,preview,false);
+                                    return;
+                                }
+                                let mut name=reception_service::text(row,"name").to_owned();
                                         let mut address=reception_service::text(row,"address").to_owned();
                                         let mut mobile=reception_service::text(row,"mobile").to_owned();
                                         let mut phone=reception_service::text(row,"phone").to_owned();
@@ -9279,10 +9286,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         let active_fields=fields.map(|field|
                                             source_highlight::is_active_field(linked_active.as_ref(),recipient_id,recipient_id,field)
                                         );
-                                        let responses=crate::composite_reception::reception_recipient_fields(
+                                        let responses=crate::composite_reception::reception_recipient_fields_with_search(
                                             contents,&mut name,&mut address,&mut mobile,
-                                            &mut phone,&mut note,active_fields
-                                        );
+                                            &mut phone,&mut note,active_fields,Some((crate::delivery_information::split(row),false))).0;
                                         for (response,field) in responses.iter().zip(fields){
                                             let key=source_highlight::key(recipient_id,recipient_id,field);
                                             if response.hovered(){hovered_detail=Some(key);}
@@ -9508,6 +9514,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut inline_commit=false;
         let mut inline_cancel=false;
         let mut inline_command:Option<(InlineTarget,String)>=None;
+        let mut sender_update=None;
         let mut address_search_target=None;
         let editable=self.active_id.as_deref()
             .and_then(|id|self.drafts.iter().find(|row|row.id==id))
@@ -9549,7 +9556,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,recipient_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,recipient_rect.height());
                 Self::section_with_recipient_slide(
-                    pane,"수취인별 주문 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
+                    pane,"배송 정보",recipient_height,slide,ui_effects::SlidePane::Recipient,
                     |header|{
                         // Actual recipient inputs are directly editable;
                         // separate Edit/History header controls are redundant.
@@ -9568,7 +9575,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     if let Some(analysis) = &self.analysis {
                         let recipients = reception_service::recipients(analysis);
                         if let Some(recipient) = recipients.get(visible_index) {
-                            let mut name = reception_service::text(recipient, "name").to_owned();
+                            if crate::card::sender_tab(ui){
+                                    let draft=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|r|r.id==id));
+                                    if let Some(value)=self.sender_panel.show(ui,self.active_id.as_deref().unwrap_or_default(),recipient,draft.and_then(|r|r.pricing_preview.as_ref()),address_search_enabled){
+                                        sender_update=Some((reception_service::text(recipient,"id").to_owned(),value));
+                                    }
+                                    return;
+                                }
+                                let mut name = reception_service::text(recipient, "name").to_owned();
                             let mut address = reception_service::text(recipient, "address").to_owned();
                             let mut mobile = reception_service::text(recipient, "mobile").to_owned();
                             let mut phone = reception_service::text(recipient, "phone").to_owned();
@@ -9588,7 +9602,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     let (responses,search_clicked) = crate::composite_reception::reception_recipient_fields_with_search(
                                         fields, &mut name, &mut address, &mut mobile,
                                         &mut phone, &mut note, recipient_highlights,
-                                        Some(address_search_enabled),
+                                        Some((crate::delivery_information::split(recipient),address_search_enabled)),
                                     );
                                     if search_clicked{
                                         address_search_target=Some((recipient_id.to_owned(),address.clone(),recipient["officialAddress"].clone()));
@@ -9654,6 +9668,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 });
             },
         );
+        if let Some((recipient_id,value))=sender_update{
+            self.start_review_inline_action(InlineTarget{recipient_id,item_id:None,field:"deliverySender"},value,ui.ctx());
+        }
         if let Some((rid,address,official))=address_search_target{
             if let Some(source)=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|d|d.id==id)){
                 self.reception_address_popup=Some((source.id.clone(),source.working_version,self.raw_source.clone(),rid,address.clone(),
@@ -11759,6 +11776,7 @@ impl eframe::App for BandoEgui {
             self.show_client_chooser(ctx,work_area);
             self.show_retail_channel_chooser(ctx,work_area);
             self.show_manual_workspace(ctx,work_area);
+            self.sender_panel.show_search(ctx,work_area,false);
             if let Some((order,working_version,raw,rid,old,mut chooser))=self.reception_address_popup.take(){
                 let current=self.active_id.as_deref()==Some(order.as_str())&&self.raw_source==raw
                     &&self.drafts.iter().any(|d|d.id==order&&d.working_version==working_version&&d.raw==raw)

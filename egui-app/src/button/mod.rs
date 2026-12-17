@@ -187,14 +187,16 @@ fn action_with_palette(
     let effective_enabled=enabled && ui.is_enabled();
     let visual_enabled=locked_visual.unwrap_or(effective_enabled);
     let (height,fill,color,stroke)=action_style(role,visual_enabled,review_white);
+    let header_tab=active_subtab&&matches!(role,ButtonRole::ManagementTab|ButtonRole::ActiveManagementTab);
+    let height=if header_tab{theme::SECTION_HEADER_HEIGHT-theme::SPACE_4}else{height};
     let color=if active_subtab && effective_enabled{
         theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal)
     }else{color};
     let light_surface=effective_enabled&&fill==theme::primary_action_colors().0;
-    let font_size=action_font_size(role);
+    let font_size=if header_tab{typography::FONT_STANDARD_ACTION}else{action_font_size(role)};
     // Scoped spacing prevents one button role from changing the padding of
     // neighboring buttons, fields and navigation controls.
-    let padding_x=action_padding_x(role);
+    let padding_x=if header_tab{theme::SPACE_6}else{action_padding_x(role)};
     let geometry=crate::highlight::button_geometry(role);
     // All light-filled actions (Primary and Emphasized) use regular-weight
     // captions app-wide. Selected tabs and destructive actions retain their
@@ -212,6 +214,7 @@ fn action_with_palette(
     }
     let response=ui.scope(|ui| {
         let padding_y = match role {
+            _ if header_tab=>0.0,
             ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 2.0,
             ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 6.0,
             _ => 6.0,
@@ -810,6 +813,21 @@ pub(crate) fn management_pair_tabs_height_at(ctx:&egui::Context,style:&egui::Sty
 
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
     navigation_strip(ui,labels,false,false)
+}
+
+/// Two compact navigation targets inside an existing fixed-height card header.
+pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
+    let mut pressed=None;
+    ui.scope(|bar|{
+        bar.spacing_mut().item_spacing.x=theme::SPACE_4;
+        let narrow=bar.available_width()<theme::RECEPTION_RECIPIENT_NAV_WIDTH+220.0;
+        for (i,&(title,active,enabled)) in labels.iter().enumerate(){
+            let role=if active{ButtonRole::ActiveManagementTab}else{ButtonRole::ManagementTab};
+            let label=if narrow{title.trim_end_matches(" 정보")}else{title};
+            if action_with_palette(bar,label,role,enabled,0.0,false,None,None,true).clicked(){pressed=Some(i);}
+        }
+    });
+    pressed
 }
 
 pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{

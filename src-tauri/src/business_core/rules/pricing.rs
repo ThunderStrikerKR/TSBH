@@ -424,6 +424,11 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
                 line["fulfillmentMethods"]=json!(methods);
             }
         }
+        if let Some(row)=rows(field(&order,"recipients")).iter().find(|r|field(r,"id")==field(bundle,"recipientId")){
+            if line["fulfillmentMethod"].as_str().map_or(row["quickDelivery"]!=true,|m|m=="PARCEL"){
+                line["senderPreview"]=super::reconciliation::delivery_sender_preview(state,&order,row,str_field(bundle,"origin"));
+            }
+        }
         Ok(line)
     }).collect::<Result<Vec<_>,String>>()?;
     Ok(json!({

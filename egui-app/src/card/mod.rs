@@ -454,6 +454,19 @@ pub(crate) fn docked_section_body_height(section_height: f32) -> f32 {
 /// The approved Reception card chrome is shared with the manual worksheet.
 /// The same 16pt card heading, symmetric 8pt vertical inset and 8pt divider clearance
 /// now render in both screens; business actions stay in their callers.
+fn tab_id(ui:&Ui)->egui::Id{egui::Id::new(("delivery-information",ui.layer_id()))}
+pub(crate) fn sender_tab(ui:&Ui)->bool{
+    ui.data(|d|d.get_temp::<bool>(tab_id(ui))).unwrap_or_default()
+}
+pub(crate) fn delivery_tabs(ui:&mut Ui){
+    let sender=sender_tab(ui);
+    let tabs=[("수취인 정보",!sender,true),("송하인 정보",sender,true)];
+    if let Some(index)=crate::button::delivery_tabs(ui,&tabs){
+        let id=tab_id(ui);
+        ui.data_mut(|d|d.insert_temp(id,index==1));
+    }
+}
+
 pub(crate) fn reception_section_with_header(
     ui:&mut Ui,title:&str,minimum_height:f32,
     header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui),
@@ -475,6 +488,7 @@ pub(crate) fn reception_section_with_header(
             Layout::left_to_right(Align::Center),|header|{
                 crate::ui_layout::geometry::reserve_min_height(header,theme::SECTION_HEADER_HEIGHT);
                 header.label(typography::section_heading(title));
+            if title=="배송 정보"{delivery_tabs(header);}
                 header.with_layout(Layout::right_to_left(Align::Center),header_right);
             }
         );
@@ -502,7 +516,7 @@ fn reception_geometry_role(title:&str,header:bool)->&'static str{
         ("발주 원문",false)=>"source card",("발주 원문",true)=>"source header",
         ("복사용 자동 메시지",false)=>"message card",("복사용 자동 메시지",true)=>"message header",
         ("확인할 내용",false)=>"review card",("확인할 내용",true)=>"review header",
-        ("수취인별 주문 정보",false)=>"recipient card",("수취인별 주문 정보",true)=>"recipient header",
+        ("배송 정보",false)=>"recipient card",("배송 정보",true)=>"recipient header",
         ("품목 및 운임",false)=>"items card",("품목 및 운임",true)=>"items header",
         ("발주서 합계",false)=>"total card",("발주서 합계",true)=>"total header",
         ("처리 중인 주문",false)=>"orders card",("처리 중인 주문",true)=>"orders header",

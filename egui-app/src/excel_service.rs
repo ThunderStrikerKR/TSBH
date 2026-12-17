@@ -338,6 +338,47 @@ mod tests{
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn delivery_address_history_and_reopened_workbook(){
+        use crate::address_search_popup::AddressParts;
+        use calamine::{Data,Reader,Xlsx};
+        for (detail,expected) in [("본관 3층","세종대로 175 본관 3층"),("","세종대로 175")]{
+            let mut row=json!({"id":"r","name":"수취인","mobile":"010-0000-0001",
+                "items":[{"origin":"STORE","name":"709","productId":"p","variantId":"v","quantity":1}]});
+            let mut parts=AddressParts::selected(&mut row,&json!({"baseAddress":"세종대로 175","detailAddress":"기존",
+                "normalizedAddress":"세종대로 175 기존","postcode":"03172","officialAddress":{"postcode":"03172",
+                "matchedAddress":"세종대로 175","verifiedAddress":"세종대로 175 기존","detailAddress":"기존"}}));
+            parts.detail=detail.into();
+            parts.apply_detail(&mut row);
+            parts.apply_detail(&mut row);
+            let mut state=json!({"orders":[{"id":"o","orderType":"DEALER","createdAt":"2026-12-17","recipients":[row]}],
+                "products":[{"id":"p","name":"709","variants":[{"id":"v"}]}],
+                "workflow":{"shipments":[],"queue":[],"groups":[]}});
+            let persisted=serde_json::to_vec(&state).unwrap();
+            state=serde_json::from_slice(&persisted).unwrap();
+            let history=crate::gateway::rules::execute("list_order_history",json!({"state":state,"query":"","date":""})).unwrap();
+            let recipient=&history[0]["recipients"][0];
+            assert_eq!(recipient["address"],expected);
+            assert_eq!(recipient["postcode"],"03172");
+            assert_eq!(AddressParts::restore(recipient).unwrap().detail,detail);
+            let mut sender=json!({"name":"발송처","phone":"02-000-0000","address":"서울로 12","postcode":"01234",
+                "officialAddress":{"matchedAddress":"서울로 12","verifiedAddress":"서울로 12","postcode":"01234","detailAddress":""}});
+            let mut sp=AddressParts::restore(&sender).unwrap();
+            sp.detail="2층 201호".into();
+            sp.apply_detail(&mut sender);
+            state["workflow"]=json!({"shipments":[{"id":"s","orderId":"o","recipientId":"r","step":4,"transferred":true}],
+                "queue":[{"id":"q","shipmentId":"s","origin":"STORE","status":"QUEUED","snapshot":{
+                    "sender":sender,"freightCode":"010","recipient":recipient}}]});
+            let prepared=output::execute("prepare_store_export",json!({"state":state,"ids":["q"]})).unwrap();
+            let bytes=encode(&prepared).unwrap();
+            let mut book=Xlsx::new(std::io::Cursor::new(bytes)).unwrap();
+            let sheet=book.worksheet_range("로젠택배").unwrap();
+            for (column,address) in [(2,expected),(13,"서울로 12 2층 201호")]{
+                assert_eq!(sheet.get_value((1,column)),Some(&Data::String(address.into())));
+            }
+        }
+    }
+
+    #[test]
     fn logen_xlsx_keeps_all_columns_as_strings(){
         assert_eq!(HEADERS.len(),16);
         let values=vec![

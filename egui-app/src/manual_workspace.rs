@@ -60,6 +60,17 @@ fn rule(gateway:&dyn BandoGateway,mut payload:Value)->Result<Value,String> {
 
 // Only the private chooser-result paths call this helper. The native
 // reducer still owns address changes, postcode parsing and edit approvals.
+fn apply_address_detail(gateway:&dyn BandoGateway,mut payload:Value)->Result<Value,String>{
+    let mut row=list(&payload["model"],"rows").iter().find(|r|r["id"]==payload["cell"]["recipientId"])
+        .ok_or("수취인이 변경되었습니다.")?.clone();
+    let mut parts=crate::address_search_popup::AddressParts::restore(&row).ok_or("기본주소를 먼저 검색하세요.")?;
+    parts.detail=payload["value"].as_str().ok_or("상세주소를 확인하세요.")?.trim().to_owned();
+    parts.apply_detail(&mut row);
+    payload["cell"]["field"]=json!("address");
+    let selection=json!({"normalizedAddress":row["address"],"postcode":row["postcode"],"officialAddress":row["officialAddress"]});
+    apply_selected_address(gateway,payload,&selection)
+}
+
 fn apply_selected_address(gateway:&dyn BandoGateway,mut payload:Value,selection:&Value)->Result<Value,String>{
     let order=&payload["order"];
     if !order["confirmedAt"].is_null()||!order["deletedAt"].is_null()||
@@ -350,7 +361,7 @@ fn manual_assignment_drop_hit(ui:&egui::Ui,rect:egui::Rect,pointer:Option<egui::
 
 fn manual_assignment_target_supported(target:&ManualCellTarget)->bool{
     if target.item.is_some(){["product","quantity"].contains(&target.field.as_str())}
-    else{["name","address","mobile","phone","note","newProduct"].contains(&target.field.as_str())}
+    else{["name","mobile","phone","note","newProduct"].contains(&target.field.as_str())}
 }
 
 /// The original type is a recommendation, not an authorization rule.
@@ -521,6 +532,7 @@ fn manual_worksheet_cells(model:&Value)
             }));
         };
         for field in cell_navigation::RECIPIENT_FIELDS{
+            if field=="address"&&crate::address_search_popup::AddressParts::restore(row).is_none(){continue;}
             let (y,x)=cell_navigation::recipient_visual_position(field);
             push(None,field,y,x);
         }
@@ -758,7 +770,7 @@ fn price_input_snapshot(order:&Value)->Value{
             })
         }).collect::<Vec<_>>();
         json!({
-            "id":get("id"),"address":get("address"),
+            "id":get("id"),"address":get("address"),"deliverySender":get("deliverySender"),
             "officialLocality":crate::gateway::rules::official_remote_locality(recipient),
             "dispatchOrigin":get("dispatchOrigin"),"dispatchOriginSource":get("dispatchOriginSource"),
             "freightCode":get("freightCode"),
@@ -1025,7 +1037,7 @@ pub(crate) fn apply_inline_with_selection(
         match change.field.as_str(){
             "validationApproval"|"cancelValidationApproval"|"requestCustomerInquiry"|"cancelCustomerInquiry"=>"native_validation_approval",
             "addressReview"=>"resolve_address_review",
-            "name"|"address"|"mobile"|"phone"|"note"=>"set_manual_recipient_field",
+            "name"|"address"|"mobile"|"phone"|"note"|"deliverySender"|"addressDetail"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
             "remoteDelivery"|"vatOverride"|"quickDelivery"|"fulfillmentMethod"=>"set_manual_delivery_option",
             "vatSettings"=>"set_manual_vat_settings",
@@ -1111,7 +1123,9 @@ pub(crate) fn apply_inline_with_selection(
             .ok_or("주소 보정 대상 수취인이 없습니다.")?;
         payload["verifiedAddress"]=crate::address_service::verify_review_candidate(row,&change.value)?;
     }
-    let response=if let Some(selection)=selection{
+    let response=if change.field=="addressDetail"{
+        apply_address_detail(gateway,payload)?
+    }else if let Some(selection)=selection{
         apply_selected_address(gateway,payload,selection)?
     }else if action=="add_manual_item"{
         add_selected_manual_product(gateway,&order,&payload,&change.value,
@@ -1328,6 +1342,7 @@ pub struct ManualWorkspace {
     edit_text:String,
     focus_editor:bool,
     active_editor_id:Option<egui::Id>,
+    sender_panel:crate::delivery_information::SenderPanel,
     address_popup:Option<(String,String,crate::address_search_popup::AddressSearchPopup)>,
     editor_click_at:Option<egui::Pos2>,
     pending_click_at:Option<egui::Pos2>,
@@ -1492,7 +1507,7 @@ impl ManualWorkspace {
             assignment_order:Vec::new(),remote_rows:Vec::new(),view_quote:None,
             selected_recipient:0,selected_item:None,selected_field:"name".into(),
             assignment_gesture:ManualAssignmentGesture::default(),
-            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,
+            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,sender_panel:Default::default(),
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
             shipment_navigation_highlight_until:None,
@@ -1550,9 +1565,9 @@ impl ManualWorkspace {
             || self.item_remove_confirmation.is_some()
     }
 
-    pub(crate) fn address_search_open(&self)->bool{self.address_popup.is_some()}
+    pub(crate) fn address_search_open(&self)->bool{self.address_popup.is_some()||self.sender_panel.searching()}
     fn nested_modal_window_id(&self)->Option<&'static str>{
-        if self.address_popup.is_some(){return Some("shared-address-search");}
+        if self.address_popup.is_some()||self.sender_panel.searching(){return Some("shared-address-search");}
         if let Some(detail)=self.item_detail.as_ref(){return Some(detail.top_window_id());}
         if self.add_product_picker.is_some(){return Some("manual-add-product-picker");}
         if self.item_remove_confirmation.is_some(){return Some("reception-item-delete-confirm");}
@@ -1713,7 +1728,7 @@ impl ManualWorkspace {
             return;
         }
         if field=="address" && item.is_none() && self.model.as_ref()
-            .and_then(|m|list(m,"rows").get(row)).is_some_and(crate::address_search_popup::bound_address){
+            .and_then(|m|list(m,"rows").get(row)).and_then(crate::address_search_popup::AddressParts::restore).is_none(){
             self.focus_editor=false;
             self.active_editor_id=None;
             self.error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
@@ -1819,6 +1834,7 @@ impl ManualWorkspace {
             return crate::quoted_billable_freight(self.view_quote.as_ref(),row)
                 .map(crate::input::money_edit_text).unwrap_or_default();
         }
+        if self.selected_field=="address" {return crate::address_search_popup::AddressParts::restore(row).map(|p|p.detail).unwrap_or_default();}
         text(row,&self.selected_field).to_owned()
     }
 
@@ -1998,10 +2014,8 @@ impl ManualWorkspace {
         self.assignment_gesture.clear();
         let Some(model)=self.model.clone() else{return};
         if selection.is_none() && extra["cell"]["field"]=="address"
-            && matches!(action,"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block")
-            && list(&model,"rows").iter().any(|row|row["id"]==extra["cell"]["recipientId"]
-                && crate::address_search_popup::bound_address(row)){
-            self.error=Some("확정된 주소는 주소 검색에서 변경하세요.".into());
+            && matches!(action,"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
+            self.error=Some("기본주소는 주소 검색에서 변경하세요.".into());
             return;
         }
         let order=self.base_order.clone().unwrap_or(Value::Null);
@@ -2045,7 +2059,9 @@ impl ManualWorkspace {
                     payload["state"]=state;
                     payload["candidateIds"]=json!((0..20).map(|_|unique_id()).collect::<Vec<_>>());
                 }
-                let result=if let Some(selection)=selection.as_ref(){
+                let result=if payload["cell"]["field"]=="addressDetail"{
+                    apply_address_detail(service.as_ref(),payload)?
+                }else if let Some(selection)=selection.as_ref(){
                     apply_selected_address(service.as_ref(),payload,selection)?
                 }else if action=="assign_new_manual_product"{
                     assign_new_manual_product(service.as_ref(),&payload)?
@@ -2072,7 +2088,7 @@ impl ManualWorkspace {
                 };
                 let mut next=result.get("model").filter(|v|v.is_object())
                     .ok_or("수동 분류 변경 내용을 확인할 수 없습니다.")?.clone();
-                if selection.is_none()&&matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
+                if selection.is_none()&&extra["cell"]["field"]!="addressDetail"&&extra["cell"]["field"]!="deliverySender"&&matches!(action.as_str(),"set_manual_recipient_field"|"assign_manual_block"|"release_manual_block"){
                     crate::address_service::enrich_manual_edits(&order,&model,&mut next);
                 }
                 let assignment_order=updated_assignment_order(&result,&json!(keys))?;
@@ -2219,7 +2235,7 @@ impl ManualWorkspace {
             }
         }
         let mut open=true;
-        let escape_pressed=self.address_popup.is_none()&&crate::overlay::take_modal_escape(ctx);
+        let escape_pressed=self.address_popup.is_none()&&!self.sender_panel.searching()&&crate::overlay::take_modal_escape(ctx);
         if escape_pressed && self.item_detail.is_some(){
             let busy=self.busy();
             if matches!(self.item_detail.as_mut().and_then(|detail|detail.escape(busy)),Some(item_editor::Event::Closed)){
@@ -2306,7 +2322,7 @@ impl ManualWorkspace {
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     // The status and shipment controls belong to the shared
                     // modal header, not to a separate row above the card body.
-                    let header_busy=self.busy()||self.address_popup.is_some();
+                    let header_busy=self.busy()||self.address_popup.is_some()||self.sender_panel.searching();
                     let header_has_model=self.model.is_some();
                     let (header_row_count,header_unassigned)=
                         self.model.as_ref().map(|model|{
@@ -2403,7 +2419,7 @@ impl ManualWorkspace {
                     // Real dialogs and unrelated mutations keep the existing
                     // disabled presentation. A short shipment resize locks the
                     // same input without fading the retained worksheet snapshot.
-                    let modal_pending=self.address_popup.is_some()||self.product_dialog_open() ||
+                    let modal_pending=self.address_popup.is_some()||self.sender_panel.searching()||self.product_dialog_open() ||
                         self.remove_recipient_pending.is_some() ||
                         self.reset_pending || self.confirm_apply || self.confirm_discard;
                     let resize_locked=!modal_pending && self.busy() && self.action_pending
@@ -2540,7 +2556,7 @@ impl ManualWorkspace {
                                                     let mut next_recipient=None;
                                                     let navigation_feedback=(!self.direct_input).then_some(shipment_navigation_highlight);
                                                     crate::card::reception_section_with_header(
-                                                        sheet,"수취인별 주문 정보",0.0,
+                                                        sheet,"배송 정보",0.0,
                                                         |header|{
                                                             let name=text(row,"name");
                                                             // Manual classification hides redundant single-delivery controls.
@@ -2551,6 +2567,13 @@ impl ManualWorkspace {
                                                                     navigation_feedback
                                                                 );
                                                         },|fields|{
+                                                            if crate::card::sender_tab(fields){
+                                                                let enabled=can_mutate&&!self.cell_editor_open();
+                                                                if let Some(value)=self.sender_panel.show(fields,&self.order_id,row,self.view_quote.as_ref(),enabled){
+                                                                    chosen=Some(("set_manual_recipient_field".into(),json!({"cell":{"recipientId":rid,"field":"deliverySender"},"value":value})));
+                                                                }
+                                                                return;
+                                                            }
                                                             // The five master inputs are
                                                             // one shared renderer. Only
                                                             // the selected field gets an
@@ -2576,8 +2599,8 @@ impl ManualWorkspace {
                                                             let (responses,search_clicked)=crate::composite_reception::reception_recipient_fields_with_search(
                                                                 fields,&mut name,&mut address,
                                                                 &mut mobile,&mut phone,&mut note,
-                                                                recipient_highlights,Some(cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
-                                                                    &&self.edit_text==self.current_value()&&!self.cell_editor_open())
+                                                                recipient_highlights,Some((crate::delivery_information::split(row),cfg!(windows)&&!busy&&self.nested_modal_window_id().is_none()
+                                                                    &&self.edit_text==self.current_value()&&!self.cell_editor_open()))
                                                             );
                                                             if search_clicked{address_search_target=Some((rid.to_owned(),address.clone(),row["officialAddress"].clone()));}
                                                             for (field_index,(field,response)) in recipient_keys
@@ -2961,6 +2984,7 @@ impl ManualWorkspace {
         if let Some((rid,address,official))=address_search_target{
             self.address_popup=Some((rid,address.clone(),crate::address_search_popup::AddressSearchPopup::new(&address,None,&official)));
         }
+        self.sender_panel.show_search(ctx,work_area,true);
         if let Some((rid,old,mut chooser))=self.address_popup.take(){
             let current=!self.busy()&&self.model.as_ref().is_some_and(|model|list(model,"rows").iter()
                 .any(|row|text(row,"id")==rid&&text(row,"address")==old));
@@ -3157,7 +3181,7 @@ impl ManualWorkspace {
                 .get(self.selected_recipient)).and_then(|r|r.get("id"))
                 .and_then(Value::as_str).map(str::to_owned);
             if let Some(id)=rid {
-                let mut cell=json!({"recipientId":id,"field":self.selected_field});
+                let mut cell=json!({"recipientId":id,"field":if self.selected_field=="address"{"addressDetail"}else{self.selected_field.as_str()}});
                 if let Some(item)=self.selected_item.as_ref() {
                     cell["itemId"]=json!(item);
                 }
@@ -3559,7 +3583,9 @@ mod manual_assignment_gesture_tests{
             "blocks":[{"id":"block","field":"name"}],"assignments":{}});
         assert_eq!(manual_assignment_payload(&model,"block",&target()).unwrap(),
             json!({"id":"block","cell":{"recipientId":"r","field":"name"}}));
-        let wrong=ManualCellTarget{row:0,item:None,field:"address".into()};
+        let official=ManualCellTarget{row:0,item:None,field:"address".into()};
+        assert!(manual_assignment_payload(&model,"block",&official).is_err());
+        let wrong=ManualCellTarget{row:0,item:None,field:"note".into()};
         assert!(manual_assignment_payload(&model,"block",&wrong).is_ok());
         assert!(!manual_assignment_recommendations(&model,"block").contains(&wrong));
         let unsupported=ManualCellTarget{row:0,item:Some("i".into()),field:"unitPrice".into()};
@@ -3788,6 +3814,10 @@ mod manual_workspace_modal_routing_tests {
             {"id":"r1","items":[{"id":"i1"},{"id":"i2"}]},
             {"id":"r2","items":[{"id":"i3"}]}
         ]});
+        let mut model=model;
+        model["rows"][0]["address"]=json!("기본");
+        model["rows"][0]["postcode"]=json!("01234");
+        model["rows"][0]["officialAddress"]=json!({"matchedAddress":"기본","verifiedAddress":"기본","postcode":"01234"});
         let cells=manual_worksheet_cells(&model);
         let keys=cells.iter().map(|(cell,_)|(
             cell.row,cell.item.as_deref(),cell.field.as_str()
@@ -3805,7 +3835,7 @@ mod manual_workspace_modal_routing_tests {
     #[test]
     fn arrows_move_to_visible_adjacent_cells_not_text_caret_positions(){
         let model=json!({"rows":[
-            {"id":"r1","items":[{"id":"i1"},{"id":"i2"},{"id":"i3"}]},
+            {"id":"r1","address":"기본","postcode":"01234","officialAddress":{"matchedAddress":"기본","verifiedAddress":"기본","postcode":"01234"},"items":[{"id":"i1"},{"id":"i2"},{"id":"i3"}]},
             {"id":"r2","items":[{"id":"j1"}]}
         ]});
         let recipient=ManualCellTarget{
@@ -3817,7 +3847,7 @@ mod manual_workspace_modal_routing_tests {
         let move_to=|from:&ManualCellTarget,key|
             manual_navigation_target(&model,from,key);
         assert_eq!(move_to(&recipient,CellNavigationKey::Down),
-            Some(ManualCellTarget{field:"mobile".into(),..recipient.clone()}));
+            Some(ManualCellTarget{field:"note".into(),..recipient.clone()}));
         assert_eq!(move_to(&recipient,CellNavigationKey::Up),
             Some(ManualCellTarget{field:"name".into(),..recipient.clone()}));
         let last_recipient_field=ManualCellTarget{
@@ -3843,11 +3873,11 @@ mod manual_workspace_modal_routing_tests {
         assert_eq!(move_to(&mobile,CellNavigationKey::Right),Some(phone.clone()));
         assert_eq!(move_to(&phone,CellNavigationKey::Left),Some(mobile.clone()));
         assert_eq!(move_to(&phone,CellNavigationKey::Up),
-            Some(ManualCellTarget{field:"address".into(),..phone.clone()}));
+            None);
         assert_eq!(move_to(&mobile,CellNavigationKey::Down),
-            Some(ManualCellTarget{field:"note".into(),..mobile.clone()}));
+            Some(recipient.clone()));
         assert_eq!(move_to(&last_recipient_field,CellNavigationKey::Up),
-            Some(mobile));
+            Some(recipient.clone()));
 
         assert_eq!(move_to(&product,CellNavigationKey::Next),
             Some(ManualCellTarget{field:"unitPrice".into(),..product.clone()}));
@@ -4069,7 +4099,7 @@ mod manual_workspace_modal_routing_tests {
         let render=source.split("pub fn show(").nth(1).unwrap()
             .split("fn manual_hover_target(").next().unwrap();
         assert_eq!(render.matches("reception_section_with_header(").count(),3);
-        for (ui,title) in [("source_ui","발주 원문"),("sheet","수취인별 주문 정보"),("sheet","품목 및 운임")] {
+        for (ui,title) in [("source_ui","발주 원문"),("sheet","배송 정보"),("sheet","품목 및 운임")] {
             let compact=render.split_whitespace().collect::<String>();
             let call=format!("crate::card::reception_section_with_header({ui},\"{}\",",title.replace(' ',""));
             assert!(compact.contains(&call),"missing shared reception section: {title}");
@@ -4223,7 +4253,7 @@ mod manual_workspace_modal_routing_tests {
             assignment_order:Vec::new(),remote_rows:Vec::new(),view_quote:None,
             selected_recipient:0,selected_item:None,selected_field:"name".into(),
             assignment_gesture:ManualAssignmentGesture::default(),
-            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,
+            edit_text:String::new(),focus_editor:false,active_editor_id:None,address_popup:None,sender_panel:Default::default(),
             editor_click_at:None,pending_click_at:None,
             row_count_text:"1".into(),
             shipment_navigation_highlight_until:None,
@@ -4693,6 +4723,38 @@ mod inline_recognition_identity_tests{
     }
 
     #[test]
+    fn delivery_sender_override_and_restore_leave_other_rows_alone(){
+        let gateway=crate::gateway::LocalGateway;
+        let initial=json!({"rows":[{"id":"a"},{"id":"b"}]});
+        let mut request=json!({"order":{"id":"o"},"model":initial,"action":"set_manual_recipient_field",
+            "cell":{"recipientId":"b","field":"deliverySender"},
+            "value":{"name":"테스트 송하인","address":"세종대로 175 3층","phone":"02-000-0000"}});
+        let changed=rule(&gateway,request.clone()).unwrap();
+        assert_eq!(changed["model"]["rows"][0],initial["rows"][0]);
+        assert_eq!(changed["model"]["rows"][1]["deliverySender"]["address"],"세종대로 175 3층");
+        request["model"]=changed["model"].clone();
+        request["value"]=Value::Null;
+        assert_eq!(rule(&gateway,request.clone()).unwrap()["model"],initial);
+        request["order"]["confirmedAt"]=json!("2026-12-17");
+        assert!(rule(&gateway,request).is_err());
+    }
+    #[test]
+    fn delivery_address_detail_updates_single_canonical_value(){
+        let gateway=crate::gateway::LocalGateway;
+        let mut model=json!({"rows":[{"id":"r","address":"세종대로 175 본관","postcode":"03172",
+            "officialAddress":{"matchedAddress":"세종대로 175","roadAddress":"세종대로 175",
+            "detailAddress":"본관","verifiedAddress":"세종대로 175 본관","postcode":"03172"}}]});
+        for (detail,expected) in [(" 3층 ","세종대로 175 3층"),("3층","세종대로 175 3층"),("","세종대로 175")]{
+            let updated=apply_address_detail(&gateway,json!({"order":{},"model":model,
+                "action":"set_manual_recipient_field","cell":{"recipientId":"r","field":"addressDetail"},"value":detail})).unwrap();
+            model=updated["model"].clone();
+            let row=&model["rows"][0];
+            assert_eq!(row["address"],expected);
+            assert_eq!(row["officialAddress"]["verifiedAddress"],expected);
+            assert_eq!(row["postcode"],"03172");
+        }
+    }
+    #[test]
     fn inline_edit_persists_order_scoped_recipient_and_item_ids(){
         let gateway=crate::gateway::LocalGateway;
         let raw="김가상".to_owned();
@@ -4916,7 +4978,7 @@ mod manual_workspace_layout_tests{
                         sheet.set_width(800.0);
                         crate::ui_layout::apply_spacing_role(sheet,crate::ui_layout::SpacingRole::DocumentBody);
                         crate::card::reception_section_with_header(
-                            sheet,"수취인별 주문 정보",0.0,
+                            sheet,"배송 정보",0.0,
                             |header|{
                                 let _=crate::navigation::reception_recipient_navigator(
                                     header,"테스트",0,1,true

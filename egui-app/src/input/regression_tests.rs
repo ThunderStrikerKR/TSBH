@@ -576,7 +576,7 @@ mod shared_input_rendering_tests{
 
         // Exercise the actual narrow horizontal contact-row scroll area.
         // The clip of the read child is captured independently of the editor.
-        for (width,scale,role) in [(300.0,1.0,Role::LinkedPreview),(200.0,1.5,Role::RequiredInput)]{
+        for (width,scale,role) in [(500.0,1.0,Role::LinkedPreview),(200.0,1.5,Role::RequiredInput)]{
             use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,assert_rect_geometry,assert_single_input_perimeter};
             let ctx=test_context();
             let screen=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,700.0));
@@ -684,7 +684,7 @@ mod shared_input_rendering_tests{
             check(&read,None,clip,&output);
             let point=egui::pos2(clip.center().x,read.rect.center().y);
             let _=frame(false,false,vec![egui::Event::PointerMoved(point),
-                egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(-240.0,0.0),modifiers:Default::default()}]);
+                egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:egui::vec2(-440.0,0.0),modifiers:Default::default()}]);
             let mut moved=None;
             for _ in 0..12{
                 let current=frame(false,false,vec![egui::Event::PointerMoved(point)]);

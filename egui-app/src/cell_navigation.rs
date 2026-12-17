@@ -53,10 +53,10 @@ fn nearest_cell<'a>(
 }
 
 /// Shared geometry for Reception and the manual delivery worksheet.
-pub const RECIPIENT_FIELDS:[&str;5]=["name","address","mobile","phone","note"];
+pub const RECIPIENT_FIELDS:[&str;5]=["name","mobile","phone","address","note"];
 pub fn recipient_visual_position(field:&str)->(usize,usize){
     match field{
-        "name"=>(0,0),"address"=>(1,0),"mobile"=>(2,0),"phone"=>(2,1),
+        "name"=>(0,0),"address"=>(2,0),"mobile"=>(0,1),"phone"=>(0,2),
         "note"=>(3,0),_=>(usize::MAX,usize::MAX)
     }
 }
@@ -82,13 +82,10 @@ pub fn resolve_reception_navigation(
     let active=entries.iter().find(|entry|entry.cell.enabled && entry.cell.id==current_id)?;
     let recipient=active.recipient_section();
     let local=||entries.iter().filter(|entry|entry.cell.enabled && entry.shipment==active.shipment);
-    // Phone shares the mobile row, but its vertical neighbors span the card.
-    if recipient && active.field=="phone"{
-        let field=match key{
-            CellNavigationKey::Up=>Some("address"),CellNavigationKey::Down=>Some("note"),_=>None
-        };
-        if let Some(next)=field.and_then(|field|local().find(|entry|
-            entry.recipient_section() && entry.field==field)){
+    // The base is search-only. All three contact inputs lead to the detail or message.
+    if recipient && matches!(active.field,"name"|"mobile"|"phone") && key==CellNavigationKey::Down{
+        if let Some(next)=local().find(|entry|entry.recipient_section()&&entry.field=="address")
+            .or_else(||local().find(|entry|entry.recipient_section()&&entry.field=="note")){
             return Some(next.cell.id.clone());
         }
     }

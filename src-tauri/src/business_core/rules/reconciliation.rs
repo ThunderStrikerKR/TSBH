@@ -390,6 +390,11 @@ fn current_draft_sender(state:&Value,order:&Value,row:&Value,base:&Value)->Optio
 /// except for a deliberate delivery-level registry selection.
 fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)->Option<Value>{
     let base=super::workflow::party(state,order).unwrap_or(&Value::Null);
+    if !has_value(field(order,"confirmedAt")) && !flag(order,"pricesLocked") {
+        if let Some(sender)=row.get("deliverySender").filter(|s|super::sender_profile::sender_complete(s)){
+            return Some(super::sender_profile::current_sender_snapshot(sender));
+        }
+    }
     if let Some(sender)=current_draft_sender(state,order,row,base){return Some(sender);}
     let explicit=str_field(row,"senderId");
     if !explicit.is_empty(){return Some(registered_sender(state,explicit));}
@@ -401,6 +406,22 @@ fn configured_delivery_sender(state:&Value,order:&Value,row:&Value,origin:&str)-
     let location_sender=location.map(|r|str_field(r,"senderId")).unwrap_or("");
     if !location_sender.is_empty(){return Some(registered_sender(state,location_sender));}
     directory_company_sender(state,order)
+}
+
+pub(super) fn delivery_sender_preview(state:&Value,order:&Value,row:&Value,origin:&str)->Value{
+    let sender=configured_delivery_sender(state,order,row,origin)
+        .unwrap_or_else(||sender_for_confirmation(state,order));
+    let source=if row["deliverySender"].is_object(){"직접 입력"}
+        else if !str_field(row,"senderId").is_empty()||!str_field(order,"senderId").is_empty(){"등록 송하인"}
+        else if super::sales_channel_decision::selected_current_channel(state,order)
+            .is_some_and(|c|c["policy"]["sender"]=="REGISTERED_SENDER"){"판매경로 지정"}
+        else if active_sender_review(order).is_some_and(|v|v["dispatch"]["status"]=="explicit"){"발주원문 인식"}
+        else if str_field(order,"orderType")=="AGENCY"{"거래처 정보"}else{"등록 송하인"};
+    let mut result=json!({"source":source});
+    for key in ["name","address","mobile","phone","postcode","officialAddress"]{
+        result[key]=field(&sender,key).clone();
+    }
+    result
 }
 
 /// Only opt-in directory orders need the additional immutable map.
@@ -1595,6 +1616,19 @@ mod pending_first_freight_tests{
 #[cfg(test)]
 mod current_channel_sender_tests{
     use super::*;
+    #[test]
+    fn delivery_sender_override_is_per_row_and_freezes_before_export(){
+        let state=json!({});
+        let sender=json!({"name":"발송처","address":"서울로 12 2층","mobile":"010-0000-0000"});
+        let order=json!({"orderType":"AGENCY","recipients":[
+            {"id":"a","dispatchOrigin":"FACTORY","deliverySender":sender},
+            {"id":"b","dispatchOrigin":"STORE"}]});
+        let snapshot=delivery_sender_snapshots(&state,&order).unwrap();
+        assert_eq!(snapshot["a"]["FACTORY"]["address"],"서울로 12 2층");
+        assert_ne!(snapshot["b"]["STORE"]["name"],"발송처");
+        assert_eq!(delivery_sender_preview(&state,&order,&order["recipients"][0],"FACTORY")["source"],"직접 입력");
+    }
+
     #[test]
     fn current_parcel_sender_priority_preserves_legitimate_fallback_and_postal_binding(){
         let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
