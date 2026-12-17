@@ -660,7 +660,7 @@ fn delivery_option_controls(bar:&mut Ui,options:DeliveryOptions<'_>)->DeliveryCh
         if remote.is_none(){
             // Keep the rightmost quick toggle in exactly the same slot when parcel-only controls disappear.
             let width=crate::checkbox::checkbox_inline_width(bar,"도서/산간");
-            bar.allocate_exact_size(egui::vec2(width,1.0),egui::Sense::hover());
+            bar.shared_allocate_exact_size(egui::vec2(width,1.0),egui::Sense::hover());
         }
         remote_delivery_checkbox(bar,remote)
     }else{false};

@@ -442,8 +442,23 @@ fn status()->Result<String,String>{
     let Some(day)=meta(&conn,"date")? else{return Ok("주소 데이터 미설치".into())};
     let count=meta(&conn,"addressCount")?.unwrap_or_else(||"미확인".into());
     let regions=meta(&conn,"regions")?.unwrap_or_else(||"미확인".into());
-    Ok(format!("자료 기준일: {day} / {regions}개 시도 / 사용 가능 주소: {count}건"))
+    Ok(installed_data_summary(&day,&regions,&count))
 }
+fn installed_data_summary(day:&str,regions:&str,count:&str)->String{
+    let day=date(day).map(|value|value.format("%Y-%m-%d").to_string()).unwrap_or_else(|_|day.to_owned());
+    let regions=regions.parse::<u32>().ok().map(|value|format!("{value}개 시도")).unwrap_or_else(||"시도 수 미확인".into());
+    let count=count.parse::<i64>().ok().filter(|value|*value>=0)
+        .map(|value|format!("{}건",crate::display_format::display_money_number(value))).unwrap_or_else(||"미확인".into());
+    format!("기준일 {day}   ·   {regions}   ·   사용 가능 주소 {count}")
+}
+
+#[test]
+fn installed_data_summary_formats_date_and_counts(){
+    assert_eq!(installed_data_summary("20261215","16","6428955"),
+        "기준일 2026-12-15   ·   16개 시도   ·   사용 가능 주소 6,428,955건");
+    assert!(!installed_data_summary("20261215","미확인","미확인").contains("미확인건"));
+}
+
 fn field<'a>(v:&'a Value,key:&str)->&'a str{v[key].as_str().unwrap_or("")}
 // Reuse the same active composite-key join for exact and formatting-equivalent
 // searches. Include the matched spelling (also for related lots) in the union.

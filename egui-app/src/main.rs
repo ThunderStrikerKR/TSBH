@@ -410,6 +410,33 @@ struct WorkflowFreightEditor {
     click_at:Option<egui::Pos2>,
 }
 
+impl WorkflowFreightEditor{
+    fn submitted_amount(&self,group_id:&str,shipment_id:&str,origin:&str)->Option<i64>{
+        if self.group_id!=group_id||self.shipment_id!=shipment_id||self.origin!=origin{return None;}
+        submitted_freight_amount(&self.text)
+    }
+}
+
+fn submitted_freight_amount(text:&str)->Option<i64>{
+    text.trim().replace(',',"").parse::<i64>().ok()
+}
+
+#[test]
+fn submitted_workflow_freight_is_scoped_to_the_original_cell(){
+    let mut edit=WorkflowFreightEditor{
+        group_id:"group".into(),shipment_id:"shipment".into(),origin:"origin".into(),original:String::new(),
+        text:"6,500".into(),focus_next:false,click_at:None,
+    };
+    assert_eq!(edit.submitted_amount("group","shipment","origin"),Some(6500));
+    assert_eq!(edit.submitted_amount("other","shipment","origin"),None);
+    assert_eq!(edit.submitted_amount("group","other","origin"),None);
+    assert_eq!(edit.submitted_amount("group","shipment","other"),None);
+    edit.text="0".into();
+    assert_eq!(edit.submitted_amount("group","shipment","origin"),Some(0));
+    edit.text.clear();
+    assert_eq!(edit.submitted_amount("group","shipment","origin"),None);
+}
+
 #[derive(Clone)]
 enum WorkflowDialog {
     ManageGroup(String),
@@ -642,6 +669,12 @@ struct PendingInlineChange {
     receiver:Receiver<Result<manual_workspace::Event,String>>,
 }
 impl PendingInlineChange{
+    fn submitted_freight(&self,order_id:Option<&str>,raw:&str,recipient_id:&str)->Option<i64>{
+        if order_id!=Some(self.order_id.as_str())||self.raw!=raw||self.target.recipient_id!=recipient_id||
+            self.target.field!="shippingCharge"||self.target.item_id.is_some(){return None;}
+        self.editor.as_ref().and_then(|editor|submitted_freight_amount(&editor.text))
+    }
+
     fn is_delivery_command(&self)->bool{
         self.editor.is_none() && matches!(self.target.field,"remoteDelivery"|"freightCode"|"dispatchOrigin")
     }
@@ -2334,6 +2367,9 @@ impl BandoEgui {
                     self.reconcile_workflow_selection(&snapshot);
                     self.workflow_snapshot=Some(Arc::new(snapshot));
                     self.workflow_source_display=None;
+                    if self.workflow_action.is_none()&&self.workflow_read.required(){
+                        self.submitted_workflow_freight=None;
+                    }
                     self.workflow_read.verified();
                     self.workflow_error=None;
                     self.workflow_read_error=None;
@@ -9310,8 +9346,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 delivery=crate::composite_reception::reception_delivery_options_only(contents,options);
                                             }
                                             for (index,(origin,label)) in origins.iter().zip(&freight_labels).enumerate(){
-                                                let amount=ship.display_charges.get(origin)
-                                                    .copied().flatten();
+                                                let amount=self.submitted_workflow_freight.as_ref()
+                                                    .and_then(|editor|editor.submitted_amount(&group.id,&ship.id,origin))
+                                                    .or_else(||ship.display_charges.get(origin).copied().flatten());
                                                 let amount_editable=self.gateway.workflow_write_enabled()
                                                     && self.workflow_mutation_ready() && !self.reception_modal_open()
                                                     && ship.edit_allowed("recipient") && !ship.freight_editing_blocked && (!ship.collect || ship.recipient["quickDelivery"]==true)
@@ -10264,7 +10301,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         );
                                         let origin=recipient.get("dispatchOrigin")
                                             .and_then(serde_json::Value::as_str);
-                                        let line_fee=indexed_billable_freight(quote_index.as_deref(),recipient);
+                                        let line_fee=self.inline_change.as_ref()
+                                            .and_then(|pending|pending.submitted_freight(self.active_id.as_deref(),&self.raw_source,recipient_id))
+                                            .or_else(||indexed_billable_freight(quote_index.as_deref(),recipient));
                                         let collect_visible=current_method!=Some("DIRECT_HANDOVER");
                                         let cod=recipient.get("freightCode")
                                             .and_then(serde_json::Value::as_str)
@@ -10964,7 +11003,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     .and_then(|root|root.remove("_scopedShipmentRefresh"))
                     .and_then(|flag|flag.as_bool()).unwrap_or(false);
                 if action=="set_shipment_freight"{
-                    self.submitted_workflow_freight=None;
+                    // Keep the submitted cell amount until the committed board replaces the old one.
                     self.workflow_freight_editor=None;
                     if let Some(selection)=self.workflow_freight_next_selection.take(){
                         self.workflow_ui.select(selection);

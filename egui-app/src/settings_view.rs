@@ -2866,19 +2866,17 @@ impl SettingsView{
     fn show_system(&mut self,ui:&mut Ui){
         ui.scope(|ui|{
             let mut stack=settings_layout::CardStack::new(ui);
-            card(stack.next(),"주소 데이터 관리",|area|{
+            settings_layout::card_surface(stack.next(),|area|{
                 let updating=crate::address_service::syncing()||self.address_install_job.pending();
                 let enabled=cfg!(windows)&&!updating;
                 let status=crate::address_service::display_status()
                     .replace("주소·관련지번","주소 및 관련지번")
-                    .replace("다운로드·압축 해제","다운로드 및 압축 해제")
-                    .replace(" · "," / ");
+                    .replace("다운로드·압축 해제","다운로드 및 압축 해제");
+                let action=if updating{"업데이트 확인 중"}else{"설치·업데이트"};
+                let clicked=settings_layout::card_header(area,"주소 데이터 관리",None,Some((action,enabled)));
                 area.label(typography::body(&status));
                 area.label(typography::caption("설치 후 매일 첫 실행 시 업데이트를 확인합니다."));
                 if updating{area.ctx().request_repaint_after(std::time::Duration::from_millis(500));}
-                let clicked=area.with_layout(Layout::right_to_left(Align::Center).with_main_wrap(true),|actions|{
-                    crate::button::action(actions,"주소 데이터 설치 및 업데이트",ButtonRole::Primary,enabled).clicked()
-                }).inner;
                 if clicked{
                     crate::floating_notice::dispatch_pointer(area.ctx(),"settings.action");
                     self.address_install_job.submit(area.ctx().clone(),||crate::address_service::synchronize(true));
