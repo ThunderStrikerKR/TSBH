@@ -79,9 +79,7 @@ const tableContracts = {
   // Check the common layer itself: a wrapper must still delegate to the
   // original master, rather than merely retaining the expected name.
   "composite_workflow.rs:workflow_shipment_row":{
-    shipment_detail_cells:1,shipment_detail_product_galley:2,
-    shipment_detail_block_height:1,paint_shipment_detail_surface:1,
-    paint_shipment_detail_products:2,paint_table_galley:1
+    shipment_detail_product_galley:2,paint_shipment_detail_surface:1,paint_table_galley:4
   },
   "client_manager.rs:show_page":{show:1,fixed_rows_snapshot:1,row_scope:1,management_row_with_tags:1,management_client_header_with_tags:1},
   "client_chooser.rs:show":{show:1,fixed_rows:1,row_scope:1,management_row:1,management_client_header:1},
@@ -172,19 +170,18 @@ const workflowPaintMethods = new Set(["rect_filled","rect_stroke","rect","line_s
 const workflowThemePaintMethods = new Set(["paint_bordered_surface","paint_button_hover","paint_button_hover_corners","paint_surface_outline","paint_soft_rule","action","action_with_min_width","action_full_width","review_action"]);
 const workflowPaintAllowance = new Map([
   ["workflow_header:galley ( Pos2 :: new ( text_rect . left ( ) , text_rect . center ( ) . y - galley . size ( ) . y / 2.0 ) , galley , theme :: text_ink ( theme :: TextRole :: Value , theme :: TextState :: Normal ) )",1],
-  ["workflow_header:paint_bordered_surface ( ui . painter ( ) , block , theme :: WORKFLOW_SIGNAL_BLOCK_RADIUS , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . fill , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . border )",1],
-  ["workflow_header:paint_bordered_surface ( ui . painter ( ) , lamp , theme :: WORKFLOW_SIGNAL_RADIUS , fill , border )",1],
+  ["workflow_signals:paint_bordered_surface ( ui . painter ( ) , block , theme :: WORKFLOW_SIGNAL_BLOCK_RADIUS , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . fill , theme :: surface_palette ( theme :: SurfaceRole :: WorkflowSignalBlock , theme :: VisualState :: Normal ) . border )",1],
+  ["workflow_signals:paint_bordered_surface ( ui . painter ( ) , lamp , theme :: WORKFLOW_SIGNAL_RADIUS , fill , border )",1],
   ["group_frame:interact ( label . rect , Id :: new ( ( <literal> , ship . id . as_str ( ) , in_preview ) ) , egui :: Sense :: click ( ) )",1],
   ["pending_frame:interact ( response . rect , Id :: new ( ( <literal> , draft . id . as_str ( ) , 0 usize , in_preview ) ) , egui :: Sense :: click ( ) )",1],
   ["pending_frame:interact ( response . rect , Id :: new ( ( <literal> , draft . id . as_str ( ) , index , in_preview ) ) , egui :: Sense :: click ( ) )",1],
 ]);
-const compactWorkflowScopes=new Set(["workflow_auxiliary_at","workflow_primary_at","workflow_header","workflow_action_line","workflow_compact_rows"]);
+const compactWorkflowScopes=new Set(["workflow_primary_at","workflow_header","workflow_signals","workflow_action_line","workflow_compact_rows"]);
 const workflowContracts = {
-  "workflow_auxiliary_at:workflow_fixed_action":1,
   "workflow_primary_at:workflow_fixed_action":1,
-  "workflow_header:workflow_auxiliary_at":2,
+  "workflow_header:workflow_menu":1,
   "workflow_action_line:workflow_primary_at":1,
-  "workflow_action_line:workflow_auxiliary_at":1,
+  "workflow_action_line:workflow_signals":1,
 };
 
 const controls = [
@@ -1034,7 +1031,7 @@ export function audit(source,file,checkTableContracts=false,review=null,context=
       flag(i,"global style installation outside shared theme");
     if(workflow||(workflowOwner&&compactWorkflowScopes.has(fn))){
       const fixed=is(i,"button :: workflow_fixed_action (");
-      const wrapper=["workflow_auxiliary_at","workflow_primary_at"].includes(v[i])
+      const wrapper=["workflow_menu","workflow_primary_at","workflow_signals"].includes(v[i])
         &&v[i+1]==="("&&v[i-1]!=="fn";
       if(fixed||wrapper){
         const key=fn+":"+(fixed?"workflow_fixed_action":v[i]);
@@ -1326,14 +1323,15 @@ const compositeContracts = {
   "table/mod.rs:freight_selector_cell":{"control_cell":1},
   "table/mod.rs:freight_settings_cell":{"control_cell":1},
   "freight_manager.rs:freight_history_table":{"status_notice::management_body_state_overlay":1},
-  "workflow_board_ui.rs:group_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":1},
-  "workflow_board_ui.rs:pending_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":2},
+  "workflow_board_ui.rs:group_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_summary":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":1},
+  "workflow_board_ui.rs:pending_frame":{"composite_workflow::workflow_compact_rows":1,"composite_workflow::workflow_header":1,"composite_workflow::workflow_action_line":1,"composite_workflow::workflow_summary":1,"composite_workflow::workflow_details":1,"composite_workflow::workflow_shipment_hit":2},
   "workflow_board_ui.rs:compact_card_visible":{"composite_workflow::compact_card_height":2},
   "workflow_board_ui.rs:reserve_compact_card":{"composite_workflow::compact_card_height":1},
   "composite_workflow.rs:compact_card_height":{"compact_band_height":1},
-  "composite_workflow.rs:workflow_compact_rows":{"compact_band_height":1,".shared_allocate_exact_size":1,"workflow_compact_band_rects":1,"card::paint_workflow_band_divider":1},
-  "composite_workflow.rs:workflow_action_line":{"workflow_compact_summary":1,"workflow_primary_at":1,"workflow_auxiliary_at":1,"workflow_idle_caption":1},
-  "composite_workflow.rs:workflow_auxiliary_at":{"button::workflow_fixed_action":1},
+  "composite_workflow.rs:workflow_compact_rows":{"compact_band_height":1,".shared_allocate_exact_size":1,"card::paint_workflow_band_divider":1},
+  "composite_workflow.rs:workflow_action_line":{"workflow_primary_at":1,"workflow_signals":1},
+  "composite_workflow.rs:workflow_summary":{"workflow_compact_summary":1},
+  "composite_workflow.rs:workflow_menu":{"button::workflow_fixed_action":1,"overlay::show_menu":1,"button::action":3},
   "composite_workflow.rs:workflow_primary_at":{"button::workflow_fixed_action":1,"primary_release_inside":1},
   "composite_workflow.rs:workflow_compact_summary":{"workflow_compact_money":1,"ui_primitives::overflow_region_tooltip":2,".galley":2},
   "order_history_manager.rs:history_line_height":{"table::history_detail_geometry":1,"table::shipment_detail_product_galley":1,"table::shipment_detail_block_height":1},
@@ -1439,10 +1437,10 @@ const compositeContracts = {
   "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
   "main.rs:show_edit_history":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
-  "composite_workflow.rs:workflow_header":{"button::disclosure_at":1,"workflow_auxiliary_at":2,"workflow_title_fit":1,"workflow_signal_palette":1},
+  "composite_workflow.rs:workflow_header":{"button::disclosure_at":1,"workflow_menu":1,"workflow_title_fit":1},
   "order_history_manager.rs:draw_line":{"button::disclosure_at":1,"table::history_data_text":6,"table::history_center_text":2,"table::history_data_tooltip":5,"table::history_amount_cell":1,"table::history_disclosure_geometry":1,"table::history_detail_geometry":1,"table::history_detail_product_text":1,"table::history_order_action_cell":1,"table::history_shipment_action_cell":1},
-  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"table::workflow_shipment_freight_width":1,"table::workflow_shipment_freight_x":1,"shipment_row_fill":1},
-  "composite_workflow.rs:workflow_details":{"table::inline":1,".apply_shared_width":1,"ui_layout::apply_spacing_role":2},
+  "composite_workflow.rs:workflow_shipment_row":{"highlight::paint_parts":1,"workflow_product_parts":1,"card::paint_workflow_band_divider":1,"shipment_row_fill":1},
+  "composite_workflow.rs:workflow_details":{".apply_shared_width":1,"ui_layout::apply_spacing_role":2},
   "composite_workflow.rs:workflow_shipment_hit":{".interact":1,"workflow_shipment_hover":1},
   // Check the owners as well, so a hollow wrapper cannot satisfy the gate.
   "card/mod.rs:reception_document_viewport":{
@@ -1869,7 +1867,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ['Id::new(("pending-reception-row",draft_id,index,in_preview))',1]
     ],
     "composite_workflow.rs:workflow_shipment_row":[["let fill=shipment_row_fill(chosen,previewed);",1]],
-    "composite_workflow.rs:workflow_details":[["crate::table::inline(details,crate::table::InlineHeader::Shipment,body)",1]],
+    "composite_workflow.rs:workflow_details":[["body(details)",1]],
     "workflow_board_ui.rs:group_frame":[["ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed",1],
       ["if (open||in_preview)&&response.clicked(){event=Some(Event::SelectShipment(Selection{",1]],
     "workflow_board_ui.rs:pending_frame":[
@@ -2167,8 +2165,8 @@ function selfTest(){
   assert.equal(audit("fn show(){crate::table::show(ui,h,c);crate::table::fixed_rows(ui,v,id,h,n,c);crate::table::row_scope(ui,id,r,c);crate::composite_client::management_row(ui,id,c,t,i);crate::table::management_client_header(ui,h,c,l,w,s);}","client_chooser.rs",true).length,0);
   const workflowContractHits=source=>audit(source,"composite_workflow.rs",true)
     .filter(hit=>hit.rule.startsWith("missing shared workflow contract:"));
-  assert.equal(workflowContractHits("fn workflow_primary_at(){}").length,5);
-  assert.equal(workflowContractHits("fn workflow_auxiliary_at(){crate::button::workflow_fixed_action(ui,id,r,a,e);} fn workflow_primary_at(){crate::button::workflow_fixed_action(ui,id,r,a,e);} fn workflow_header(){workflow_auxiliary_at();workflow_auxiliary_at();} fn workflow_action_line(){workflow_primary_at();workflow_auxiliary_at();}").length,0);
+  assert.equal(workflowContractHits("fn workflow_primary_at(){}").length,4);
+  assert.equal(workflowContractHits("fn workflow_primary_at(){crate::button::workflow_fixed_action(ui,id,r,a,e);} fn workflow_header(){workflow_menu();} fn workflow_action_line(){workflow_primary_at();workflow_signals();}").length,0);
   const missing=(source,file,scope)=>audit(source,file,true)
     .filter(hit=>hit.rule.startsWith("missing shared table contract: "+scope+" requires "));
   const historyScope="table/mod.rs:history_detail_geometry";
@@ -2753,7 +2751,7 @@ const internalUiFunctions={
     "reception_item_columns","reception_item_text_clip","shipment_detail_content","control_cell"],
   "composite_workflow.rs":["workflow_compact_money","workflow_compact_summary","workflow_idle_caption",
     "compact_band_height","workflow_compact_band_rects","workflow_row_content","workflow_cell","workflow_control_rect",
-    "workflow_title_fit","workflow_signal_palette","workflow_auxiliary_at","workflow_primary_at","primary_release_inside"],
+    "workflow_title_fit","workflow_signal_palette","workflow_signals","workflow_menu","workflow_primary_at","primary_release_inside"],
   "ui_primitives.rs":["overflow_tooltip_needed"],
 };
 const internalUiConstants={
@@ -2821,7 +2819,7 @@ function forwardingContractViolations(source,file){
     hits.push("reception item geometry belongs to the table owner");
   if(file==="freight_manager.rs"&&/\b(?:selector_rect|selector_builder|selector_clip|actions_rect|actions_clip|action_layout)\b/.test(code))
     hits.push("freight assignment control geometry belongs to the table owner");
-  if(file==="workflow_board_ui.rs"&&/\b(?:price_ink|ship_galley|vat_galley|workflow_compact_money|workflow_compact_summary|workflow_idle_caption|workflow_compact_band_rects|workflow_row_content|workflow_cell|workflow_control_rect|workflow_title_fit|workflow_signal_palette|workflow_auxiliary_at|workflow_primary_at|primary_release_inside|compact_band_height)\b/.test(code))
+  if(file==="workflow_board_ui.rs"&&/\b(?:price_ink|ship_galley|vat_galley|workflow_compact_money|workflow_compact_summary|workflow_idle_caption|workflow_compact_band_rects|workflow_row_content|workflow_cell|workflow_control_rect|workflow_title_fit|workflow_signal_palette|workflow_signals|workflow_menu|workflow_primary_at|primary_release_inside|compact_band_height)\b/.test(code))
     hits.push("workflow compact summary ink geometry belongs to the composite owner");
   if(file==="card/mod.rs"&&/\bpub(?: \( [^)]* \))? use crate :: ui_primitives :: \{[^}]*\b(?:CardWidthPolicy|UiWidthPolicyExt|apply_width_policy)\b/.test(code))
     hits.push("card must not re-export primitive width policy");

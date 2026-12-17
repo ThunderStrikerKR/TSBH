@@ -188,12 +188,13 @@ pub const WORKFLOW_CARD_PADDING_Y: f32 = SPACE_8;
 pub const WORKFLOW_CARD_RADIUS: u8 = 7;
 pub const WORKFLOW_SELECTED_STRIPE: f32 = 2.0;
 pub const WORKFLOW_CARD_GAP: f32 = SPACE_8;
-// Both compact card bands reserve 6pt above and below their 30pt controls.
-// Their equal heights keep upper and lower buttons visually balanced at 1080p
-// without moving the fixed-width columns or creating extra list rows.
+// Compact title and action bands both inset their fixed controls by 6pt.
 pub const WORKFLOW_CONTROL_VERTICAL_INSET: f32 = SPACE_6;
 pub const WORKFLOW_TITLE_HEIGHT: f32 = 42.0;
 pub const WORKFLOW_BOTTOM_HEIGHT: f32 = WORKFLOW_TITLE_HEIGHT;
+pub const WORKFLOW_SUMMARY_HEIGHT: f32 = 42.0;
+pub const WORKFLOW_SUMMARY_AMOUNT_BASELINE: f32 = 20.0;
+pub const WORKFLOW_MENU_WIDTH: f32 = 34.0;
 pub const WORKFLOW_BAND_DIVIDER_HEIGHT: f32 = SOFT_DIVIDER_WIDTH;
 pub const WORKFLOW_CARD_SLOT_GAP: f32 = SPACE_6;
 pub const WORKFLOW_SIGNAL_WIDTH: f32 = 104.0;
@@ -207,7 +208,6 @@ pub const WORKFLOW_SIGNAL_RADIUS: f32 = 4.0;
 pub const WORKFLOW_SIGNAL_BLOCK_RADIUS:f32=5.0;
 pub const WORKFLOW_TITLE_LEADING_INSET:f32=SPACE_2;
 pub const WORKFLOW_TITLE_TRAILING_INSET:f32=SPACE_4;
-pub const WORKFLOW_SUMMARY_BOTTOM_INSET:f32=7.0;
 pub const WORKFLOW_VAT_TOP_INSET:f32=3.0;
 pub const WORKFLOW_SIGNAL_GAP: f32 = 3.0;
 const WORKFLOW_SIGNAL_DONE: Color32 = Color32::from_rgb(73, 166, 106);
@@ -220,22 +220,8 @@ const WORKFLOW_SIGNAL_EMPTY_BORDER: Color32 = DISABLED_ACTION_TEXT;
 const WORKFLOW_SIGNAL_PENDING: Color32 = Color32::from_rgb(51, 51, 51);
 const WORKFLOW_SIGNAL_PENDING_BORDER: Color32 = Color32::from_rgb(85, 85, 85);
 const WORKFLOW_VAT_TEXT: Color32 = Color32::from_rgb(185, 215, 246);
-// At the 1920×1080 reference, the right-pane card is ~394pt wide.
-// Usable width = 394 - 2 border - (6 left + 6 right) = 380pt.
-// Upper: 12 toggle + 164 title + 104 status + 44 manage + 32 delete
-//        + 4×6 gap = 380.
-// Lower: 44 shipping + 132 price + 154 stage + 32 undo
-//        + 3×6 gap = 380.
-// Both trailing groups have equal 192pt width:
-//   104 + 6 + 44 + 6 + 32 == 154 + 6 + 32.
-// This preserves aligned start/end x-coordinates, and EVERY control gap
-// (signal ↔ manage, manage ↔ delete, stage ↔ undo) is 6pt.
-// On narrow cards only the dealer/price slots shrink; controls stay fixed.
+// Preserve the existing primary control width at the reference card width.
 pub const WORKFLOW_CONTROL_WIDTH: f32 = 154.0;
-pub const WORKFLOW_MANAGE_WIDTH: f32 = 44.0;
-pub const WORKFLOW_TRASH_WIDTH: f32 = 32.0;
-pub const WORKFLOW_UNDO_WIDTH: f32 = WORKFLOW_TRASH_WIDTH;
-pub const WORKFLOW_SHIPPING_WIDTH: f32 = WORKFLOW_MANAGE_WIDTH;
 pub const WORKFLOW_AUX_CONTROL_HEIGHT: f32 = 30.0;
 pub const WORKFLOW_ACTION_ROW_HEIGHT: f32 = WORKFLOW_AUX_CONTROL_HEIGHT;
 pub const WORKFLOW_TOGGLE_ICON_WIDTH: f32 = 12.0;

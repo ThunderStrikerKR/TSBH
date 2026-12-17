@@ -6,7 +6,9 @@ use eframe::egui::{self,Color32,Id,Pos2,Rect,Response,Sense,Ui,Vec2};
 use crate::{theme,typography};
 use crate::ui_primitives::text_exceeds_rect;
 use crate::card::paint_shipment_detail_surface;
-use crate::table::{paint_table_galley,shipment_detail_cells,shipment_detail_product_galley,shipment_detail_block_height,paint_shipment_detail_products,workflow_shipment_columns};
+use crate::table::{paint_table_galley,shipment_detail_product_galley};
+#[cfg(test)]
+use crate::table::{shipment_detail_cells,workflow_shipment_columns};
 #[cfg(test)]
 use crate::table::management_inline_list_table_header;
 
@@ -37,8 +39,7 @@ fn workflow_control_rect(cell:Rect)->Rect{
     debug_assert!((theme::WORKFLOW_SIGNAL_BLOCK_HEIGHT-inner.height()).abs()<0.01);
     inner
 }
-/// Manually measured Hangul ellipsis: truncation must not alter the position
-/// of four signal lamps or the management controls beside the dealer name.
+/// Measure Hangul ellipsis inside the title slot without moving the menu.
 fn workflow_title_fit(ui:&Ui,title:&str,width:f32)->String{
     if width<=0.0{return String::new();}
     if typography::workflow_dealer_galley(ui,title).size().x<=width{
@@ -56,66 +57,63 @@ fn workflow_title_fit(ui:&Ui,title:&str,width:f32)->String{
         "…".to_owned()
     }else{String::new()}
 }
-/// Draw one fixed-size action with its own collision-free pointer ID.
-/// Preview controls carry their own IDs and dispatch the SAME authorized
-/// operations as the base card; they never mutate state while painting.
-fn workflow_auxiliary_at(
-    ui:&mut Ui,id:&str,rect:Rect,
-    action:crate::button::WorkflowAuxiliaryAction,
-    enabled:bool,in_preview:bool
-)->egui::Response{
-    let kind=match action{
-        crate::button::WorkflowAuxiliaryAction::Manage=>"manage",
-        crate::button::WorkflowAuxiliaryAction::Delete=>"delete",
-        crate::button::WorkflowAuxiliaryAction::PreviousStage=>"undo",
-    };
-    crate::button::workflow_fixed_action(
-        ui,Id::new(("workflow-aux",id,kind,in_preview)),rect,
-        crate::button::WorkflowFixedAction::Auxiliary(action),enabled
-    )
-}
-/// One allocated 85pt rectangle, not three independent egui allocations.
-/// The divider position and both 42pt band bounds come from this same rect.
-/// This makes 6pt margins above/below every 30pt control deterministic.
-fn workflow_compact_band_rects(rect:Rect)->(Rect,Rect,Rect){
-    let upper=Rect::from_min_size(
-        rect.min,Vec2::new(rect.width(),theme::WORKFLOW_TITLE_HEIGHT)
+/// Header, summary and action strip always reserve the same height, even
+/// when the VAT line is empty. The closed card and its overlay share it.
+pub(crate) fn workflow_compact_rows(ui:&mut Ui)->(Rect,Rect,Rect){
+    let (card,_)=ui.shared_allocate_exact_size(
+        Vec2::new(ui.available_width(),compact_band_height()),Sense::hover()
     );
+    let top=Rect::from_min_size(card.min,Vec2::new(card.width(),theme::WORKFLOW_TITLE_HEIGHT));
+    let summary=Rect::from_min_size(
+        Pos2::new(card.left(),top.bottom()),Vec2::new(card.width(),theme::WORKFLOW_SUMMARY_HEIGHT));
     let divider=Rect::from_min_size(
-        Pos2::new(rect.left(),upper.bottom()),
-        Vec2::new(rect.width(),theme::WORKFLOW_BAND_DIVIDER_HEIGHT)
-    );
-    let lower=Rect::from_min_size(
-        Pos2::new(rect.left(),divider.bottom()),
-        Vec2::new(rect.width(),theme::WORKFLOW_BOTTOM_HEIGHT)
-    );
-    debug_assert!((lower.bottom()-rect.bottom()).abs()<0.01);
-    (upper,divider,lower)
+        Pos2::new(card.left(),summary.bottom()),Vec2::new(card.width(),theme::WORKFLOW_BAND_DIVIDER_HEIGHT));
+    let actions=Rect::from_min_size(
+        Pos2::new(card.left(),divider.bottom()),Vec2::new(card.width(),theme::WORKFLOW_BOTTOM_HEIGHT));
+    crate::card::paint_workflow_band_divider(ui,workflow_row_content(divider));
+    (top,summary,actions)
 }
 fn compact_band_height()->f32{
-    theme::WORKFLOW_TITLE_HEIGHT+theme::WORKFLOW_BAND_DIVIDER_HEIGHT+theme::WORKFLOW_BOTTOM_HEIGHT
+    theme::WORKFLOW_TITLE_HEIGHT+theme::WORKFLOW_SUMMARY_HEIGHT+
+        theme::WORKFLOW_BAND_DIVIDER_HEIGHT+theme::WORKFLOW_BOTTOM_HEIGHT
 }
-pub(crate) fn workflow_compact_rows(ui:&mut Ui)->(Rect,Rect){
-    let total=compact_band_height();
-    let (card,_)=ui.shared_allocate_exact_size(
-        Vec2::new(ui.available_width(),total),egui::Sense::hover()
-    );
-    let (upper,divider,lower)=workflow_compact_band_rects(card);
-    let divider=workflow_row_content(divider);
-    crate::card::paint_workflow_band_divider(ui,divider);
-    // The enclosing rounded card owns both bands' background.
-    (upper,lower)
-}
-/// All five upper controls occupy stable x positions at every card width.
-/// The 1920×1080 reference card (394pt outer) gets a 164pt dealer slot and
-/// a trailing 192pt signal/manage/delete group. The lower stage/undo group
-/// is also 192pt, and every horizontal inter-control gap is precisely 6pt.
-/// Long dealer names are clipped inside their OWN slot.
+
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) enum BundleAction{Manage,Undo,Delete}
 pub(crate) struct HeaderActions {
     pub(crate) title: egui::Response,
-    pub(crate) manage: bool,
-    pub(crate) delete: bool,
+    pub(crate) action: Option<BundleAction>,
 }
+
+fn workflow_menu_button_id(id:&str,in_preview:bool)->Id{
+    workflow_widget_id("workflow-menu-button",id,in_preview)
+}
+pub(crate) fn workflow_menu_open(ctx:&egui::Context,id:&str,in_preview:bool)->bool{
+    ctx.read_response(workflow_menu_button_id(id,in_preview)).is_some_and(|response|
+        crate::overlay::input_menu_open(ctx,crate::overlay::input_menu_id(&response)))
+}
+fn workflow_menu(ui:&mut Ui,id:&str,rect:Rect,in_preview:bool,can_undo:bool,can_delete:bool,draft:bool)->Option<BundleAction>{
+    let response=crate::button::workflow_fixed_action(
+        ui,workflow_menu_button_id(id,in_preview),rect,
+        crate::button::WorkflowFixedAction::Auxiliary(crate::button::WorkflowAuxiliaryAction::More),true
+    );
+    let response=crate::ui_primitives::overflow_tooltip(response,true,"묶음 작업 더 보기");
+    crate::overlay::show_menu(&response,Some(egui::RectAlign::BOTTOM_END),|ui|{
+            ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,148.0);
+            let standard=theme::ButtonRole::Standard;
+            let action=if crate::button::action(ui,"묶음 관리",standard,true).clicked(){
+                Some(BundleAction::Manage)
+            }else if can_undo && crate::button::action(ui,"이전 단계",standard,true).clicked(){
+                Some(BundleAction::Undo)
+            }else if crate::button::action(ui,if draft{"발주서 삭제"}else{"묶음 삭제"},
+                theme::ButtonRole::Danger,can_delete).clicked(){
+                Some(BundleAction::Delete)
+            }else{None};
+            if action.is_some(){ui.close();}
+            action
+        }).and_then(|popup|popup.inner)
+}
+
 /// Before dealer confirmation all four slots have neutral outlines only.
 /// Once the dealer is confirmed, the first pending order stage is active.
 fn workflow_signal_palette(stages:Option<[bool;4]>,index:usize)->(egui::Color32,egui::Color32){
@@ -130,23 +128,16 @@ fn workflow_signal_palette(stages:Option<[bool;4]>,index:usize)->(egui::Color32,
 }
 
 pub(crate) fn workflow_header(
-    ui:&mut Ui,row:Rect,id:&str,title:&str,open:bool,stages:Option<[bool;4]>,
-    in_preview:bool,can_manage:bool,can_delete:bool,allow_title_tooltip:bool
+    ui:&mut Ui,row:Rect,id:&str,title:&str,open:bool,in_preview:bool,
+    can_undo:bool,can_delete:bool,draft:bool,allow_title_tooltip:bool
 )->HeaderActions{
     let content=workflow_row_content(row);
     let gap=theme::WORKFLOW_CARD_SLOT_GAP;
     let toggle=theme::WORKFLOW_TOGGLE_ICON_WIDTH;
-    let fixed=toggle+theme::WORKFLOW_SIGNAL_WIDTH
-        +theme::WORKFLOW_MANAGE_WIDTH+theme::WORKFLOW_TRASH_WIDTH+4.0*gap;
-    let title_width=(content.width()-fixed).max(0.0);
+    let menu_width=theme::WORKFLOW_MENU_WIDTH.min(content.width().max(0.0));
     let arrow=workflow_cell(content.left(),toggle,row);
-    let title_rect=workflow_cell(arrow.right()+gap,title_width,row);
-    let signal=workflow_cell(title_rect.right()+gap,theme::WORKFLOW_SIGNAL_WIDTH,row);
-    let manage=workflow_cell(signal.right()+gap,theme::WORKFLOW_MANAGE_WIDTH,row);
-    let delete=workflow_cell(manage.right()+gap,theme::WORKFLOW_TRASH_WIDTH,row);
-    debug_assert!((content.right()-delete.right()).abs()<=0.01);
-    debug_assert!((manage.left()-signal.right()-gap).abs()<=0.01);
-    debug_assert!((delete.left()-manage.right()-gap).abs()<=0.01);
+    let menu=workflow_cell(content.right()-menu_width,menu_width,row);
+    let title_rect=workflow_cell(arrow.right()+gap,menu.left()-arrow.right()-2.0*gap,row);
 
     let text_rect=Rect::from_min_max(
         Pos2::new(title_rect.left()+theme::WORKFLOW_TITLE_LEADING_INSET,title_rect.top()),
@@ -166,6 +157,15 @@ pub(crate) fn workflow_header(
         workflow_widget_id("workflow-header",id,in_preview),arrow.center(),None,
         open,allow_title_tooltip&&visible!=title,title,crate::highlight::Geometry::Control);
 
+    HeaderActions{
+        title:title_response,
+        action:workflow_menu(ui,id,workflow_control_rect(menu),in_preview,can_undo,can_delete,draft),
+    }
+}
+
+// Preserve the original four indicators, including their exact dimensions,
+// independent completion states, and current / pending / empty colors.
+fn workflow_signals(ui:&mut Ui,signal:Rect,stages:Option<[bool;4]>){
     let block=workflow_control_rect(signal);
     theme::paint_bordered_surface(ui.painter(),block,theme::WORKFLOW_SIGNAL_BLOCK_RADIUS,
         theme::surface_palette(theme::SurfaceRole::WorkflowSignalBlock,theme::VisualState::Normal).fill,theme::surface_palette(theme::SurfaceRole::WorkflowSignalBlock,theme::VisualState::Normal).border);
@@ -182,19 +182,6 @@ pub(crate) fn workflow_header(
         let lamp=Rect::from_center_size(center,Vec2::new(lamp_width,lamp_height));
         let (fill,border)=workflow_signal_palette(stages,index);
         theme::paint_bordered_surface(ui.painter(),lamp,theme::WORKFLOW_SIGNAL_RADIUS,fill,border);
-    }
-    let manage_clicked=workflow_auxiliary_at(
-        ui,id,workflow_control_rect(manage),
-        crate::button::WorkflowAuxiliaryAction::Manage,
-        can_manage,in_preview
-    ).clicked();
-    let delete_clicked=workflow_auxiliary_at(
-        ui,id,workflow_control_rect(delete),
-        crate::button::WorkflowAuxiliaryAction::Delete,
-        can_delete,in_preview
-    ).clicked();
-    HeaderActions{
-        title:title_response,manage:manage_clicked,delete:delete_clicked
     }
 }
 /// Compact one-touch button, 154×30pt at the 1080p reference, preserving
@@ -247,35 +234,34 @@ fn workflow_primary_at(
     let clicked=enabled && (response.clicked() || primary_release_inside(ui,rect));
     (response,clicked)
 }
-/// The lower band is a true full-bleed #292929 surface. Shipping and money
-/// share the bottom glyph edge, VAT appears above the amount only when used.
-/// At the 394pt 1080p reference: shipping 44, price 132, one-touch 154,
-/// undo 32, and gaps 6×3. Signal block left aligns to one-touch left;
-/// delete and undo share a right edge. Currency text has 10pt clearance to
-/// the one-touch button (6pt slot gap + 4pt inner ink inset).
+/// The four passive signal lamps replace the numeric step caption.
 pub(crate) fn workflow_action_line(
-    ui:&mut Ui,lower:Rect,id:&str,shipments:usize,total:Option<i64>,
-    vat:Option<&str>,button_text:Option<&str>,enabled:bool,
-    undo_enabled:bool,in_preview:bool,payment_emphasis:bool,idle_caption:Option<&str>
-)->(bool,bool,bool){
+    ui:&mut Ui,lower:Rect,id:&str,stages:Option<[bool;4]>,
+    button_text:Option<&str>,enabled:bool,in_preview:bool
+)->(bool,bool){
     let content=workflow_row_content(lower);
-    let gap=theme::WORKFLOW_CARD_SLOT_GAP;
-    let ship_width=theme::WORKFLOW_SHIPPING_WIDTH;
-    let action_width=theme::WORKFLOW_CONTROL_WIDTH;
-    let undo_width=theme::WORKFLOW_UNDO_WIDTH;
-    let price_width=(content.width()-ship_width-action_width-undo_width-3.0*gap)
-        .max(0.0);
-    let shipping=workflow_cell(content.left(),ship_width,lower);
-    let price=workflow_cell(shipping.right()+gap,price_width,lower);
-    let action=workflow_cell(price.right()+gap,action_width,lower);
-    let undo=workflow_cell(action.right()+gap,undo_width,lower);
-    debug_assert!((content.right()-undo.right()).abs()<=0.01);
-    debug_assert!((undo.left()-action.right()-gap).abs()<=0.01);
-    // signal + manage + delete total width matches one-touch + undo.
-    let upper_right_width=theme::WORKFLOW_SIGNAL_WIDTH
-        +theme::WORKFLOW_MANAGE_WIDTH+theme::WORKFLOW_TRASH_WIDTH+2.0*gap;
-    let lower_right_width=action_width+undo_width+gap;
-    debug_assert!((upper_right_width-lower_right_width).abs()<=0.01);
+    let lamp_width=theme::WORKFLOW_SIGNAL_WIDTH.min(content.width());
+    let signal=workflow_cell(content.left(),lamp_width,lower);
+    let action_width=theme::WORKFLOW_CONTROL_WIDTH.min(
+        (content.right()-signal.right()-theme::WORKFLOW_CARD_SLOT_GAP).max(0.0));
+    let action=workflow_cell(content.right()-action_width,action_width,lower);
+    workflow_signals(ui,signal,stages);
+    if let Some(text)=button_text{
+        let (response,clicked)=workflow_primary_at(
+            ui,id,workflow_control_rect(action),text,enabled,in_preview
+        );
+        if clicked{crate::floating_notice::action_rect(ui.ctx(),"reception.workflow",response.rect);}
+        (clicked,response.hovered())
+    }else{(false,false)}
+}
+pub(crate) fn workflow_summary(
+    ui:&Ui,row:Rect,id:&str,shipments:usize,total:Option<i64>,vat:Option<&str>,
+    in_preview:bool,payment_emphasis:bool
+){
+    let content=workflow_row_content(row);
+    let ship_width=(content.width()*0.40).max(0.0);
+    let shipping=workflow_cell(content.left(),ship_width,row);
+    let price=workflow_cell(shipping.right(),(content.width()-ship_width).max(0.0),row);
     let shipping_text=format!("배송 {shipments}건");
     let amount=total.map(crate::display_format::display_won)
         .unwrap_or_else(||"금액 미확정".to_owned());
@@ -283,28 +269,6 @@ pub(crate) fn workflow_action_line(
         vat,payment_emphasis,theme::TextState::value(total.is_some()),
         workflow_widget_id("workflow-shipping",id,in_preview),
         workflow_widget_id("workflow-money",id,in_preview));
-
-    // A pending dealer match is automatic. The existing disabled controls
-    // show the next action without creating a new business transition.
-    if let Some(text)=button_text {
-        let (response,clicked)=workflow_primary_at(
-            ui,id,workflow_control_rect(action),text,enabled,in_preview
-        );
-        let undo_response=workflow_auxiliary_at(
-            ui,id,workflow_control_rect(undo),
-            crate::button::WorkflowAuxiliaryAction::PreviousStage,
-            undo_enabled,in_preview
-        );
-        let undo_clicked=undo_response.clicked();
-        if clicked{crate::floating_notice::action_rect(ui.ctx(),"reception.workflow",response.rect);}
-        if undo_clicked{crate::floating_notice::clicked(ui.ctx(),"reception.workflow",&undo_response);}
-        (clicked,response.hovered(),undo_clicked)
-    }else{
-        if let Some(caption)=idle_caption{
-            workflow_idle_caption(ui,action,caption);
-        }
-        (false,false,false)
-    }
 }
 /// Compact cards have an exact fixed extent, including the frame stroke.
 pub(crate) fn compact_card_height()->f32{
@@ -334,11 +298,10 @@ fn workflow_compact_money(
     clipped
 }
 
-/// Compact lower-band summary owns the price ink, shared baseline and
-/// VAT anchor; the board supplies the unchanged slots and business values.
+/// Reserve the same top line for money and the same lower line for VAT.
 fn workflow_compact_summary(ui:&Ui,shipping:Rect,price:Rect,shipping_text:&str,amount:&str,
     vat:Option<&str>,payment_emphasis:bool,state:theme::TextState,shipping_id:egui::Id,money_id:egui::Id){
-    let bottom_y=shipping.bottom()-theme::WORKFLOW_SUMMARY_BOTTOM_INSET;
+    let bottom_y=price.top()+theme::WORKFLOW_SUMMARY_AMOUNT_BASELINE;
 
     let ship_galley=ui.painter().layout_no_wrap(
         shipping_text.to_owned(),
@@ -347,7 +310,7 @@ fn workflow_compact_summary(ui:&Ui,shipping:Rect,price:Rect,shipping_text:&str,a
     );
     let shipping_clipped=crate::ui_primitives::text_exceeds_rect(ship_galley.size(),shipping.intersect(ui.clip_rect()));
     ui.painter().with_shared_clip(shipping).galley(
-        egui::Pos2::new(shipping.left(),bottom_y-ship_galley.size().y),
+        egui::Pos2::new(shipping.left(),shipping.center().y-ship_galley.size().y/2.0),
         ship_galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
     );
     crate::ui_primitives::overflow_region_tooltip(ui,shipping,
@@ -360,27 +323,17 @@ fn workflow_compact_summary(ui:&Ui,shipping:Rect,price:Rect,shipping_text:&str,a
         ui,price,price_ink,bottom_y,amount,payment_emphasis,state
     );
     if let Some(vat)=vat{
-        let visible=if vat.starts_with('('){vat.to_owned()}
-            else{format!("({vat})")};
         let vat_galley=ui.painter().layout_no_wrap(
-            visible,egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
+            vat.to_owned(),egui::FontId::proportional(typography::WORKFLOW_VAT_FONT_SIZE),
             theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
         );
         ui.painter().with_shared_clip(price_ink).galley(
-            egui::Pos2::new(price_ink.right()-vat_galley.size().x,price.top()+theme::WORKFLOW_VAT_TOP_INSET),
+            egui::Pos2::new(price_ink.right()-vat_galley.size().x,bottom_y+theme::WORKFLOW_VAT_TOP_INSET),
             vat_galley,theme::workflow_text_ink(theme::WorkflowTextRole::Vat)
         );
     }
     crate::ui_primitives::overflow_region_tooltip(ui,price,
         money_id,money_clipped,amount);
-}
-
-/// Noninteractive retail marker occupies the existing unused action slot.
-fn workflow_idle_caption(ui:&Ui,rect:Rect,caption:&str){
-    let galley=ui.painter().layout_no_wrap(caption.to_owned(),
-        egui::FontId::proportional(typography::FONT_METADATA),theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-    let x=rect.right()-galley.size().x;
-    let _=paint_table_galley(ui,rect,x,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
 }
 
 /// Use the existing semantic numeric/body layout for shipment charges.
@@ -401,10 +354,8 @@ fn workflow_freight_text_job(text:&str,ink:Color32)->egui::text::LayoutJob{
     job
 }
 
-/// Keep the expanded shipment detail inset; the compact header and action
-/// bands alone are full width. The shared inline table owns its border;
-/// the symmetric detail padding is the only separation from the bands.
-/// Neither selected nor hover preview changes the surrounding card's fixed geometry.
+/// The expanded body is a shared list of shipment cards, not a fixed-column
+/// table: products can use the full width below the recipient and freight.
 pub(crate) fn workflow_details<R>(
     ui:&mut Ui,body:impl FnOnce(&mut Ui)->R
 )->R{
@@ -416,7 +367,8 @@ pub(crate) fn workflow_details<R>(
         row.vertical(|details|{
             details.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,width);
             crate::ui_layout::apply_spacing_role(details,crate::ui_layout::SpacingRole::WorkflowDetail);
-            crate::table::inline(details,crate::table::InlineHeader::Shipment,body)
+            details.label(typography::caption("수취인 및 품목"));
+            body(details)
         }).inner
     }).inner;
     ui.add_space(theme::WORKFLOW_CARD_PADDING_Y);
@@ -436,46 +388,86 @@ fn shipment_row_fill(chosen:bool,previewed:bool)->egui::Color32{
         theme::surface_palette(theme::SurfaceRole::WorkflowDetailRow,theme::VisualState::Normal).fill
     }
 }
-/// Same shipment detail surface, multiline product renderer and cell
-/// coordinates as Order History. The owner derives the palette from state.
+/// Keep names and quantities separate without changing the projected item text.
+fn workflow_product_parts(text:&str)->(&str,Option<&str>){
+    match text.rsplit_once(" × "){
+        Some((name,qty)) if qty=="?"||(!qty.is_empty()&&qty.bytes().all(|b|b.is_ascii_digit()))=>
+            (name,Some(&text[name.len()+1..])),
+        _=>(text,None),
+    }
+}
+
 pub fn workflow_shipment_row(
-    ui:&mut Ui,name:&str,summary:&str,chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
+    ui:&mut Ui,name:&str,products:&[String],chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
 )->egui::Response{
     let fill=shipment_row_fill(chosen,previewed);
-    let outer=ui.available_width();
-    let (widths,gap)=workflow_shipment_columns(outer);
-    let preview_ink=if chosen{theme::workflow_text_ink(theme::WorkflowTextRole::SelectedRow)}
+    let width=ui.available_width();
+    let inset=theme::SPACE_8;
+    let inner=(width-2.0*inset).max(0.0);
+    let gap=theme::SPACE_8;
+    let ink=if chosen{theme::workflow_text_ink(theme::WorkflowTextRole::SelectedRow)}
         else if previewed{theme::linked_preview_palette().text}else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-    let summary_ink=if chosen{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{preview_ink};
-    let freight_ink=if freight_emphasis{crate::theme::one_touch_palette().text}else{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)};
-    let name_galley=shipment_detail_product_galley(ui,widths[0],name,preview_ink);
-    let product_galley=shipment_detail_product_galley(ui,widths[1],summary,summary_ink);
-    let freight_text=freight.unwrap_or("—");
-    let mut freight_job=workflow_freight_text_job(&freight_text.replace(" / ","\n"),freight_ink);
-    freight_job.wrap.max_width=crate::table::workflow_shipment_freight_width(widths[2]);
-    freight_job.wrap.break_anywhere=true;
-    let freight_galley=ui.fonts_mut(|fonts|fonts.layout_job(freight_job));
-    let height=shipment_detail_block_height(name_galley.size().y.max(product_galley.size().y)
-        .max(freight_galley.size().y));
-    let (block,response)=ui.shared_allocate_exact_size(Vec2::new(outer,height),Sense::hover());
-    let [name_rect,product_rect,freight_rect]=shipment_detail_cells(block,&widths,gap);
+    let product_ink=if chosen{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{ink};
+    let freight_ink=if freight_emphasis{crate::theme::one_touch_palette().text}else{product_ink};
+    let freight_text=format!("운임 {}",freight.unwrap_or("—"));
+    let mut job=workflow_freight_text_job(&freight_text,freight_ink);
+    job.wrap.max_width=inner*0.46;
+    job.wrap.break_anywhere=true;
+    let freight_galley=ui.fonts_mut(|fonts|fonts.layout_job(job));
+    let name_width=(inner-freight_galley.size().x-gap).max(1.0);
+    let name_galley=shipment_detail_product_galley(ui,name_width,name,ink);
+    let head_height=name_galley.size().y.max(freight_galley.size().y);
+    let fallback=["상품 확인".to_owned()];
+    let products=if products.is_empty(){&fallback[..]}else{products};
+    let mut entries=Vec::with_capacity(products.len());
+    let mut entries_height=0.0;
+    for item in products{
+        let (label,qty)=workflow_product_parts(item);
+        let quantity=qty.map(|q|ui.painter().layout_no_wrap(q.to_owned(),typography::body_font(),product_ink));
+        let available=(inner-quantity.as_ref().map_or(0.0,|q|q.size().x+gap)).max(1.0);
+        let label=shipment_detail_product_galley(ui,available,label,product_ink);
+        let height=label.size().y.max(quantity.as_ref().map_or(0.0,|q|q.size().y));
+        entries_height+=height;
+        entries.push((label,quantity,height));
+    }
+    let header_spacing=2.0*theme::SPACE_4+theme::WORKFLOW_BAND_DIVIDER_HEIGHT;
+    let (block,response)=ui.shared_allocate_exact_size(
+        Vec2::new(width,2.0*inset+head_height+header_spacing+entries_height),Sense::hover()
+    );
     if previewed && !chosen{
-        // Keep the existing preview fill; the linked outline replaces the
-        // ordinary row border rather than layering over it.
         crate::highlight::paint_parts(ui.painter(),block,crate::highlight::Geometry::Shipment,
             Some(fill),crate::highlight::palette(crate::highlight::Role::LinkedPreview).stroke);
     }else{
         paint_shipment_detail_surface(ui,block,fill,chosen);
     }
-    paint_shipment_detail_products(ui,name_rect,name_galley,preview_ink);
-    paint_shipment_detail_products(ui,product_rect,product_galley,summary_ink);
-    let x=crate::table::workflow_shipment_freight_x(freight_rect,freight_galley.size().x);
-    let bounds=Rect::from_min_size(
-        egui::pos2(x,freight_rect.center().y-freight_galley.size().y/2.0),freight_galley.size());
-    let highlight=crate::one_touch::value_rect(bounds,freight_rect);
+    let left=block.left()+inset;
+    let right=block.right()-inset;
+    let top=block.top()+inset;
+    let header=Rect::from_min_max(Pos2::new(left,top),Pos2::new(right,top+head_height));
+    let freight_x=right-freight_galley.size().x;
+    let freight_slot=Rect::from_min_max(Pos2::new(freight_x-gap/2.0,top),header.max);
+    let freight_bounds=Rect::from_min_size(
+        Pos2::new(freight_x,header.center().y-freight_galley.size().y/2.0),freight_galley.size());
+    let highlight=crate::one_touch::value_rect(freight_bounds,freight_slot);
     if freight_emphasis{crate::one_touch::background(ui,highlight);}
-    paint_table_galley(ui,freight_rect,x,freight_galley,freight_ink);
+    paint_table_galley(ui,freight_slot,freight_x,freight_galley,freight_ink);
     if freight_emphasis{crate::one_touch::outline(ui,highlight);}
+    paint_table_galley(ui,workflow_cell(left,name_width,header),left,name_galley,ink);
+
+    let divider=Rect::from_min_size(Pos2::new(left,header.bottom()+theme::SPACE_4),
+        Vec2::new(inner,theme::WORKFLOW_BAND_DIVIDER_HEIGHT));
+    crate::card::paint_workflow_band_divider(ui,divider);
+    let mut y=header.bottom()+header_spacing;
+    for (label,qty,height) in entries{
+        let line=Rect::from_min_size(Pos2::new(left,y),Vec2::new(inner,height));
+        let label_width=inner-qty.as_ref().map_or(0.0,|g|g.size().x+gap);
+        paint_table_galley(ui,workflow_cell(left,label_width,line),left,label,product_ink);
+        if let Some(qty)=qty{
+            let x=right-qty.size().x;
+            paint_table_galley(ui,Rect::from_min_size(Pos2::new(x,y),qty.size()),x,qty,product_ink);
+        }
+        y+=height;
+    }
     response
 }
 
@@ -641,17 +633,104 @@ mod compact_card_rendering_tests{
     }
 
     #[test]
+    fn rendered_bundle_keeps_money_and_actions_at_same_coordinates_in_preview_and_all_vat_modes(){
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,400.0));
+        for width in [310.0,394.0,480.0]{
+            let mut baseline=None;
+            for in_preview in [false,true]{
+                for vat in [None,Some("부가세 포함"),Some("부가세 일부 포함")]{
+                    let ctx=crate::ui_test_support::test_context();
+                    let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                        egui::CentralPanel::default().show(ctx,|ui|{
+                            ui.set_width(width);
+                            let (top,summary,strip)=workflow_compact_rows(ui);
+                            workflow_header(ui,top,"fixture","가상 거래처",true,in_preview,false,true,true,false);
+                            workflow_summary(ui,summary,"fixture",1,Some(3_765_000),vat,in_preview,false);
+                            workflow_action_line(ui,strip,"fixture",Some([false;4]),Some("주문 확인 완료"),true,in_preview);
+                        });
+                    });
+                    let text=|label:&str|output.shapes.iter().find_map(|shape|match &shape.shape{
+                        egui::Shape::Text(t) if t.galley.text()==label=>
+                            Some((Rect::from_min_size(t.pos,t.galley.size()),shape.clip_rect)),
+                        _=>None
+                    }).expect("expected painted label");
+                    let money=text("3,765,000원").0;
+                    let action=text("주문 확인 완료").0;
+                    let lamp=output.shapes.iter().find_map(|shape|match &shape.shape{
+                        egui::Shape::Rect(r) if r.fill==workflow_signal_palette(Some([false;4]),0).0=>Some(r.rect),
+                        _=>None
+                    }).expect("first lamp is painted");
+                    assert_eq!(lamp.size(),Vec2::new(theme::WORKFLOW_SIGNAL_SIZE,theme::WORKFLOW_SIGNAL_HEIGHT));
+                    assert!(lamp.right()<action.left());
+                    assert!((lamp.center().y-action.center().y).abs()<1.0);
+                    assert!(money.bottom()<lamp.top());
+                    if let Some(vat)=vat{
+                        let (ink,clip)=text(vat);
+                        assert!(clip.expand(0.5).contains_rect(ink));
+                        assert!((ink.right()-money.right()).abs()<0.1&&ink.top()>money.bottom());
+                    }
+                    let geometry=(money,action,lamp);
+                    if let Some(before)=baseline{assert_eq!(before,geometry);}
+                    else{baseline=Some(geometry);}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overflow_menu_dispatches_existing_commands_without_showing_pending_undo(){
+        use egui::{Event,PointerButton,Modifiers};
+        let screen=Rect::from_min_size(Pos2::ZERO,Vec2::new(600.0,400.0));
+        for (preview,draft,undo,delete,label,expected) in [
+            (false,true,false,true,"묶음 관리",BundleAction::Manage),
+            (true,true,false,true,"발주서 삭제",BundleAction::Delete),
+            (false,false,true,true,"이전 단계",BundleAction::Undo),
+            (true,false,true,true,"묶음 삭제",BundleAction::Delete),
+        ]{
+            let ctx=crate::ui_test_support::test_context();
+            let draw=|events:Vec<Event>|{
+                let mut action=None;
+                let output=ctx.run(egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.set_width(394.0);
+                        let (top,_,_)=workflow_compact_rows(ui);
+                        action=workflow_header(ui,top,"menu-fixture","가상 거래처",false,preview,undo,delete,draft,false).action;
+                    });
+                });
+                let labels=output.shapes.iter().filter_map(|shape|match &shape.shape{
+                    egui::Shape::Text(t)=>Some((t.galley.text().to_owned(),t.pos+t.galley.size()/2.0)),
+                    _=>None
+                }).collect::<Vec<_>>();
+                (action,labels)
+            };
+            let click=|pos,pressed|Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            draw(vec![]);
+            draw(vec![]);
+            let more=ctx.read_response(workflow_menu_button_id("menu-fixture",preview))
+                .expect("visible menu button").rect.center();
+            draw(vec![Event::PointerMoved(more),click(more,true)]);
+            assert_eq!(draw(vec![click(more,false)]).0,None);
+            draw(vec![]);
+            let (_,labels)=draw(vec![]);
+            assert!(labels.iter().any(|(text,_)|text=="묶음 관리"));
+            assert_eq!(labels.iter().any(|(text,_)|text=="이전 단계"),undo);
+            let item=labels.into_iter().find(|(text,_)|text==label).unwrap().1;
+            draw(vec![Event::PointerMoved(item),click(item,true)]);
+            assert_eq!(draw(vec![click(item,false)]).0,Some(expected));
+        }
+    }
+
+    #[test]
     fn compact_amount_hover_uses_common_padding_without_moving_text(){
-        fn render(hover:bool,total:i64)->(Rect,Option<Rect>){
+        fn render(hover:bool,total:i64,vat:Option<&str>)->(Rect,Option<Rect>){
             let ctx=egui::Context::default();
             typography::install(&ctx);
             theme::install(&ctx);
             let output=ctx.run(egui::RawInput::default(),|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     let (lower,_)=ui.shared_allocate_exact_size(
-                        Vec2::new(420.0,theme::WORKFLOW_BOTTOM_HEIGHT),egui::Sense::hover());
-                    workflow_action_line(ui,lower,"synthetic",1,Some(total),
-                        None,None,false,false,false,hover,None);
+                        Vec2::new(420.0,theme::WORKFLOW_SUMMARY_HEIGHT),egui::Sense::hover());
+                    workflow_summary(ui,lower,"synthetic",1,Some(total),vat,false,hover);
                 });
             });
             let amount=crate::display_format::display_won(total);
@@ -668,8 +747,8 @@ mod compact_card_rendering_tests{
             (ink,frame)
         }
         for total in [3_000,3_775_000,12_345_678]{
-            let (normal,none)=render(false,total);
-            let (hover,frame)=render(true,total);
+            let (normal,none)=render(false,total,None);
+            let (hover,frame)=render(true,total,Some("부가세 일부 포함"));
             assert!(none.is_none());
             assert_eq!(normal,hover);
             assert_eq!(frame.unwrap(),hover.expand(theme::SPACE_4));
@@ -731,11 +810,11 @@ mod shipment_hit_contract_tests{
         let ctx=crate::ui_test_support::test_context();
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
-                let row=workflow_shipment_row(ui,"수취인","◆ 상품",false,false,Some("4,000원"),false);
+                let row=workflow_shipment_row(ui,"수취인",&["상품 × 1".to_owned()],false,false,Some("4,000원"),false);
                 let confirmed=workflow_shipment_hit(ui,&row,WorkflowShipmentTarget::Confirmed{shipment_id:"same",in_preview:false},false,false,false);
                 assert_eq!(confirmed.rect,row.rect);
                 assert_eq!(confirmed.id,Id::new(("workflow-shipment","same",false)));
-                let row=workflow_shipment_row(ui,"수취인","◆ 상품",true,true,Some("4,000원"),false);
+                let row=workflow_shipment_row(ui,"수취인",&["상품 × 1".to_owned()],true,true,Some("4,000원"),false);
                 let pending=workflow_shipment_hit(ui,&row,WorkflowShipmentTarget::Pending{draft_id:"same",index:0,in_preview:true},false,true,true);
                 assert_eq!(pending.rect,row.rect);
                 assert_eq!(pending.id,Id::new(("pending-reception-row","same",0usize,true)));

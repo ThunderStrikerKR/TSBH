@@ -292,11 +292,6 @@ fn stage_name(step:usize,notice:bool,stage4_action:Option<&str>)->&'static str{
         [step.min(3)]}
 }
 /// Like order-history detail, keep each product independently visible.
-fn shipment_product_summary(products:&[String])->String{
-    if products.is_empty(){"◆ 상품 확인".to_owned()}
-    else{format!("◆ {}",products.join("\n◆ "))}
-}
-
 #[cfg(test)]
 fn shipment_line(
     ui:&mut Ui,name:&str,products:&[String],chosen:bool,previewed:bool
@@ -307,7 +302,7 @@ fn shipment_line_with_freight(
     ui:&mut Ui,name:&str,products:&[String],chosen:bool,previewed:bool,freight:Option<&str>,freight_emphasis:bool
 )->egui::Response{
     crate::composite_workflow::workflow_shipment_row(
-        ui,name,&shipment_product_summary(products),
+        ui,name,products,
         chosen,previewed,freight,freight_emphasis
     )
 }
@@ -340,18 +335,23 @@ fn group_frame(
     let mut event=None;
     let active=selected.is_some_and(|s|s.group_id==group.id);
     crate::card::workflow_group_card(ui,active && !in_preview,in_preview,|ui|{
-        let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
+        let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
+        use crate::composite_workflow::BundleAction;
+        let can_undo=writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
+            && !group.transferred;
         let btn=crate::composite_workflow::workflow_header(
-            ui,top,&group.id,&group.dealer_name,open || in_preview,
-            Some(group.stage_validity),in_preview,
-            true,writable && !group.transferred,
+            ui,top,&group.id,&group.dealer_name,open || in_preview,in_preview,
+            can_undo,writable && !group.transferred,false,
             pending_title_tooltip_allowed(previews_allowed,active,open,in_preview)
         );
         if !active && btn.title.hovered(){
             *trigger=Some(PreviewTrigger::ConfirmedTitle(group.id.clone()));
         }
-        if btn.manage{event=Some(Event::ManageGroup(group.id.clone()));}
-        if btn.delete{event=Some(Event::DeleteGroup(group.id.clone()));}
+        event=btn.action.map(|action|match action{
+            BundleAction::Manage=>Event::ManageGroup(group.id.clone()),
+            BundleAction::Delete=>Event::DeleteGroup(group.id.clone()),
+            BundleAction::Undo=>Event::UndoGroup(group.id.clone()),
+        });
             if btn.title.clicked(){
                 if active {
                     event=Some(Event::ToggleGroup(group.id.clone()));
@@ -367,18 +367,16 @@ fn group_frame(
         }else if group.vat_included>0{
             "부가세 포함"
         }else{"부가세 별도"};
-        let (advance_clicked,stage_hovered,undo_clicked)=crate::composite_workflow::workflow_action_line(
-            ui,bottom,&group.id,group.shipments.len(),group.total,
-            if group.vat_included>0{Some(vat)}else{None},
+        crate::composite_workflow::workflow_summary(ui,summary,&group.id,group.shipments.len(),
+            group.total,(group.vat_included>0).then_some(vat),in_preview,stage_emphasis && group.step>=3);
+        let (advance_clicked,stage_hovered)=crate::composite_workflow::workflow_action_line(
+            ui,bottom,&group.id,Some(group.stage_validity),
             Some(if group.is_direct_shipment() && group.step>=2{"처리완료"}
                 else{stage_name(group.step,group.needs_notice,group.shipments.first()
                     .and_then(|ship|ship.recipient["_stage4Action"].as_str()))}),
-            (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,
-            writable && (group.step>0 || group.shipments.iter().any(|s|s.recipient["_undoAvailable"]==true))
-                && !group.transferred,in_preview,stage_emphasis && group.step>=3,None
+            (writable || freight_stage_group==Some(group.id.as_str())) && !group.transferred,in_preview
         );
         if advance_clicked{event=Some(Event::AdvanceGroup(group.id.clone()));}
-        if undo_clicked{event=Some(Event::UndoGroup(group.id.clone()));}
         if stage_hovered{
             *trigger=Some(PreviewTrigger::ConfirmedStage(group.id.clone()));
         }
@@ -536,15 +534,18 @@ fn pending_frame(
 )->Option<Event>{
     let mut event=None;
     crate::card::workflow_group_card(ui,selected && !in_preview,in_preview,|ui|{
-        let (top,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
+        let (top,summary,bottom)=crate::composite_workflow::workflow_compact_rows(ui);
         let has_client=draft.order_type=="RETAIL" || draft.client_id.as_deref()
             .is_some_and(|id|!id.trim().is_empty());
         let header=crate::composite_workflow::workflow_header(
-            ui,top,&draft.id,dealer_name,open,has_client.then_some([false;4]),in_preview,true,true,
+            ui,top,&draft.id,dealer_name,open,in_preview,false,true,true,
             pending_title_tooltip_allowed(previews_allowed,selected,open,in_preview)
         );
-        if header.manage{event=Some(Event::ManagePending(draft.id.clone()));}
-        if header.delete{event=Some(Event::DeletePending(draft.id.clone()));}
+        event=match header.action{
+            Some(crate::composite_workflow::BundleAction::Manage)=>Some(Event::ManagePending(draft.id.clone())),
+            Some(crate::composite_workflow::BundleAction::Delete)=>Some(Event::DeletePending(draft.id.clone())),
+            _=>None,
+        };
         if header.title.hovered() {
             *hovered_pending=Some(PendingTarget::order(&draft.id));
         }
@@ -566,10 +567,9 @@ fn pending_frame(
         // A valid selected-client quote exposes the explicit first stage even
         // when freight/total is pending. Rust blocks only the issues assigned
         // to this stage; freight and payment remain later workflow steps.
-        let (confirm_clicked,stage_hovered,_)=crate::composite_workflow::workflow_action_line(
-            ui,bottom,&draft.id,recipients.len(),total,vat,
-            button_text,quote_ready && writable,
-            false,in_preview,false,None
+        crate::composite_workflow::workflow_summary(ui,summary,&draft.id,recipients.len(),total,vat,in_preview,false);
+        let (confirm_clicked,stage_hovered)=crate::composite_workflow::workflow_action_line(
+            ui,bottom,&draft.id,has_client.then_some([false;4]),button_text,quote_ready && writable,in_preview
         );
         if stage_hovered && quote_ready{
             *stage_trigger=Some(PreviewTrigger::PendingStage(draft.id.clone()));
@@ -586,7 +586,7 @@ fn pending_frame(
                     .unwrap_or("새 발주서");
                 let summary=format!("원문: {excerpt}");
                 let response=crate::composite_workflow::workflow_shipment_row(
-                    ui,"수취인 확인",&summary,
+                    ui,"수취인 확인",&[summary],
                     false,false,None,false
                 );
                 let action=crate::composite_workflow::workflow_shipment_hit(
@@ -812,8 +812,9 @@ pub fn show(
         });
         if overlay_hover.is_some(){
             hovered_pending=overlay_hover;
-        }else if ui.ctx().input(|input|input.pointer.hover_pos()
-            .is_some_and(|pointer|response.response.rect.contains(pointer))){
+        }else if crate::composite_workflow::workflow_menu_open(ui.ctx(),&draft.id,true)
+            || ui.ctx().input(|input|input.pointer.hover_pos()
+                .is_some_and(|pointer|response.response.rect.contains(pointer))){
             // Whitespace between rows is still a hover-connected surface.
             hovered_pending=state.pending_visible.clone();
         }
@@ -855,8 +856,9 @@ pub fn show(
         });
         state.preview_rect=Some(response.response.rect.intersect(pane_clip));
         if overlay_trigger.is_some(){trigger=overlay_trigger;}
-        else if ui.ctx().input(|input|input.pointer.hover_pos()
-            .is_some_and(|pointer|response.response.rect.intersect(pane_clip).contains(pointer))){
+        else if crate::composite_workflow::workflow_menu_open(ui.ctx(),&group.id,true)
+            || ui.ctx().input(|input|input.pointer.hover_pos()
+                .is_some_and(|pointer|response.response.rect.intersect(pane_clip).contains(pointer))){
             trigger=state.preview_active.clone();
         }
         state.update_row_hover(hovered_row,ui.ctx());
@@ -889,23 +891,7 @@ pub fn show(
 mod shipment_list_tests {
     use super::*;
     #[test]
-    fn plain_rows_display_products_as_text_without_chip_metadata(){
-        assert_eq!(
-            shipment_product_summary(&[
-                "BD 709 / 블랙 / 타공 상판 × 4".into()
-            ]),
-            "◆ BD 709 / 블랙 / 타공 상판 × 4"
-        );
-        assert_eq!(
-            shipment_product_summary(&[
-                "BD 709 × 4".into(),"BD 뮤직 트레이 × 1".into()
-            ]),
-            "◆ BD 709 × 4\n◆ BD 뮤직 트레이 × 1"
-        );
-    }
-
-    #[test]
-    fn shipment_details_show_all_items_and_one_freight_value(){
+    fn shipment_details_keep_quantities_right_aligned_and_freight_beside_recipient(){
         let ctx=egui::Context::default();
         typography::install(&ctx);
         theme::install(&ctx);
@@ -913,7 +899,6 @@ mod shipment_list_tests {
         let output=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 ui.set_width(390.0);
-                crate::table::workflow_shipment_header(ui);
                 for (chosen,previewed) in [(false,false),(true,false),(false,true)]{
                     let response=shipment_line_with_freight(ui,"수취인", &[
                         "BD 709 × 4".into(),"BD Cart-10 × 2".into(),"BD Conductor × 1".into()
@@ -924,26 +909,24 @@ mod shipment_list_tests {
         });
         assert!(sizes.iter().all(|size|*size==sizes[0]));
         assert!(sizes[0].y>theme::ACTION_STANDARD_HEIGHT);
-        let labels=output.shapes.iter().filter_map(|s|match &s.shape{
-            egui::Shape::Text(t)=>Some(t.galley.text()),_=>None
-        }).collect::<Vec<_>>();
-        for label in ["수취인","품목","운임"]{assert!(labels.contains(&label));}
-        let product_list="◆ BD 709 × 4\n◆ BD Cart-10 × 2\n◆ BD Conductor × 1";
-        for label in [product_list,"10,000원"]{
-            assert_eq!(labels.iter().filter(|text|**text==label).count(),3);
-        }
-        let centers=|value:&str|output.shapes.iter().filter_map(|shape|match &shape.shape{
+        let rects=|value:&str|output.shapes.iter().filter_map(|shape|match &shape.shape{
             egui::Shape::Text(t) if t.galley.text()==value=>
-                Some(t.pos.y+t.galley.size().y/2.0),
+                Some(Rect::from_min_size(t.pos,t.galley.size())),
             _=>None
         }).collect::<Vec<_>>();
-        let product_centers=centers(product_list);
-        let freight_centers=centers("10,000원");
-        let recipient_centers=centers("수취인");
-        assert_eq!(recipient_centers.len(),4); // header plus three cards
+        let recipient=rects("수취인");
+        let freight=rects("운임 10,000원");
+        let product=rects("BD 709");
+        let quantities=["× 4","× 2","× 1"].map(rects);
+        assert_eq!(recipient.len(),3);
+        assert_eq!(freight.len(),3);
+        assert_eq!(product.len(),3);
         for index in 0..3{
-            assert!((product_centers[index]-freight_centers[index]).abs()<0.5);
-            assert!((product_centers[index]-recipient_centers[index+1]).abs()<0.5);
+            assert!((recipient[index].center().y-freight[index].center().y).abs()<0.5);
+            assert!(product[index].top()>recipient[index].bottom());
+            for qty in &quantities{
+                assert!((qty[index].right()-freight[index].right()).abs()<0.5);
+            }
         }
     }
     #[test]

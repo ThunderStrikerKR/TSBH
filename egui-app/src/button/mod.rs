@@ -387,6 +387,7 @@ fn navigation_native_button(
 /// Standard-size control. Keep their existing disabled functionality.
 #[derive(Clone, Copy)]
 pub(crate) enum WorkflowAuxiliaryAction {
+    More,
     Manage,
     Delete,
     PreviousStage,
@@ -398,6 +399,11 @@ fn paint_workflow_auxiliary_content(
     action:WorkflowAuxiliaryAction,ink:Color32
 ){
     match action{
+        WorkflowAuxiliaryAction::More=>{
+            for offset in [-theme::SPACE_4,0.0,theme::SPACE_4]{
+                painter.circle_filled(center+Vec2::new(offset,0.0),1.0,ink);
+            }
+        }
         WorkflowAuxiliaryAction::Manage=>{
             painter.text(center,egui::Align2::CENTER_CENTER,"관리",
                 egui::FontId::proportional(typography::FONT_STANDARD_ACTION),ink);

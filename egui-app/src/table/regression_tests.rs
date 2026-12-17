@@ -651,24 +651,27 @@ mod shared_ui_base_113_contract_tests {
             assert!(source.contains(entry),"{name}: missing common table container");
             assert!(!source.contains("::finish_reception_items_table("),"{name}: local table finalization");
         }
-        // Both workflow consumers must reach the actual shared table owner.
+        // Workflow intentionally uses shared shipment cards rather than the
+        // history columns. The base card and hover preview reach this same owner.
         let workflow=production_source_for_contract(include_str!("../workflow_board_ui.rs"));
         let composition=production_source_for_contract(include_str!("../composite_workflow.rs"));
-        fn workflow_table_contract(workflow:&str,composition:&str)->bool{
+        fn workflow_details_contract(workflow:&str,composition:&str)->bool{
             let Some((_,tail))=composition.split_once("fn workflow_details<")else{return false;};
             let Some((owner,_))=tail.split_once("fn workflow_shipment_row(")else{return false;};
             workflow.matches("crate::composite_workflow::workflow_details(ui,|ui|{").count()==2
                 &&!workflow.contains("crate::table::inline(")
-                &&owner.matches("crate::table::inline(details,crate::table::InlineHeader::Shipment,body)").count()==1
-                &&!owner.contains("::finish_reception_items_table(")
+                &&owner.matches("body(details)").count()==1
+                &&owner.contains("details.apply_shared_width(")
+                &&!owner.contains("crate::table::inline(")
         }
-        assert!(workflow_table_contract(&workflow,&composition),"workflow: delegated table owner");
+        assert!(workflow_details_contract(&workflow,&composition),"workflow: delegated shipment card owner");
         let changed=workflow.replacen("crate::composite_workflow::workflow_details(ui,|ui|{","ui.scope(|ui|{",1);
         assert_ne!(changed,workflow);
-        assert!(!workflow_table_contract(&changed,&composition));
-        let changed=composition.replacen("crate::table::inline(details,crate::table::InlineHeader::Shipment,body)","body(details)",1);
+        assert!(!workflow_details_contract(&changed,&composition));
+        let changed=composition.replacen("body(details)","body(ui)",1);
         assert_ne!(changed,composition);
-        assert!(!workflow_table_contract(&workflow,&changed));
+        assert!(!workflow_details_contract(&workflow,&changed));
+
     }
     #[test]
     fn registry_tables_share_fixed_column_geometry(){
