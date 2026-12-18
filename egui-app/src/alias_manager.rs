@@ -269,14 +269,16 @@ impl AliasManager {
             .show(ctx,|modal|{
                 crate::popup::modal_flow_workspace(modal,|workspace|{
                     close=workspace.header(title,"닫기",!busy&&!nested);
-                    workspace.scroll_region("alias-editor-body",crate::popup::modal_editor_body_max_height(work_area.height()),|body|{
+                    workspace.fixed_form_region("alias-editor-body",crate::popup::modal_editor_body_max_height(work_area.height()).min(3.0*theme::INPUT_HEIGHT+2.0*theme::SPACE_8),|body|{
                         body.add_enabled_ui(editable&&!busy&&!nested&&!self.confirm_delete,|body|{
+                            let label_width=crate::popup::measured_form_label_width(body.ctx(),["별칭","적용 범위","연결 상품"],false);
+                            crate::popup::measured_form_grid(body,label_width,60.0,|body|{
                             crate::popup::modal_form_row_spacing(body);
                             crate::popup::modal_compact_text_field(body,"별칭",&mut self.form.text,"관리 별칭");
                             let scope_name=if self.form.scope=="common"{"회사 공통 별칭"}else{
                                 rows(&catalog["clients"]).iter().find(|c|field(c,"id")==self.form.scope)
                                     .map(|c|field(c,"name")).unwrap_or("거래처 확인 필요")};
-                            crate::popup::modal_labeled_row_with_width(body,"적용 범위",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            crate::popup::modal_labeled_row(body,"적용 범위",|line|{
                             let width=line.available_width();
                             crate::dropdown::management_dropdown(line,scope_name,width,true,|choices|{
                                 crate::dropdown::management_dropdown_option(choices,&mut self.form.scope,"common".to_owned(),"회사 공통 별칭");
@@ -286,12 +288,13 @@ impl AliasManager {
                                 }
                             });
                             });
-                            crate::popup::modal_labeled_row_with_width(body,"연결 상품",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            crate::popup::modal_labeled_row(body,"연결 상품",|line|{
                                 let label=product(catalog,&self.form.target).map(|p|display_model(field(p,"name")))
                                     .unwrap_or_else(||"등록 상품 선택".into());
                                 if crate::button::action(line,&label,theme::ButtonRole::Standard,true).clicked(){
                                     self.product_search=true;
                                 }
+                            });
                             });
                         });
                     });

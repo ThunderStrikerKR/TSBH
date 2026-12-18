@@ -467,7 +467,7 @@ impl DailySettlementManager{
                         }
                     });
                     section.label(typography::caption(
-                        "미수·입금 배분 누계·발생 운임은 현재 조회 시점 기준"
+                        "미수, 입금 배분 누계, 발생 운임은 현재 조회 시점 기준"
                     ));
                     section.horizontal_wrapped(|review|{
                         crate::ui_layout::apply_spacing_role(review,crate::ui_layout::SpacingRole::FormColumns);

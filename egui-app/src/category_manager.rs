@@ -684,7 +684,7 @@ impl CategoryManager {
         let summary=if branches.is_empty(){
             format!("(상품 {count})")
         }else{
-            format!("(상품 {count} · 하위 분류 {})",branches.len())
+            format!("(상품 {count} / 하위 분류 {})",branches.len())
         };
         let folder_enabled=product_enabled&&!locked;
         let response=ui.push_id(("category-folder",&item.id),|row|
@@ -983,6 +983,8 @@ impl CategoryManager {
             crate::popup::decision_workspace(modal,|decision|{
                 cancel=decision.header(title,"취소",!busy);
                 decision.body(|body|{
+                    let label_width=crate::popup::measured_form_label_width(body.ctx(),["현재 경로","이동 후 경로","새 분류 이름"],false);
+                    crate::popup::measured_form_grid(body,label_width,60.0,|body|{
                     body.label(typography::body("이 분류와 하위 분류를 함께 이동합니다. 연결된 상품은 유지되며 카테고리 경로가 변경됩니다."));
                     crate::ui_primitives::section_divider(body);
                     crate::popup::modal_labeled_row(body,"현재 경로",|line|{
@@ -992,7 +994,7 @@ impl CategoryManager {
                         line.label(typography::body(&pending.after_path));
                     });
                     crate::ui_primitives::section_divider(body);
-                    body.label(typography::body(&format!("하위 분류 {}개 · 연결 상품 {}개",pending.folders,pending.products)));
+                    body.label(typography::body(&format!("하위 분류 {}개 / 연결 상품 {}개",pending.folders,pending.products)));
                     if needs_category{
                         crate::ui_primitives::section_divider(body);
                         product_category_creation_fields(body,pending.target_products,&mut pending.new_product_category,editable&&!busy&&!stale);
@@ -1000,6 +1002,7 @@ impl CategoryManager {
                     crate::floating_notice::section(body.ctx(),"category.folder.move",body.clip_rect());
                     let notice=if stale{Some("분류 또는 상품 소속이 변경되었습니다. 취소한 뒤 다시 이동해 주세요.")}else{self.error.as_deref()};
                     crate::floating_notice::sync(body.ctx(),"category.folder.move.error","category.folder.move",crate::floating_notice::Tone::Error,notice);
+                    });
                 });
                 decision.actions(|right|{
                     let valid=!needs_category||valid_product_category_name(&cats,&pending.request.target,&pending.name,&pending.new_product_category);
@@ -1072,11 +1075,13 @@ impl CategoryManager {
                                     // Compact context for an editor, not KPI cards.
                                     // Keep a single divider between context and fields.
                                     body.label(typography::caption(&format!(
-                                        "직접 연결 상품 {}개 · 하위 분류 {}개",
+                                        "직접 연결 상품 {}개 / 하위 분류 {}개",
                                         direct_count(catalog,&current.id),
                                         children(&cats,&current.id).len()
                                     )));
                                     crate::ui_primitives::section_divider(body);
+                                    let label_width=crate::popup::measured_form_label_width(body.ctx(),["분류 이름","상위 분류"],false);
+                                    crate::popup::measured_form_grid(body,label_width,60.0,|body|{
                                     crate::popup::modal_labeled_row(body,"분류 이름",|row|{
                                         row.add_enabled_ui(
                                             editable && !busy && !is_root(&current.id),
@@ -1125,6 +1130,7 @@ impl CategoryManager {
                                         ).clicked(){
                                             self.begin_operation(&cats,catalog,Operation::Move);
                                         }
+                                    });
                                     });
                                     let legacy_notice=(!is_root(&current.id)
                                         &&current.parent.is_empty()).then_some(
@@ -1197,6 +1203,8 @@ impl CategoryManager {
                     crate::popup::decision_workspace(modal,|decision|{
                         cancel=decision.header(title,"취소",!busy);
                         decision.body(|modal|{
+                            let label_width=crate::popup::measured_form_label_width(modal.ctx(),match operation{Operation::Add=>["생성 위치","새 분류 이름"],_=>["상위 분류","새 분류 이름"]},false);
+                            crate::popup::measured_form_grid(modal,label_width,60.0,|modal|{
                             if let Some(current)=self.current(&cats){
                                 match operation{
                                     Operation::Add=>{
@@ -1281,6 +1289,7 @@ impl CategoryManager {
                                     Operation::Delete=>unreachable!("delete uses shared confirmation"),
                                 };
                             }
+                            });
                         });
                         decision.actions(|right|{
                             submit=crate::button::action(right,

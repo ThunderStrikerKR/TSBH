@@ -1,5 +1,6 @@
 //! Shared date selection, segmented navigation and recipient/count traversal.
 use crate::ui_layout::geometry::SharedAllocationExt as _;
+use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::AlignedUiBuilderExt as _;
 use chrono::{Datelike,Duration as Days,Months,NaiveDate};
 use crate::ui_layout::geometry::UiWidthPolicyExt;
@@ -7,7 +8,7 @@ use eframe::egui::{self,Align,Color32,Layout,Rect,Response,Sense,Stroke,Ui,Vec2}
 #[cfg(test)]
 use eframe::egui::UiBuilder;
 use crate::{theme,typography};
-use crate::ui_primitives::{date_navigation_segmented_surface,navigation_segment_child,ManagementChevronDirection,truncated_label_for_explicit_tooltip,overflow_tooltip};
+use crate::ui_primitives::{date_navigation_segmented_surface,navigation_segment_child,ManagementChevronDirection,overflow_tooltip};
 use crate::button::{date_navigation_segment_button,DateNavigationSegmentGlyph};
 use crate::input::management_date_text_field_impl;
 
@@ -112,13 +113,12 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
         +theme::RECEPTION_RECIPIENT_NAV_COUNT_WIDTH
         +2.0*theme::FRAME_STROKE_WIDTH
     {return None;}
-    let height=theme::SECTION_HEADER_HEIGHT;
     let arrow_width=theme::RECEPTION_RECIPIENT_NAV_ARROW_WIDTH;
     let count_width=theme::RECEPTION_RECIPIENT_NAV_COUNT_WIDTH;
     let name_width=(width-2.0*theme::FRAME_STROKE_WIDTH
         -2.0*arrow_width-count_width).max(0.0);
-    let (_,selected)=date_navigation_segmented_surface(
-        ui,"reception-recipient-nav-header",Vec2::new(width,height),
+    let (_,selected)=crate::ui_primitives::joined_selector_surface(
+        ui,"reception-recipient-nav-header",width,
         |segments,inner|{
             let mut selected=None;
             segments.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,inner.width());
@@ -139,19 +139,16 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
 
             let fallback=format!("수취인 {}",current+1);
             let display=if name.trim().is_empty(){fallback.as_str()}else{name};
-            let natural_width=segments.painter().layout_no_wrap(
-                display.to_owned(),
-                egui::FontId::proportional(typography::FONT_JOINED_SELECTOR),
-                theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)
+            let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+            let caption=typography::joined_selector_label(display,ink);
+            let natural_width=egui::WidgetText::from(caption.clone()).into_galley(
+                segments,Some(egui::TextWrapMode::Extend),f32::INFINITY,egui::TextStyle::Body
             ).size().x;
             let content_width=(name_width-2.0*theme::SPACE_8).max(0.0);
             let clipped=natural_width>content_width;
-            let label=segments.shared_add_sized(
-                Vec2::new(name_width,inner.height()),
-                truncated_label_for_explicit_tooltip(typography::body(display).size(typography::FONT_JOINED_SELECTOR))
-                    .halign(Align::Center)
-                    .sense(if clipped{Sense::click()}else{Sense::hover()})
-            );
+            let label=joined_selector_caption(segments,display,ink,
+                Vec2::new(name_width,inner.height()),(content_width,inner.center().y),
+                if clipped{Sense::click()}else{Sense::hover()});
             #[cfg(test)]
             crate::ui_test_support::record_control_response("recipient navigation label",&label,segments.clip_rect(),None);
             let label=overflow_tooltip(label,clipped,display);
@@ -170,12 +167,9 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
             );
             if next.clicked(){selected=Some(current+1);}
 
-            segments.shared_add_sized(
-                Vec2::new(count_width,inner.height()),
-                egui::Label::new(typography::field_label(
-                    &format!("{}/{}",current+1,total)
-                ).size(typography::FONT_JOINED_SELECTOR)).halign(Align::Center)
-            );
+            joined_selector_caption(segments,&format!("{}/{}",current+1,total),
+                theme::text_ink(theme::TextRole::Label,theme::TextState::Normal),
+                Vec2::new(count_width,inner.height()),(count_width,inner.center().y),Sense::hover());
             paint_navigation_vertical_rules(segments,inner,[
                 inner.left()+arrow_width,
                 inner.left()+arrow_width+name_width,
@@ -185,6 +179,23 @@ pub(crate) fn reception_recipient_navigator_with_feedback(
         }
     );
     selected
+}
+
+/// Keep the native button's centering algorithm for passive pager captions;
+/// a sized Label's own layout snaps its vertical origin a second time.
+fn joined_selector_caption(
+    ui:&mut Ui,text:&str,ink:egui::Color32,size:Vec2,
+    (text_width,frame_center_y):(f32,f32),sense:Sense
+)->egui::Response{
+    let (rect,response)=ui.shared_allocate_exact_size(size,sense);
+    let galley=egui::WidgetText::from(typography::joined_selector_label(text,ink))
+        .into_galley(ui,Some(egui::TextWrapMode::Truncate),text_width,egui::TextStyle::Body);
+    // Sub-segment allocation can snap by one physical pixel independently of
+    // its perimeter (125% on Windows). Paint along the outer frame's axis.
+    let origin=egui::pos2(rect.center().x,frame_center_y)-galley.rect.center().to_vec2();
+    ui.painter().with_shared_clip(rect).galley(origin,galley,ink);
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Label,ui.is_enabled(),text));
+    response
 }
 
 /// Shared date-picker calendar from the approved Order History screen.

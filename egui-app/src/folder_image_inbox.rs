@@ -272,7 +272,7 @@ fn prepare_stage(conn:&rusqlite::Connection,inbox:&str,key:&str,order_id:&str,
     let job=json!({
         "id":id,"at":now.to_rfc3339(),
         "source":"발주 이미지","tone":"error","title":"발주 이미지 처리 중 이동 미완료",
-        "detail":"접수 저장 완료 · 처리 중 폴더 이동 미완료",
+        "detail":"접수는 저장했지만 처리 중 폴더로 옮기지 못했습니다.",
         "phase":"processing","archivePending":false,"dismissed":true,"awaitingReceipt":true,
         "orderId":order_id,"imageKey":key,"inbox":inbox,
         "sourcePath":intent.and_then(|v|v["sourcePath"].as_str()),
@@ -401,7 +401,7 @@ fn create_return_job(conn:&rusqlite::Connection,order_id:&str,key:&str,inbox:&st
     let now=chrono::Local::now();
     let job=json!({"id":format!("image-return:{order_id}"),"at":now.to_rfc3339(),
         "source":"발주 이미지","tone":"error","title":"발주 이미지 반환 미완료",
-        "detail":"미확정 발주서 삭제 완료 · 이미지 반환 미완료",
+        "detail":"미확정 발주서는 삭제했지만 이미지를 돌려놓지 못했습니다.",
         "phase":"return","archivePending":true,"orderId":order_id,"imageKey":key,"inbox":inbox,
         "day":now.format("%Y-%m-%d").to_string()});
     bando_data_access::notification_store::begin_image_archive(conn,&job)
@@ -523,7 +523,7 @@ fn create_library_job(conn:&rusqlite::Connection,state:&serde_json::Value,order_
     let now=chrono::Local::now();
     let job=json!({
         "id":final_id,"at":now.to_rfc3339(),"source":"발주 이미지","tone":"error",
-        "title":"발주 이미지 보관 미완료","detail":format!("{client}\n입금완료 · 이미지 보관 미완료"),
+        "title":"발주 이미지 보관 미완료","detail":format!("{client}\n입금 확인은 완료했지만 이미지를 보관하지 못했습니다."),
         "phase":"library","archivePending":true,"orderId":order_id,
         "imageKey":stage["imageKey"],"inbox":stage["inbox"],
         "clientId":client_id,"client":client,"day":stage["day"]

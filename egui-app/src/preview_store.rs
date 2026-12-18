@@ -308,14 +308,14 @@ fn prepare_preview_primary(path:&std::path::Path)->Result<bool,String>{
         for suffix in ["-wal","-shm","-journal"]{
             let mut name=path.as_os_str().to_os_string();name.push(suffix);
             match fs::symlink_metadata(PathBuf::from(name)){
-                Ok(_)=>return Err("접수·학습 DB가 누락되었습니다. 기존 보조 파일을 보존하고 복구하세요.".into()),
+                Ok(_)=>return Err("접수 및 학습 DB가 누락되었습니다. 기존 보조 파일을 보존하고 복구하세요.".into()),
                 Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-                Err(_)=>return Err("기존 접수·학습 DB 보조 파일 확인 실패".into()),
+                Err(_)=>return Err("기존 접수 및 학습 DB 보조 파일 확인 실패".into()),
             }
         }
-        let base=path.parent().ok_or("접수·학습 DB 저장 폴더 오류")?;
+        let base=path.parent().ok_or("접수 및 학습 DB 저장 폴더 오류")?;
         if !bando_data_access::backup_service::list_backups(base)?.is_empty(){
-            return Err("접수·학습 DB가 누락되었습니다. 기존 백업을 보존하고 복구하세요.".into())
+            return Err("접수 및 학습 DB가 누락되었습니다. 기존 백업을 보존하고 복구하세요.".into())
         }
         fs::OpenOptions::new().write(true).create_new(true).open(path)
             .map_err(|_|"egui 전용 DB 생성 실패")?;
@@ -344,10 +344,10 @@ fn preview_process_access(base:&std::path::Path,exclusive:bool)->Result<fs::File
     match fs::symlink_metadata(&path){
         Ok(_)=>crate::private_storage::protect_file(&path)?,
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-        Err(_)=>return Err("접수·학습 DB 접근 상태 확인 실패".into()),
+        Err(_)=>return Err("접수 및 학습 DB 접근 상태 확인 실패".into()),
     }
     let file=fs::OpenOptions::new().read(true).write(true).create(true)
-        .truncate(false).open(&path).map_err(|_|"접수·학습 DB 접근 파일 열기 실패")?;
+        .truncate(false).open(&path).map_err(|_|"접수 및 학습 DB 접근 파일 열기 실패")?;
     crate::private_storage::protect_file(&path)?;
     let locked=if exclusive{file.try_lock()}else{file.try_lock_shared()};
     locked.map_err(|_|"다른 반도허브 실행 또는 DB 복구 작업을 종료한 뒤 다시 시도하세요.")?;
@@ -363,7 +363,7 @@ const AUDIT_RECORD_COLUMNS:&[&str]=&["id","order_id","source_raw","initial_analy
 #[cfg(any(windows,test))]
 fn recover_learning_records(current:&mut Connection,backup:&Connection,business:&Connection)->Result<Value,String>{
     let tx=current.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|_|"접수·학습 기록 복구를 시작하지 못했습니다.")?;
+        .map_err(|_|"접수 및 학습 기록 복구를 시작하지 못했습니다.")?;
     PreviewStore::validate_backup(&tx)?;
     let ocr=merge_missing_records(&tx,backup,"ocr_feedback",OCR_RECORD_COLUMNS,8,|_|Ok(true))?;
     let audit=merge_missing_records(&tx,backup,"reception_edit_audit",AUDIT_RECORD_COLUMNS,7,|_|Ok(true))?;
@@ -386,7 +386,7 @@ fn recover_learning_records(current:&mut Connection,backup:&Connection,business:
         }
         Ok(true)
     })?;
-    tx.commit().map_err(|_|"접수·학습 기록 복구를 확정하지 못했습니다.")?;
+    tx.commit().map_err(|_|"접수 및 학습 기록 복구를 확정하지 못했습니다.")?;
     Ok(json!({"ocr":ocr,"audit":audit,"receipts":receipts}))
 }
 
@@ -458,25 +458,25 @@ impl PreviewStore {
     #[cfg(windows)]
     pub(crate) fn recover_learning_records(filename:&std::ffi::OsStr)->Result<Value,String>{
         if cfg!(debug_assertions)&&!crate::business_state::test_launch(){
-            return Err("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.".into())
+            return Err("개발 실행에서는 운영 접수 및 학습 DB를 복구할 수 없습니다.".into())
         }
         let directory=Self::directory()?;
-        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        if !directory.is_dir(){return Err("기존 접수 및 학습 DB 저장 폴더 누락".into())}
         let base=crate::private_storage::private_directory(&directory)?;
         let _exclusive=preview_process_access(&base,true)?;
         let selected=bando_data_access::backup_service::list_backups(&base)?
             .into_iter().map(PathBuf::from).find(|p|p.file_name()==Some(filename))
-            .ok_or("현재 접수·학습 백업 폴더의 파일 이름을 지정하세요.")?;
+            .ok_or("현재 접수 및 학습 백업 폴더의 파일 이름을 지정하세요.")?;
         crate::private_storage::protect_sqlite_files(&selected)?;
         let backup=Connection::open_with_flags(&selected,OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_|"접수·학습 백업 조회 실패")?;
+            .map_err(|_|"접수 및 학습 백업 조회 실패")?;
         backup.execute_batch("PRAGMA query_only=ON; BEGIN;").map_err(|_|"백업 읽기 시작 실패")?;
         Self::validate_backup(&backup)?;
         let path=base.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
         verify_preview_identity(&path)?;
         let mut current=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+            .map_err(|_|"기존 접수 및 학습 DB 연결 실패")?;
         current.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
         let business=crate::business_state::open_bound_business_connection(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         business.execute_batch("PRAGMA query_only=ON; BEGIN;")
@@ -783,7 +783,7 @@ impl PreviewStore {
             || !catalog["aliases"].is_array()
             || !catalog["brands"].is_array()
         {
-            return Err("egui 상품·별칭·브랜드 데이터 형식이 올바르지 않습니다.".into());
+            return Err("egui 상품, 별칭, 브랜드 데이터 형식이 올바르지 않습니다.".into());
         }
         Ok(catalog)
     }
@@ -897,13 +897,13 @@ impl PreviewStore {
 
     fn open_existing_image_connection(flags:OpenFlags)->Result<Connection,String>{
         let directory=Self::directory()?;
-        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        if !directory.is_dir(){return Err("기존 접수 및 학습 DB 저장 폴더 누락".into())}
         let base=crate::private_storage::private_directory(&directory)?;
         let path=base.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
         if flags==OpenFlags::SQLITE_OPEN_READ_WRITE{verify_preview_identity(&path)?;}
         let conn=Connection::open_with_flags(&path,flags)
-            .map_err(|_|"기존 접수·학습 DB 연결 실패")?;
+            .map_err(|_|"기존 접수 및 학습 DB 연결 실패")?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
         if flags==OpenFlags::SQLITE_OPEN_READ_ONLY{
             conn.execute_batch("PRAGMA query_only=ON;").map_err(|e|e.to_string())?;
@@ -1127,7 +1127,7 @@ impl PreviewStore {
                 sample.corrected_text.trim().is_empty() ||
                 sample.original_text.chars().count()>20_000 ||
                 sample.corrected_text.chars().count()>20_000 {
-                return Err("OCR 학습용 원문·정정문 자료가 유효하지 않습니다.".into());
+                return Err("OCR 학습용 원문과 정정문 자료가 유효하지 않습니다.".into());
             }
             let changes=correction_changes(
                 &sample.original_text,&sample.corrected_text
@@ -1265,7 +1265,7 @@ impl PreviewStore {
     }
     pub(crate) fn audit_read_connection()->Result<Connection,String>{
         let directory=Self::directory()?;
-        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        if !directory.is_dir(){return Err("기존 접수 및 학습 DB 저장 폴더 누락".into())}
         let directory=crate::private_storage::private_directory(&directory)?;
         let path=directory.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
@@ -1410,7 +1410,7 @@ impl PreviewStore {
             .map_err(|_|"업무 DB 식별 실패")?;
         let scope=learning_scope(&business);
         let directory=Self::directory()?;
-        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        if !directory.is_dir(){return Err("기존 접수 및 학습 DB 저장 폴더 누락".into())}
         let directory=crate::private_storage::private_directory(&directory)?;
         let path=directory.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
@@ -1584,17 +1584,17 @@ impl PreviewStore {
 
     fn validate_backup(conn:&Connection)->Result<(),String>{
         let integrity:String=conn.query_row("PRAGMA integrity_check",[],|r|r.get(0))
-            .map_err(|_|"접수·학습 백업 무결성 확인 실패".to_owned())?;
-        if integrity!="ok"{return Err("접수·학습 백업 무결성 오류".into())}
+            .map_err(|_|"접수 및 학습 백업 무결성 확인 실패".to_owned())?;
+        if integrity!="ok"{return Err("접수 및 학습 백업 무결성 오류".into())}
         let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
-            .map_err(|_|"접수·학습 백업 식별자 확인 실패".to_owned())?;
-        if signature!=SIGNATURE{return Err("접수·학습 백업 식별자가 다릅니다.".into())}
+            .map_err(|_|"접수 및 학습 백업 식별자 확인 실패".to_owned())?;
+        if signature!=SIGNATURE{return Err("접수 및 학습 백업 식별자가 다릅니다.".into())}
         Self::read_source(conn)?;
         let payload:String=conn.query_row("SELECT payload FROM catalog_snapshot WHERE id=1",[],|r|r.get(0))
-            .map_err(|_|"접수·학습 백업 상품 자료 확인 실패".to_owned())?;
-        let catalog:Value=serde_json::from_str(&payload).map_err(|_|"접수·학습 백업 상품 자료 오류".to_owned())?;
+            .map_err(|_|"접수 및 학습 백업 상품 자료 확인 실패".to_owned())?;
+        let catalog:Value=serde_json::from_str(&payload).map_err(|_|"접수 및 학습 백업 상품 자료 오류".to_owned())?;
         if !["products","aliases","brands"].iter().all(|key|catalog[*key].is_array()){
-            return Err("접수·학습 백업 상품 자료 형식 오류".into())
+            return Err("접수 및 학습 백업 상품 자료 형식 오류".into())
         }
         // Use the same fixed columns as record restoration, including the
         // enrichment fields queried by the live OCR/audit readers.
@@ -1602,10 +1602,10 @@ impl PreviewStore {
             ("reception_edit_audit","id,order_id,source_raw,initial_analysis_json,before_rows_json,after_rows_json,recorded_at,context_json"),
             ("folder_image_receipts","image_key,order_id,accepted_at")]{
             conn.prepare(&format!("SELECT {} FROM {table} LIMIT 0",columns))
-                .map_err(|_|"접수·학습 백업 필수 기록 구조 오류".to_owned())?;
+                .map_err(|_|"접수 및 학습 백업 필수 기록 구조 오류".to_owned())?;
         }
         conn.prepare("SELECT updated_at FROM working_source LIMIT 0")
-            .map_err(|_|"접수·학습 백업 저장 구조 오류".to_owned())?;
+            .map_err(|_|"접수 및 학습 백업 저장 구조 오류".to_owned())?;
         // Check the actual row formats read by existing learning and audit
         // paths. integrity_check alone is not an application schema check.
         for sql in [
@@ -1629,8 +1629,8 @@ impl PreviewStore {
              OR typeof(accepted_at)<>'text')",
         ]{
             let invalid:bool=conn.query_row(sql,[],|row|row.get(0))
-                .map_err(|_|"접수·학습 백업 기록 확인 실패".to_owned())?;
-            if invalid{return Err("접수·학습 백업 기록 형식 오류".into())}
+                .map_err(|_|"접수 및 학습 백업 기록 확인 실패".to_owned())?;
+            if invalid{return Err("접수 및 학습 백업 기록 형식 오류".into())}
         }
         Ok(())
     }
@@ -1640,16 +1640,16 @@ impl PreviewStore {
     }
 
     fn automatic_backup_at(directory:PathBuf,today:chrono::NaiveDate)->Result<Option<String>,String>{
-        if !directory.is_dir(){return Err("기존 접수·학습 DB 저장 폴더 누락".into())}
+        if !directory.is_dir(){return Err("기존 접수 및 학습 DB 저장 폴더 누락".into())}
         let base=crate::private_storage::private_directory(&directory)?;
         let path=base.join("egui-preview.sqlite3");
         crate::private_storage::protect_sqlite_files(&path)?;
         let conn=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|_|"기존 접수·학습 DB 조회 실패")?;
+            .map_err(|_|"기존 접수 및 학습 DB 조회 실패")?;
         conn.busy_timeout(Duration::from_secs(5)).map_err(|e|e.to_string())?;
         let signature:String=conn.query_row("SELECT value FROM preview_meta WHERE key='signature'",[],|r|r.get(0))
-            .map_err(|_|"접수·학습 DB 식별자 확인 실패")?;
-        if signature!=SIGNATURE{return Err("접수·학습 DB 식별자가 다릅니다.".into())}
+            .map_err(|_|"접수 및 학습 DB 식별자 확인 실패")?;
+        if signature!=SIGNATURE{return Err("접수 및 학습 DB 식별자가 다릅니다.".into())}
         crate::private_storage::private_directory(&base.join("backups"))?;
         bando_data_access::backup_service::automatic_backup_if_needed_with(
             &conn,&base,today,Self::validate_backup,crate::private_storage::protect_file)
@@ -5046,7 +5046,7 @@ fn validate_cached_quote(draft: &WorkingReception, price: &Value) -> Result<(), 
                Some(2|crate::pricing_basis::SCHEMA_VERSION)) &&
             !basis.pointer("/orderInputs/recipients")
                 .is_some_and(Value::is_array)) {
-            return Err("거래처·상품·운임 계산 기준 스냅샷이 올바르지 않습니다.".into());
+            return Err("거래처, 상품, 운임 계산 기준 스냅샷이 올바르지 않습니다.".into());
         }
     }
     if let Some(pending)=price.get("pendingRecipients"){

@@ -245,8 +245,8 @@ pub(crate) fn review_sort_key(issue:&Value)->bool{
 /// available for a one-off amount; registered prices/rates are reusable.
 pub(crate) fn pricing_registration_hint(kind:&str)->Option<&'static str>{
     match kind{
-        "PRICE"=>Some("상품 관리에서 상품·옵션의 거래처 등급별 판매가를 등록하세요. 이번 주문만 변경하려면 단가를 직접 입력하세요."),
-        "FREIGHT"=>Some("운임 관리에서 배송 그룹 및 수량별 운임을 확인·등록하세요. 이번 주문만 변경하려면 운임을 직접 입력하세요."),
+        "PRICE"=>Some("상품 관리에서 상품 및 옵션의 거래처 등급별 판매가를 등록하세요. 이번 주문만 변경하려면 단가를 직접 입력하세요."),
+        "FREIGHT"=>Some("운임 관리에서 배송 그룹 및 수량별 운임을 확인 및 등록하세요. 이번 주문만 변경하려면 운임을 직접 입력하세요."),
         _=>None
     }
 }
@@ -384,7 +384,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "CANDIDATE_phone"=>"전화번호 후보 선택 필요",
         "CANDIDATE_mobile"=>"휴대폰 번호 후보 선택 필요",
         "ITEM"=>"상품 정보 누락",
-        "MODEL" if original=="등록된 상품과 옵션을 확인하세요"=>"상품·옵션 연결 오류",
+        "MODEL" if original=="등록된 상품과 옵션을 확인하세요"=>"상품 및 옵션 연결 오류",
         "MODEL_CHOICE"=>"상품 모델 선택 필요",
         "ALIAS_CONFLICT"=>"상품 별칭 충돌",
         "CATEGORY_CONFLICT"=>"상품 종류와 모델 불일치",
@@ -393,7 +393,7 @@ pub(crate) fn review_caption<'a>(issue:&'a Value,recognition:&Value)->std::borro
         "MODEL_CONFIRM"=>"추천 상품 확인 필요",
         "ORIGIN"=>"출고지 미확정",
         "ACCOUNT"=>"입금 계좌 확인 필요",
-        "NOTICE"=>"금액·계좌 재안내 필요",
+        "NOTICE"=>"금액 및 계좌 재안내 필요",
         "QUANTITY_MISSING" if text(issue,"resolution")=="PROVISIONALLY_APPROVED"=>"수량 잠정 처리 완료",
         "QUANTITY_MISSING"=>"수량 미기재",
         "QUANTITY_INVALID"=>"수량 오류",
@@ -450,7 +450,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
     let item_subject=product.or(raw).map(|s|format!("{owner} 주문 상품 '{s}'"))
         .unwrap_or_else(||format!("{owner} 주문 상품"));
     let card=|t:&str,d:String|Some((t.to_owned(),if d.is_empty(){vec![]}else{vec![d]}));
-    if kind=="SALES_DIRECTORY"{return card(title,detail.to_owned());}
+    if matches!(kind,"SALES_DIRECTORY"|"DISPATCH_SPLIT"){return card(title,detail.to_owned());}
     if text(issue,"resolution")=="USER_APPROVED"{
         return if kind=="DOCUMENT_UNASSIGNED"{
             let raw=detail.strip_prefix("주문 정보 아님 — ").unwrap_or(detail);
@@ -458,7 +458,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
         }else if kind=="ANALYSIS_INCOMPLETE"{
             card("발주서 검토 완료","발주서 전체 검토를 완료했습니다.".into())
         }else if kind=="NOTICE"{
-            card("금액·계좌 재안내 승인 완료","변경된 금액 또는 계좌의 재안내 여부를 승인했습니다.".into())
+            card("금액 및 계좌 재안내 승인 완료","변경된 금액 또는 계좌의 재안내 여부를 승인했습니다.".into())
         }else{
             let caption=detail.strip_suffix(" 사용자 승인").map(|v|format!("{v} 승인 완료"))
                 .unwrap_or_else(||detail.to_owned());
@@ -550,7 +550,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
         "ITEM"=>card("상품 정보 누락",format!("{owner} 발송 상품이 등록되어 있지 않습니다.")),
         "MODEL"=>{
             if title=="등록된 상품과 옵션을 확인하세요"{
-                return card("상품·옵션 연결 오류",format!("{item_subject}의 등록정보 또는 옵션을 확인할 수 없습니다."));
+                return card("상품 및 옵션 연결 오류",format!("{item_subject}의 등록정보 또는 옵션을 확인할 수 없습니다."));
             }
             card("상품 확인 필요",raw.or(term).map(|s|
                 format!("{owner} 주문에서 {} 상품명으로 인식했으나 상품을 확정하지 못했습니다.",quoted(s)))
@@ -640,7 +640,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
         "ORIGIN"=>card("출고지 미확정",format!("{owner} 주문 상품 중 출고지가 지정되지 않은 상품이 있습니다.")),
         "FREIGHT"=>card("운임 미확정",format!("{owner} 배송 운임을 확정하지 못했습니다.")),
         "ACCOUNT"=>card("입금 계좌 확인 필요","안내할 입금 계좌가 등록되지 않았거나 계좌 정보가 부족합니다.".into()),
-        "NOTICE"=>card("금액·계좌 재안내 필요","이전에 안내한 청구 금액 또는 입금 계좌 정보가 변경되었습니다.".into()),
+        "NOTICE"=>card("금액 및 계좌 재안내 필요","이전에 안내한 청구 금액 또는 입금 계좌 정보가 변경되었습니다.".into()),
         "CHARGE_CALCULATION"=>{
             let label=workflow_review_text(issue,detail,recognition);
             let mut parts=label.splitn(2,'\n');
@@ -665,7 +665,7 @@ pub(crate) fn review_card_message(issue:&Value,recognition:&Value)->Option<(Stri
                 "청구액 미확정"=>card("청구액 미확정",format!("{subject}의 청구액을 확정하지 못했습니다.")),
                 "입금 부족"|"입금액이 부족합니다"=>card("입금 부족",format!("{subject}의 입금액이 청구액보다 부족합니다.")),
                 "퀵 배송 운임을 직접 입력하세요"=>card("퀵 배송 운임 미입력",format!("{subject}의 퀵 배송 운임이 입력되지 않았습니다.")),
-                "판매금액 / 운임 미확정"=>card("판매금액·운임 미확정",format!("{subject}의 판매금액 또는 운임을 확정하지 못했습니다.")),
+                "판매금액 / 운임 미확정"=>card("판매금액 및 운임 미확정",format!("{subject}의 판매금액 또는 운임을 확정하지 못했습니다.")),
                 _=>None,
             }
         },

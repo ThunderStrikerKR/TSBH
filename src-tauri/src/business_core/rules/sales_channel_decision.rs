@@ -28,7 +28,7 @@ pub(super) fn current_reception_policy(state:&Value,order:&Value,client:&Value)
     if reception_sales_channel_decision(state,order,client)["status"]!="MANUAL"{
         return Err("사용 중인 판매 경로와 연결 사업자를 확인하세요.".into());
     }
-    match super::sales_channel_policy::read_channel_policy(channel)?{
+    match super::sales_channel_policy::read_location_channel_policy(&state["settings"],channel)?{
         Some(super::sales_channel_policy::ChannelPolicy::Current(policy))=>Ok(Some(policy)),
         _=>Err("판매 경로 정책을 확인하세요.".into()),
     }
@@ -70,7 +70,11 @@ pub fn current_order_terms(state:&Value,order:&Value,client:&Value)
 pub fn current_shipment_terms(state:&Value,order:&Value,client:&Value,row:&Value)
     ->Result<Option<(super::sales_channel_policy::TransactionType,String,Option<super::sales_channel_policy::FreightPolicy>)>,String>{
     current_order_terms(state,order,client)?.map(|(transaction,methods,freight)|{
-        let actual=methods.actual(row)?.to_owned();
+        let frozen=has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked");
+        let scoped=if frozen{None}else{
+            super::shipping::reception_location_methods(state,super::shipping::reception_channel(state,order),row)?
+        };
+        let actual=scoped.as_ref().unwrap_or(&methods).actual(row)?.to_owned();
         let freight=if actual=="PARCEL"{freight}else{None};
         Ok((transaction,actual,freight))
     }).transpose()

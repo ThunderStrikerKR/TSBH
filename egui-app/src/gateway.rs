@@ -159,7 +159,7 @@ pub(crate) fn directory_metadata(settings:&Value)->Value{
             // Intake reads the actual policy and provenance. Absence is
             // significant: a null legacy marker/sender is not a valid ID.
             let keys:&[&str]=if key=="salesChannels"{
-                &["policy","showInReception","legacyIntakeRoute","senderId"]
+                &["policy","showInReception","legacyIntakeRoute","senderId","dispatchLocationIds"]
             }else{&["legacyCatalogKey"]};
             for &field in keys{if let Some(value)=row.get(field){result[field]=value.clone();}}
             result
@@ -214,7 +214,7 @@ pub trait BandoGateway: Send + Sync {
         Err("이 연결에서는 모델군 저장을 지원하지 않습니다.".into())
     }
     fn settings_data(&self,_operation:&str,_filename:Option<&str>)->Result<Value,String>{
-        Err("이 연결은 업무 감사 기록·백업을 지원하지 않습니다.".into())
+        Err("이 연결은 업무 감사 기록과 백업을 지원하지 않습니다.".into())
     }
     /// Opt-in native freight write through the shared Rust v2 transaction.
     /// Does not spawn Tauri or write to the isolated egui preview DB.

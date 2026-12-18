@@ -206,14 +206,18 @@ fn reception_recipient_emphasis<'a>(
 /// Both party tabs use the same contact order, column budget and label grid.
 /// Reserve enough space for complete phone numbers before giving the remainder
 /// to the name. On very narrow cards only the contact controls scroll.
-fn delivery_contact_row<R>(
-    ui:&mut Ui,id:&str,mut control:impl FnMut(&mut Ui,usize,f32)->R,
+pub(crate) fn delivery_contact_row<'a,R>(
+    ui:&mut Ui,id:&str,label:impl Into<crate::ui_primitives::FormLabel<'a>>,contact_required:Option<bool>,mut control:impl FnMut(&mut Ui,usize,f32)->R,
 )->[R;3]{
     use crate::popup::{worksheet_inline_labeled_control,worksheet_inline_labeled_width,worksheet_labeled_grid_row};
-    worksheet_labeled_grid_row(ui,"이름",theme::RECIPIENT_LABEL_WIDTH,|line|{
+    worksheet_labeled_grid_row(ui,label,theme::RECIPIENT_LABEL_WIDTH,|line|{
         let number_width=theme::RECIPIENT_CONTACT_NUMBER_WIDTH;
-        let contacts=worksheet_inline_labeled_width(theme::RECIPIENT_MOBILE_LABEL_WIDTH,number_width)
-            +worksheet_inline_labeled_width(theme::RECIPIENT_PHONE_LABEL_WIDTH,number_width)
+        // The star gutter is stable while either field changes.
+        let required_gutter=if contact_required.is_some(){theme::SPACE_12}else{0.0};
+        let mobile_width=theme::RECIPIENT_MOBILE_LABEL_WIDTH+required_gutter;
+        let phone_width=theme::RECIPIENT_PHONE_LABEL_WIDTH+required_gutter;
+        let contacts=worksheet_inline_labeled_width(mobile_width,number_width)
+            +worksheet_inline_labeled_width(phone_width,number_width)
             +2.0*theme::RECIPIENT_PHONE_COLUMN_GAP;
         let width=line.available_width().max(contacts+theme::RECIPIENT_CONTACT_NAME_MIN_WIDTH);
         contact_row_viewport(line,id,|pane|{
@@ -221,14 +225,20 @@ fn delivery_contact_row<R>(
             pane.horizontal(|line|{
                 line.spacing_mut().item_spacing.x=theme::RECIPIENT_PHONE_COLUMN_GAP;
                 let name=control(line,0,width-contacts);
-                let mobile=worksheet_inline_labeled_control(line,"휴대폰",theme::RECIPIENT_MOBILE_LABEL_WIDTH,
+                let contact_label=|caption|crate::ui_primitives::FormLabel::required_if(caption,contact_required)
+                    .with_required_hint("휴대폰 또는 전화 중 하나를 입력하세요.");
+                let mobile=worksheet_inline_labeled_control(line,contact_label("휴대폰"),mobile_width,
                     |field|control(field,2,number_width));
-                let phone=worksheet_inline_labeled_control(line,"전화",theme::RECIPIENT_PHONE_LABEL_WIDTH,
+                let phone=worksheet_inline_labeled_control(line,contact_label("전화"),phone_width,
                     |field|control(field,3,number_width));
                 [name,mobile,phone]
             }).inner
         })
     })
+}
+
+fn delivery_party_label_width(ui:&Ui)->f32{
+    crate::popup::measured_form_label_width(ui.ctx(),["이름","기본주소","상세주소","메시지","적용 기준"],false)
 }
 
 use serde_json::Value as Party;
@@ -241,10 +251,12 @@ pub(crate) fn sender_fields(ui:&mut Ui,value:&mut Party,base:&mut String,parts:&
         let enabled=editing&&editable;
         let mut start=false;
         let mut discard=false;
-        let w=theme::RECIPIENT_LABEL_WIDTH;
+        let w=delivery_party_label_width(ui);
         let gap=theme::RECIPIENT_LABEL_GAP;
+        let contact_missing=||crate::input::contact_pair_missing(value["phone"].as_str().unwrap_or_default(),value["mobile"].as_str().unwrap_or_default());
+        let required=parcel.then(||contact_missing()).filter(|_|enabled);
         worksheet_labeled_grid(ui,w,|body|{
-            delivery_contact_row(body,"sender-contact-row",|line,index,width|{
+            delivery_contact_row(body,"sender-contact-row","이름",required,|line,index,width|{
                 let key=match index{0=>"name",2=>"mobile",_=>"phone"};
                 let mut text=value[key].as_str().unwrap_or_default().to_owned();
                 if crate::input::compact_text_field(line,&mut text,width,enabled).changed(){value[key]=Party::String(text);}
@@ -269,7 +281,7 @@ pub(crate) fn sender_fields(ui:&mut Ui,value:&mut Party,base:&mut String,parts:&
                         crate::ui_layout::apply_spacing_role(right,crate::ui_layout::SpacingRole::Toolbar);
                         if editing{
                             let valid=["name","address"].iter().all(|k|value[*k].as_str().is_some_and(|s|!s.trim().is_empty()))
-                                &&["mobile","phone"].iter().any(|k|value[*k].as_str().is_some_and(|s|!s.trim().is_empty()));
+                                &&!crate::input::contact_pair_missing(value["phone"].as_str().unwrap_or_default(),value["mobile"].as_str().unwrap_or_default());
                             if crate::button::action(right,"적용",theme::ButtonRole::Emphasized,enabled&&valid).clicked(){save=Some(value.clone());}
                             discard=crate::button::action(right,"취소",theme::ButtonRole::Standard,enabled).clicked();
                         }else{
@@ -315,12 +327,14 @@ pub(crate) fn reception_recipient_fields_with_search(
     let (parts,enabled)=binding.unwrap_or_default();
     let (mut base,mut detail)=parts.unwrap_or_else(||(address.clone(),String::new()));
     let active=active.into();
+    let contact_required=active.shows_delivery_contact_requirement().then(||crate::input::contact_pair_missing(phone,mobile));
     let mut search_clicked=false;
     let mut base_hovered=false;
-    let label_width=theme::RECIPIENT_LABEL_WIDTH;
+    let label_width=delivery_party_label_width(ui);
     let responses=worksheet_labeled_grid(ui,label_width,|fields|{
-        let [name,mobile,phone]=delivery_contact_row(fields,"recipient-contact-row",|line,index,width|{
+        let [name,mobile,phone]=delivery_contact_row(fields,"recipient-contact-row","이름",contact_required,|line,index,width|{
             let value=match index{0=>&mut *name,2=>&mut *mobile,_=>&mut *phone};
+            let active=if matches!(index,2|3)&&contact_required==Some(true){active.without_required(index)}else{active};
             recipient_read_field(line,value,width,index,active)
         });
         worksheet_labeled_grid_row(fields,"기본주소",label_width,|line|{

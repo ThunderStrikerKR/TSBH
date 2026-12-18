@@ -185,7 +185,7 @@ mod management_dropdown_unification_tests {
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             egui::CentralPanel::default().show(ctx,|ui|{
                 toolbar=management_dropdown(ui,"toolbar",140.0,true,|_|{}).rect;
-                modal_labeled_row_with_width(ui,"홈페이지 상품 연결",150.0,|line|{
+                modal_labeled_row(ui,"홈페이지 상품 연결",|line|{
                     form=management_dropdown(line,"form",140.0,true,|_|{}).rect;
                 });
             });
@@ -284,7 +284,7 @@ mod management_dropdown_unification_tests {
                     let mut group=String::new();
                     normal=management_dropdown_option(
                         options,&mut group,"test".to_owned(),
-                        "[TEST] 배송 그룹 03 · 접이식"
+                        "[TEST] 배송 그룹 03 / 접이식"
                     ).rect;
                     let mut cod=false;
                     compact=management_dropdown_compact_option(

@@ -536,6 +536,22 @@ pub(crate) fn reception_section_with_header(
     reception_section_with_delivery_state(ui,title,minimum_height,title=="배송 정보",header_right,content)
 }
 
+/// Center painted ink, not the font's asymmetric line box. The card top
+/// inset and the clearance after the row are symmetric, so the fixed row's
+/// center is also the midpoint between the outer top and the rule.
+fn reception_header_title(ui:&mut Ui,title:&str){
+    let galley=egui::WidgetText::from(typography::section_heading(title))
+        .into_galley(ui,Some(egui::TextWrapMode::Truncate),ui.available_width(),egui::TextStyle::Body);
+    let (slot,response)=ui.shared_allocate_exact_size(
+        Vec2::new(galley.size().x,theme::SECTION_HEADER_HEIGHT),egui::Sense::hover());
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Label,ui.is_enabled(),title));
+    let _=crate::ui_primitives::overflow_tooltip(response,galley.elided,title);
+    if galley.is_empty(){return;}
+    let pos=egui::pos2(slot.left(),slot.center().y-galley.mesh_bounds.center().y);
+    ui.painter().with_shared_clip(slot.intersect(ui.clip_rect()))
+        .galley(pos,galley,theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal));
+}
+
 pub(crate) fn reception_section_with_delivery_state(
     ui:&mut Ui,title:&str,minimum_height:f32,show_delivery_switch:bool,
     header_right:impl FnOnce(&mut Ui),content:impl FnOnce(&mut Ui),
@@ -556,8 +572,8 @@ pub(crate) fn reception_section_with_delivery_state(
             Vec2::new(ui.available_width(),theme::SECTION_HEADER_HEIGHT),
             Layout::left_to_right(Align::Center),|header|{
                 crate::ui_layout::geometry::reserve_min_height(header,theme::SECTION_HEADER_HEIGHT);
-                header.label(typography::section_heading(title));
-            if show_delivery_switch{delivery_tabs(header);}
+                reception_header_title(header,title);
+                if show_delivery_switch{delivery_tabs(header);}
                 header.with_layout(Layout::right_to_left(Align::Center),header_right);
             }
         );
@@ -673,6 +689,133 @@ pub(crate) fn workflow_group_card<R>(
 /// Divider inside the existing workflow card band, not an extra frame.
 pub(crate) fn paint_workflow_band_divider(ui:&Ui,rect:Rect){
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).rect_filled(rect,0.0,theme::surface_palette(theme::SurfaceRole::WorkflowCard,theme::VisualState::Normal).border);
+}
+
+#[cfg(test)]
+#[test]
+fn reception_header_centers_rendered_ink_and_draws_one_rule(){
+    fn collect(
+        shape:&egui::Shape,title:&str,ink:&mut Vec<Rect>,rules:&mut Vec<Rect>,
+    ){
+        match shape{
+            egui::Shape::Text(text) if text.galley.text()==title=>{
+                ink.push(text.galley.mesh_bounds.translate(text.pos.to_vec2()));
+            }
+            egui::Shape::Rect(rule) if rule.fill==theme::border_ink(theme::BorderRole::Divider)
+                &&(rule.rect.height()-theme::SOFT_DIVIDER_WIDTH).abs()<0.1
+                &&rule.rect.width()>200.0=>rules.push(rule.rect),
+            egui::Shape::Vec(shapes)=>for shape in shapes{collect(shape,title,ink,rules);},
+            _=>{}
+        }
+    }
+    for scale in [1.0,1.25,1.5]{
+        for (title,show_tabs,show_action) in [
+            ("발주 원문",false,true),("확인할 내용",false,false),
+            ("배송 정보",true,true),("품목 및 운임",false,true),
+            ("발주서 합계",false,true),("복사용 자동 메시지",false,false),
+            ("처리 중인 주문",false,false),
+        ]{
+            let ctx=crate::ui_test_support::test_context();
+            let mut input=egui::RawInput::default();
+            input.viewports.get_mut(&input.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+            let mut outer=Rect::NOTHING;
+            let out=ctx.run(input,|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.set_width(615.0);
+                    outer=ui.scope(|card|{
+                        reception_section_with_delivery_state(card,title,0.0,show_tabs,|header|{
+                            if show_action{
+                                crate::button::action(header,"테스트",theme::ButtonRole::Standard,true);
+                            }
+                        },|body|{body.label("본문");});
+                    }).response.rect;
+                });
+            });
+            let mut ink=Vec::new();
+            let mut rules=Vec::new();
+            for shape in &out.shapes{collect(&shape.shape,title,&mut ink,&mut rules);}
+            assert_eq!(ink.len(),1,"visible title at {scale}: {title}");
+            assert_eq!(rules.len(),1,"one heading separator at {scale}: {title}");
+            let above=ink[0].top()-outer.top();
+            let below=rules[0].top()-ink[0].bottom();
+            assert!((above-below).abs()<=1.0/scale,
+                "optical clearance at {scale} for {title}: {above:.3}/{below:.3}");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reception_joined_selectors_share_visible_height_and_caption_metrics_at_windows_scales(){
+    use egui::{Pos2,Shape};
+    fn collect<'a>(shape:&'a Shape,rects:&mut Vec<&'a egui::epaint::RectShape>,
+        texts:&mut Vec<&'a egui::epaint::TextShape>){
+        match shape{
+            Shape::Rect(r) if r.stroke.width>0.0=>rects.push(r),
+            Shape::Text(t)=>texts.push(t),
+            Shape::Vec(shapes)=>for shape in shapes{collect(shape,rects,texts);},
+            _=>{}
+        }
+    }
+    for width in [480.0,615.0]{
+        for scale in [1.0,1.25,1.5,2.0]{
+            let ctx=crate::ui_test_support::test_context();
+            crate::display_format::publish_dispatch_labels(&ctx,&serde_json::json!({"dispatchLocations":[
+                {"id":"FACTORY","name":"공장","mode":"REQUEST"},
+                {"id":"STORE","name":"매장","mode":"DIRECT"}
+            ]}));
+            let mut raw=egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(width+20.0,600.0))),
+                ..Default::default()
+            };
+            raw.viewports.get_mut(&raw.viewport_id).unwrap().native_pixels_per_point=Some(scale);
+            let output=ctx.run(raw,|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    ui.set_width(width);
+                    reception_section_with_delivery_state(ui,"배송 정보",0.0,true,|header|{
+                        crate::navigation::reception_recipient_navigator(header,"공장",0,1,true);
+                    },|body|{
+                        crate::composite_reception::reception_item_origin_action_editable(body,Some("FACTORY"),true);
+                    });
+                });
+            });
+            let mut rects=Vec::new();
+            let mut text=Vec::new();
+            for shape in &output.shapes{collect(&shape.shape,&mut rects,&mut text);}
+            let caption=|s:&str|text.iter().copied().find(|t|t.galley.text()==s)
+                .unwrap_or_else(||panic!("missing {s} at {width}/{scale}"));
+            let recipient=text.iter().copied().find(|t|t.galley.text().starts_with("수취인")).unwrap();
+            let sender=text.iter().copied().find(|t|t.galley.text().starts_with("송하인")).unwrap();
+            let factory=text.iter().copied().filter(|t|t.galley.text()=="공장").collect::<Vec<_>>();
+            assert_eq!(factory.len(),2,"pager and dispatch must both show the fixture name");
+            let frame=|t:&egui::epaint::TextShape|{
+                let center=t.galley.rect.translate(t.pos.to_vec2()).center();
+                rects.iter().filter(|r|r.rect.contains(center))
+                    .min_by(|a,b|a.rect.area().total_cmp(&b.rect.area()))
+                    .unwrap_or_else(||panic!("no visible outline for {:?}",t.galley.text())).rect
+            };
+            let pager=frame(caption("1/1"));
+            assert!(pager.min.x>frame(sender).max.x);
+            for t in [recipient,sender,factory[0],factory[1],caption("매장"),caption("1/1")]{
+                let outer=frame(t);
+                let tol=0.75/scale;
+                assert!((outer.height()-theme::JOINED_SELECTOR_OUTER_HEIGHT).abs()<=tol,
+                    "{:?} visual height: {} at {width}/{scale}",t.galley.text(),outer.height());
+                assert!((outer.height()-pager.height()).abs()<=tol);
+                let format=&t.galley.job.sections[0].format;
+                assert_eq!(format.font_id.size,typography::FONT_JOINED_SELECTOR);
+                assert_eq!(format.line_height,factory[0].galley.job.sections[0].format.line_height);
+                let line=t.galley.rect.translate(t.pos.to_vec2());
+                assert!((line.center().y-outer.center().y).abs()<=tol,
+                    "{:?} line at {line:?}, outer {outer:?} at {width}/{scale}",t.galley.text());
+            }
+            let optical=|t:&egui::epaint::TextShape|{
+                t.galley.mesh_bounds.translate(t.pos.to_vec2()).center().y-frame(t).center().y
+            };
+            assert!((optical(factory[0])-optical(factory[1])).abs()<=0.75/scale,
+                "identical Hangul ink must have the same offset across selector controls");
+        }
+    }
 }
 
 #[cfg(test)]

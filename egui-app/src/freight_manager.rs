@@ -1156,10 +1156,10 @@ impl FreightManager {
                     let selected=&mut self.new_group_origin;
                     crate::popup::show_name_confirmation_with_fields(
                         ctx,area,"freight-create","배송 그룹 추가",
-                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled,|body|{
+                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled,&["출고지"],|body|{
                             let preview=if selected.is_empty(){"기존 출고지 공통".to_owned()}
                                 else{crate::display_format::dispatch_location_label(&state["settings"],selected)};
-                            crate::popup::modal_labeled_row_with_width(body,"출고지",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                            crate::popup::modal_labeled_row(body,"출고지",|line|{
                                 let width=line.available_width();
                                 crate::dropdown::management_dropdown(line,preview.as_str(),width,enabled,|menu|{
                                     crate::dropdown::management_dropdown_option(menu,selected,String::new(),"기존 출고지 공통");
@@ -1324,7 +1324,7 @@ impl FreightManager {
                     .resizable(false).show(ctx,|dialog|{
                         crate::popup::modal_flow_workspace(dialog,|workspace|{
                             if workspace.header("배송 조합 상세관리","닫기",self.write_receiver.is_none()){close=true;}
-                            workspace.scroll_region("freight-combination-detail",crate::popup::modal_editor_body_max_height(ui.max_rect().height()),|body|{
+                            workspace.fixed_form_region("freight-combination-detail",crate::popup::modal_editor_body_max_height(ui.max_rect().height()).min(360.0),|body|{
                                 if let Some(record)=rows(&shipping["combinations"]).iter().find(|r|text(r,"id")==id.as_str()){
                                     let status=match projection["currentCombinations"].get(id.as_str()).and_then(Value::as_bool){
                                         Some(true)=>"현재 유효",Some(false)=>"과거 이력",None=>"운임 기준 조회 중"
@@ -1332,22 +1332,28 @@ impl FreightManager {
                                     let at=text(record,"at");
                                     let verified_at=text(record,"verifiedAt");
                                     let verified=if verified_at.is_empty(){"실배송 검증 기록 없음 (사용자 등록)".to_owned()}
-                                        else{format!("{verified_at} · 실배송 검증 {}회",record["sampleCount"].as_u64().unwrap_or(1))};
-                                    for (label,value) in [
+                                        else{format!("{verified_at} / 실배송 검증 {}회",record["sampleCount"].as_u64().unwrap_or(1))};
+                                    let summary=[
                                         ("조합",text(record,"description").to_owned()),
                                         ("현재 청구 운임",as_fee(&record["charge"])),
                                         ("발생 운임",as_fee(&record["actual"])),
                                         ("기준",status.to_owned()),
                                         ("등록일",if at.is_empty(){"등록일 미확인".into()}else{at.into()}),
                                         ("검증 이력",verified),
-                                    ]{
-                                        crate::popup::modal_labeled_row_with_width(body,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                            line.add(egui::Label::new(typography::body(&value)).wrap());
-                                        });
-                                    }
-                                    crate::popup::modal_master_body_section(body,"예외 운임",|body|{
-                                        crate::popup::modal_labeled_row_with_width(body,"새 청구 운임 (원)",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
-                                            crate::input::money_field(line,amount,enabled);
+                                    ];
+                                    let amount_label="새 청구 운임 (원)";
+                                    let preferred=crate::popup::measured_form_label_width(body.ctx(),
+                                        summary.iter().map(|(label,_)|*label).chain([amount_label]),false);
+                                    crate::popup::measured_form_grid(body,preferred,60.0,|body|{
+                                        for (label,value) in summary{
+                                            crate::popup::modal_labeled_row(body,label,|line|{
+                                                line.add(egui::Label::new(typography::body(&value)).wrap());
+                                            });
+                                        }
+                                        crate::popup::modal_master_body_section(body,"예외 운임",|body|{
+                                            crate::popup::modal_labeled_row(body,amount_label,|line|{
+                                                crate::input::money_field(line,amount,enabled);
+                                            });
                                         });
                                     });
                                 }
@@ -1557,9 +1563,9 @@ impl FreightManager {
                                     }
                                 }
                                 *bulk_feedback=Some(if target.is_empty(){
-                                    format!("그룹 해제 {removed}건 · 변경 없음 {unchanged}건")
+                                    format!("그룹 해제 {removed}건 / 변경 없음 {unchanged}건")
                                 }else{
-                                    format!("신규 지정 {newly}건 · 그룹 변경 {moved}건 · 변경 없음 {unchanged}건")
+                                    format!("신규 지정 {newly}건 / 그룹 변경 {moved}건 / 변경 없음 {unchanged}건")
                                 });
                                 // Bulk Apply IS the save action. No second
                                 // '그룹 지정 저장' confirmation is required.
@@ -2168,13 +2174,16 @@ impl FreightManager {
     }
 
     fn group_rate_dialog(ui:&mut Ui,editor:&mut RateEditor,names:&[String],enabled:bool,allow_rename:bool){
+        let preferred=crate::popup::measured_form_label_width(ui.ctx(),
+            ["배송 그룹명","최대 묶음포장 수량","사용자 참고 메모"],false);
+        crate::popup::measured_form_grid(ui,preferred,60.0,|ui|{
         // Both top controls occupy a shared row before either table starts.
         crate::popup::modal_body_pair(ui,editor,380.0,
             |left,editor|{
                 crate::popup::modal_named_text_field(left,"배송 그룹명",&mut editor.name,"그룹 이름 입력",enabled&&allow_rename);
             },
             |right,editor|{
-                crate::popup::modal_labeled_row_with_width(right,"최대 묶음포장 수량",theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                crate::popup::modal_labeled_row(right,"최대 묶음포장 수량",|line|{
                     Self::max_bundle_field(line,editor,enabled);
                     settings_help::icon(line,"배송 그룹 운임 수정");
                 });
@@ -2200,11 +2209,15 @@ impl FreightManager {
         crate::popup::modal_named_text_field(ui,
             "사용자 참고 메모",&mut editor.notes,"포장할 때 참고할 사항 (선택)",enabled
         );
+        });
     }
 
     fn rate_dialog(
         ui:&mut Ui,editor:&mut RateEditor,enabled:bool,
     ){
+        let preferred=crate::popup::measured_form_label_width(ui.ctx(),
+            ["최대 묶음포장 수량","사용자 참고 메모"],false);
+        crate::popup::measured_form_grid(ui,preferred,60.0,|ui|{
         crate::popup::modal_form_stack(ui,|form|{
         form.compact_group(|ui|{
         ui.horizontal(|title|{
@@ -2216,8 +2229,7 @@ impl FreightManager {
                 "배송 그룹 운임 수정"
             });
         });
-        ui.horizontal(|line|{
-            crate::ui_primitives::form_field_label(line,"최대 묶음포장 수량");
+        crate::popup::modal_labeled_row(ui,"최대 묶음포장 수량",|line|{
             Self::max_bundle_field(line,editor,enabled);
         });
         });
@@ -2227,6 +2239,7 @@ impl FreightManager {
         form.named_text_field(
             "사용자 참고 메모",&mut editor.notes,"포장할 때 참고할 사항 (선택)",enabled
         );
+        });
         });
     }
 
@@ -2289,7 +2302,7 @@ impl FreightManager {
             section.add_space(theme::SPACE_12);
             section.label(typography::body(
                 "전체 운임 기준을 변경하면 기존 운임의 자동 추천을 중단합니다. \
-                 변경 후 그룹별·상품별 운임을 다시 확인하여 등록해야 합니다."
+                 변경 후 그룹별, 상품별 운임을 다시 확인하여 등록해야 합니다."
             ));
             section.add_space(theme::SPACE_12);
             // A dedicated, explicitly labeled destructive action. It still
@@ -2414,6 +2427,7 @@ impl FreightManager {
     fn show_amount_tariff_editor(ctx:&egui::Context,area:egui::Rect,editor:&mut AmountTariffEditor,
         active:bool,used:bool,deletable:bool,enabled:bool,writing:bool,error:Option<&str>,action:&mut Option<(String,Value)>)->bool{
         use crate::settings_view::settings_layout::{self,DetailAction};
+        use crate::ui_primitives::FormLabel;
         let width=crate::popup::modal_bounded_content_width(area.width(),420.0);
         let editing=editor.id.is_some();
         let height=crate::popup::maximum_fixed_form_body_height(area,width,theme::SPACE_24,|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);
@@ -2423,14 +2437,14 @@ impl FreightManager {
         let close=crate::popup::fixed_form_editor_window(ctx,"금액별 운임 설정","amount-tariff-editor",area,width,height,!writing,|workspace|{
             crate::settings_view::settings_layout::editor_sections(workspace,"amount-tariff-body",height,enabled,true,editor,|sections,editor|{
                 sections.section("운임 정책",|ui|{
-                    crate::popup::modal_grid_row(ui,"정책명",|line|{
+                    crate::popup::modal_grid_row(ui,FormLabel::required("정책명",!editing&&editor.name.trim().is_empty()),|line|{
                         if editor.id.is_some(){line.label(typography::body(&editor.name));}
                         else{let width=line.available_width();crate::input::flexible_text_field(line,&mut editor.name,width,"");}
                     });
-                    crate::popup::modal_grid_row(ui,"무료배송 기준",|line|{
+                    crate::popup::modal_grid_row(ui,FormLabel::required("무료배송 기준",crate::input::parse_money_input(&editor.threshold).is_none()),|line|{
                         crate::input::money_field(line,&mut editor.threshold,enabled);
                     });
-                    crate::popup::modal_grid_row(ui,"기본 배송비",|line|{
+                    crate::popup::modal_grid_row(ui,FormLabel::required("기본 배송비",crate::input::parse_money_input(&editor.fee).is_none()),|line|{
                         crate::input::money_field(line,&mut editor.fee,enabled);
                     });
                 });
@@ -2442,8 +2456,7 @@ impl FreightManager {
                         detail=settings_layout::detail_actions(ui,active,None,toggle,delete);
                     });
                 }
-                let invalid=editor.name.trim().is_empty()||crate::input::parse_money_input(&editor.threshold).is_none()||crate::input::parse_money_input(&editor.fee).is_none();
-                (invalid.then_some("정책명과 올바른 금액을 입력하세요.").or(error),theme::message_ink(theme::MessageInkRole::Danger))
+                (error,theme::message_ink(theme::MessageInkRole::Danger))
             });
             workspace.footer(|left|{
                 cancel=crate::button::action(left,"취소",theme::ButtonRole::Standard,!writing).clicked();
@@ -2655,7 +2668,7 @@ fn group_history_fee_summary(rule:&Value)->String{
             "미확정".to_owned()
         }else{as_fee(fee)})
     ).collect::<Vec<_>>();
-    if fees.is_empty(){"운임 미등록".to_owned()}else{fees.join(" · ")}
+    if fees.is_empty(){"운임 미등록".to_owned()}else{fees.join(" / ")}
 }
 
 /// Common freight history table geometry, shared between combination history
@@ -2786,6 +2799,51 @@ fn summary(ui:&mut Ui,label:&str,count:usize){
 #[cfg(test)]
 mod rate_toolbar_tests{
     use super::*;
+
+    #[test]
+    fn amount_tariff_required_labels_replace_inline_prompt_and_gate_save(){
+        use crate::ui_test_support::painted_text_rects;
+        let ctx=crate::ui_test_support::test_context();
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,800.0));
+        let draw=|editor:&mut AmountTariffEditor,events:Vec<egui::Event>|{
+            let mut action=None;
+            let output=ctx.run(egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),
+                events,..Default::default()},|ctx|{
+                FreightManager::show_amount_tariff_editor(ctx,screen.shrink(12.0),editor,
+                    true,false,true,true,false,None,&mut action);
+            });
+            (output,action)
+        };
+        let mut editor=AmountTariffEditor::create();
+        for (name,threshold,fee,expected) in [
+            ("","","",vec!["정책명","무료배송 기준","기본 배송비"]),
+            ("검증 정책","x","0",vec!["무료배송 기준"]),
+            ("검증 정책","0","0",vec![]),
+        ]{
+            editor.name=name.into();
+            editor.threshold=threshold.into();
+            editor.fee=fee.into();
+            for _ in 0..3{let _=draw(&mut editor,vec![]);}
+            let (out,_)=draw(&mut editor,vec![]);
+            assert!(painted_text_rects(&out,"정책명과 올바른 금액을 입력하세요.").is_empty());
+            let stars=painted_text_rects(&out,"*");
+            assert_eq!(stars.len(),expected.len());
+            for label in &expected{
+                let (label_rect,_)=painted_text_rects(&out,label).into_iter().next().expect("required tariff label");
+                assert!(stars.iter().any(|(star,_)|star.right()<=label_rect.left()+1.0
+                    &&(star.center().y-label_rect.center().y).abs()<3.0),"star must precede {label}");
+            }
+            let save=painted_text_rects(&out,"저장").into_iter().next().expect("save action").0.center();
+            assert!(draw(&mut editor,vec![egui::Event::PointerMoved(save)]).1.is_none());
+            let mut saved=false;
+            for pressed in [true,false]{
+                let (_,action)=draw(&mut editor,vec![egui::Event::PointerButton{
+                    pos:save,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+                if let Some((name,_))=action{assert_eq!(name,"create_amount_tariff");saved=true;}
+            }
+            assert_eq!(saved,expected.is_empty());
+        }
+    }
 
     #[test]
     fn amount_tariff_confirmation_preserves_protected_channel_draft_and_exact_delete_id(){

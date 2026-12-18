@@ -62,7 +62,7 @@ impl Kind {
             Self::InlineEditor=>"셀 입력",
             Self::Analysis=>"발주원문 분석",
             Self::RemoteRecheck=>"도서산간 재확인",
-            Self::SourceIntake=>"클립보드·이미지 접수",
+            Self::SourceIntake=>"클립보드 및 이미지 접수",
             Self::SourceReview=>"발주원문 검토",
             Self::SourceReplace=>"발주원문 교체",
             Self::SourceEntry=>"발주원문 직접 입력",

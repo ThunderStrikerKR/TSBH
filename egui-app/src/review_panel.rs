@@ -465,8 +465,8 @@ impl ReviewPanel {
                         .unwrap_or(Value::Null);
                     let channel=request["state"]["settings"]["salesChannels"].as_array().into_iter().flatten()
                         .find(|c|saved.sales_channel_id.as_deref()==c["id"].as_str());
-                    use crate::gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,read_channel_policy};
-                    let current=channel.and_then(|row|match read_channel_policy(row).ok().flatten(){
+                    use crate::gateway::rules::sales_channel_policy::{ChannelPolicy,SenderPolicy,read_location_channel_policy};
+                    let current=channel.and_then(|row|match read_location_channel_policy(&request["state"]["settings"],row).ok().flatten(){
                         Some(ChannelPolicy::Current(policy))=>Some(policy),_=>None,
                     });
                     let uses_client=current.as_ref().map_or(saved.order_type=="AGENCY",|policy|
@@ -484,9 +484,11 @@ impl ReviewPanel {
                             .and_then(|c|c["dispatchSenders"].as_array()).cloned();
                         if current.is_some(){Some(registered.unwrap_or_default())}else{registered}
                     }else{None};
+                    let response_catalog=request["state"]["settings"]["dispatchLocations"].clone();
                     let response=gateway.execute(ReadOperation::OrderIssuesWithActions,request)?;
                     let mut issues=response.get("issues").and_then(Value::as_array)
                         .cloned().ok_or("확인할 내용을 불러오지 못했습니다.")?;
+                    append_dispatch_split_notices(&order,&response_catalog,&mut issues);
                     attach_product_recommendations(gateway.as_ref(),&order,&mut issues,
                         recommendation_evidence.as_ref(),recognition_context.as_ref());
                     let message=if render_message{(||->Result<(String,String),String>{
@@ -768,10 +770,10 @@ impl ReviewPanel {
             // policy; the user chooses the checkbox, not a new stage gate.
             let tone=ReviewTone::Info;
             crate::card::review_issue_card(ui,tone,|content|{
-                    crate::card::review_message(content,tone,if text(remote,"status")=="auto"{"도서·산간 지역 자동 판정"}else{"도서·산간 지역 확인 필요"},[if text(remote,"status")=="auto" {
-                            "배송주소가 도서·산간 지역으로 확인되었습니다. 도서/산간 체크 상태를 확인해 주세요."
+                    crate::card::review_message(content,tone,if text(remote,"status")=="auto"{"도서/산간 지역 자동 판정"}else{"도서/산간 지역 확인 필요"},[if text(remote,"status")=="auto" {
+                            "배송주소가 도서/산간 지역으로 확인되었습니다. 도서/산간 체크 상태를 확인해 주세요."
                         }else{
-                            "배송주소가 도서·산간 지역에 해당하는지 판단하지 못했습니다. 해당하는 경우 도서/산간을 체크해 주세요."
+                            "배송주소가 도서/산간 지역에 해당하는지 판단하지 못했습니다. 해당하는 경우 도서/산간을 체크해 주세요."
                         }]);
                 });
                 },
@@ -937,6 +939,43 @@ fn attach_product_recommendations(gateway:&dyn BandoGateway,order:&Value,issues:
         _=>for index in indexes{issues[index]["productRecommendationUnavailable"]=json!(true);}
     }
 }
+fn append_dispatch_split_notices(order:&Value,locations:&Value,issues:&mut Vec<Value>){
+    let recipients=order["recipients"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let settings=json!({"dispatchLocations":locations});
+    let mut sources=std::collections::HashSet::new();
+    for sibling in recipients{
+        let source=text(sibling,"dispatchSplitFrom");
+        if source.is_empty()||!sources.insert(source){continue;}
+        let group=recipients.iter().filter(|row|text(row,"id")==source||text(row,"dispatchSplitFrom")==source)
+            .collect::<Vec<_>>();
+        let mut origins=Vec::new();
+        for row in &group{
+            let id=text(row,"dispatchOrigin");
+            if !id.is_empty()&&!origins.contains(&id){origins.push(id);}
+        }
+        if origins.len()<2{continue;}
+        let names=origins.iter().map(|id|crate::display_format::dispatch_location_label(&settings,id))
+            .collect::<Vec<_>>().join(", ");
+        issues.push(json!({"kind":"DISPATCH_SPLIT","severity":"INFO","orderId":order["id"],"recipientId":source,
+            "title":"출고지별 배송 분리","detail":format!("상품 출고지가 달라 배송 {}건으로 나눴습니다. 출고지: {names}",group.len())}));
+    }
+}
+
+#[test]
+fn split_delivery_notice_shows_the_actual_origins_only_once(){
+    let locations=json!([{"id":"STORE","name":"매장"},{"id":"FACTORY","name":"공장"}]);
+    let mut order=json!({"id":"draft","recipients":[{"id":"r","dispatchOrigin":"STORE"}]});
+    let mut issues=Vec::new();
+    append_dispatch_split_notices(&order,&locations,&mut issues);
+    assert!(issues.is_empty());
+    order["recipients"].as_array_mut().unwrap().push(json!({"id":"r:dispatch:FACTORY","dispatchOrigin":"FACTORY","dispatchSplitFrom":"r"}));
+    append_dispatch_split_notices(&order,&locations,&mut issues);
+    assert_eq!(issues.len(),1);
+    let (title,lines)=notice::review_card_message(&issues[0],&Value::Null).unwrap();
+    assert_eq!(title,"출고지별 배송 분리");
+    assert_eq!(lines,vec!["상품 출고지가 달라 배송 2건으로 나눴습니다. 출고지: 매장, 공장"]);
+}
+
 fn original_address_query(review:&Value)->String{
     let address=review["sourceAddressSpan"].as_str().unwrap_or_else(||text(review,"sourceAddress")).trim();
     let postcode=text(review,"sourcePostcode");
@@ -1496,7 +1535,7 @@ mod tests {
             "가상 수취인 \"709\" 제품 선택 필요");
         issue["title"]=json!("등록된 상품과 옵션을 확인하세요");
         assert_eq!(workflow_review_text(&issue,"가상 수취인 / 709",&recognition),
-            "가상 수취인 / 709 — 상품·옵션 연결 오류");
+            "가상 수취인 / 709 — 상품 및 옵션 연결 오류");
         issue["kind"]=json!("PRICE");
         issue["title"]=json!("판매가를 등록하세요");
         assert_eq!(workflow_review_text(&issue,"가상 수취인 / 709",&recognition),

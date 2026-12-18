@@ -234,6 +234,66 @@ pub fn dispatch_supports_fulfillment(row:&Value,method:&str)->bool{
             methods.iter().any(|value|value.as_str().is_some_and(|code|same_location_method(code,method))))
 }
 
+/// Only explicitly configured routes restrict origin membership. Legacy rows
+/// without a list retain the previous unrestricted catalog-origin behavior.
+pub fn channel_allows_location(channel:&Value,id:&str)->bool{
+    match channel.get("dispatchLocationIds"){
+        None=>true,
+        Some(value)=>!id.is_empty()&&value.as_array().is_some_and(|ids|ids.iter().any(|v|v.as_str()==Some(id))),
+    }
+}
+
+/// An explicit route has one representative and at least one active location
+/// with registered capabilities. Preserve legacy rows that have no list.
+pub fn channel_location_methods(channel:&Value,locations:&[Value])->Result<Option<Vec<String>>,String>{
+    let Some(value)=channel.get("dispatchLocationIds")else{return Ok(None);};
+    let ids=value.as_array().filter(|ids|!ids.is_empty()).ok_or("사용할 출고지를 하나 이상 선택하세요.")?;
+    let mut selected=Vec::new();
+    let mut seen=std::collections::HashSet::new();
+    for id in ids{
+        let id=id.as_str().filter(|id|!id.is_empty()&&seen.insert(*id)).ok_or("사용할 출고지 목록을 확인하세요.")?;
+        let row=locations.iter().find(|r|r["id"].as_str()==Some(id)&&r["active"]!=false)
+            .ok_or("사용 중인 출고지를 선택하세요.")?;
+        if !FULFILLMENT_METHODS.iter().any(|(method,_)|dispatch_supports_fulfillment(row,method)){
+            return Err("입출고지 관리에서 상품 인계 방식을 설정하세요.".into());
+        }
+        selected.push(row);
+    }
+    if !channel["defaultDispatchLocationId"].as_str().is_some_and(|id|seen.contains(id)){
+        return Err("사용할 출고지 중에서 대표 출고지를 선택하세요.".into());
+    }
+    Ok(Some(FULFILLMENT_METHODS.iter().filter(|(method,_)|
+        selected.iter().any(|row|dispatch_supports_fulfillment(row,method)))
+        .map(|(method,_)|(*method).to_owned()).collect()))
+}
+
+/// The stored policy stays compatible with the existing order snapshots.
+/// For an explicitly configured route, live location capabilities are the source.
+pub fn project_channel_location_methods(channel:&mut Value,locations:&[Value])->Result<(),String>{
+    let Some(methods)=channel_location_methods(channel,locations)?else{return Ok(());};
+    if channel["policy"]["version"]!=CURRENT_VERSION{return Err("판매 경로 정책을 확인하세요.".into());}
+    let parcel=methods.iter().any(|method|method=="PARCEL");
+    if !parcel{
+        if channel["policy"]["transactionType"]=="B2B"&&channel["policy"].get("b2bIntakeKind").is_none()&&
+            channel["policy"]["sender"]=="RECOGNIZED_CLIENT"{
+            channel["policy"]["b2bIntakeKind"]=json!("AGENCY");
+        }
+        channel["policy"]["sender"]=Value::Null;
+        channel["policy"]["freight"]=Value::Null;
+        channel["senderId"]=json!("");
+    }
+    channel["policy"].as_object_mut().expect("current policy object").remove("fulfillmentMethod");
+    channel["policy"]["fulfillmentMethods"]=json!(methods);
+    Ok(())
+}
+
+pub fn read_location_channel_policy(settings:&Value,channel:&Value)->Result<Option<ChannelPolicy>,String>{
+    if channel.get("dispatchLocationIds").is_none(){return read_channel_policy(channel);}
+    let mut effective=channel.clone();
+    project_channel_location_methods(&mut effective,settings["dispatchLocations"].as_array().map(Vec::as_slice).unwrap_or(&[]))?;
+    read_channel_policy(&effective)
+}
+
 /// A policy is a set of allowed methods; a recipient selects one actual method.
 /// Legacy scalar policies and frozen evidence retain their exact stored shape.
 #[derive(Clone,Debug,PartialEq,Eq)]

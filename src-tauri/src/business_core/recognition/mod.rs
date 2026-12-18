@@ -2333,7 +2333,7 @@ fn physical_line_contexts<'r,'a:'r>(geometry:&SourceGeometry<'_>,rows:impl IntoI
 // context; it may still be a consignee or catalogue identity.
 fn detail_named_text(text:&str)->bool{
     static NAMED:std::sync::OnceLock<Regex>=std::sync::OnceLock::new();
-    NAMED.get_or_init(||Regex::new(r"^[가-힣A-Za-z0-9·.\-]+(?:빌딩|아파트|타워|센터|건물|실|팀|부서)$")
+    NAMED.get_or_init(||Regex::new(r"^[가-힣A-Za-z0-9\x{00B7}.\-]+(?:빌딩|아파트|타워|센터|건물|실|팀|부서)$")
         .expect("named detail hypothesis")).is_match(text.trim())
 }
 fn explicit_detail_span(text:&str)->Option<(usize,usize)>{
@@ -4223,7 +4223,7 @@ fn competing_product_roles<'a>(raw:&'a str,events:&[Evidence],hits:&[ProductHit]
         let mut evidence=name.clone();
         evidence.kind="product";
         evidence.start=name.start+a;evidence.end=name.start+b;
-        evidence.reason="배송·수량 공동 평가에서 선택된 상품";
+        evidence.reason="배송 및 수량 공동 평가에서 선택된 상품";
         let hit=ProductHit{source_condition:None,source_input:None,evidence:source,source_start:name.start,line:name.line,
             raw:term.to_owned(),decision,identity_candidates:evaluated.relations,
             quantity_roles:vec![],quantities:vec![],scope:ItemScope::Individual,each:false};

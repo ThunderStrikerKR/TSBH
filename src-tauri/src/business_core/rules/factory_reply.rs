@@ -513,7 +513,7 @@ fn parse_reply(payload:&Value)->Result<Value,String>{
         let issue=if normalized(name).is_empty(){
             Some((ReplyHold::NoMatch,"수하인 이름 누락"))
         }else if numeric_risk{
-            Some((ReplyHold::InvalidTracking,"Q열 숫자형 운송장번호의 정확성을 보장할 수 없습니다. 15자리 초과·정밀도 또는 앞자리 0 손실 가능성이 있으므로 원본을 확인하세요."))
+            Some((ReplyHold::InvalidTracking,"Q열 숫자형 운송장번호의 정확성을 보장할 수 없습니다. 15자리를 넘으면 일부 숫자가 바뀌거나 앞자리 0이 사라질 수 있으므로 원본을 확인하세요."))
         }else if unreadable_tracking_format{
             Some((ReplyHold::InvalidTracking,"Q열 운송장번호의 앞자리 0 보존 여부를 확인하세요."))
         }else if !valid_tracking(&tracking){

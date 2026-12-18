@@ -919,8 +919,8 @@ impl OrderHistoryManager {
             .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     close=workspace.header("배송 정보 복사","닫기",true);
-                    workspace.scroll_region("history-delivery-copy-body",
-                        crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                    workspace.fixed_form_region("history-delivery-copy-body",
+                        crate::popup::modal_editor_body_max_height(work_area.height()).min(440.0),|ui|{
                         let available=entries.iter().filter(|entry|!entry.message.is_empty()).count();
                         let mut all=available>0&&entries.iter().all(|entry|entry.message.is_empty()||entry.selected);
                         if crate::checkbox::checkbox(ui,&mut all,"전체 선택",available>0).changed(){
@@ -936,7 +936,7 @@ impl OrderHistoryManager {
                         });
                         let selected=entries.iter().filter(|entry|entry.selected&&!entry.message.is_empty()).collect::<Vec<_>>();
                         preview=selected.iter().map(|entry|entry.message.as_str()).collect::<Vec<_>>().join("\n");
-                        ui.label(typography::caption(&format!("전체 {}건 · 선택 {}건",entries.len(),selected.len())));
+                        ui.label(typography::caption(&format!("전체 {}건 / 선택 {}건",entries.len(),selected.len())));
                         crate::ui_primitives::section_divider(ui);
                         ui.label(typography::subsection_heading("복사 내용 미리보기"));
                         let line_height=egui::WidgetText::from(typography::body("가"))
@@ -974,7 +974,7 @@ impl OrderHistoryManager {
 
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     cancel=workspace.header("사용자 메모","취소",!busy);
-                    let Some(can_save)=workspace.scroll_region("history-memo-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                    let Some(can_save)=workspace.fixed_form_region("history-memo-body",crate::popup::modal_editor_body_max_height(work_area.height()).min(380.0),|ui|{
                             if let Some(editor)=self.memo_editor.as_mut(){
                             ui.label(typography::caption(&format!(
                                 "마지막 갱신: {}",
@@ -1000,7 +1000,7 @@ impl OrderHistoryManager {
                             if let Some(error)=self.memo_error.as_ref(){
                                 status_messages.push(error.clone());
                             }
-                            let status_text=status_messages.join(" · ");
+                            let status_text=status_messages.join(" / ");
                             let status=(!status_text.is_empty()).then_some(status_text.as_str());
                             crate::ui_layout::management_status_line(ui,status,status,self.memo_error.is_some());
                         Some(!busy && writable && editor.draft!=editor.original &&
@@ -1053,10 +1053,14 @@ impl OrderHistoryManager {
             .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     close=workspace.header("기사 연락처","닫기",!busy);
-                    workspace.scroll_region("history-quick-phone-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
-                        ui.label(typography::caption("기사 연락처"));
-                        let width=ui.available_width();
-                        let input=crate::input::phone_field(ui,&mut editor.draft,width,Some(editor.editing&&writable&&!busy));
+                    workspace.fixed_form_region("history-quick-phone-body",theme::INPUT_HEIGHT,|ui|{
+                        let enabled=editor.editing&&writable&&!busy;
+                        let label=crate::ui_primitives::FormLabel::required_if("기사 연락처",enabled.then(||
+                            !crate::order_history_memo::valid_quick_phone(&editor.draft)));
+                        let input=crate::popup::measured_labeled_row(ui,label,80.0,|line|{
+                            let width=line.available_width();
+                            crate::input::phone_field(line,&mut editor.draft,width,Some(enabled))
+                        });
                         crate::floating_notice::section(ui.ctx(),"history.quick-phone.save",input.rect);
                     });
                     workspace.footer_single(|bar|{

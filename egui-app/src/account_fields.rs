@@ -150,8 +150,7 @@ struct NumberEdit{
 }
 
 pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:usize,id:impl std::hash::Hash,highlights:&mut crate::table::RegistryInputHighlights,key:&str,bank:&str,current:&mut String,stored_number:Option<&str>,show_required:bool)->Response{
-    crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,mut margin|{
-        if show_required{margin.left=margin.left.saturating_add(crate::theme::SPACE_12 as i8);}
+    crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|{
         let response=edit(editor,key,bank,current,width,Some(margin),stored_number);
         let invalid_number=key=="number"&&stored_number!=Some(current.as_str())&&
             (!current.bytes().any(|byte|byte.is_ascii_digit())||
@@ -159,7 +158,7 @@ pub(super) fn edit_registry_cell(ui:&mut Ui,cells:&[eframe::egui::Rect],column:u
         if show_required&&(current.trim().is_empty()||invalid_number){
             let rect=response.rect;
             crate::ui_primitives::paint_required_star(editor,eframe::egui::Rect::from_min_max(
-                rect.min,eframe::egui::pos2(rect.left()+crate::theme::SPACE_12,rect.bottom())));
+                rect.min,eframe::egui::pos2(rect.left()+f32::from(margin.left),rect.bottom())));
         }
         response
     })

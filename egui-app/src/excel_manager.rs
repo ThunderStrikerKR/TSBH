@@ -153,7 +153,7 @@ impl QueueRow{
             format!("{} × {}",text(item,"name"),
                 item["quantity"].as_i64().unwrap_or(0))
         ).collect::<Vec<_>>().join(" / ");
-        if items.is_empty(){title.to_owned()}else{format!("{title} · {items}")}
+        if items.is_empty(){title.to_owned()}else{format!("{title} / {items}")}
     }
 }
 fn records(state:&Value,reads:&Value,origin:&str,mode:Option<&str>,search:&str)->Vec<QueueRow>{
@@ -917,7 +917,7 @@ impl ExcelManager{
                             for sent in &sent_entries{
                                 let origin=text(&sent.queue,"origin");
                                 let tracking=text(&sent.shipment["tracking"],origin);
-                                let label=format!("{} / {} 송장·운임 입력",origin_name(state,origin),text(&sent.recipient,"name"));
+                                let label=format!("{} / {} 송장 및 운임 입력",origin_name(state,origin),text(&sent.recipient,"name"));
                                 ui.push_id(("direct-logistics",sent.id()),|ui|{
                                     if crate::button::action_with_min_width(ui,&label,theme::ButtonRole::Standard,writable,width).clicked(){
                                         let actual=rows(&snapshot.shipments["shipments"]).iter()
@@ -931,7 +931,7 @@ impl ExcelManager{
                                         ui.label(typography::caption("발생 운임 (원)"));
                                         crate::input::compact_text_field(ui,actual,width,writable);
                                         let value=actual.trim().parse::<i64>().ok().filter(|v|*v>=0);
-                                        if crate::button::action_with_min_width(ui,"송장·운임 저장",theme::ButtonRole::Primary,
+                                        if crate::button::action_with_min_width(ui,"송장 및 운임 저장",theme::ButtonRole::Primary,
                                             writable&&!number.trim().is_empty()&&value.is_some(),width).clicked(){
                                             logistics=Some((key.clone(),text(&sent.shipment,"id").to_owned(),origin.to_owned(),
                                                 json!({"tracking":number,"actual":value})));

@@ -133,7 +133,7 @@ mod tests{
         // shortNames contains current aliases, displayName is the retired
         // invoice label, and identifiers contains the internal sample code.
         let original=json!({
-            "name":"[TEST] 가상 거래처 01 · 표준형",
+            "name":"[TEST] 가상 거래처 01 / 표준형",
             "displayName":"테스트 납품처 01",
             "shortNames":"가상01, 테스트거래처01",
             "identifiers":"UI-SAMPLE-C01"

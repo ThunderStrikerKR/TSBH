@@ -253,27 +253,6 @@ mod modal_safe_position_tests {
     }
 }
 
-#[cfg(test)]
-mod modal_section_heading_spacing_tests {
-    use super::*;
-    #[test]
-    fn same_explicit_gap_both_sides_of_section_heading_rule(){
-        assert_eq!(theme::MODAL_SECTION_HEADER_RULE_GAP,12.0);
-        assert_eq!(theme::MODAL_SECTION_PADDING,12.0);
-        assert_eq!(theme::SOFT_DIVIDER_WIDTH,1.0);
-        let source=include_str!("../popup/mod.rs");
-        let helper=source.split("fn modal_section_heading_with_rule(").nth(1).unwrap()
-            .split("/// A heading and one divider").next().unwrap();
-        assert!(helper.contains("ui.spacing_mut().item_spacing.y=0.0;"));
-        assert!(helper.contains("section_divider(ui);"));
-        let boxed=source.split("fn modal_section_measured<R>(").nth(1).unwrap()
-            .split("/// Structural spacing").next().unwrap();
-        assert!(boxed.contains("modal_section_heading_with_rule(section,title)"));
-        assert!(!boxed.contains("theme::divider(section)"));
-        assert!(boxed.contains("section.scope(|body|"));
-    }
-}
-
 /// Real egui layout integration test: validate the actual allocated Rects
 /// for header, three card surfaces, the advanced divider, and footer.
 /// A numeric token-only test cannot detect implicit spacer accumulation.
@@ -300,7 +279,7 @@ mod modal_editor_workspace_geometry_tests {
                                     for (label,width) in [
                                         ("상품 이미지",355.0),
                                         ("상품 개요",405.0),
-                                        ("판매 · 가격",255.0),
+                                        ("판매 / 가격",255.0),
                                     ] {
                                         row.vertical(|column|{
                                             column.set_width(width);
@@ -393,7 +372,7 @@ mod modal_editor_workspace_geometry_tests {
     }
 
     #[test]
-    fn actual_section_rule_and_insets_match_the_master(){
+    fn rendered_popup_section_has_clearance_and_no_redundant_rule(){
         for width in [360.0,560.0,880.0]{
             for boxed in [false,true]{
                 let ctx=test_context();
@@ -428,8 +407,7 @@ mod modal_editor_workspace_geometry_tests {
                 }
                 let rules=rules.into_iter().filter(|rect|
                     outer.contains(rect.center())).collect::<Vec<_>>();
-                assert_eq!(rules.len(),1,"one actual section rule; boxed={boxed} width={width}");
-                let rule=rules[0];
+                assert!(rules.is_empty(),"unexpected heading rule; boxed={boxed} width={width}: {rules:?}");
                 let title=headings.into_iter().find(|rect|outer.contains(rect.center()))
                     .expect("actual section heading");
                 let accents=accents.into_iter().filter(|rect|outer.contains(rect.center())).collect::<Vec<_>>();
@@ -437,21 +415,56 @@ mod modal_editor_workspace_geometry_tests {
                 let accent=accents[0];
                 close_pt(accent.width(),3.0,"accent width");
                 close_pt(accent.height(),23.0,"accent line box");
-                close_pt(accent.left(),rule.left(),"accent/rule left alignment");
+                close_pt(accent.left(),first.left(),"accent/field left alignment");
                 close_pt(title.left()-accent.right(),10.0,"accent/title gap");
                 close_pt(accent.center().y,title.center().y,"accent/title vertical center");
                 assert!(outer.contains_rect(accent)&&outer.contains_rect(title),"section title outside frame");
-                close_pt(rule.height(),1.0,"rule thickness");
-                close_pt(rule.top()-title.bottom(),12.0,"heading to rule");
-                close_pt(first.top()-rule.bottom(),12.0,"rule to first field");
-                close_pt(first.left(),rule.left(),"rule/field left alignment");
-                close_pt(first.right(),rule.right(),"rule/field right alignment");
+                close_pt(first.top()-accent.bottom(),theme::SECTION_DIVIDER_GAP,
+                    "heading to first field");
                 close_pt(last.top()-first.bottom(),theme::SPACING,"ordinary inner field spacing");
                 if boxed{
                     let edge=12.0+theme::FRAME_STROKE_WIDTH;
                     close_pt(first.left()-outer.left(),edge,"boxed left inset");
                     close_pt(outer.right()-first.right(),edge,"boxed right inset");
                     close_pt(outer.bottom()-last.bottom(),edge,"boxed bottom inset");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_form_flow_has_one_rule_only_between_actual_groups(){
+        for spacing in [0.0,8.0,12.0]{
+            for group_count in [0usize,1,3]{
+                let ctx=test_context();
+                let mut groups=Vec::new();
+                let output=ctx.run(egui::RawInput::default(),|ctx|{
+                    egui::CentralPanel::default().show(ctx,|ui|{
+                        ui.set_width(520.0);
+                        ui.spacing_mut().item_spacing.y=spacing;
+                        let mut sections=ModalSectionFlow::default();
+                        for _ in 0..group_count{
+                            sections.begin(ui);
+                            let (group,_)=ui.allocate_exact_size(
+                                Vec2::new(ui.available_width(),36.0),Sense::hover());
+                            groups.push(group);
+                        }
+                    });
+                });
+                let mut rules=Vec::new();
+                for shape in &output.shapes{
+                    collect_modal_paint(&shape.shape,&mut rules,&mut Vec::new(),&mut Vec::new());
+                }
+                assert_eq!(rules.len(),group_count.saturating_sub(1),
+                    "one rule per actual boundary at spacing {spacing}");
+                for (pair,rule) in groups.windows(2).zip(rules){
+                    let (previous,next)=(pair[0],pair[1]);
+                    close_pt(rule.top()-previous.bottom(),theme::SECTION_DIVIDER_GAP,
+                        "previous group to section rule");
+                    close_pt(next.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP,
+                        "section rule to next group");
+                    close_pt(rule.left(),previous.left(),"rule left edge");
+                    close_pt(rule.right(),next.right(),"rule right edge");
                 }
             }
         }
@@ -1687,13 +1700,16 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
         let required=r#"
             card.add_enabled_ui(editable,|form|{
                 let delete_width=crate::button::registry_action_width(form,"삭제",ButtonRole::Danger,theme::SETTINGS_DISPATCH_ACTION_BUTTON_WIDTH);
+                let captions=["기본 단계","추가 단계"];
+                let preferred=crate::popup::measured_form_label_width(form.ctx(),captions,true);
+                crate::popup::measured_form_grid(form,preferred,60.0+delete_width+theme::SPACE_8,|form|{
                 for (index,row) in rows.iter_mut().enumerate(){
                     if row["active"]!=true{continue;}
                     form.push_id(("price-tier",index),|line|{
-                        let label=if index<3{"기본 단계"}else{"추가 단계"};
+                        let label=captions[usize::from(index>=3)];
                         let name=field(row,"name");
                         let missing=!price_tier_name_complete(&name);
-                        crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{
+                        crate::popup::modal_grid_row(line,FormLabel::required(label,missing),|line|{
                             let width=theme::SETTINGS_PRICE_TIER_NAME_WIDTH.min(
                                 (line.available_width()-delete_width-theme::SPACE_8).max(1.0));
                             let mut name=field(row,"name");
@@ -1717,7 +1733,7 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
         ("fn show_price_tiers(","fn other_price_tiers("),
         ("if index>=3&&crate::button::action_with_min_width(line,\"삭제\"","if index>=0&&crate::button::action_with_min_width(line,\"삭제\""),
         ("ButtonRole::Danger,true,delete_width).clicked()","ButtonRole::Danger,true,1.0).clicked()"),
-        ("crate::popup::modal_labeled_row_with_width(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{","other_row(line,FormLabel::required(label,missing),theme::MODAL_FORM_WIDE_LABEL_WIDTH,|line|{"),
+        ("crate::popup::modal_grid_row(line,FormLabel::required(label,missing),|line|{","other_row(line,FormLabel::required(label,missing),|line|{"),
     ]{
         let changed=settings.replace(from,to);
         assert_ne!(changed,settings,"missing SET-04 negative fixture: {from}");
@@ -1753,6 +1769,20 @@ fn shared_editor_footer_keeps_delete_left_and_save_right(){
                     let registry=["show_dispatch_locations","show_business_registry","show_channel_registry","show_sender_registry"].into_iter()
                         .any(|name|prefix.rsplit_once("fn ").is_some_and(|(_,body)|body.starts_with(&format!("{name}("))));
                     if registry && row_owner.is_match(prefix){continue;}
+                }
+                // This action detaches a draft-only sender from its client;
+                // it neither deletes a registered sender nor writes before Apply.
+                if name=="client_manager.rs" && &hit[1]=="row" && &hit[2]=="송하인 삭제"{
+                    let owner=prefix.rsplit_once("fn ").map(|(_,body)|body);
+                    let suffix=&production[hit.get(0).unwrap().end()..];
+                    let action=regex::Regex::new(r"^\s*,\s*true\s*\)\.clicked\(\)\s*\{\s*remove\s*=\s*Some\(index\);\s*\}").unwrap();
+                    if owner.is_some_and(|body|body.starts_with("dispatch_sender_fields(")
+                        &&body.contains("draft.get_mut(\"dispatchSenders\")")
+                        &&body.contains("Layout::right_to_left(Align::Center),|row|{"))
+                        &&action.is_match(suffix)
+                        &&suffix.split("fn ").next().is_some_and(|body|body.contains("let deleted=list.remove(index);")){
+                        continue;
+                    }
                 }
                 let slot=leading.find_iter(prefix).last()
                     .unwrap_or_else(||panic!("{name}: delete action must be in common footer: {}",&hit[2]));

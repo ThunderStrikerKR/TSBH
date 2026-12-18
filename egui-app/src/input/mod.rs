@@ -100,6 +100,10 @@ pub(crate) fn compact_text_field(
 /** Format domestic phone drafts without discarding unsupported input.
  * Preserve incomplete numbers, and do not reinterpret international numbers,
  * extensions or multiple contacts as a single domestic number. */
+pub(crate) fn contact_pair_missing(phone:&str,mobile:&str)->bool{
+    phone.trim().is_empty()&&mobile.trim().is_empty()
+}
+
 pub(crate) fn formatted_phone_input(raw:&str)->Option<String>{
     if !raw.chars().all(|c|c.is_ascii_digit()||matches!(c,'-'|'('|')'|'.'|'（'|'）'|'‐'|'‑'|'–'|'−')||c.is_whitespace()){
         return None;
@@ -795,8 +799,9 @@ pub(crate) fn fixed_hyphen_field(
 /// Editable registry cell: the grid already supplies the resting border.
 pub(crate) fn registry_text_field(ui:&mut Ui,value:&mut String,width:f32,margin:egui::Margin)->Response{
     let height=ui.max_rect().height();
+    let mut layouter=typography::registry_input_galley;
     let edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
-        margin).frame(false);
+        margin).frame(false).layouter(&mut layouter);
     allocate_singleline_field(ui,Vec2::new(width,height),edit,None)
 }
 
@@ -840,6 +845,8 @@ fn suggestion_text_field_inner(ui:&mut Ui,value:&mut String,width:f32,registry_m
     let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);
     let mut edit=singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,
         margin).frame(!inline).id(id);
+    let mut layouter=typography::registry_input_galley;
+    if inline{edit=edit.layouter(&mut layouter);}
     if !hint.is_empty(){edit=edit.hint_text(input_placeholder(hint));}
     if ime_guard{edit=edit.return_key(None::<egui::KeyboardShortcut>);}
     allocate_singleline_field_with_required(ui,Vec2::new(width,height),edit,required&&!inline)

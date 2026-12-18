@@ -82,7 +82,7 @@ pub async fn recognize_inbox_image(app: tauri::AppHandle, path: std::path::PathB
                 "png" => "image/png",
                 "jpg" | "jpeg" => "image/jpeg",
                 "bmp" => "image/bmp",
-                _ => return Err("PNG·JPG·BMP 이미지만 인식할 수 있습니다.".into()),
+                _ => return Err("PNG, JPG, BMP 이미지만 인식할 수 있습니다.".into()),
             };
             recognize_image_bytes(app, &bytes, &ext, mime, 0, 0)
         }

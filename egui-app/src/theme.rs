@@ -127,7 +127,8 @@ pub const MANUAL_ASSIGNMENT_STROKE_WIDTH:f32=1.25;
 const CARD_BORDER:Color32=DIVIDER;
 // Restore the original shared blue pointer feedback; focus stays independent.
 const BUTTON_HOVER_BG:Color32=Color32::from_rgb(47,62,74);
-const ACTIVE_NAVIGATION_BG:Color32=Color32::from_rgb(41,72,92);
+const TABLE_ROW_HOVER_BG:Color32=Color32::from_rgb(0x29,0x37,0x48);
+const ACTIVE_NAVIGATION_BG:Color32=Color32::from_rgb(0x32,0x49,0x62);
 const NAVIGATION_REST_TEXT:Color32=Color32::from_gray(204);
 // Strong pointer feedback belongs to controls, not the subdued table/sort tint.
 const BUTTON_HOVER_TINT:Color32=accent_with_alpha(BLUE_RGB,66);
@@ -271,6 +272,8 @@ pub const SETTINGS_OPERATOR_FIELD_WIDTH:f32=112.0;
 pub const SETTINGS_FORM_MAX_WIDTH:f32=760.0;
 pub const SETTINGS_REGISTRY_MAX_WIDTH:f32=1140.0;
 pub const SETTINGS_PRICE_TIER_NAME_WIDTH:f32=200.0;
+pub const SETTINGS_CLIENT_NAME_FIELD_WIDTH:f32=288.0;
+pub const SETTINGS_CLIENT_TAG_INPUT_WIDTH:f32=232.0;
 pub const SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH:f32=164.0;
 pub const SETTINGS_SENDER_POSTCODE_WIDTH:f32=106.0;
 // The common registry table owns account column growth and scroll geometry.
@@ -318,7 +321,8 @@ const RECEPTION_CLIENT_SUMMARY_BG: Color32 = TABLE_ROW_ALT_BG;
 const RECEPTION_CLIENT_SUMMARY_BORDER: Color32 = DIVIDER;
 // The 34pt title row still fully accommodates the standard "+ 새 주문"
 // button and other header controls without shortening their labels.
-pub const SECTION_HEADER_HEIGHT: f32 = 34.0;
+pub(crate) const JOINED_SELECTOR_OUTER_HEIGHT: f32 = 34.0;
+pub const SECTION_HEADER_HEIGHT: f32 = JOINED_SELECTOR_OUTER_HEIGHT;
 /// Structural section accent and heading row, shared with maximum form budgets.
 pub const MODAL_SECTION_TITLE_HEIGHT: f32 = 23.0;
 // Recipient navigator in a section title row: same segmented INPUT surface
@@ -519,11 +523,6 @@ pub const MODAL_SECTION_PADDING: f32 = SPACE_12;
 // Kept separate from frame padding so the layout role is explicit.
 #[cfg(test)]
 pub const MODAL_SECTION_HEADER_RULE_GAP: f32 = SECTION_DIVIDER_GAP;
-// Approved compact modal form row: label and editable value share one 36pt
-// line. No product-management-specific vertical label/input layout.
-pub const MODAL_FORM_LABEL_WIDTH: f32 = 80.0;
-// Wide form label role for localized captions such as 주 사용 입금계좌.
-pub const MODAL_FORM_WIDE_LABEL_WIDTH:f32=128.0;
 pub const MODAL_FORM_GRID_GAP:f32=SPACE_24;
 pub(crate) const REQUIRED_STAR_TEXT_SIZE:f32=21.0;
 pub(crate) const fn required_star_ink()->Color32{Color32::from_rgb(255,32,32)}
@@ -820,6 +819,7 @@ pub enum ButtonRole {
     ActiveNavigation,
     ManagementTab,
     ActiveManagementTab,
+    ActivePageTab,
     KakaoControl,
     ActiveKakaoControl,
 }
@@ -979,7 +979,7 @@ pub(crate) fn button_visual(
         ButtonRole::Navigation => (NAV_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ActiveNavigation => (NAV_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::ManagementTab => (MANAGEMENT_TAB_HEIGHT, RAISED, if enabled{NAVIGATION_REST_TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
-        ButtonRole::ActiveManagementTab => (MANAGEMENT_TAB_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
+        ButtonRole::ActiveManagementTab | ButtonRole::ActivePageTab => (MANAGEMENT_TAB_HEIGHT, ACTIVE_NAVIGATION_BG, if enabled{TEXT}else{DISABLED_ACTION_TEXT}, Stroke::NONE),
         ButtonRole::KakaoControl => (KAKAO_CONTROL_HEIGHT, Color32::TRANSPARENT, SECONDARY, Stroke::NONE),
         ButtonRole::ActiveKakaoControl => (KAKAO_CONTROL_HEIGHT, RAISED, TEXT, Stroke::new(FRAME_STROKE_WIDTH,BORDER)),
     };
@@ -1627,7 +1627,7 @@ pub(crate) struct HoverPalette {
 }
 
 pub(crate) const fn hover_palette()->HoverPalette {
-    HoverPalette{overlay:BUTTON_HOVER_TINT,row_fill:BUTTON_HOVER_BG,
+    HoverPalette{overlay:BUTTON_HOVER_TINT,row_fill:TABLE_ROW_HOVER_BG,
         light_fill:BUTTON_HOVER_LIGHT_BG,light_border:BUTTON_HOVER_LIGHT_BORDER}
 }
 
@@ -1661,11 +1661,18 @@ pub(crate) const fn primary_action_colors()->(Color32,Color32) {
 mod final_color_role_tests {
     use super::*;
     #[test]
-    fn navigation_selection_keeps_its_own_fill(){
+    fn navigation_selection_shares_one_fill_across_all_navigation_tabs(){
         let visual=|role|button_visual(role,VisualState::Normal,false);
         assert_eq!(visual(ButtonRole::ActiveNavigation).1,ACTIVE_NAVIGATION_BG);
         assert_eq!(visual(ButtonRole::Navigation).1,RAISED);
         assert_eq!(visual(ButtonRole::ActiveManagementTab).1,ACTIVE_NAVIGATION_BG);
+        assert_eq!(visual(ButtonRole::ActivePageTab).1,ACTIVE_NAVIGATION_BG);
+        assert_eq!(visual(ButtonRole::ActiveNavigation).1,visual(ButtonRole::ActivePageTab).1);
+        assert_eq!(ACTIVE_NAVIGATION_BG,Color32::from_rgb(0x32,0x49,0x62));
+        assert_eq!(visual(ButtonRole::ActivePageTab).1,visual(ButtonRole::ActiveManagementTab).1);
+        let general=visual(ButtonRole::ActiveManagementTab);
+        let page=visual(ButtonRole::ActivePageTab);
+        assert_eq!((page.0,page.2,page.3),(general.0,general.2,general.3));
         assert_ne!(visual(ButtonRole::ActiveNavigation).1,linked_preview_palette().fill);
     }
     #[test]
@@ -1689,7 +1696,7 @@ mod final_color_role_tests {
     #[test]
     fn interaction_and_message_roles_preserve_the_existing_palette() {
         let hover=hover_palette();
-        assert_eq!(hover.row_fill,Color32::from_rgb(47,62,74));
+        assert_eq!(hover.row_fill,Color32::from_rgb(0x29,0x37,0x48));
         assert_eq!(hover.overlay,Color32::from_rgba_unmultiplied_const(117,181,255,66));
         assert_eq!(hover.light_fill,Color32::from_rgb(143,197,255));
         assert_eq!(hover.light_border,Color32::from_rgb(35,103,174));

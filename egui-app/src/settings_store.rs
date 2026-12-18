@@ -392,7 +392,7 @@ pub fn data(operation:&str,filename:Option<&str>)->Result<Value,String>{
     }
     let write=matches!(operation,"backup"|"restore");
     if write && !writable_business(){
-        return Err("현재 운영 데이터는 읽기 전용입니다. 백업·복원 권한을 확인하세요.".into());
+        return Err("현재 운영 데이터는 읽기 전용입니다. 백업 및 복원 권한을 확인하세요.".into());
     }
     let path=if write{
         business_state::authorized_business_write_path()?

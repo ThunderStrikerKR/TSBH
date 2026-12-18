@@ -453,7 +453,7 @@ pub(crate) fn explorer_body(menu:&mut Ui,nodes:&[CategoryNode],index:&HashMap<&s
                             let summary=if id.is_empty(){String::new()}else{
                                 let count=totals.get(id).copied().unwrap_or(0);
                                 let children=child_counts.get(id).copied().unwrap_or(0);
-                                if children==0{format!("(상품 {count})")}else{format!("(상품 {count} · 하위 분류 {children})")}
+                                if children==0{format!("(상품 {count})")}else{format!("(상품 {count} / 하위 분류 {children})")}
                             };
                             let parent=index.get(id).map(|n|n.parent.as_str()).unwrap_or("");
                             category_tree::draggable_folder_row(row,category_tree::CategoryTreeRow{

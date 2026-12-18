@@ -48,8 +48,12 @@ fn client_account_choices(accounts:&[Value])->Vec<(String,String)>{
         )));
     choices
 }
+const CLIENT_EDITOR_LABELS:&[&str]=&[
+    "거래처명","기본주소","상세주소","검색 태그","가격 등급","결제 방식","주 사용 입금계좌","주 거래 사업자",
+];
+
 fn client_form_row<R>(ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R)->R{
-    crate::popup::modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,control)
+    crate::popup::modal_labeled_row(ui,label,control)
 }
 fn client_reference_picker(ui:&mut Ui,label:&str,selected:&str,choices:&[(String,String)])->String{
     let mut next=selected.to_owned();
@@ -63,12 +67,12 @@ fn client_reference_picker(ui:&mut Ui,label:&str,selected:&str,choices:&[(String
 }
 
 fn client_form_pair(ui:&mut Ui,draft:&mut Value,left:impl FnOnce(&mut Ui,&mut Value),right:impl FnOnce(&mut Ui,&mut Value)){
-    crate::popup::modal_form_pair(ui,draft,theme::MODAL_FORM_WIDE_LABEL_WIDTH,left,right);
+    crate::popup::modal_form_pair(ui,draft,left,right);
 }
 fn label_edit<'a>(ui:&mut Ui,draft:&mut Value,key:&str,label:impl Into<FormLabel<'a>>) {
     let mut input=field(draft,key).to_owned();
     use crate::settings_view::settings_layout::{self,FieldRow,FormTextRole};
-    let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else{FormTextRole::Full};
+    let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else if key=="name"{FormTextRole::ClientName}else{FormTextRole::Full};
     let response=settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false);
     if response.changed(){draft[key]=json!(input);}
 }
@@ -95,7 +99,7 @@ fn client_tier_complete(tier:&str,settings:&Value)->bool{
     tier=="special"||bando_data_access::price_tiers::active(settings,tier)
 }
 fn client_contact_complete(value:&Value)->bool{
-    ["phone","mobile"].iter().any(|key|!field(value,key).trim().is_empty())
+    !crate::input::contact_pair_missing(field(value,"phone"),field(value,"mobile"))
 }
 fn required_identity_complete(value:&Value)->bool{
     ["name","address"].iter().all(|key|!field(value,key).trim().is_empty())&&client_contact_complete(value)
@@ -106,15 +110,6 @@ fn dispatch_senders_complete(draft:&Value)->bool{
 }
 fn client_required_complete(draft:&Value,settings:&Value)->bool{
     required_identity_complete(draft)&&client_tier_complete(field(draft,"tier"),settings)&&dispatch_senders_complete(draft)
-}
-fn client_contact_fields(ui:&mut Ui,draft:&mut Value,show_required:bool){
-    if show_required{
-        let missing=!client_contact_complete(draft);
-        crate::ui_primitives::section_title(ui,FormLabel::required("연락처 정보",missing));
-    }
-    client_form_pair(ui,draft,
-        |left,value|label_edit(left,value,"phone","전화번호"),
-        |right,value|label_edit(right,value,"mobile","휴대폰번호"));
 }
 fn bool_edit(ui:&mut Ui,draft:&mut Value,key:&str,title:&str) {
     let mut selected=draft.get(key).and_then(Value::as_bool).unwrap_or(false);
@@ -620,20 +615,22 @@ impl ClientManager {
         }
     }
     fn search_tag_editor(&mut self,ui:&mut Ui,draft:&mut Value){
-        client_form_row(ui,"검색 태그",|controls|{
+        crate::popup::modal_grid_row(ui,"검색 태그",|controls|{
             controls.vertical(|panel|{
             crate::ui_layout::apply_spacing_role(panel,crate::ui_layout::SpacingRole::WorkflowDetail);
             let tags=client_search_tags::labels(draft);
-            let interaction=crate::ui_layout::tag_block_editor(panel,&tags,&mut self.tag_input,"검색 태그 입력");
+            let interaction=crate::ui_layout::tag_block_editor(panel,&tags,&mut self.tag_input,"검색 태그 입력",
+                 crate::ui_layout::TagBlockLayout::Compact);
             if interaction.changed{self.tag_notice=None;}
             if let Some(tag)=interaction.remove{
                 client_search_tags::remove(draft,&tag);
                 self.tag_notice=None;
             }
             if interaction.add{self.accept_tag_text(draft);}
-            let notice=self.tag_notice.as_deref().or_else(||
-                (!self.tag_input.trim().is_empty()).then_some("입력한 태그는 추가 버튼으로 등록하세요."));
-            crate::ui_layout::management_status_line(panel,notice,notice,false);
+            let notice=self.tag_notice.as_deref();
+            if notice.is_some(){
+                crate::ui_layout::management_status_line(panel,notice,notice,false);
+            }
             });
         });
     }
@@ -650,39 +647,38 @@ impl ClientManager {
         }
     }
 
-    fn address_fields(ui:&mut Ui,row:&mut Value,parts:&mut Option<crate::address_search_popup::AddressParts>,show_required:bool)->Option<crate::address_search_popup::AddressSearchPopup>{
-        use crate::settings_view::settings_layout::{address_detail,address_value,FieldRow};
-        use crate::address_search_popup::AddressParts;
-            address_value(ui,"우편번호",FieldRow::WidePage,field(row,"postcode"));
-            let mut address=parts.as_ref().map(|p|p.base.as_str()).unwrap_or_else(||field(row,"address"));
-            let required=show_required.then_some(address.trim().is_empty());
-            let (_,open)=crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address,required);
-            address_detail(ui,FieldRow::WidePage,row,parts.as_mut());
-            open.then(||AddressParts::chooser(parts.as_ref(),row))
+    fn editor_fields(&mut self,ui:&mut Ui,draft:&mut Value,show_required:bool) {
+        let labels=self.state.pointer("/settings/businessProfiles").and_then(Value::as_array)
+            .into_iter().flatten().filter(|business|{
+                let id=field(business,"id");
+                !id.is_empty()&&(business["active"].as_bool()!=Some(false)
+                    ||draft["businessAccountIds"].get(id).is_some())
+            }).map(|business|field(business,"name"));
+        let preferred=crate::popup::measured_form_label_width(ui.ctx(),
+            CLIENT_EDITOR_LABELS.iter().copied().chain(labels),true);
+        crate::popup::measured_form_grid(ui,preferred,100.0,|form|
+            self.editor_fields_in_grid(form,draft,show_required));
     }
 
-    fn editor_fields(&mut self,ui:&mut Ui,draft:&mut Value,show_required:bool) {
+    fn editor_fields_in_grid(&mut self,ui:&mut Ui,draft:&mut Value,show_required:bool) {
         crate::popup::modal_form_row_spacing(ui);
-        crate::ui_primitives::section_title(ui,"거래처 식별");
-        let label=FormLabel::required_if("거래처명",show_required.then_some(field(draft,"name").trim().is_empty()));
-        label_edit(ui,draft,"name",label);
-        self.search_tag_editor(ui,draft);
-        crate::ui_primitives::section_divider(ui);
+        let mut sections=crate::popup::ModalSectionFlow::default();
+        sections.begin(ui);
         let width=ui.available_width();
         let (_,manage_senders)=crate::ui_layout::fixed_row(ui,egui::vec2(width,theme::ACTION_STANDARD_HEIGHT),
             Layout::right_to_left(egui::Align::Center),|row|{
                 let open=crate::button::action(row,DISPATCH_SENDER_TITLE,ButtonRole::Standard,true).clicked();
                 row.with_layout(Layout::left_to_right(egui::Align::Center),|title|
-                    crate::ui_primitives::section_title(title,"거래처 주소 / 전화번호"));
+                    crate::ui_primitives::section_title(title,"거래처 정보"));
                 open
             });
         if manage_senders{self.dispatch_sender_edit=Some(DispatchSenderEdit::begin(draft));}
-        if let Some(popup)=Self::address_fields(ui,draft,&mut self.address_parts,show_required){
+        if let Some(popup)=Self::compact_contact_and_address(ui,draft,&mut self.address_parts,show_required,"client-registration-contact","거래처명",true){
             self.address_sender_id=None;
             self.address_popup=Some(popup);
         }
-        client_contact_fields(ui,draft,show_required);
-        crate::ui_primitives::section_divider(ui);
+        self.search_tag_editor(ui,draft);
+        sections.begin(ui);
         crate::ui_primitives::section_title(ui,"거래 조건");
         client_form_pair(ui,draft,|ui,draft|client_tier_edit(ui,draft,&self.state["settings"],show_required),client_payment_edit);
         let accounts=self.state.pointer("/settings/accounts")
@@ -719,7 +715,7 @@ impl ClientManager {
             let selected=field(draft,"defaultBusinessId");
             let next=client_reference_picker(ui,"주 거래 사업자",selected,&business_choices);
             if next!=selected{draft["defaultBusinessId"]=json!(next);}
-            crate::ui_primitives::section_divider(ui);
+            sections.begin(ui);
             crate::ui_primitives::section_title(ui,"사업자별 추천 계좌");
             let mut overrides=draft["businessAccountIds"].as_object().cloned().unwrap_or_default();
             for business in &businesses{
@@ -745,7 +741,7 @@ impl ClientManager {
             });
         });
         if field(draft,"tier")=="special" {
-            crate::ui_primitives::section_divider(ui);
+            sections.begin(ui);
             crate::ui_primitives::section_title(ui,"특수 / 예외 품목 단가");
             let mut remove=None;
             if let Some(overrides)=draft.get("overrides").and_then(Value::as_object) {
@@ -756,7 +752,7 @@ impl ClientManager {
                         // spacing while rendering only the monetary tail
                         // with the shared Consolas amount policy.
                         row.add(egui::Label::new(typography::inline_body_money(
-                            &format!("{label} · "),&format!("{price}원")
+                            &format!("{label} / "),&format!("{price}원")
                         )));
                         if crate::button::action(row,"예외 해제",ButtonRole::Quiet,true)
                             .clicked(){remove=Some(id.clone());}
@@ -822,7 +818,7 @@ impl ClientManager {
         let history=draft.get("history").and_then(Value::as_array)
             .cloned().unwrap_or_default();
         if !aliases.is_empty() || !history.is_empty() {
-            crate::ui_primitives::section_divider(ui);
+            sections.begin(ui);
             crate::button::collapsing_header("상품 별칭 / 변경 이력")
                 .show(ui,|ui|{
                 for alias in &aliases {
@@ -857,6 +853,58 @@ impl ClientManager {
         let allowed=self.editable();
         self.excel.show_review(ctx,area,gateway,allowed);
     }
+    fn compact_contact_and_address(
+        ui:&mut Ui,sender:&mut Value,parts:&mut Option<crate::address_search_popup::AddressParts>,
+        show_required:bool, row_id:&str, name_caption:&str, compact_name:bool,
+    )->Option<crate::address_search_popup::AddressSearchPopup>{
+        use crate::address_search_popup::AddressParts;
+        use crate::popup::{worksheet_labeled_grid,worksheet_labeled_grid_row};
+        let width=crate::popup::active_form_label_width(ui).unwrap_or_else(||
+            crate::popup::measured_form_label_width(ui.ctx(),[name_caption,"기본주소","상세주소"],true));
+        let mut fields=|body:&mut Ui|{
+            let name=FormLabel::required_if(name_caption,show_required.then_some(field(sender,"name").trim().is_empty()));
+            let contact_required=show_required.then_some(!client_contact_complete(sender));
+            crate::composite_reception::delivery_contact_row(body,row_id,name,contact_required,|line,index,width|{
+                let key=match index{0=>"name",2=>"mobile",_=>"phone"};
+                let mut value=field(sender,key).to_owned();
+                let response=if index==0{
+                    let width=if compact_name{width.min(theme::SETTINGS_CLIENT_NAME_FIELD_WIDTH)}else{width};
+                    crate::input::compact_text_field(line,&mut value,width,true)
+                }
+                    else{crate::input::phone_field(line,&mut value,width,None)};
+                if response.changed(){sender[key]=Value::String(value);}
+            });
+            let mut base=parts.as_ref().map(|parts|parts.base.as_str())
+                .unwrap_or_else(||field(sender,"address")).to_owned();
+            let label=FormLabel::required_if("기본주소",show_required.then_some(base.trim().is_empty()));
+            let open=worksheet_labeled_grid_row(body,label,width,|line|{
+                let button=theme::SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH;
+                let input=(line.available_width()-theme::RECIPIENT_LABEL_GAP-button).max(1.0);
+                crate::input::compact_text_field(line,&mut base,input,false);
+                crate::button::action_with_min_width(line,"주소 검색",ButtonRole::Standard,cfg!(windows),button).clicked()
+            });
+            worksheet_labeled_grid_row(body,"상세주소",width,|line|{
+                let mut empty=String::new();
+                let available=parts.is_some();
+                let detail=parts.as_mut().map(|parts|&mut parts.detail).unwrap_or(&mut empty);
+                let width=line.available_width();
+                if crate::input::compact_text_field(line,detail,width,available).changed(){
+                    if let Some(parts)=parts.as_ref(){parts.apply_detail(sender);}
+                }
+            });
+            open.then(||AddressParts::chooser(parts.as_ref(),sender))
+        };
+        if crate::popup::active_form_label_width(ui).is_some(){fields(ui)}
+        else{worksheet_labeled_grid(ui,width,fields)}
+    }
+
+    fn dispatch_sender_body_height(work_height:f32)->f32{
+        // One toolbar and room for two complete sender forms, even while empty.
+        let record=theme::ACTION_STANDARD_HEIGHT+3.0*theme::INPUT_HEIGHT+6.0*theme::SPACING;
+        let preferred=theme::ACTION_STANDARD_HEIGHT+2.0*record+theme::SPACE_8;
+        preferred.min(crate::popup::modal_editor_body_max_height(work_height))
+    }
+
     fn dispatch_sender_fields(&mut self,ui:&mut Ui,draft:&mut Value){
         use crate::address_search_popup::AddressParts;
         crate::popup::modal_form_row_spacing(ui);
@@ -886,24 +934,26 @@ impl ClientManager {
         }
         if let Some(list)=draft.get_mut("dispatchSenders").and_then(Value::as_array_mut){
             let mut remove=None;
+            let mut sections=crate::popup::ModalSectionFlow::default();
             for (index,sender) in list.iter_mut().enumerate(){
-                crate::ui_primitives::section_divider(ui);
+                sections.begin(ui);
                 ui.push_id(field(sender,"id").to_owned(),|ui|{
-                    ui.horizontal(|row|{
-                        row.label(format!("송하인 {}",index+1));
-                        if crate::button::action(row,"삭제",crate::theme::ButtonRole::Quiet,true).clicked(){
-                            remove=Some(index);
-                        }
-                    });
-                    let label=FormLabel::required("송하인명",field(sender,"name").trim().is_empty());
-                    label_edit(ui,sender,"name",label);
+                    let width=ui.available_width();
+                    crate::ui_layout::fixed_row(ui,egui::vec2(width,theme::ACTION_STANDARD_HEIGHT),
+                        Layout::right_to_left(Align::Center),|row|{
+                            if crate::button::action(row,"송하인 삭제",ButtonRole::Danger,true).clicked(){
+                                remove=Some(index);
+                            }
+                            row.with_layout(Layout::left_to_right(Align::Center),|left|{
+                                crate::ui_primitives::section_title(left,format!("송하인 {}",index+1).as_str());
+                            });
+                        });
                     let id=field(sender,"id").to_owned();
                     let parts=self.sender_addresses.entry(id.clone()).or_insert_with(||AddressParts::restore(sender));
-                    if let Some(popup)=Self::address_fields(ui,sender,parts,true){
+                    if let Some(popup)=Self::compact_contact_and_address(ui,sender,parts,true,"client-dispatch-sender-contact","이름",false){
                         self.address_sender_id=Some(id);
                         self.address_popup=Some(popup);
                     }
-                    client_contact_fields(ui,sender,true);
                 });
             }
             if let Some(index)=remove{
@@ -918,12 +968,12 @@ impl ClientManager {
         let enabled=editable&&!address_open;
         let mut cancel=false;
         let mut apply=false;
-        let width=crate::popup::modal_wide_content_width(work_area.width());
+        let width=crate::popup::modal_bounded_content_width(work_area.width(),740.0);
         crate::popup::nested_modal_window(ctx,DISPATCH_SENDER_TITLE,DISPATCH_SENDER_WINDOW,work_area)
             .default_width(width).min_width(width).max_width(width).show(ctx,|ui|{
                 crate::popup::modal_flow_workspace(ui,|workspace|{
                     cancel=workspace.header(DISPATCH_SENDER_TITLE,"취소",!address_open);
-                    workspace.scroll_region("client-dispatch-sender-fields",crate::popup::modal_editor_body_max_height(work_area.height()),|body|{
+                    workspace.fixed_form_region("client-dispatch-sender-fields",Self::dispatch_sender_body_height(work_area.height()),|body|{
                         body.add_enabled_ui(enabled,|form|self.dispatch_sender_fields(form,draft));
                     });
                     workspace.footer_single(|actions|{
@@ -1311,18 +1361,22 @@ mod client_inline_form_tests{
 
     #[test]
     fn client_form_labels_and_input_controls_share_rows(){
-        for width in [840.0,420.0]{
+        for width in [840.0,320.0]{
             let ctx=crate::ui_test_support::test_context();
             let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,500.0));
             let mut draft=json!({"name":"합성 거래처","address":"합성 주소","phone":"02-0000-0000","mobile":""});
             crate::ui_test_support::begin_component_geometry();
             let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
-                    label_edit(ui,&mut draft,"name","거래처명");
-                    label_edit(ui,&mut draft,"address","주소");
-                    client_form_pair(ui,&mut draft,
-                        |left,draft|label_edit(left,draft,"phone","전화번호"),
-                        |right,draft|label_edit(right,draft,"mobile","휴대폰번호"));
+                    let labels=["거래처명","주소","전화번호","휴대폰번호"];
+                    let preferred=crate::popup::measured_form_label_width(ui.ctx(),labels,false);
+                    crate::popup::measured_form_grid(ui,preferred,100.0,|form|{
+                        label_edit(form,&mut draft,"name",labels[0]);
+                        label_edit(form,&mut draft,"address",labels[1]);
+                        client_form_pair(form,&mut draft,
+                            |left,draft|label_edit(left,draft,"phone",labels[2]),
+                            |right,draft|label_edit(right,draft,"mobile",labels[3]));
+                    });
                 });
             });
             let samples=crate::ui_test_support::finish_component_geometry(screen);

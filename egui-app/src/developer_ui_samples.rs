@@ -89,7 +89,7 @@ fn build_samples(state: &mut Value) -> Result<(), String> {
         let second = &available[n * 2 + 1];
         let group_id = format!("test-ui-ship-{suffix}");
         let model_id = format!("test-ui-model-{suffix}");
-        let model_name = format!("[TEST] 모델군 {suffix} · {} / {}",
+        let model_name = format!("[TEST] 모델군 {suffix} / {} / {}",
             tags[n % tags.len()], first.2.split('/').next().unwrap_or(&first.2).trim());
         if existing_names.contains(&model_name.to_lowercase())
             || state["settings"]["colorGuidanceGroups"].get(&model_id).is_some()
@@ -117,11 +117,11 @@ fn build_samples(state: &mut Value) -> Result<(), String> {
         let rule = |version: String, at: String, fees: Value| json!({
             "version":version,"at":at,"fees":fees,
             "maxBundle":4,"maxConfirmed":true,"perItem":Value::Null,
-            "notes":format!("[TEST] 배송그룹 {suffix} · UI 목록 및 기준 이력 확인용")
+            "notes":format!("[TEST] 배송그룹 {suffix} / UI 목록 및 기준 이력 확인용")
         });
         let current = rule(current_version.clone(), current_at.clone(), fees);
         let old = rule(format!("test-ui-ship-rate-{suffix}-v1"),old_at,old_fees);
-        let shipping_name = format!("[TEST] 배송그룹 {suffix} · {}",tags[n % tags.len()]);
+        let shipping_name = format!("[TEST] 배송그룹 {suffix} / {}",tags[n % tags.len()]);
         if state["shipping"]["groups"].as_array().is_some_and(|groups|
             groups.iter().any(|g| field(g, "name") == shipping_name))
         {
@@ -147,7 +147,7 @@ fn build_samples(state: &mut Value) -> Result<(), String> {
         let client_id = format!("test-ui-client-{suffix}");
         unique_append(state, "clients", json!({
             "id":client_id,
-            "name":format!("[TEST] 가상 거래처 {suffix} · {}",tags[n % tags.len()]),
+            "name":format!("[TEST] 가상 거래처 {suffix} / {}",tags[n % tags.len()]),
             "displayName":format!("테스트 납품처 {suffix}"),
             "shortNames":format!("가상{suffix}, 테스트거래처{suffix}"),
             "identifiers":format!("UI-SAMPLE-C{suffix}"),

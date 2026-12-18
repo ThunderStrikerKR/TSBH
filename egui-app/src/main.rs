@@ -2818,7 +2818,7 @@ impl BandoEgui {
                 row.working_version!=pending.working_version ||
                 row.pricing_preview!=pending.price_snapshot
             ){
-                Some("발주서 수정·운영 저장·견적 상태가 변경되어 이전 계산을 적용하지 않았습니다.")
+                Some("발주서 수정, 운영 저장, 견적 상태가 변경되어 이전 계산을 적용하지 않았습니다.")
             }else{None};
             if stale_reason.is_some() {
                 // Never overwrite a newer receipt or employee edit.
@@ -4255,7 +4255,7 @@ impl BandoEgui {
                        self.drafts.iter().find(|row|row.id==id)
                    ).and_then(|row|row.client_id.as_deref()) !=client_id.as_deref() {
                     self.source_save_error=Some(
-                        "수동 분류 중 원문·접수 유형·거래처가 변경되어 적용하지 않았습니다.".into()
+                        "수동 분류 중 원문, 접수 유형, 거래처가 변경되어 적용하지 않았습니다.".into()
                     );
                     return;
                 }
@@ -4993,11 +4993,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     // then scroll within the same surface for additional orders.
                     crate::popup::modal_nested_role_frame(crate::popup::ModalNestedRole::RecipientChecklist)
                         .show(ui,|panel|{
-                            crate::scrollbar::scroll_area(crate::scrollbar::ScrollAxes::Vertical)
-                                .max_height(list_height)
-                                .auto_shrink([false,false])
-                                .id_salt("order-vat-select-recipients")
-                                .show(panel,|list|{
+                            crate::scrollbar::fixed_result_viewport(panel,"order-vat-select-recipients",list_height,|list|{
                                     // The row height already includes all vertical
                                     // breathing room; egui's default item gap would
                                     // otherwise clip the 10th entry and show only ~8.
@@ -5008,7 +5004,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         let name=reception_service::text(recipient,"name");
                                         let mut checked=dialog.recipients.contains(id);
                                         let label=format!(
-                                            "{} · {}",index+1,
+                                            "{} / {}",index+1,
                                             if name.is_empty(){"수취인 확인"}else{name}
                                         );
                                         if crate::checkbox::checkbox_list_row(
@@ -5096,7 +5092,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                 crate::ui_primitives::section_divider(body);
                                 for (index,event) in receipt.edit_history.iter().enumerate().rev(){
                                     crate::button::collapsing_header(format!(
-                                        "수정 {} · {}",index+1,
+                                        "수정 {} / {}",index+1,
                                         event["at"].as_str().unwrap_or("")
                                     )).show(body,|history|{
                                         history.label(typography::field_label("수정 전"));
@@ -6493,7 +6489,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             // slot. The checkbox never consumes the heading's
                             // leading edge or gets pushed outside its clip.
                             toolbar.add(crate::ui_primitives::truncated_label(
-                                typography::subsection_heading("인식된 텍스트 · 직접 수정")
+                                typography::subsection_heading("인식된 텍스트 수정")
                             ));
                             let mut changed=false;
                             toolbar.with_layout(
@@ -8503,7 +8499,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         intake.add_space(theme::SPACE_8);
                         if inbox_path.is_none(){
                             if inbox_load_error.is_none(){
-                                let message=if inbox_loaded{"설정 · 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."}
+                                let message=if inbox_loaded{"설정의 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."}
                                     else{"저장된 수신 폴더 설정을 확인하고 있습니다."};
                                 crate::composite_reception::intake_description(intake,message);
                             }
@@ -8517,7 +8513,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         }
                                     }else{
                                         crate::composite_reception::intake_description(
-                                            intake,&format!("{label} · {}개 · 인식할 파일 선택",files.len())
+                                            intake,&format!("{label}: {}개 / 인식할 파일 선택",files.len())
                                         );
                                         folder_file_requested=crate::table::received_file_table(
                                             intake,files.map(|file|(file.key.as_str(),file.file_name())),folder_can_choose
@@ -8525,7 +8521,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     }
                                 }else{
                                     crate::composite_reception::intake_description(
-                                        intake,&format!("{label} · 수신 폴더 확인 중…")
+                                        intake,&format!("{label}: 수신 폴더 확인 중…")
                                     );
                                 }
                             }else{
@@ -8534,7 +8530,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             }
                         }else if !folder_retry_available&&inbox_load_error.is_none(){
                             crate::composite_reception::intake_description(intake,
-                                "판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG·JPG·BMP를 지원합니다.");
+                                "판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG, JPG, BMP를 지원합니다.");
                         }
                         intake.add_space(theme::SPACE_8);
                         }
@@ -9155,7 +9151,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     highlighted,fields.map(|field|required.contains(id,field)),
                                     fields.map(|field|self.confirmed_cell.as_ref().is_some_and(|e|
                                         e.target.selection.shipment_id==ship.id && e.cell.target.recipient_id==id &&
-                                        e.cell.target.item_id.is_none() && e.cell.target.field==field)));
+                                        e.cell.target.item_id.is_none() && e.cell.target.field==field))).with_delivery_contact_requirement(confirmed_editable);
                                 let responses=crate::composite_reception::reception_recipient_fields_with_search(
                                     contents,&mut name,&mut address,&mut mobile,
                                     &mut phone,&mut note,recipient_highlights,Some((crate::delivery_information::split(&ship.recipient),false))).0;
@@ -10034,7 +10030,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                     let recipient_highlights=crate::highlight::FieldHighlights::new(
                                         active_fields,["name","address","mobile","phone","note"].map(|field|required.contains(recipient_id,field)),
                                         ["name","address","mobile","phone","note"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
-                                            e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field)));
+                                            e.target.recipient_id==recipient_id && e.target.item_id.is_none() && e.target.field==field))).with_delivery_contact_requirement(editable);
                                     let (responses,search_clicked,base_hovered) = crate::composite_reception::reception_recipient_fields_with_search(
                                         fields, &mut name, &mut address, &mut mobile,
                                         &mut phone, &mut note, recipient_highlights,
@@ -11291,7 +11287,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             ("같은 최초 발주서의 묶음 선택",None)
                                         ]));
                                     let previous=target.clone();
-                                    crate::popup::modal_labeled_row_with_width(ui,"다시 묶을 대상",112.0,|line|{
+                                    crate::popup::modal_labeled_row(ui,"다시 묶을 대상",|line|{
                                         crate::dropdown::management_dropdown_values(
                                             line,&caption,
                                             line.available_width().max(1.0),!applying,
@@ -12680,10 +12676,10 @@ fn main() -> eframe::Result<()> {
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recover-preview-records"){
         let args:Vec<_>=std::env::args_os().skip(2).collect();
         if args.len()!=1{
-            startup_failure("접수·학습 백업 파일 이름을 하나 지정하세요.","invalid recovery arguments");
+            startup_failure("접수 및 학습 백업 파일 이름을 하나 지정하세요.","invalid recovery arguments");
         }
         if cfg!(debug_assertions)&&!business_state::test_launch(){
-            startup_failure("개발 실행에서는 운영 접수·학습 DB를 복구할 수 없습니다.","debug recovery rejected");
+            startup_failure("개발 실행에서는 운영 접수 및 학습 DB를 복구할 수 없습니다.","debug recovery rejected");
         }
         // Bind the existing operating authority without invoking normal
         // startup migrations or workers.
@@ -12693,16 +12689,16 @@ fn main() -> eframe::Result<()> {
         match preview_store::PreviewStore::recover_learning_records(&args[0]){
             Ok(counts)=>{
                 let message=format!("이미지 인식 학습 {}건, 접수 정정 {}건, 이미지 접수 기록 {}건을 복구했습니다. 기존 발주서와 이미지 파일은 변경하지 않았습니다.",counts["ocr"],counts["audit"],counts["receipts"]);
-                rfd::MessageDialog::new().set_title("접수·학습 기록 복구 완료").set_description(message).show();
+                rfd::MessageDialog::new().set_title("접수 및 학습 기록 복구 완료").set_description(message).show();
             },
-            Err(_)=>startup_failure("접수·학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),
+            Err(_)=>startup_failure("접수 및 학습 기록을 복구하지 못했습니다. 다른 실행을 종료하고 백업 및 기존 DB 상태를 확인하세요.","record recovery rejected"),
         }
         return Ok(());
     }
     #[cfg(windows)]
     let _preview_process_access=match preview_store::PreviewStore::process_access(){
         Ok(lock)=>lock,
-        Err(_)=>startup_failure("접수·학습 DB 복구 작업 또는 저장 폴더 상태를 확인하세요.","preview admission rejected"),
+        Err(_)=>startup_failure("접수 및 학습 DB 복구 작업 또는 저장 폴더 상태를 확인하세요.","preview admission rejected"),
     };
     // Connect to an existing operating v2 DB before starting workers.
     // Debug builds do not auto-discover it. No DB is created here.

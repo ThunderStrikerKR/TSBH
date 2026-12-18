@@ -242,10 +242,10 @@ fn verify_orders<'a>(payload:&'a Value,catalogs:&FrozenCatalogs<'a>,
     }else{
         let validation=date(&payload["validationFrom"]).ok_or("검증 시작 시각 누락")?;
         let as_of=date(&payload["evaluationAsOf"]).ok_or("검증 종료 시각 누락")?;
-        if validation>=as_of{return Err("학습·검증 시각 순서 오류".into());}
+        if validation>=as_of{return Err("학습 및 검증 시각 순서 오류".into());}
         let calibration=if require_calibration||payload.get("calibrationFrom").is_some(){
             let from=date(&payload["calibrationFrom"]).ok_or("보정 시작 시각 누락")?;
-            if from>=validation{return Err("학습·보정·검증 시각 순서 오류".into());}
+            if from>=validation{return Err("학습, 보정, 검증 시각 순서 오류".into());}
             Some(from)
         }else{None};
         (calibration,Some(validation),as_of)

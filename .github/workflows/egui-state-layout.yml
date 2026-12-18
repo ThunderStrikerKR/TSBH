@@ -6,6 +6,11 @@ on:
       - 'egui-app/src/**'
       - 'scripts/check-egui-state-layout.mjs'
       - 'scripts/check-egui-shared-ui.mjs'
+      - 'scripts/check-ui-middle-dot.mjs'
+      - 'crates/**'
+      - 'src/**'
+      - 'src-tauri/src/**'
+      - 'src-tauri/resources/**'
       - '.github/workflows/egui-state-layout.yml'
 permissions:
   contents: read
@@ -27,6 +32,9 @@ jobs:
         run: |
           node -e 'const major = Number(process.versions.node.split(".")[0]); console.log(process.version); if (![22, 24].includes(major)) process.exit(1)'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Reject middle dots in application text
+        run: node scripts/check-ui-middle-dot.mjs
+
       - name: Report conditional layout allocations for rendered geometry review
         env:
           UI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

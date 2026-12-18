@@ -674,6 +674,39 @@ fn remote_for<'a>(rows:&'a [RemoteRow],recipient:&Value)
 
 pub(crate) fn project_dispatch_rows(rows:&mut Value,order:&Value){
     let Some(rows)=rows.as_array_mut()else{return;};
+    let resolved_rows=list(order,"recipients");
+    if resolved_rows.iter().any(|r|r["dispatchSplitFrom"].is_string()){
+        let original=rows.clone();
+        let split_sources=resolved_rows.iter().filter_map(|r|r["dispatchSplitFrom"].as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let mut projected=Vec::new();
+        for resolved in resolved_rows{
+            let id=text(resolved,"id");
+            let previous=original.iter().find(|r|text(r,"id")==id);
+            let source=text(resolved,"dispatchSplitFrom");
+            let template=previous.or_else(||original.iter().find(|r|!source.is_empty()&&text(r,"id")==source));
+            let Some(template)=template else{continue;};
+            let mut row=template.clone();
+            if split_sources.contains(id)||!source.is_empty(){
+                row["id"]=resolved["id"].clone();
+                if !source.is_empty(){row["dispatchSplitFrom"]=resolved["dispatchSplitFrom"].clone();}
+                row["items"]=json!(list(resolved,"items").iter().map(|item|
+                    list(template,"items").iter().find(|candidate|candidate["id"]==item["id"])
+                        .unwrap_or(item).clone()).collect::<Vec<_>>());
+                for key in ["shippingCharges","shippingCharge","actualFreight","fulfillmentMethod","quickDelivery"]{
+                    if let Some(fields)=row.as_object_mut(){
+                        if let Some(value)=resolved.get(key){fields.insert(key.into(),value.clone());}
+                        else{fields.remove(key);}
+                    }
+                }
+            }
+            projected.push(row);
+        }
+        for old in original{
+            if !projected.iter().any(|r|r["id"]==old["id"]){projected.push(old);}
+        }
+        *rows=projected;
+    }
     for row in rows{
         let Some(resolved)=list(order,"recipients").iter().find(|r|text(r,"id")==text(row,"id"))else{continue;};
         // The native quote already normalized the actual direct handover
@@ -702,6 +735,32 @@ pub(crate) fn project_dispatch_rows(rows:&mut Value,order:&Value){
         }
     }
 }
+fn project_dispatch_model(model:&mut Value,order:&Value){
+    // A newly split quote must not replace the worksheet's trusted source rows.
+    let rows=list(model,"rows");
+    if list(order,"recipients").iter().any(|r|
+        r["dispatchSplitFrom"].is_string()&&!rows.iter().any(|old|old["id"]==r["id"])){
+        return;
+    }
+    project_dispatch_rows(&mut model["rows"],order);
+    let mut moved=std::collections::HashMap::new();
+    for row in model["rows"].as_array().into_iter().flatten(){
+        let Some(source)=row["dispatchSplitFrom"].as_str()else{continue;};
+        for item in list(row,"items"){
+            if let Some(item)=item["id"].as_str(){
+                moved.insert((source.to_owned(),item.to_owned()),row["id"].clone());
+            }
+        }
+    }
+    if let Some(assignments)=model["assignments"].as_object_mut(){
+        for assignment in assignments.values_mut(){
+            if let Some(target)=moved.get(&(text(assignment,"recipientId").to_owned(),text(assignment,"itemId").to_owned())){
+                assignment["recipientId"]=target.clone();
+            }
+        }
+    }
+}
+
 // Read-only preview from the SAME native quote as the intake pane.
 // No arithmetic or default tariff is calculated in the worksheet renderer.
 fn manual_view_quote(
@@ -720,7 +779,7 @@ fn manual_view_quote(
         else{list(&state,"clients").iter().find(|client|text(client,"id")==id)?};
     crate::gateway::rules::resolve_reception_sales_channel(&state,&mut updated,client).ok()?;
     crate::gateway::rules::resolve_reception_dispatch(&state,&mut updated).ok()?;
-    project_dispatch_rows(&mut model["rows"],&updated);
+    project_dispatch_model(model,&updated);
     let updated=&updated;
     let inputs=price_input_snapshot(updated);
     let basis=crate::pricing_basis::snapshot(&state,client,updated);
@@ -728,12 +787,12 @@ fn manual_view_quote(
         quote.get("manualViewInput")==Some(&inputs) &&
         quote.get("manualViewBasis")==Some(&basis)
     ){
-        project_dispatch_rows(&mut model["rows"],&previous["order"]);
+        project_dispatch_model(model,&previous["order"]);
         return Some(previous.clone());
     }
     let mut quote=gateway.calculate_reception_edit_quote(
         json!({"order":updated,"state":&state,"client":client})).ok()?;
-    project_dispatch_rows(&mut model["rows"],&quote["order"]);
+    project_dispatch_model(model,&quote["order"]);
     quote["orderId"]=order["id"].clone();
     quote["manualViewInput"]=inputs;
     quote["manualViewBasis"]=basis;
@@ -1305,7 +1364,7 @@ pub(crate) fn apply_inline_with_selection(
             "recipientId":change.recipient_id
         });
     }
-    if let Some(quoted)=quote.as_ref(){project_dispatch_rows(&mut model["rows"],&quoted["order"]);project_dispatch_rows(&mut updated["recipients"],&quoted["order"]);}
+    if let Some(quoted)=quote.as_ref(){project_dispatch_model(&mut model,&quoted["order"]);project_dispatch_rows(&mut updated["recipients"],&quoted["order"]);}
     Ok(Event::Applied{
         order_id:source.id.clone(),raw:source.raw.clone(),
         order_type:source.order_type.clone(),client_id:source.client_id.clone(),
@@ -2203,7 +2262,7 @@ impl ManualWorkspace {
                     }
                 }else{(None,None)};
                 let mut model=model;
-                if let Some(quoted)=quote.as_ref(){project_dispatch_rows(&mut model["rows"],&quoted["order"]);project_dispatch_rows(&mut order["recipients"],&quoted["order"]);}
+                if let Some(quoted)=quote.as_ref(){project_dispatch_model(&mut model,&quoted["order"]);project_dispatch_rows(&mut order["recipients"],&quoted["order"]);}
                 Ok(Outcome::Applied{
                     order,model,assignment_order:keys,quote,quote_error
                 })
@@ -2375,7 +2434,7 @@ impl ManualWorkspace {
                             crate::ui_layout::geometry::reserve_min_height(status,theme::MODAL_MASTER_WORKSPACE_TOOLBAR_HEIGHT);
                             crate::ui_layout::apply_spacing_role(status,crate::ui_layout::SpacingRole::Toolbar);
                             if self.direct_input{
-                                status.label(typography::caption("직접 입력 · 발주 원문 없음"))
+                                status.label(typography::caption("직접 입력 / 발주 원문 없음"))
                             }else{
                                 status.label(typography::caption(
                                     &format!("미배정 원문: {header_unassigned}개")
@@ -2625,7 +2684,7 @@ impl ManualWorkspace {
                                                             let recipient_highlights=crate::highlight::FieldHighlights::new(
                                                                 active_fields,[false;5],recipient_keys.map(|field|
                                                                     index==self.selected_recipient && self.selected_item.is_none()
-                                                                    &&self.selected_field==field&&self.cell_editor_open()));
+                                                                    &&self.selected_field==field&&self.cell_editor_open())).with_delivery_contact_requirement(!busy);
                                                             let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search(
                                                                 fields,&mut name,&mut address,
                                                                 &mut mobile,&mut phone,&mut note,
@@ -3481,7 +3540,7 @@ impl ManualWorkspace {
                 .and_then(|index|rows.get(index))
                 .and_then(|row|remote_for(&self.remote_rows,row))
                 .and_then(|result|result.as_ref().err())
-                .map(|error|format!("도서/산간 판정 실패 · {}",
+                .map(|error|format!("도서/산간 판정 실패 / {}",
                     crate::user_error::display("reception.remote",error)))
         });
         if self.selected_field!="product" || self.selected_item.is_none(){

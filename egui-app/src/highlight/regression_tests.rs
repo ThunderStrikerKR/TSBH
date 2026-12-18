@@ -326,7 +326,7 @@ fn highlight_invariance_open_dropdown_options_and_tag_controls(){
                 dropdown_options(ui);
                 crate::dropdown::management_dropdown_option(ui,&mut selected,"a","선택 항목");
                 crate::dropdown::management_dropdown_option(ui,&mut selected,"b","다른 항목");
-                crate::ui_layout::tag_block_editor(ui,&tags,&mut entry,"검색 태그 입력");
+                crate::ui_layout::tag_block_editor(ui,&tags,&mut entry,"검색 태그 입력",crate::ui_layout::TagBlockLayout::Standard);
                 crate::button::action(ui,"적용",theme::ButtonRole::Standard,true);
             });
         });

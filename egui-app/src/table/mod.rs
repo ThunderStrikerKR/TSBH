@@ -1344,9 +1344,9 @@ fn group_product_preview(ui:&Ui,names:&[String],available_width:f32)->String{
     };
     let mut visible=names[0].clone();
     for shown in 1..=names.len(){
-        let mut candidate=names[..shown].join(" · ");
+        let mut candidate=names[..shown].join(" / ");
         if shown<names.len(){
-            candidate.push_str(&format!(" · 외 {}개",names.len()-shown));
+            candidate.push_str(&format!(" / 외 {}개",names.len()-shown));
         }
         if fits(&candidate){
             visible=candidate;
@@ -1354,7 +1354,7 @@ fn group_product_preview(ui:&Ui,names:&[String],available_width:f32)->String{
             // Even an unusually long first name cannot hide the remaining
             // member count outside the clipping rectangle.
             let suffix=if names.len()>1 {
-                format!(" · 외 {}개",names.len()-1)
+                format!(" / 외 {}개",names.len()-1)
             }else{String::new()};
             let mut first=names[0].clone();
             let shortened=loop {
@@ -1403,16 +1403,6 @@ fn paint_management_text_cell_with_state(
     let color=typography::management_table_cell_color_with_state(role,state);
     let galley=typography::management_table_cell_galley_with_state(ui,text,role,state);
     paint_management_caption(ui,content,visible,full,galley,color,align,id,shortened);
-}
-
-/// Sender location ownership uses the existing half-row content slot, not
-/// the inset of a standard data column.
-pub(crate) fn sender_location_owner_status(ui:&Ui,left:Rect,width:f32,status:&str,id:impl std::hash::Hash){
-    let rect=Rect::from_min_max(
-        egui::pos2(left.right()+theme::SPACE_8,left.top()),
-        egui::pos2((left.left()+width).max(left.right()+theme::SPACE_8),left.bottom()));
-    paint_management_text_cell(ui,rect,status,status,typography::ManagementTableCellRole::Muted,
-        egui::Align2::RIGHT_CENTER,id,false);
 }
 
 /// Semantic status labels use the same text size, alignment, clipping and

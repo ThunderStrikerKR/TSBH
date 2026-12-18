@@ -31,18 +31,27 @@ impl States{
 /// The editor owns the surface when a required cell is actively edited.
 #[derive(Clone,Copy)]
 pub(crate) struct FieldHighlights<const N:usize>{
-    linked:[bool;N],required:[bool;N],editing:[bool;N],
+    linked:[bool;N],required:[bool;N],editing:[bool;N],show_delivery_contact_requirement:bool,
 }
 impl<const N:usize> From<[bool;N]> for FieldHighlights<N>{
     fn from(linked:[bool;N])->Self{Self::new(linked,[false;N],[false;N])}
 }
 impl<const N:usize> FieldHighlights<N>{
     pub(crate) fn new(linked:[bool;N],required:[bool;N],editing:[bool;N])->Self{
-        Self{linked,required,editing}
+        Self{linked,required,editing,show_delivery_contact_requirement:false}
     }
     // Item cells can retain an outer semantic cell and an inset editor.
     // Recipient editors occupy the same rectangle as the read-only field.
     pub(crate) fn editor_owns(self,index:usize)->bool{self.required[index]&&self.editing[index]}
+    pub(crate) fn with_delivery_contact_requirement(mut self,show:bool)->Self{
+        self.show_delivery_contact_requirement=show;
+        self
+    }
+    pub(crate) fn shows_delivery_contact_requirement(self)->bool{self.show_delivery_contact_requirement}
+    pub(crate) fn without_required(mut self,index:usize)->Self{
+        self.required[index]=false;
+        self
+    }
     pub(crate) fn without_field_marks(mut self,index:usize)->Self{
         self.required[index]=false;
         self.linked[index]=false;
@@ -163,11 +172,11 @@ impl Geometry{
 }
 pub(crate) fn button_geometry(role:theme::ButtonRole)->Geometry{
     use theme::ButtonRole::{
-        Navigation, ActiveNavigation, ManagementTab, ActiveManagementTab, KakaoControl,
+        Navigation, ActiveNavigation, ManagementTab, ActiveManagementTab, ActivePageTab, KakaoControl,
         ActiveKakaoControl,
     };
     match role{
-        Navigation|ActiveNavigation|ManagementTab|ActiveManagementTab=>Geometry::Navigation,
+        Navigation|ActiveNavigation|ManagementTab|ActiveManagementTab|ActivePageTab=>Geometry::Navigation,
         KakaoControl|ActiveKakaoControl=>Geometry::Compact,
         _=>Geometry::Control,
     }
@@ -344,6 +353,8 @@ mod tests{
     #[test]
     fn semantic_highlight_roles_keep_distinct_state_colors(){
         assert_eq!(palette(Role::Hover).stroke.unwrap().width,2.0);
+        assert_eq!(palette(Role::RowHover).fill,Some(Color32::from_rgb(0x29,0x37,0x48)));
+        assert_eq!(palette(Role::RowHover).stroke,None);
         assert_eq!(palette(Role::LightHover).fill,Some(theme::hover_palette().light_fill));
         assert_eq!(palette(Role::LightHover).ink,Some(theme::primary_action_colors().1));
         assert_eq!(palette(Role::DropHovered).fill,palette(Role::Hover).fill);

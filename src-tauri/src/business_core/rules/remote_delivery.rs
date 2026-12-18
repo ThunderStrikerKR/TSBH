@@ -199,7 +199,7 @@ pub(super) fn normalize_applied_input(payload: &Value) -> Result<Value, String> 
     let shipment = super::req(payload, "shipment")?;
     let order = super::req(payload, "order")?;
     let checked = resolve_shipment(recipient, shipment, order)?["checked"]
-        .as_bool().ok_or("도서·산간 운임 적용 상태를 확인하세요.")?;
+        .as_bool().ok_or("도서/산간 운임 적용 상태를 확인하세요.")?;
     let input = super::req(payload, "appliedCharge")?;
     if input.is_null() {
         return Ok(json!({"baseCharge": Value::Null}));

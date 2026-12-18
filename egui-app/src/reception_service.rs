@@ -410,19 +410,19 @@ pub fn remote_delivery_notice(decision:&Value)->Option<String>{
         .unwrap_or("주소 기준 미확정");
     let reason=decision.get("reason").and_then(Value::as_str).unwrap_or("");
     let evidence=if reason.is_empty(){path.to_owned()}
-        else{format!("{path} · {reason}")};
+        else{format!("{path} / {reason}")};
     match status{
         "auto"=>Some(if checked{
-            format!("도서/산간 자동 판정: {evidence} · 운임 2배 적용")
+            format!("도서/산간 자동 판정: {evidence} / 운임 2배 적용")
         }else{
-            format!("도서/산간 판정: {evidence} · 수동으로 적용 해제")
+            format!("도서/산간 판정: {evidence} / 수동으로 적용 해제")
         }),
         "review"=>Some(if checked{
-            format!("도서/산간 확인 필요: {evidence} · 수동 적용으로 운임 2배")
+            format!("도서/산간 확인 필요: {evidence} / 수동 적용으로 운임 2배")
         }else{
-            format!("도서/산간 확인 필요: {evidence} · 확인 후 체크")
+            format!("도서/산간 확인 필요: {evidence} / 확인 후 체크")
         }),
-        _ if checked=>Some("도서/산간 수동 적용 · 운임 2배 적용".to_owned()),
+        _ if checked=>Some("도서/산간 수동 적용 / 운임 2배 적용".to_owned()),
         _=>None,
     }
 }
@@ -519,7 +519,7 @@ mod remote_notice_tests{
     fn render_auto_checked_and_manual_override_without_ui_classification(){
         let detection=json!({"status":"auto","checked":true,
             "matchedPath":"제주특별자치도",
-            "reason":"제주특별자치도 전역: 항공·도서 권역"});
+            "reason":"제주특별자치도 전역: 항공 및 도서 권역"});
         let checked=remote_delivery_notice(&detection).unwrap();
         assert!(checked.contains("자동 판정"));
         assert!(checked.contains("제주특별자치도"));

@@ -2285,7 +2285,7 @@ fn native_model_group_sqlite_roundtrip_and_stale_editor_conflict() {
     let group_id = "synthetic-model-group-sqlite-roundtrip";
     assert!(!proposed.contains_key(group_id));
     proposed.insert(group_id.into(),json!({
-        "name": "합성 모델군 / 타공·민판",
+        "name": "합성 모델군 / 타공 / 민판",
         "productIds": product_ids,
         "representativeProductId": product_ids[0]
     }));

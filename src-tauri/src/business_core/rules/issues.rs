@@ -664,7 +664,7 @@ pub(super) fn order_issues(o:&Value)->Vec<Value>{
                     "AMBIGUOUS_ADDRESS"=>"공식 주소 복수 일치 — 기본주소 확인",
                     "POSTCODE_CONFLICT"=>"기존 우편번호와 공식 우편번호 충돌",
                     "POSTCODE_SOURCE_CONFLICT"=>"원문 우편번호가 여러 개입니다",
-                    "BASE_UNVERIFIED"=>"공식 기본주소 미확인 — 도로명·건물번호 확인",
+                    "BASE_UNVERIFIED"=>"공식 기본주소 미확인 — 도로명과 건물번호 확인",
                     _=>"공식 주소 보정 후보 확인"
                 };
                 add(&mut issues,o,Some(row),None,"ADDRESS_REVIEW",title,

@@ -101,7 +101,7 @@ fn overview(ui:&mut Ui,rect:Rect,row:&Value,shipment_count:usize){
                     theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)
                 ));
                 line.label(typography::caption(&format!(
-                    "{} · 발송 건 {}건",
+                    "{} / 발송 건 {}건",
                     order_type(field(order,"orderType")),shipment_count
                 )));
             });
@@ -219,7 +219,7 @@ fn shipment_entry(
 ){
     let label=display_or(field(recipient,"name"),"수취인 미확인");
     crate::popup::modal_nested_role_frame(crate::popup::ModalNestedRole::Standard).show(ui,|card|{
-        let title=format!("발송 건 {} · {}",index+1,label);
+        let title=format!("발송 건 {} / {}",index+1,label);
         let metadata=if let Some(ship)=ship{
             format!("처리 단계 {}",ship["step"].as_i64().map(|n|n.to_string())
                 .unwrap_or_else(||"미확인".to_owned()))
@@ -250,7 +250,7 @@ fn shipment_entry(
                 typography::inline_body_values(&[
                     (prefix.as_str(),None),
                     (qty.as_str(),Some(typography::DataValueKind::Quantity)),
-                    (" · 단가 ",None),
+                    (" / 단가 ",None),
                     (price,Some(typography::DataValueKind::Money)),
                 ])
             }else{
@@ -331,7 +331,7 @@ fn change_entries(order:&Value,state:&Value,shipment_ids:&HashSet<&str>)->Vec<Au
         output.push(AuditEntry{
             at:field(change,"at").to_owned(),
             title:"발주 원문 변경".into(),
-            detail:format!("담당자 {} · 변경 전 원문: {}",
+            detail:format!("담당자 {} / 변경 전 원문: {}",
                 bando_data_access::terminology::display_actor(field(change,"actor")),
                 audit_value(&change["raw"]))
         });
@@ -341,7 +341,7 @@ fn change_entries(order:&Value,state:&Value,shipment_ids:&HashSet<&str>)->Vec<Au
             at:field(change,"at").to_owned(),
             title:"발주 원문 정정".into(),
             detail:format!(
-                "담당자 {} · {} · 변경 전 {} → 변경 후 {}",
+                "담당자 {} / {} / 변경 전 {} → 변경 후 {}",
                 bando_data_access::terminology::display_actor(field(change,"actor")),
                 display_or(field(change,"reason"),"정정 사유 미기록"),
                 audit_value(&change["before"]),audit_value(&change["after"])
@@ -352,7 +352,7 @@ fn change_entries(order:&Value,state:&Value,shipment_ids:&HashSet<&str>)->Vec<Au
         output.push(AuditEntry{
             at:field(history,"at").to_owned(),
             title:"청구금액 이전 기록".into(),
-            detail:format!("{} · 당시 합계 {}",
+            detail:format!("{} / 당시 합계 {}",
                 field(history,"reason"),money(&history["total"]))
         });
     }
@@ -375,7 +375,7 @@ fn change_entries(order:&Value,state:&Value,shipment_ids:&HashSet<&str>)->Vec<Au
             bando_data_access::terminology::display_reason(field(event,"reason")).to_owned(),
             difference
         ].into_iter().filter(|text|!text.trim().is_empty())
-            .collect::<Vec<_>>().join(" · ");
+            .collect::<Vec<_>>().join(" / ");
         output.push(AuditEntry{
             at:field(event,"at").to_owned(),
             title:display_or(bando_data_access::terminology::display_event_action(field(event,"action")),"업무 기록").to_owned(),
@@ -473,7 +473,8 @@ pub fn show(ctx:&egui::Context,work_area:Rect,row:&Value,state:&Value)->bool{
             ui.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,(modal_size.x-2.0*theme::MODAL_PANEL_PADDING_X-2.0).max(1.0));
             crate::popup::modal_flow_workspace(ui,|workspace|{
                 close=workspace.header("주문 상세","닫기",true);
-                workspace.body_region(|ui|{
+                workspace.body_region(|ui|crate::ui_layout::fixed_row(ui,ui.available_size(),
+                    egui::Layout::top_down(egui::Align::Min),|ui|{
                     let body=ui.available_rect_before_wrap();
                     let summary_height=74.0_f32.min((body.height()*0.22).max(1.0));
                     let (summary_rect,_)=ui.shared_allocate_exact_size(
@@ -506,7 +507,7 @@ pub fn show(ctx:&egui::Context,work_area:Rect,row:&Value,state:&Value)->bool{
                         }
                     });
                     section_panel(ui,panes.changes,
-                        &format!("변경·처리 이력 · {}건",changes.len()),"changes",order_id,
+                        &format!("변경 및 처리 이력 / {}건",changes.len()),"changes",order_id,
                         |panel|audit_panel(panel,&changes)
                     );
                     section_panel(ui,panes.payment,"접수 및 입금 정보","payment",order_id,
@@ -516,10 +517,10 @@ pub fn show(ctx:&egui::Context,work_area:Rect,row:&Value,state:&Value)->bool{
                         |panel|billing_panel(panel,order,&row["billing"])
                     );
                     section_panel(ui,panes.shipments,
-                        &format!("발송 건별 상세 · {}건",shipments.len()),"shipments",order_id,
+                        &format!("발송 건별 상세 / {}건",shipments.len()),"shipments",order_id,
                         |panel|shipment_panel(panel,order,&shipments)
                     );
-                });
+                }));
             });
         });
     close

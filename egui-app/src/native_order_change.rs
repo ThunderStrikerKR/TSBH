@@ -464,7 +464,7 @@ pub fn prepare_cancellable(
     }
     if !quote.get("linePrices").is_some_and(Value::is_array) ||
        !quote.get("freightLines").is_some_and(Value::is_array) {
-        return Err("Rust 품목·운임 계산 결과가 올바르지 않습니다.".into());
+        return Err("Rust 품목 및 운임 계산 결과가 올바르지 않습니다.".into());
     }
 
     let price_summary = reception_quote_preview(source, Some(target_id), authority_revision, &quote,

@@ -334,6 +334,7 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
     // override always wins. Store the resolved default for the UI and the
     // first-confirmation workflow; do not modify any confirmed order.
     let current=super::sales_channel_decision::current_reception_policy(state,&order,client)?;
+    let scoped_channel=super::shipping::reception_channel(state,&order);
     if current.is_some()&&super::direct_shipment_policy::enabled(&order){
         // The quote and final host validation derive exactly the same
         // selected business, even if the caller supplied an old draft shell.
@@ -351,8 +352,10 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
             // A mixed channel preserves the employee's per-delivery choice.
             // A fixed policy still owns the existing quick flag.
             if !policy.fulfillment_methods.is_legacy_pair(){
-                let actual=policy.fulfillment_methods.actual(row)?;
+                let scoped=super::shipping::reception_location_methods(state,scoped_channel,row)?;
+                let actual=scoped.as_ref().unwrap_or(&policy.fulfillment_methods).actual(row)?;
                 super::set_quick_delivery(row,actual=="QUICK")?;
+                if scoped.is_some(){set(row,"fulfillmentMethod",json!(actual))?;}
                 if actual==super::sales_channel_policy::DIRECT_HANDOVER{
                     set(row,"fulfillmentMethod",json!(actual))?;
                     // A direct handover is not a carrier collect shipment,
@@ -421,11 +424,14 @@ fn finish_reception_quote(mut order:Value,state:&Value,client:&Value)->Result<Va
                 };
                 line["recipientCharge"]=json!(total);
             }
-            line["fulfillmentMethod"]=json!(policy.fulfillment_methods.actual(recipient.unwrap_or(&Value::Null))?);
-            if policy.fulfillment_methods.is_legacy_pair(){
+            let row=recipient.unwrap_or(&Value::Null);
+            let scoped=super::shipping::reception_location_methods(state,scoped_channel,row)?;
+            let available=scoped.as_ref().unwrap_or(&policy.fulfillment_methods);
+            line["fulfillmentMethod"]=json!(available.actual(row)?);
+            if available.is_legacy_pair(){
                 line["quickDeliveryEditable"]=json!(true);
             }
-            if let super::sales_channel_policy::FulfillmentMethods::Choices(methods)=&policy.fulfillment_methods{
+            if let super::sales_channel_policy::FulfillmentMethods::Choices(methods)=available{
                 line["fulfillmentMethods"]=json!(methods);
             }
         }
@@ -827,6 +833,81 @@ mod migration_tests {
             assert!(split["order"]["recipients"][0]["dispatchOrigin"].is_null());
             assert!(!super::super::issues::order_issues_with_actions(&split["order"]).iter().any(|i|i["kind"]=="ORIGIN"));
         }
+    }
+    #[test]
+    fn explicit_route_projects_live_methods_to_actual_dispatch_origins(){
+        let mut state=json!({"products":[{"id":"p","origin":"FACTORY","variants":[{"id":"v","wholesale":20000}]}],
+            "shipping":{"epoch":1},"settings":{
+                "businessProfiles":[{"id":"b","active":true}],
+                "dispatchLocations":[
+                    {"id":"FACTORY","mode":"REQUEST","active":true,"fulfillmentMethods":["QUICK"]},
+                    {"id":"STORE","mode":"DIRECT","active":true,"fulfillmentMethods":["PARCEL"]}],
+                "salesChannels":[{"id":"c","businessId":"b","platform":"B2B 접수","active":true,
+                    "defaultDispatchLocationId":"STORE","dispatchLocationIds":["STORE","FACTORY"],
+                    "policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL",
+                        "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
+                        "vat":{"enabled":false,"rateBps":1000}}}]}});
+        let order=json!({"id":"d","orderType":"AGENCY","salesChannelId":"c","businessId":"b",
+            "salesChannelSelection":"MANUAL","recipients":[{"id":"r","address":"서울 중구 세종대로 110",
+                "freightCode":"010","items":[{"id":"i","productId":"p","variantId":"v","quantity":1}]}]});
+        let client=json!({"id":"client","tier":"wholesale"});
+        let run=|state:&Value|reception_quote(&json!({"order":order,"state":state,"client":client}));
+        let quick=run(&state).unwrap();
+        assert_eq!(quick["order"]["recipients"][0]["dispatchOrigin"],"FACTORY");
+        assert_eq!(quick["order"]["recipients"][0]["fulfillmentMethod"],"QUICK");
+        assert_eq!(quick["freightLines"][0]["fulfillmentMethods"],json!(["QUICK"]));
+        state["products"][0]["origin"]=json!("");
+        let parcel=run(&state).unwrap();
+        assert_eq!(parcel["order"]["recipients"][0]["dispatchOrigin"],"STORE");
+        assert_eq!(parcel["freightLines"][0]["fulfillmentMethods"],json!(["PARCEL"]));
+        let mut split=order.clone();
+        let mut second=split["recipients"][0]["items"][0].clone();
+        second["id"]=json!("second");second["productId"]=json!("second");
+        state["products"].as_array_mut().unwrap().push(json!({"id":"second","origin":"FACTORY",
+            "variants":[{"id":"v","wholesale":20000}]}));
+        second["sources"]=json!([{"recipientId":"r","targetId":"second","field":"item"}]);
+        split["recipients"][0]["items"].as_array_mut().unwrap().push(second);
+        split["manualClassification"]=json!({"assignments":{
+            "item-range":{"recipientId":"r","itemId":"second","field":"item"},
+            "address-range":{"recipientId":"r","field":"address"}
+        }});
+        let split_quote=|state:&Value|reception_quote(&json!({"order":split,"state":state,"client":client}));
+        let consolidated=split_quote(&state).unwrap();
+        assert_eq!(consolidated["order"]["recipients"].as_array().unwrap().len(),1);
+        assert_eq!(consolidated["order"]["recipients"][0]["dispatchOrigin"],"FACTORY");
+        assert_eq!(consolidated["order"]["recipients"][0]["items"].as_array().unwrap().len(),2);
+        state["products"][0]["origin"]=json!("STORE");
+        let divided=split_quote(&state).unwrap();
+        let rows=divided["order"]["recipients"].as_array().unwrap();
+        assert_eq!(rows.len(),2);
+        assert_ne!(rows[0]["id"],rows[1]["id"]);
+        assert_eq!(rows[0]["address"],rows[1]["address"]);
+        assert_eq!(rows[0]["dispatchOrigin"],"STORE");
+        assert_eq!(rows[1]["dispatchOrigin"],"FACTORY");
+        assert_eq!(rows[0]["fulfillmentMethod"],"PARCEL");
+        assert_eq!(rows[1]["fulfillmentMethod"],"QUICK");
+        assert_eq!(rows[1]["dispatchSplitFrom"],"r");
+        assert_eq!(rows[0]["items"].as_array().unwrap().len(),1);
+        assert_eq!(rows[1]["items"].as_array().unwrap().len(),1);
+        assert_eq!(rows[0]["items"][0]["id"],"i");
+        assert_eq!(rows[1]["items"][0]["id"],"second");
+        assert_eq!(rows[1]["items"][0]["sources"][0]["recipientId"],rows[1]["id"]);
+        assert_eq!(divided["order"]["manualClassification"]["assignments"]["item-range"]["recipientId"],rows[1]["id"]);
+        assert_eq!(divided["order"]["manualClassification"]["assignments"]["address-range"]["recipientId"],"r");
+        assert_eq!(divided["freightLines"].as_array().unwrap().len(),2);
+        let repeat=reception_quote(&json!({"order":divided["order"],"state":state,"client":client})).unwrap();
+        assert_eq!(repeat["order"]["recipients"],divided["order"]["recipients"],"splitting is idempotent");
+        state["settings"]["dispatchLocations"][1]["fulfillmentMethods"]=json!(["QUICK"]);
+        let same_method=split_quote(&state).unwrap();
+        assert_eq!(same_method["order"]["recipients"].as_array().unwrap().len(),2,"equal methods do not make different origins equivalent");
+        state["products"][1]["origin"]=json!("STORE");
+        let both_fixed=split_quote(&state).unwrap();
+        assert_eq!(both_fixed["order"]["recipients"].as_array().unwrap().len(),1);
+        assert_eq!(both_fixed["freightLines"].as_array().unwrap().len(),1);
+        state["products"][0]["origin"]=json!("");
+        assert_eq!(run(&state).unwrap()["freightLines"][0]["fulfillmentMethod"],"QUICK");
+        state["settings"]["salesChannels"][0]["dispatchLocationIds"]=json!(["FACTORY"]);
+        assert!(run(&state).is_err(),"representative must stay inside the selected list");
     }
     #[test]
     fn two_recipients_with_complete_freight_and_mixed_vat_get_order_total(){

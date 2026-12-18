@@ -32,7 +32,7 @@ impl HttpGateway {
             || base_url.query().is_some()
             || base_url.fragment().is_some()
         {
-            return Err("서버 API 주소에 사용자정보·쿼리·토큰을 포함하지 마세요.".into());
+            return Err("서버 API 주소에 사용자 정보, 쿼리, 토큰을 포함하지 마세요.".into());
         }
         let access_token = std::env::var("BANDO_HUB_API_TOKEN")
             .map_err(|_| "서버 접속 토큰 BANDO_HUB_API_TOKEN 설정이 필요합니다.".to_owned())?;

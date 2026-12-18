@@ -144,7 +144,7 @@ pub(crate) fn action_while_locked(ui:&mut Ui,label:&str,role:ButtonRole,eligible
 fn action_font_size(role:ButtonRole)->f32 {
     match role {
         ButtonRole::Navigation | ButtonRole::ActiveNavigation => typography::FONT_MAIN_NAV,
-        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab =>
+        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab | ButtonRole::ActivePageTab =>
             typography::FONT_MANAGEMENT_TAB,
         ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl =>
             typography::FONT_METADATA,
@@ -157,7 +157,7 @@ fn action_padding_x(role:ButtonRole)->f32 {
         ButtonRole::Primary => 14.0,
         ButtonRole::Quiet => 8.0,
         ButtonRole::Navigation | ButtonRole::ActiveNavigation => NAVIGATION_PADDING_X,
-        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 12.0,
+        ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab | ButtonRole::ActivePageTab => 12.0,
         ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 7.0,
         _ => 12.0,
     }
@@ -166,7 +166,7 @@ fn action_important(role:ButtonRole,active_subtab:bool)->bool {
     active_subtab || matches!(
         role,
         ButtonRole::Danger | ButtonRole::ActiveNavigation |
-        ButtonRole::ActiveManagementTab | ButtonRole::ActiveKakaoControl
+        ButtonRole::ActiveManagementTab | ButtonRole::ActivePageTab | ButtonRole::ActiveKakaoControl
     )
 }
 
@@ -228,7 +228,7 @@ fn action_with_palette(
         let padding_y = match role {
             _ if header_tab=>0.0,
             ButtonRole::KakaoControl | ButtonRole::ActiveKakaoControl => 2.0,
-            ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab => 6.0,
+            ButtonRole::ManagementTab | ButtonRole::ActiveManagementTab | ButtonRole::ActivePageTab => 6.0,
             _ => 6.0,
         };
         ui.spacing_mut().button_padding = Vec2::new(padding_x, padding_y);
@@ -659,21 +659,15 @@ pub(crate) fn calendar_day(grid:&mut Ui,day:&str,size:Vec2,selected:bool,today:b
 
 /// Shared bordered option, standalone or one half of a joined pair.
 pub(crate) fn dispatch_origin(right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>,left_segment:Option<bool>,min_width:f32)->Response{
-    bordered_choice(right,label,selected,editable,emphasis,left_segment,min_width,false)
+    bordered_choice(right,label,selected,editable,emphasis,left_segment,min_width)
 }
 
 fn bordered_choice(
     right:&mut Ui,label:&str,selected:bool,editable:bool,emphasis:Option<crate::highlight::Role>,
-    left_segment:Option<bool>,min_width:f32,compact_header:bool,
+    left_segment:Option<bool>,min_width:f32,
 )->Response{
     let effective_enabled=editable&&right.is_enabled();
     let response=right.scope(|ui|{
-        let height=if compact_header{
-            // Fit the fixed delivery header without native text padding
-            // taking space from the four input rows beneath it.
-            ui.spacing_mut().button_padding.y=0.0;
-            theme::SECTION_HEADER_HEIGHT
-        }else{theme::ACTION_STANDARD_HEIGHT};
         let fill=if selected{theme::surface_palette(theme::SurfaceRole::Button,theme::VisualState::Selected).fill}else{theme::surface_palette(theme::SurfaceRole::Panel,theme::VisualState::Normal).fill};
         let stroke=Stroke::new(theme::FRAME_STROKE_WIDTH,
             if selected{theme::border_ink(theme::BorderRole::Focus)}else{theme::border_ink(theme::BorderRole::Divider)});
@@ -683,10 +677,12 @@ fn bordered_choice(
             Some(false)=>{corners.nw=0;corners.sw=0;}
             None=>{}
         }
-        let mut button=egui::Button::new(typography::action_label(
-            label,typography::FONT_JOINED_SELECTOR,false,
+        let mut button=egui::Button::new(typography::joined_selector_label(
+            label,
             if selected{theme::text_ink(theme::TextRole::Value,theme::TextState::Normal)}else{theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)}
-        )).min_size(Vec2::new(min_width,height))
+        )) // The native small mode removes the inherited interact-size floor and
+        // vertical padding; the explicit minimum remains the full 34pt.
+         .small().min_size(Vec2::new(min_width,theme::JOINED_SELECTOR_OUTER_HEIGHT))
          .corner_radius(corners);
         if effective_enabled{crate::highlight::action_widget(ui,fill,stroke,(false,emphasis));}
         else{button=button.fill(fill).stroke(stroke);}
@@ -792,17 +788,21 @@ pub(crate) fn three_standard_actions_fit(ui:&Ui,width:f32)->bool{
 }
 
 /// F: a single resting strip with native individual tab hit targets.
-fn navigation_strip(ui:&mut Ui,labels:&[(&str,bool,bool)],main:bool,wrap:bool)->Option<usize>{
+#[derive(Clone,Copy)]
+enum NavigationStripKind{Main,Management,Page}
+
+fn navigation_strip(ui:&mut Ui,labels:&[(&str,bool,bool)],kind:NavigationStripKind,wrap:bool)->Option<usize>{
     let mut pressed=None;
     theme::navigation_strip_frame().show(ui,|content|{
         let draw=|bar:&mut Ui|{
             bar.spacing_mut().item_spacing.x=0.0;
             for (index,(title,active,enabled)) in labels.iter().enumerate(){
-                let role=match (main,*active){
-                    (true,false)=>ButtonRole::Navigation,
-                    (true,true)=>ButtonRole::ActiveNavigation,
-                    (false,false)=>ButtonRole::ManagementTab,
-                    (false,true)=>ButtonRole::ActiveManagementTab,
+                let role=match (kind,*active){
+                    (NavigationStripKind::Main,false)=>ButtonRole::Navigation,
+                    (NavigationStripKind::Main,true)=>ButtonRole::ActiveNavigation,
+                    (NavigationStripKind::Page,true)=>ButtonRole::ActivePageTab,
+                    (_,false)=>ButtonRole::ManagementTab,
+                    (NavigationStripKind::Management,true)=>ButtonRole::ActiveManagementTab,
                 };
                 let width=navigation_intrinsic_width(bar,title,role);
                 if action_with_min_width(bar,title,role,*enabled,width).clicked(){
@@ -825,7 +825,7 @@ pub(crate) fn main_navigation_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Optio
     let size=Vec2::new(width+f32::from(margin.left)+f32::from(margin.right),
         theme::NAV_HEIGHT+f32::from(margin.top)+f32::from(margin.bottom));
     crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),
-        |slot|navigation_strip(slot,labels,true,false)).1
+        |slot|navigation_strip(slot,labels,NavigationStripKind::Main,false)).1
 }
 
 pub(crate) fn management_tabs_height()->f32{
@@ -846,24 +846,28 @@ pub(crate) fn management_pair_tabs_height_at(ctx:&egui::Context,style:&egui::Sty
 }
 
 pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
-    navigation_strip(ui,labels,false,false)
+    navigation_strip(ui,labels,NavigationStripKind::Management,false)
+}
+
+pub(crate) fn page_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
+    navigation_strip(ui,labels,NavigationStripKind::Page,false)
 }
 
 /// Joined choices use the same border, selected fill and seam as dispatch origins.
 pub(crate) fn joined_choice_options(
     ui:&mut Ui,labels:&[(&str,bool,bool);2],min_width:f32,keyboard_toggle:bool
 )->Option<usize>{
-    joined_choice_row(ui,labels,min_width,keyboard_toggle,false)
+    joined_choice_row(ui,labels,min_width,keyboard_toggle)
 }
 
 fn joined_choice_row(
-    ui:&mut Ui,labels:&[(&str,bool,bool);2],min_width:f32,keyboard_toggle:bool,compact_header:bool
+    ui:&mut Ui,labels:&[(&str,bool,bool);2],min_width:f32,keyboard_toggle:bool
 )->Option<usize>{
     let mut pressed=None;
     let group=ui.scope(|bar|{
         bar.spacing_mut().item_spacing.x=0.0;
         for (i,&(label,active,enabled)) in labels.iter().enumerate(){
-            let option=bordered_choice(bar,label,active,enabled,None,Some(i==0),min_width,compact_header);
+            let option=bordered_choice(bar,label,active,enabled,None,Some(i==0),min_width);
             if option.clicked(){
                 let pointer=option.clicked_by(egui::PointerButton::Primary);
                 if pointer{option.request_focus();}
@@ -881,11 +885,11 @@ pub(crate) fn delivery_tabs(ui:&mut Ui,labels:&[(&str,bool,bool);2])->Option<usi
     let narrow=ui.available_width()<theme::reception_delivery_tabs_compact_width();
     let labels=labels.map(|(title,active,enabled)|
         (if narrow{title.trim_end_matches(" 정보")}else{title},active,enabled));
-    joined_choice_row(ui,&labels,42.0,false,true)
+    joined_choice_row(ui,&labels,42.0,false)
 }
 
 pub(crate) fn management_subtabs(ui:&mut Ui,labels:&[(&str,bool,bool)])->Option<usize>{
-    navigation_strip(ui,labels,false,true)
+    navigation_strip(ui,labels,NavigationStripKind::Management,true)
 }
 
 /// The add/rollback modes occupy exactly the same header action slot.

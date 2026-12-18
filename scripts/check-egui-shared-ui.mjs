@@ -320,7 +320,7 @@ const retiredControlAliases = {
     "modal_list_max_height",
     "modal_plain_body_region",
     "modal_master_body",
-    "modal_section_heading_with_rule",
+    "modal_section_heading",
     "modal_master_body_section",
     "modal_section_measured",
     "modal_master_controlled_spacing",
@@ -656,6 +656,7 @@ const indirectHeightAllowances=new Map([
   ["card/mod.rs:align_management_primary_card:ui.add_space(remaining)",1],
   ["popup/mod.rs:before_body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:navigation_tabs:ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP)",1],
+  ["popup/mod.rs:modal_section_heading:ui.add_space(theme::SECTION_DIVIDER_GAP)",1],
   ["popup/mod.rs:before_footer:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:body:ui.add_space((target_top-cursor_top).max(0.0))",1],
   ["popup/mod.rs:body:ui.add_space((target-top).max(0.0))",1],
@@ -876,12 +877,16 @@ const rejectedUiCopy=[
   "사업자번호만 입력하면 상태를 조회합니다. 상호명, 대표자, 개업일자까지 입력하면 등록정보를 확인합니다."
 ];
 const approvedUiCopy=new Map([
+  ["freight_manager.rs:show_basis_management:body:\"전체 운임 기준을 변경하면 기존 운임의 자동 추천을 중단합니다. \\\n                 변경 후 그룹별, 상품별 운임을 다시 확인하여 등록해야 합니다.\"",1],
+  // Existing copy, with only the forbidden punctuation removed.
+  ['category_manager.rs:show_folder_confirmation:body:"하위 분류 {}개 / 연결 상품 {}개"',1],
+  ['category_manager.rs:show_overlays:caption:"직접 연결 상품 {}개 / 하위 분류 {}개"',1],
   // 298차 사용자 요청: only this empty input's hint, not a permanent label.
   ['settings_view.rs:show_business_modal:flexible_text_field:"해당 시 입력"',1],
   // 317차 transferred the already approved empty-field hint to its shared owner.
   ['settings_layout.rs:form_text_controls:flexible_text_field_with_required:"해당 시 입력"',1],
   // 342차: same baseline report caption and role; only the approved freight term changed.
-  ['daily_settlement_manager.rs:show_page:caption:"미수·입금 배분 누계·발생 운임은 현재 조회 시점 기준"',1],
+  ['daily_settlement_manager.rs:show_page:caption:"미수, 입금 배분 누계, 발생 운임은 현재 조회 시점 기준"',1],
   // SC-04 existing delete decision only, not permanent screen instructions.
   ["freight_manager.rs:show_amount_delete_confirmation:body:\"'{}' 정책을 삭제할까요?\"",1],
   ["freight_manager.rs:show_amount_delete_confirmation:body:\"사용 중인 정책 또는 이력이 있는 정책은 삭제할 수 없습니다.\"",1]
@@ -938,12 +943,15 @@ function auditUiCopy(source,file,previous=""){
 // Do not classify popup details, validation errors or toast payloads as standing
 // guidance. Keep the original fixed comparison baseline for direct text sinks.
 const removedStandingUiCopy=[
+  "송하인 이름, 주소 및 연락처를 입력하세요.",
+  "정책명과 올바른 금액을 입력하세요.",
+  "기본 송하인으로 사용할 출고지",
   "거래처와 발주 원문을 입력하면 수취인별 배송 건이 생성됩니다.",
   "상품과 주문 정보를 직접 입력합니다.",
   "인식된 텍스트는 직접 수정할 수 있습니다.",
-  "상품을 검색·선택하면 전용 안내문을 등록할 수 있습니다.",
-  "설정 · 판매경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.",
-  "첨부 이미지 {}건 · 이미지 미리보기는 아직 연결되지 않았습니다.",
+  "상품을 검색해서 선택하면 전용 안내문을 등록할 수 있습니다.",
+  "설정의 판매 경로에서 접수에 사용할 판매경로를 등록하고 표시하세요.",
+  "첨부 이미지 {}건 / 이미지 미리보기는 아직 연결되지 않았습니다.",
   "발주서에 명시된 송하인이 없으면 등록 송하인을 사용합니다.",
 ];
 const standingGuidanceSinks=new Map([
@@ -955,18 +963,18 @@ const standingGuidanceSinks=new Map([
 const carriedStandingUiCopy=new Map([
   ['main.rs:source_section:intake_description_slot:"복사한 텍스트와 이미지를 자동으로 구분해 인식합니다."',1],
   ['main.rs:source_section:intake_description_slot:"판매 경로를 고른 뒤 목록에서 인식할 파일을 선택하세요."',1],
-  ['main.rs:source_section:intake_description:"설정 · 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."',1],
+  ['main.rs:source_section:intake_description:"설정의 파일 관리에서 발주 이미지 수신 폴더를 지정하세요."',1],
   ['main.rs:source_section:intake_description:"저장된 수신 폴더 설정을 확인하고 있습니다."',1],
   ['main.rs:source_section:intake_description:"읽을 수 있는 새 파일이 없습니다. 파일을 넣은 뒤 판매 경로를 다시 누르세요."',1],
-  ['main.rs:source_section:intake_description:"{label} · {}개 · 인식할 파일 선택"',1],
-  ['main.rs:source_section:intake_description:"{label} · 수신 폴더 확인 중…"',1],
+  ['main.rs:source_section:intake_description:"{label}: {}개 / 인식할 파일 선택"',1],
+  ['main.rs:source_section:intake_description:"{label}: 수신 폴더 확인 중…"',1],
   ['main.rs:source_section:intake_description:"판매 경로 설정이 변경되었습니다. 판매 경로를 다시 선택하세요."',1],
 ]);
 const approvedStandingUiCopy=new Map([
   // Exact wording approved in the capture UI proposal.
   ['main.rs:source_section:intake_description_slot:"판매경로를 선택한 후 화면에서 발주서 영역을 지정하세요."',1],
   // 2026-12-17: user explicitly retained this format description.
-  ['main.rs:source_section:intake_description:"판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG·JPG·BMP를 지원합니다."',1],
+  ['main.rs:source_section:intake_description:"판매 경로를 누르면 지정 폴더의 파일을 확인합니다. 현재 PNG, JPG, BMP를 지원합니다."',1],
 ]);
 function standingGuidanceCopy(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v);
@@ -1435,15 +1443,13 @@ const compositeContracts = {
   "ui_layout/geometry.rs:fixed_detached_row":{".shared_allocate_exact_size":1,".new_child":1,".restrict_shared_clip":1},
   "table/mod.rs:worksheet_money_text":{".with_shared_clip":1,".text":1,"typography::management_table_money_font":1},
   "table/mod.rs:worksheet_money_field":{"input::money_field_with_unit":1},
-  "table/mod.rs:sender_location_owner_status":{"paint_management_text_cell":1},
   "table/mod.rs:product_variant_cell":{"control_cell":1},
   "table/mod.rs:worksheet_money_cell":{"money_editor_rects":1,"control_cell":1},
   "table/mod.rs:product_link_cell":{"control_cell":1},
   "table/mod.rs:export_history_action_cell":{"control_cell":1},
   "table/mod.rs:history_order_action_cell":{"control_cell":1},
   "table/mod.rs:history_shipment_action_cell":{"control_cell":1},
-  "settings_view.rs:show_sender_modal":{".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"ui_layout::fixed_result_viewport":1,"settings_layout::sender_location_row":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
-  "settings_layout.rs:sender_location_row":{"ui_layout::fixed_row":2,"checkbox::checkbox":1,"table::sender_location_owner_status":1},
+  "settings_view.rs:show_sender_modal":{".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":2},
   "ui_layout.rs:management_toolbar_slot":{"toolbar_slot":1},
   "ui_layout.rs:freight_assignment_toolbar_slot":{"toolbar_slot":1,"management_toolbar_trailing_rect":1,"apply_spacing_role":1},
   "ui_layout.rs:toolbar_slot":{".scope_builder":1,".restrict_shared_clip":1,".apply_shared_width":1,"set_fixed_height":1},
@@ -1499,19 +1505,19 @@ const compositeContracts = {
   "settings_layout.rs:page_width":{".apply_shared_width":1},
   "address_search_popup.rs:show":{"ui_layout::search_detail_geometry":1,"ui_layout::search_body":1,"ui_layout::search_input_row":1,"ui_layout::search_status_row":1,"ui_layout::search_result_viewport":1,"ui_layout::search_result_row":1},
   "address_search_popup.rs:detail_controls":reviewedComposition({"ui_layout::search_detail_form":1}),
-  "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
+  "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"editor_label_width":1,"popup::measured_form_grid":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
   "settings_view.rs:show_channel_modal":reviewedComposition({".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::managed_directory_controls":2,".show_sender_registry_dialog":1},"modal"),
   "settings_layout.rs:address_search_controls":{"input_action_controls":1,"input::flexible_text_field_with_required":1},
   "settings_layout.rs:postcode_search_controls":{"input_action_controls":1,"input::flexible_text_field":1},
-  "settings_layout.rs:client_address_search_controls":{"input_action_controls":1},
   "settings_view.rs:address_search_field_with_required":{"settings_layout::address_search_controls":1},
   "settings_view.rs:postcode_search_field":{"settings_layout::postcode_search_controls":1},
-  "client_manager.rs:address_fields":{"settings_layout::client_address_search_controls":1},
-  "client_manager.rs:editor_fields":{"Self::address_fields":1},
-  "client_manager.rs:dispatch_sender_fields":{"Self::address_fields":1},
-  "client_manager.rs:show_dispatch_sender_editor":reviewedComposition({"popup::nested_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
+  "client_manager.rs:editor_fields":{"popup::measured_form_grid":1},
+  "client_manager.rs:editor_fields_in_grid":{"Self::compact_contact_and_address":1},
+  "client_manager.rs:dispatch_sender_fields":{"Self::compact_contact_and_address":1},
+  "client_manager.rs:compact_contact_and_address":{"worksheet_labeled_grid(":1,"worksheet_labeled_grid_row(":2,"delivery_contact_row(":1},
+  "client_manager.rs:show_dispatch_sender_editor":reviewedComposition({"popup::nested_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "settings_layout.rs:business_lookup_controls":{"input_action_controls":1,"input::fixed_hyphen_field":1},
   "settings_layout.rs:input_action_controls":{".button_width":1,".render":1,".with_layout":1,"button::action_with_min_width":1},
   "settings_layout.rs:button_width":{".button_width_at":1},
@@ -1519,7 +1525,6 @@ const compositeContracts = {
   "settings_layout.rs:fulfillment_choices":reviewedComposition({"popup::modal_grid_row":1,"checkbox::compact_choice_group":1}),
   "settings_layout.rs:fulfillment_choice_height":{"checkbox::compact_choice_layout":1},
   "settings_layout.rs:dispatch_editor_body_height":{"fulfillment_choice_height":1},
-  "settings_layout.rs:channel_editor_body_height":{"fulfillment_choice_height":1},
   "checkbox/mod.rs:compact_choice_group":{"compact_choice_placement":1,"compact_group":1,".apply_shared_width":1,"checkbox":1},
   "settings_layout.rs:transfer_choices":{"ui_layout::fixed_row_with_deferred_trailing":1,"popup::modal_body_pair_with_gap":1},
   "settings_layout.rs:transfer_summary":{"ui_layout::fixed_row":1},
@@ -1546,8 +1551,8 @@ const compositeContracts = {
   "settings_layout.rs:detail_action_min_at":{"button::registry_action_width_at":1},
   "settings_layout.rs:editor_control_min":{"editor_control_widths":1},
   "settings_layout.rs:editor_control_widths":{"detail_action_min_at":1,".button_width_at":2},
-  "settings_layout.rs:editor_value_widths":{"editor_control_widths":1,"popup::modal_grid_geometry":1},
-  "settings_layout.rs:transfer_form":{"editor_control_min":1,"popup::modal_section_stack":1},
+  "settings_layout.rs:measured_editor_value_widths":{"editor_control_widths":1,"popup::measured_form_grid_geometry":1},
+  "settings_layout.rs:transfer_form":{"popup::modal_section_stack":1},
   "settings_registry.rs:actions":{"table::registry_actions":1,"ui_layout::apply_spacing_role":1},
   "settings_registry.rs:measured_action_width":{"button::registry_action_width":1},
   "settings_registry.rs:action":{"button::action_with_min_width":1},
@@ -1560,10 +1565,10 @@ const compositeContracts = {
     "button::remove_at":1,"table::reception_item_value":1,"table::editable_cell_hit":3,"table::reception_item_row_layout":1
   },
   "model_group_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".body_region":1,"table::registry_table":1},"modal"),
-  "brand_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
-  "alias_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".scroll_region":1},"modal"),
+  "brand_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".fixed_form_region":1},"modal"),
+  "alias_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".fixed_form_region":1},"modal"),
   "category_manager.rs:show_overlays":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".body_region":1, "ui_layout::fixed_result_viewport":1,"popup::show_delete_confirmation":1},"modal"),
-  "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".scroll_region":1},"modal"),
+  "order_history_manager.rs:show_memo_modal":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "main.rs:show_edit_history":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1},"modal"),
   "notification_center.rs:show":reviewedComposition({"popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".header_with_status_actions":1,".toolbar_list_region":1},"modal"),
   "composite_workflow.rs:workflow_header":{"button::disclosure_preview_at":1,"workflow_menu":1,"workflow_title_fit":1},
@@ -1605,9 +1610,9 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "dropdown/mod.rs:management_input_suggestions","ui_layout.rs:fixed_row","ui_layout.rs:fixed_result_viewport",
   "scrollbar/mod.rs:fixed_result_viewport","scrollbar/mod.rs:fixed_native_viewport","scrollbar/mod.rs:fixed_form_viewport","popup/mod.rs:fixed_form_region","popup/mod.rs:bounded_modal_window","popup/mod.rs:toolbar_list_region","popup/mod.rs:toolbar_body_region","table/mod.rs:registry_table_reserved_rows_with_budget","popup/mod.rs:header_with_status_actions","ui_layout/geometry.rs:fixed_detached_row",
   "table/mod.rs:worksheet_money_text","table/mod.rs:worksheet_money_field",
-  "table/mod.rs:sender_location_owner_status","table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
+  "table/mod.rs:product_variant_cell","table/mod.rs:worksheet_money_cell",
   "table/mod.rs:product_link_cell","table/mod.rs:export_history_action_cell",
-  "settings_view.rs:show_sender_modal","settings_layout.rs:sender_location_row","settings_layout.rs:editor_sections",
+  "settings_view.rs:show_sender_modal","settings_layout.rs:editor_sections",
   "settings_view.rs:show_dispatch_modal","settings_view.rs:show_business_modal","settings_view.rs:show_channel_modal","settings_view.rs:show_price_tiers",
   "ui_layout.rs:management_toolbar_slot","ui_layout.rs:freight_assignment_toolbar_slot","ui_layout.rs:toolbar_slot",
   "table/mod.rs:freight_selector_cell","table/mod.rs:freight_settings_cell","freight_manager.rs:freight_history_table",
@@ -1619,7 +1624,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "address_search_popup.rs:show","address_search_popup.rs:detail_controls",
-  "settings_view.rs:address_search_field_with_required","settings_view.rs:postcode_search_field","client_manager.rs:address_fields",
+  "settings_view.rs:address_search_field_with_required","settings_view.rs:postcode_search_field",
   "settings_view.rs:show_account_transfer","settings_view.rs:show_page","settings_view.rs:show_basic",
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("settings_layout.rs:")||
     ["ui_layout.rs:fixed_row_with_deferred_trailing","ui_layout.rs:management_scroll_page"].includes(scope))]);
@@ -1686,7 +1691,6 @@ const ownedRoleEntries={
   history_shipment_action_cell:{owner:"table",scope:"order_history_manager.rs:draw_line",args:{2:"& geometry",3:"area"},prefix:4},
   freight_assignment_toolbar_slot:{owner:"ui_layout",scope:"freight_manager.rs:show_groups",args:{1:"toolbar_rect"},prefix:4},
   sender_location_row:{owner:"settings_layout",scope:"settings_view.rs:show_sender_modal"},
-  sender_location_owner_status:{owner:"table",scope:"settings_layout.rs:sender_location_row"},
   workflow_compact_rows:{owner:"composite_workflow"},
   workflow_header:{owner:"composite_workflow",scopes:["workflow_board_ui.rs:group_frame","workflow_board_ui.rs:pending_frame"],args:{1:"top"},prefix:2},
   workflow_action_line:{owner:"composite_workflow",scopes:["workflow_board_ui.rs:group_frame","workflow_board_ui.rs:pending_frame"],args:{1:"bottom"},prefix:2},
@@ -1752,7 +1756,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       "settings_view.rs:show_dispatch_locations":'["입출고지 명칭","주소","출고 처리 방식","상품 인계 방식"]',
       "settings_view.rs:show_business_registry":'["상호명","사업자등록번호","대표자"]',
       "settings_view.rs:sender_registry_rows":'["송하인","주소","연락처","상태"]',
-      "settings_view.rs:show_channel_registry":'["판매 경로 명칭","플랫폼","연결 사업자","기본 출고지","접수창"]',
+      "settings_view.rs:show_channel_registry":'["판매 경로 명칭","플랫폼","연결 사업자","대표 출고지","접수창"]',
     };
     if(detailHeadings[scope]&&match(i,"settings_registry::detail_rows")){
       const code=tokens.map(t=>t.literal??t.v);
@@ -3032,7 +3036,6 @@ function visibilityContractSelfTest(){
   assert.equal(visibilityContractViolations("#[cfg(test)] #[allow(dead_code)] pub(crate) fn control_cell<R>(){}","table/mod.rs").length,0);
   assert.equal(visibilityContractViolations("#[cfg(test)] pub(crate) const DETAIL_ACTIONS_GAP:f32=8.0;","table/mod.rs").length,0);
   assert.equal(visibilityContractViolations("pub(crate) fn r#control_cell<R>(){}","table/mod.rs").length,1);
-  assert.equal(visibilityContractViolations("pub(super) fn sender_location_row(){}","settings_layout.rs").length,0);
 }
 function auditGlobImports(source){
   const tokens=tokenizeRust(source),v=tokens.map(t=>t.kind==="literal"?"<literal>":t.v),hits=[];
@@ -3138,20 +3141,20 @@ function auditSettingsSectionContracts(source,file,partial=false){
   if(file==="popup/mod.rs"){
     try{
       const fields=contractRange(code,"pub(crate) struct ModalSectionStack<'a>","impl ModalSectionStack<'_>");
-      if(fields.join(" ")!==contractValues("{form:ModalFormStack<'a>,started:bool,content_width:f32,}").join(" "))
+      if(fields.join(" ")!==contractValues("{form:ModalFormStack<'a>,flow:ModalSectionFlow,content_width:f32,}").join(" "))
         flag(0,"section stack fields must remain private");
       const body=contractRange(code,"impl ModalSectionStack<'_>","const MODAL_LABEL_GRID_TAG");
       const entry=contractRange(code,"pub(crate) fn modal_section_stack","pub(crate) fn modal_form_row_spacing");
       expect(body,"fn section",1);expect(body,"fn navigation_tabs",1);expect(body,"fn",2);expect(code,"ModalSectionStack",4);
       expect(body,"pub(crate) fn navigation_tabs(&mut self,labels:&[(&str,bool,bool)])->Option<usize>{let tabs=self.form.ui.scope(|ui|crate::button::management_tabs(ui,labels));#[cfg(test)] crate::ui_test_support::record_component_geometry(\"modal navigation tabs\",tabs.response.rect,self.form.ui.clip_rect(),None);self.form.ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP);tabs.inner}");
       expect(body,"let content_width=self.content_width;");
-      expect(body,"if self.started{let (_strip,_rule)=self.form.ui.scope(|divider|{divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;");
-      expect(body,"self.started=true;self.form.compact_group(|group|{group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_title(group,title);");
-      expect(body,"section_divider_symmetric(",1);expect(body,"section_divider(",0);
+      expect(body,"if self.flow.advance(){let _rule=self.form.ui.scope(|divider|{divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);ModalSectionFlow::rule(divider)}).inner;");
+      expect(body,"self.form.compact_group(|group|{group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);crate::ui_primitives::section_title(group,title);");
+      expect(body,"ModalSectionFlow::rule(",1);expect(body,"section_divider(",0);
       expect(body,"apply_shared_width(",2);
       for(const forbidden of ["restrict_shared_clip","set_clip_rect","shrink2","set_width"])
         expect(body,forbidden+"(",0);
-      expect(entry,'let bounds=form.available_rect_before_wrap();let right=modal_label_grid(form).expect("section requires grid").right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});');
+      expect(entry,'let bounds=form.available_rect_before_wrap();let right=grid.right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},flow:ModalSectionFlow::default(),content_width});');
       expect(entry,"modal_master_controlled_spacing(form);");
       expect(code,"const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;");
       expect(code,"frame.inner_margin.right=FIXED_FORM_FRAME_RIGHT as i8;");
@@ -3163,12 +3166,9 @@ function auditSettingsSectionContracts(source,file,partial=false){
       if(!partial){
       expect(code,'const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";');
       expect(code,"ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())");
-      expect(entry,'let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");');
-      expect(entry,"let builder=if modal_label_grid(ui).is_some(){builder}else{");
-      expect(entry,"let bounds=ui.available_rect_before_wrap();let right=bounds.right().min(ui.clip_rect().right());let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);");
+      expect(entry,'let grid=modal_label_grid(ui).expect("modal section stack requires a measured form");');
+      expect(entry,"ui.scope(|form|{");
       expect(code,'let grid=modal_label_grid(ui).expect("modal grid row requires section stack");let width=grid.label_width;render_modal_labeled_row(ui,label,width,Some(grid),control)');
-      expect(entry,"builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))");
-      expect(entry,"ui.scope_builder(builder,|form|{");
       expect(code,"let owner_width=grid.as_ref().map(|grid|grid.label_width);");
       expect(code,"let width=owner_width.unwrap_or_else(||label_width.min((line.available_width()-theme::SPACE_12-60.0).max(1.0)));");
       }
@@ -3182,15 +3182,14 @@ function auditSettingsSectionContracts(source,file,partial=false){
     expect(code,"let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);");
     expect(code,'input_action_controls(ui,"사업자등록번호",FieldRow::Editor,theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,InputAction::BusinessLookup,|line,width|{line.add_enabled_ui(editable,|line|crate::input::fixed_hyphen_field(line,number,width,crate::input::FixedHyphenPattern::BusinessNumber,required)).inner}).1');
     expect(code,"let height=transfer_body_height(ctx,area,width,role);");
-    expect(code,"TransferRole::Sender=>((1,tabs),sender_field_sections(ctx,body_width))");
+    expect(code,"TransferRole::Sender=>((1,tabs),sender_field_sections(ctx,body_width,transfer_label_width(ctx,role)))");
     expect(code,"[(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]");
     expect(code,"modal_editor_body_max_height(",0);
     expect(code,'let (field,button)=input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,"",required));');
     expect(code,'let (field,button)=input_action_controls(ui,"우편번호",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,""));');
-    expect(code,'input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,');
     expect(code,"let stacked=input_action_is_stacked(line.available_width(),button_width);");
     expect(code,"line.with_layout(Layout::top_down(Align::Min),|column|draw(column,true)).inner");
-    expect(code,"body.add_enabled_ui(enabled,|form|{let minimum=editor_control_min(form);crate::popup::modal_section_stack(form,Some(minimum),draw)}).inner");
+    expect(code,"body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner");
     // The closed command owner alone chooses labels, order and semantic roles.
     try{
       const owner=contractRange(code,"pub(crate) fn detail_actions","pub(crate) fn editor_sections");
@@ -3227,7 +3226,9 @@ function auditSettingsSectionContracts(source,file,partial=false){
         let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
             let minimum=editor_control_min(form);
-            crate::popup::modal_section_stack(form,Some(minimum),|sections|draw(sections,state))
+            let preferred=editor_label_width(form.ctx(),id);
+            crate::popup::measured_form_grid(form,preferred,minimum,|form|
+                crate::popup::modal_section_stack(form,|sections|draw(sections,state)))
         }).inner;
         let paint_status=|slot:&mut Ui|{
             let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,FORM_STATUS_LINE_HEIGHT,status,status,ink);
@@ -3268,7 +3269,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
     ["show_business_modal",{role:"business",titles:["사업자 정보","추가 정보","기본 업무 설정","상세 관리"],sender:0}],
     ["show_channel_modal",{role:"channel",titles:["판매 경로 정보","접수 설정","기본 업무 설정","부가세 설정","상품 인계 설정","배송 설정","상세 관리"],sender:0}],
     ["sender_fields",{role:null,titles:["기본 정보","주소 정보","연락처 정보"],sender:0}],
-    ["show_sender_modal",{role:"sender",titles:["기본 송하인으로 사용할 출고지","상세 관리"],sender:2}]
+    ["show_sender_modal",{role:"sender",titles:["상세 관리"],sender:2}]
   ]);
   const seen=new Map([...expected].map(([name])=>[name,{roots:[],titles:[],sender:0,transferRoots:[]}]));
   const isCall=i=>v[i+1]==="("&&pairs.has(i+1)&&v[i-1]!=="fn";
@@ -3409,7 +3410,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   const channel=seen.get("show_channel_modal");
   if(channel.roots.length){
     const root=channel.roots[0],group=code.slice(root+1,pairs.get(root));
-    if(contractCount(group,'if current_policy{if let Some(tab)=sections.navigation_tabs(&[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,true),("배송 설정",modal.tab==2,true)]){modal.tab=tab;}}')!==1)
+    if(contractCount(group,'if current_policy{let tab_count=if matches!(modal.row["policy"]["transactionType"].as_str(),Some("B2B"|"B2C")){3}else{1};if modal.tab>=tab_count{modal.tab=0;}let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,true),("배송 설정",modal.tab==2,true)];if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count]){modal.tab=tab;}}')!==1)
       flag(0,"channel tabs must use the shared navigation strip and retain the draft");
   }
   const business=seen.get("show_business_modal");
@@ -3422,7 +3423,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   return hits;
 }
 function settingsSectionSelfTest(){
-  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{if current_policy{if let Some(tab)=sections.navigation_tabs(&[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,true),("배송 설정",modal.tab==2,true)]){modal.tab=tab;}}if !current_policy||modal.tab==0{sections.section("판매 경로 정보",|ui|{});}if current_policy&&modal.tab==0{sections.section("접수 설정",|ui|{});}if !current_policy||modal.tab==1{sections.section("기본 업무 설정",|ui|{});}if current_policy&&modal.tab==1{sections.section("부가세 설정",|ui|{});}if current_policy&&modal.tab==2{sections.section("상품 인계 설정",|ui|{});}if current_policy&&modal.tab==2&&channel_uses_parcel_policy(&modal.row){sections.section("배송 설정",|ui|{});}if !current_policy||modal.tab==0{if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){sections.section("상세 관리",|ui|{detail_action=permissions.draw(ui,blocked.then_some("편집 내용을 적용하거나 취소한 후 실행하세요."));});}}(None,ink)});});}';
+  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{if current_policy{let tab_count=if matches!(modal.row["policy"]["transactionType"].as_str(),Some("B2B"|"B2C")){3}else{1};if modal.tab>=tab_count{modal.tab=0;}let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,true),("배송 설정",modal.tab==2,true)];if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count]){modal.tab=tab;}}if !current_policy||modal.tab==0{sections.section("판매 경로 정보",|ui|{});}if current_policy&&modal.tab==0{sections.section("접수 설정",|ui|{});}if !current_policy||modal.tab==1{sections.section("기본 업무 설정",|ui|{});}if current_policy&&modal.tab==1{sections.section("부가세 설정",|ui|{});}if current_policy&&modal.tab==2{sections.section("상품 인계 설정",|ui|{});}if current_policy&&modal.tab==2&&channel_uses_parcel_policy(&modal.row){sections.section("배송 설정",|ui|{});}if !current_policy||modal.tab==0{if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){sections.section("상세 관리",|ui|{detail_action=permissions.draw(ui,blocked.then_some("편집 내용을 적용하거나 취소한 후 실행하세요."));});}}(None,ink)});});}';
   const audit=s=>auditSettingsSectionContracts(s,"settings_view.rs",true);
   assert.equal(audit(valid).length,0);
   assert.ok(audit(valid.replace('sections.section("기본 업무 설정",|ui|{});',"")).length>0);
@@ -3452,31 +3453,25 @@ function settingsSectionSelfTest(){
   assert.ok(audit(dispatch.replace("detail_action=settings_layout","button::action(ui,caption,role,true);detail_action=settings_layout")).length>0);
   assert.ok(audit(dispatch.replace("detail_action=settings_layout","let alias=ui;extra(alias);detail_action=settings_layout")).length>0);
   assert.ok(audit(dispatch.replace("detail_actions(ui,active","detail_actions(other,active")).length>0);
-  const owner=`pub(crate) struct ModalSectionStack<'a>{form:ModalFormStack<'a>,started:bool,content_width:f32,}
+  const owner=`pub(crate) struct ModalSectionStack<'a>{form:ModalFormStack<'a>,flow:ModalSectionFlow,content_width:f32,}
     impl ModalSectionStack<'_>{pub(crate) fn navigation_tabs(&mut self,labels:&[(&str,bool,bool)])->Option<usize>{let tabs=self.form.ui.scope(|ui|crate::button::management_tabs(ui,labels));#[cfg(test)] crate::ui_test_support::record_component_geometry("modal navigation tabs",tabs.response.rect,self.form.ui.clip_rect(),None);self.form.ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP);tabs.inner}
     pub(crate) fn section<R>(&mut self,title:&str,contents:impl FnOnce(&mut Ui)->R)->R{
       let content_width=self.content_width;
-      if self.started{let (_strip,_rule)=self.form.ui.scope(|divider|{
+      if self.flow.advance(){let _rule=self.form.ui.scope(|divider|{
         divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
-        crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)}).inner;}
-      self.started=true;self.form.compact_group(|group|{
+        ModalSectionFlow::rule(divider)}).inner;}
+      self.form.compact_group(|group|{
         group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
         crate::ui_primitives::section_title(group,title);contents(group)})}}
     const MODAL_LABEL_GRID_TAG:&str="asterism.modal.label_grid";
     fn modal_label_grid(ui:&Ui)->Option<ModalGrid>{
       ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())
     }
-    pub(crate) fn modal_section_stack<R>(ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
-      let builder=egui::UiBuilder::new();
-      let builder=if modal_label_grid(ui).is_some(){builder}else{
-        let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let bounds=ui.available_rect_before_wrap();let right=bounds.right().min(ui.clip_rect().right());
-        let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);
-        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))
-      };
-      ui.scope_builder(builder,|form|{modal_master_controlled_spacing(form);
-        let bounds=form.available_rect_before_wrap();let right=modal_label_grid(form).expect("section requires grid").right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);
-        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});result}).inner}
+    pub(crate) fn modal_section_stack<R>(ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R)->R{
+      let grid=modal_label_grid(ui).expect("modal section stack requires a measured form");
+      ui.scope(|form|{modal_master_controlled_spacing(form);
+        let bounds=form.available_rect_before_wrap();let right=grid.right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);
+        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},flow:ModalSectionFlow::default(),content_width});result}).inner}
     pub(crate) fn modal_form_row_spacing(ui:&mut Ui){}
     const FIXED_FORM_FRAME_RIGHT:f32=theme::SPACE_4-theme::FRAME_STROKE_WIDTH;
     fn fixed_form_editor_window(){
@@ -3488,7 +3483,7 @@ function settingsSectionSelfTest(){
       let right=if self.right_chrome_reserve>0.0{0.0}else{theme::MODAL_MASTER_CONTENT_INSET};
       modal_plain_body_region(self.ui,right,contents);
     }
-    fn modal_labeled_row_with_width(){
+    fn measured_labeled_row(){
       line.spacing_mut().item_spacing.x=if owner_width.is_some(){theme::MODAL_FORM_GRID_GAP}else{theme::SPACE_12};
       line.spacing_mut().interact_size.y=theme::INPUT_HEIGHT;
       let label_rect=form_field_label_sized(line,label,width).rect;
@@ -3553,7 +3548,6 @@ function auditMaximumFormHeight(source,file){
     expect(scope("show_account_transfer"),"settings_layout::transfer_mode_tabs(content,role,transfer.new_mode)");
     expect(code,"maximum_fixed_form_body_height",0);
     expect(code,"modal_editor_body_max_height",0);
-    expect(code,'theme::MANAGEMENT_COMPACT_ROW_HEIGHT*settings_layout::SENDER_LOCATION_ROWS as f32,|list|{');
   }
   if(file==="freight_manager.rs"){
     const body=scope("show_amount_tariff_editor");
@@ -3575,16 +3569,15 @@ function auditMaximumFormHeight(source,file){
     expect(transfer,"let width=crate::popup::modal_bounded_content_width(area.width(),560.0);");
     expect(transfer,"let height=transfer_body_height(ctx,area,width,role);");
     expect(transfer,"crate::popup::fixed_form_editor_window(ctx,title,window,area,width,height,!busy,|workspace|{");
-    expect(transfer,"workspace.fixed_form_region(body,height,render)");
+    expect(transfer,"workspace.fixed_form_region(body,height,|form|");
+    expect(transfer,"crate::popup::measured_form_grid(form,transfer_label_width(ctx,role),minimum,render)");
     expect(transfer,"height",3);
     expect(scope("editor_sections"),"workspace.fixed_form_region(id,height,|body|{");
     expect(scope("editor_sections"),"height",1);
-    expect(code,"pub(super) const SENDER_LOCATION_ROWS:usize=5;");
     expect(code,"const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;");
     expect(code,"const TRANSFER_CHOICE_MIN_PANE_WIDTH:f32=214.0;");
     expect(scope("transfer_choices"),"modal_body_pair_with_gap(group,selected,TRANSFER_CHOICE_MIN_PANE_WIDTH,theme::SPACE_24,");
     expect(scope("transfer_error"),"fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,");
-    exact("editor_value_widths","{ let style = ctx . style ( ) ; let ( minimum , address , lookup ) = editor_control_widths ( ctx , & style ) ; let ( _ , value ) = crate :: popup :: modal_grid_geometry ( body_width , minimum ) ; ( value , address , lookup ) }");
     exact("editor_control_widths","{ let address = InputAction :: AddressSearch . button_width_at ( ctx , style ) ; let lookup = InputAction :: BusinessLookup . button_width_at ( ctx , style ) ; let minimum = detail_action_min_at ( ctx , style ) . max ( address ) . max ( lookup ) ; ( minimum , address , lookup ) }");
     exact("input_action_is_stacked","{ value_width < ADDRESS_INPUT_MIN_WIDTH + theme :: SPACE_8 + button_width }");
     exact("button_width_at","{ crate :: button :: registry_action_width_at ( ctx , style , self . caption ( ) , theme :: ButtonRole :: Standard , theme :: SETTINGS_DISPATCH_ADDRESS_SEARCH_WIDTH ) }");
@@ -3592,18 +3585,18 @@ function auditMaximumFormHeight(source,file){
     exact("field_rows","{(count,count as f32*theme::INPUT_HEIGHT)}");
     exact("detail_rows","{field_rows(if editing{count}else{0})}");
     exact("input_action_extra_height","{ if input_action_is_stacked ( value_width , button_width ) { theme :: ACTION_STANDARD_HEIGHT . max ( theme :: INPUT_HEIGHT ) + theme :: SPACING } else { 0.0 } }");
-    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; let checkbox_height = fulfillment_choice_height ( ctx , value_width ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 5 , 3.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
+    exact("dispatch_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , _ ) = measured_editor_value_widths ( ctx , body_width , \"dispatch-editor-body\" ) ; let checkbox_height = fulfillment_choice_height ( ctx , value_width ) ; let address_height = theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ; [ ( 6 , 4.0 * theme :: INPUT_HEIGHT + address_height + checkbox_height ) , if editing { ( 3 , 3.0 * theme :: INPUT_HEIGHT ) } else { ( 0 , 0.0 ) } , ] } ) }");
     exact("fulfillment_choice_height","{let labels=fulfillment_display_labels();crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2.max(theme::INPUT_HEIGHT)}");
     exact("fulfillment_choices","{\n    let labels=fulfillment_display_labels();\n    let mut display_selected=FULFILLMENT_DISPLAY_ORDER.map(|index|selected[index]);\n    crate::popup::modal_grid_row(ui,label,|line|{\n        crate::checkbox::compact_choice_group(line,\"dispatch-fulfillment\",&mut display_selected,&labels,true);\n    });\n    for (index,checked) in FULFILLMENT_DISPLAY_ORDER.into_iter().zip(display_selected){\n        selected[index]=checked;\n    }\n}");
-    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = editor_value_widths ( ctx , body_width ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 7 , 7.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
-    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=editor_value_widths(ctx,body_width);\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
-    exact("sender_field_sections","{ let ( value_width , address_width , _ ) = editor_value_widths ( ctx , body_width ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
-    exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width ) ; [ identity , address , contact , ( 1 , SENDER_LOCATION_ROWS as f32 * theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ) , detail_rows ( editing , 3 ) ] } ) }");
+    exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = measured_editor_value_widths ( ctx , body_width , \"business-editor-body\" ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 7 , 7.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
+    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=measured_editor_value_widths(ctx,body_width,\"channel-editor-body\");\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
+    exact("sender_field_sections","{ let ( minimum , address_width , _ ) = editor_control_widths ( ctx , & ctx . style ( ) ) ; let ( _ , value_width ) = crate :: popup :: measured_form_grid_geometry ( body_width , minimum , preferred ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
+    exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width , editor_label_width ( ctx , \"sender-editor-body\" ) ) ; [ identity , address , contact , detail_rows ( editing , 3 ) ] } ) }");
     exact("mode_labels","{ match self { Self::Account=>Some([\"등록된 계좌 선택\",\"신규 계좌 등록\"]), Self::Sender=>Some([\"등록된 송하인 선택\",\"신규 송하인 등록\"]), Self::Dispatch=>None, } }");
     exact("transfer_mode_tabs_height","{ role.mode_labels().map_or(0.0,|labels|crate::button::management_pair_tabs_height_at(ctx,&ctx.style(),width,labels)) }");
     exact("transfer_mode_tabs","{ let [existing,new]=role.mode_labels().expect(\"transfer role has registration modes\"); crate::button::management_subtabs(ui,&[(existing,!new_mode,true),(new,new_mode,true)]) }");
     exact("dialog","{ match self{ Self::Account=>(\"계좌 이전\",\"account-transfer-backdrop\",\"account-transfer\",\"account-transfer-body\",\"이전 적용\"), Self::Dispatch=>(\"입출고지 이전\",\"dispatch-transfer-backdrop\",\"dispatch-transfer\",\"dispatch-transfer-body\",\"이전 적용\"), Self::Sender=>(\"송하인 이전\",\"sender-transfer-backdrop\",\"sender-transfer\",\"sender-transfer-body\",\"이전 적용\"), } }");
-    exact("transfer_body_height","{ let error_height = if matches ! ( role , TransferRole :: Sender ) { theme :: MANAGEMENT_COMPACT_ROW_HEIGHT } else { FORM_STATUS_LINE_HEIGHT } ; crate :: popup :: maximum_fixed_form_body_height ( area , width , error_height , | body_width | { let field = theme :: INPUT_HEIGHT ; let gap = theme :: SPACING ; let status = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let tabs = transfer_mode_tabs_height ( ctx , body_width , role ) ; let choice_rows = if matches ! ( role , TransferRole :: Dispatch ) { 5 } else if crate :: ui_layout :: geometry :: pair_fits ( body_width - 2.0 * theme :: SPACE_12 , TRANSFER_CHOICE_MIN_PANE_WIDTH , theme :: SPACE_24 ) { 2 } else { 3 } ; let choice_height = field + choice_rows as f32 * field + 2.0 * theme :: SPACE_12 + status ; let ( target , [ identity , address , contact ] ) = match role { TransferRole :: Dispatch => ( field_rows ( 1 ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Account => ( ( 6 , tabs + 4.0 * field + status ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Sender => ( ( 1 , tabs ) , sender_field_sections ( ctx , body_width ) ) , } ; [ ( 1 , 2.0 * field + gap ) , ( 3 , choice_height ) , target , identity , address , contact ] } ) }");
+    exact("transfer_body_height","{ let error_height = if matches ! ( role , TransferRole :: Sender ) { theme :: MANAGEMENT_COMPACT_ROW_HEIGHT } else { FORM_STATUS_LINE_HEIGHT } ; crate :: popup :: maximum_fixed_form_body_height ( area , width , error_height , | body_width | { let field = theme :: INPUT_HEIGHT ; let gap = theme :: SPACING ; let status = theme :: MANAGEMENT_COMPACT_ROW_HEIGHT ; let tabs = transfer_mode_tabs_height ( ctx , body_width , role ) ; let choice_rows = if matches ! ( role , TransferRole :: Dispatch ) { 5 } else if crate :: ui_layout :: geometry :: pair_fits ( body_width - 2.0 * theme :: SPACE_12 , TRANSFER_CHOICE_MIN_PANE_WIDTH , theme :: SPACE_24 ) { 2 } else { 3 } ; let choice_height = field + choice_rows as f32 * field + 2.0 * theme :: SPACE_12 + status ; let ( target , [ identity , address , contact ] ) = match role { TransferRole :: Dispatch => ( field_rows ( 1 ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Account => ( ( 6 , tabs + 4.0 * field + status ) , [ ( 0 , 0.0 ) ; 3 ] ) , TransferRole :: Sender => ( ( 1 , tabs ) , sender_field_sections ( ctx , body_width , transfer_label_width ( ctx , role ) ) ) , } ; [ ( 1 , 2.0 * field + gap ) , ( 3 , choice_height ) , target , identity , address , contact ] } ) }");
   }
   if(file==="ui_layout/geometry.rs"){
     exact("pair_fits","{ width >= 2.0 * minimum_pane_width + gap }");
@@ -3630,15 +3623,16 @@ function auditMaximumFormHeight(source,file){
     exact("paint_form_grid_divider","{painter.rect_filled(rect,0.0,Color32::from_gray(54));}");
   }
   if(file==="popup/mod.rs"){
-    exact("section","{ modal_master_body_section ( self . ui , title , contents ) } { let content_width = self . content_width ; if self . started { let ( _strip , _rule ) = self . form . ui . scope ( | divider | { divider . apply_shared_width ( crate :: ui_layout :: geometry :: CardWidthPolicy :: Fixed , content_width ) ; crate :: ui_primitives :: section_divider_symmetric ( divider , theme :: SECTION_DIVIDER_GAP ) } ) . inner ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor section boundary\" , _rule , self . form . ui . clip_rect ( ) , None ) ; } self . started = true ; self . form . compact_group ( | group | { group . apply_shared_width ( crate :: ui_layout :: geometry :: CardWidthPolicy :: Fixed , content_width ) ; crate :: ui_primitives :: section_title ( group , title ) ; let grid = modal_label_grid ( group ) . expect ( \"section requires grid\" ) ; let previous = std :: mem :: take ( & mut * grid . runs . lock ( ) . expect ( \"form runs\" ) ) ; let result = contents ( group ) ; let runs = std :: mem :: replace ( & mut * grid . runs . lock ( ) . expect ( \"form runs\" ) , previous ) ; paint_modal_grid_dividers ( group , & runs ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor section group\" , group . min_rect ( ) , group . clip_rect ( ) , None ) ; result } ) }");
+    exact("section","{ modal_master_body_section ( self . ui , title , contents ) } { let content_width = self . content_width ; if self . flow . advance ( ) { let _rule = self . form . ui . scope ( | divider | { divider . apply_shared_width ( crate :: ui_layout :: geometry :: CardWidthPolicy :: Fixed , content_width ) ; ModalSectionFlow :: rule ( divider ) } ) . inner ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor section boundary\" , _rule , self . form . ui . clip_rect ( ) , None ) ; } self . form . compact_group ( | group | { group . apply_shared_width ( crate :: ui_layout :: geometry :: CardWidthPolicy :: Fixed , content_width ) ; crate :: ui_primitives :: section_title ( group , title ) ; let grid = modal_label_grid ( group ) . expect ( \"section requires grid\" ) ; let previous = std :: mem :: take ( & mut * grid . runs . lock ( ) . expect ( \"form runs\" ) ) ; let result = contents ( group ) ; let runs = std :: mem :: replace ( & mut * grid . runs . lock ( ) . expect ( \"form runs\" ) , previous ) ; paint_modal_grid_dividers ( group , & runs ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor section group\" , group . min_rect ( ) , group . clip_rect ( ) , None ) ; result } ) }");
     exact("modal_label_grid","{ ui . stack ( ) . iter ( ) . find_map ( | node | node . tags ( ) . get_downcast :: < ModalGrid > ( MODAL_LABEL_GRID_TAG ) . cloned ( ) ) }");
     exact("modal_body_pair_with_gap","{ if crate :: ui_layout :: geometry :: pair_fits ( ui . available_width ( ) , minimum_pane_width , gap ) { ui . scope ( | pair | { pair . spacing_mut ( ) . item_spacing . x = gap ; pair . columns ( 2 , | cols | { left ( & mut cols [ 0 ] , state ) ; right ( & mut cols [ 1 ] , state ) ; } ) ; } ) ; } else { left ( ui , state ) ; right ( ui , state ) ; } }");
-    exact("modal_grid_geometry","{ let label_width = theme :: MODAL_FORM_WIDE_LABEL_WIDTH . min ( ( body_width - theme :: MODAL_FORM_GRID_GAP - minimum_control_width ) . max ( 1.0 ) ) ; let value_width = ( body_width - label_width - theme :: MODAL_FORM_GRID_GAP ) . max ( 0.0 ) ; ( label_width , value_width ) }");
+    expect(scope("measured_form_grid"),"let right=viewport.right().min(ui.clip_rect().right());");
+    exact("measured_form_grid_geometry", '{let label_width=preferred.min((body_width-theme::MODAL_FORM_GRID_GAP-minimum_control_width).max(1.0));let value_width=(body_width-label_width-theme::MODAL_FORM_GRID_GAP).max(0.0);(label_width,value_width)}');
     exact("record_modal_grid_run","{ let mut runs = grid . runs . lock ( ) . expect ( \"form runs\" ) ; if let Some ( last ) = runs . last_mut ( ) { if ( last . bounds . left ( ) - bounds . left ( ) ) . abs ( ) <= 0.5 && ( last . next_y - start_y ) . abs ( ) <= 0.5 && last . clip == clip && bounds . top ( ) >= last . bounds . top ( ) { last . bounds . max . y = last . bounds . bottom ( ) . max ( bounds . bottom ( ) ) ; last . next_y = next_y ; return ; } } runs . push ( ModalGridRun { bounds , clip , next_y } ) ; }");
     exact("paint_modal_grid_dividers","{ for run in runs { let x = run . bounds . left ( ) + theme :: MODAL_FORM_GRID_GAP * 0.5 - theme :: SOFT_DIVIDER_WIDTH ; let rect = crate :: ui_layout :: geometry :: aligned_rect ( Rect :: from_min_size ( egui :: pos2 ( x , run . bounds . top ( ) ) , Vec2 :: new ( theme :: SOFT_DIVIDER_WIDTH , run . bounds . height ( ) ) ) ) ; let clip = run . clip . intersect ( ui . clip_rect ( ) ) ; if rect . intersect ( clip ) . is_positive ( ) { theme :: paint_form_grid_divider ( & ui . painter ( ) . with_shared_clip ( clip ) , rect ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor grid divider\" , rect , clip , None ) ; } } }");
-    exact("modal_section_stack","{ let builder = egui :: UiBuilder :: new ( ) ; let builder = if modal_label_grid ( ui ) . is_some ( ) { builder } else { let minimum = minimum_control_width . expect ( \"root modal section stack requires a grid budget\" ) ; let bounds = ui . available_rect_before_wrap ( ) ; let right = bounds . right ( ) . min ( ui . clip_rect ( ) . right ( ) ) ; let ( label_width , _ ) = modal_grid_geometry ( ( right - bounds . left ( ) ) . max ( 1.0 ) , minimum ) ; let grid = std :: sync :: Arc :: new ( ModalGridContext { label_width , right , runs : std :: sync :: Mutex :: new ( Vec :: new ( ) ) } ) ; builder . ui_stack_info ( egui :: UiStackInfo :: default ( ) . with_tag_value ( MODAL_LABEL_GRID_TAG , grid ) ) } ; ui . scope_builder ( builder , | form | { modal_master_controlled_spacing ( form ) ; let bounds = form . available_rect_before_wrap ( ) ; let right = modal_label_grid ( form ) . expect ( \"section requires grid\" ) . right ; let content_width = ( bounds . right ( ) . min ( right ) - bounds . left ( ) ) . max ( 1.0 ) ; let result = contents ( & mut ModalSectionStack { form : ModalFormStack { ui : form } , started : false , content_width } ) ; # [ cfg ( test ) ] crate :: ui_test_support :: record_component_geometry ( \"editor section stack\" , Rect :: from_min_max ( bounds . min , egui :: pos2 ( bounds . right ( ) , form . min_rect ( ) . bottom ( ) ) ) , form . clip_rect ( ) , None ) ; result } ) . inner }");
+    exact("modal_section_stack",  '{let grid=modal_label_grid(ui).expect("modal section stack requires a measured form");ui.scope(|form|{modal_master_controlled_spacing(form);let bounds=form.available_rect_before_wrap();let right=grid.right;let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},flow:ModalSectionFlow::default(),content_width});#[cfg(test)] crate::ui_test_support::record_component_geometry("editor section stack",Rect::from_min_max(bounds.min,egui::pos2(bounds.right(),form.min_rect().bottom())),form.clip_rect(),None);result}).inner}' );
     exact("modal_grid_row","{ let grid = modal_label_grid ( ui ) . expect ( \"modal grid row requires section stack\" ) ; let width = grid . label_width ; render_modal_labeled_row ( ui , label , width , Some ( grid ) , control ) }");
-    exact("modal_labeled_row_with_width","{ let grid = modal_label_grid ( ui ) ; render_modal_labeled_row ( ui , label , label_width , grid , control ) }");
+    exact("measured_labeled_row",'{let label=label.into();let grid=modal_label_grid(ui);let label_width=if grid.is_none(){measured_form_label_width(ui.ctx(),[label.caption()],label.has_required_gutter()).min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0))}else{0.0};render_modal_labeled_row(ui,label,label_width,grid,control)}');
     exact("render_modal_labeled_row","{ let start_y = ui . cursor ( ) . top ( ) ; let owner_width = grid . as_ref ( ) . map ( | grid | grid . label_width ) ; let control_right = grid . as_ref ( ) . map ( | grid | grid . right . min ( ui . available_rect_before_wrap ( ) . right ( ) ) . min ( ui . clip_rect ( ) . right ( ) ) ) ; let row = ui . horizontal ( | line | { if let Some ( right ) = control_right { let bounds = line . available_rect_before_wrap ( ) ; if bounds . right ( ) > right { line . apply_shared_width ( crate :: ui_layout :: geometry :: CardWidthPolicy :: UpperLimit , ( right - bounds . left ( ) ) . max ( 1.0 ) ) ; } } line . spacing_mut ( ) . item_spacing . x = if owner_width . is_some ( ) { theme :: MODAL_FORM_GRID_GAP } else { theme :: SPACE_12 } ; line . spacing_mut ( ) . interact_size . y = theme :: INPUT_HEIGHT ; let width = owner_width . unwrap_or_else ( || label_width . min ( ( line . available_width ( ) - theme :: SPACE_12 - 60.0 ) . max ( 1.0 ) ) ) ; let label_rect = form_field_label_sized ( line , label , width ) . rect ; line . spacing_mut ( ) . item_spacing . x = theme :: SPACE_8 ; let result = control ( line ) ; ( result , label_rect , line . clip_rect ( ) ) } ) ; let ( result , label_rect , clip ) = row . inner ; if let Some ( grid ) = grid { let x = label_rect . right ( ) ; let bounds = Rect :: from_min_max ( egui :: pos2 ( x , row . response . rect . top ( ) ) , egui :: pos2 ( x , row . response . rect . bottom ( ) ) ) ; record_modal_grid_run ( & grid , bounds , clip , start_y , ui . cursor ( ) . top ( ) ) ; } result }");
     expect(code,"paint_form_grid_divider",1);
     expect(code,"maximum_fixed_form_body_height",1);
@@ -3660,12 +3654,11 @@ function maximumFormHeightSelfTest(root){
     ["settings_view.rs",'ctx,title,"sender-editor",area,width,height,!busy','ctx,title,"sender-editor",area,width,690.0,!busy'],
     ["settings_view.rs",'workspace,"business-editor-body",height,!busy','workspace,"business-editor-body",height-8.0,!busy'],
     ["settings_layout.rs","let height=transfer_body_height(ctx,area,width,role);","let height=transfer_body_height(ctx,area,width,role).min(670.0);"],
-    ["settings_layout.rs","workspace.fixed_form_region(body,height,render)","workspace.fixed_form_region(body,height+16.0,render)"],
+    ["settings_layout.rs","workspace.fixed_form_region(body,height,|form|","workspace.fixed_form_region(body,height+16.0,|form|"],
     ["settings_layout.rs","(7,7.0*theme::INPUT_HEIGHT+address_extra),","(3,3.0*theme::INPUT_HEIGHT+address_extra),"],
     ["settings_layout.rs","field_rows(2), // account and potentially visible legacy catalog","field_rows(1), // account and potentially visible legacy catalog"],
     ["settings_layout.rs","0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)]","0=>[field_rows(5),field_rows(1),detail_rows(editing,2),(0,0.0)]"],
     ["freight_manager.rs","|_|[(3,3.0*theme::INPUT_HEIGHT),if editing{(2,2.0*theme::INPUT_HEIGHT)}else{(0,0.0)}]);","|_|[(1,theme::INPUT_HEIGHT)]);"],
-    ["settings_layout.rs","pub(super) const SENDER_LOCATION_ROWS:usize=5;","pub(super) const SENDER_LOCATION_ROWS:usize=2;"],
     ["settings_layout.rs","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_24;","const FORM_STATUS_LINE_HEIGHT:f32=theme::SPACE_42;"],
     ["settings_layout.rs","fixed_status_slot(body,width,FORM_STATUS_LINE_HEIGHT,message,message,","fixed_status_slot(body,width,42.0,message,message,"],
     ["settings_layout.rs","TransferRole::Account=>((6,tabs+4.0*field+status),[(0,0.0);3])","TransferRole::Account=>((5,tabs+3.0*field+status),[(0,0.0);3])"],
@@ -3683,7 +3676,7 @@ function maximumFormHeightSelfTest(root){
     ["popup/mod.rs","paint_modal_grid_dividers(group,&runs);",""],
     ["popup/mod.rs","let x=run.bounds.left()+theme::MODAL_FORM_GRID_GAP*0.5-theme::SOFT_DIVIDER_WIDTH;","let x=run.bounds.left()+theme::MODAL_FORM_GRID_GAP;"],
     ["popup/mod.rs","record_modal_grid_run(&grid,bounds,clip,start_y,ui.cursor().top());",""],
-    ["popup/mod.rs","let right=bounds.right().min(ui.clip_rect().right());","let right=bounds.right();"],
+    ["popup/mod.rs","let right=viewport.right().min(ui.clip_rect().right());","let right=viewport.right();"],
     ["popup/mod.rs","grid.right.min(ui.available_rect_before_wrap().right()).min(ui.clip_rect().right())","ui.available_rect_before_wrap().right()"],
     ["popup/mod.rs","let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);","let content_width=bounds.width();"],
     ["popup/mod.rs","theme::paint_form_grid_divider(&ui.painter().with_shared_clip(clip),rect);",""],
@@ -3696,7 +3689,7 @@ function maximumFormHeightSelfTest(root){
     ["popup/mod.rs","let label_rect=form_field_label_sized(line,label,width).rect;","line.spacing_mut().item_spacing.x=theme::SPACE_12;let label_rect=form_field_label_sized(line,label,width).rect;"],
     ["popup/mod.rs","let clip=run.clip.intersect(ui.clip_rect());","let clip=ui.clip_rect();"],
     ["popup/mod.rs","last.clip==clip&&bounds.top()>=last.bounds.top()","bounds.top()>=last.bounds.top()"],
-    ["settings_layout.rs","let (value_width,address_width,_)=editor_value_widths(ctx,body_width);\n        let checkbox_height=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let checkbox_height="],
+    ["settings_layout.rs","let (value_width,address_width,_)=measured_editor_value_widths(ctx,body_width,\"dispatch-editor-body\");\n        let checkbox_height=","let (value_width,address_width,_)=(body_width,96.0,0.0);\n        let checkbox_height="],
     ["checkbox/mod.rs","group.apply_shared_width(CardWidthPolicy::Fixed,width);","group.apply_shared_width(CardWidthPolicy::FillAvailable,width);"],
     ["checkbox/mod.rs","let (columns,width,_)=compact_choice_placement(ui.ctx(),ui.style(),ui.available_width(),labels);","let (columns,width,_)=compact_choice_layout(ui.ctx(),ui.style(),ui.available_width(),labels);"],
     ["checkbox/mod.rs","let (columns,width,needs_wrapped_height)=compact_choice_placement(ctx,style,available,labels);","let (columns,width,needs_wrapped_height)=(1,available,false);"],
@@ -3704,7 +3697,7 @@ function maximumFormHeightSelfTest(root){
     ["checkbox/mod.rs","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_24;"],
     ["checkbox/mod.rs","draw(group,selected,0,1);","draw(group,selected,1,2);"],
     ["settings_layout.rs","crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2","80.0"],
-    ["settings_layout.rs","2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)]","2=>[field_rows(2),managed,(0,0.0),(0,0.0)]"],
+    ["settings_layout.rs","2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)]","2=>[field_rows(2),managed,(0,0.0),(0,0.0)]"],
     ["settings_layout.rs",'crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",&mut display_selected,&labels,true);',"crate::checkbox::checkbox(line,&mut selected[0],labels[0],true);"],
     ["settings_layout.rs","let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);","let minimum=detail_action_min_at(ctx,style);"],
     ["settings_layout.rs","let address_extra=input_action_extra_height(value_width,address_width);","let address_extra=input_action_extra_height(value_width,lookup_width);"],
@@ -3765,6 +3758,55 @@ function maximumFormHeightSelfTest(root){
 // SHD: preserve explicit non-structural text roles; structural headings
 // have one paint owner and no local opt-out. Counts protect the existing
 // compact data/card exceptions; semantic audits still govern new screens.
+
+function auditMeasuredFormOwnership(source,file){
+  const hits=[];
+  const values=contractValues(source);
+  for(const obsolete of ["MODAL_FORM_LABEL_WIDTH","MODAL_FORM_WIDE_LABEL_WIDTH","modal_labeled_row_with_width","modal_grid_geometry"]){
+    if(values.includes(obsolete))hits.push({line:1,rule:"obsolete fixed form label width: "+obsolete});
+  }
+  if(/measured_form_grid\s*\(\s*\w+\s*,\s*\d/.test(values.join(" ")))
+    hits.push({line:1,rule:"the measured grid may not receive a fixed preferred label width"});
+
+  const expect=(pattern,rule)=>{if(contractCount(values,pattern)!==1)hits.push({line:1,rule});};
+  if(file==="settings_layout.rs"){
+    expect("let preferred=editor_label_width(form.ctx(),id);","settings form must measure the whole popup, not the active section");
+    expect("measured_form_grid(form,preferred,minimum,|form|","settings form must use the measured grid owner");
+    expect("measured_form_grid_geometry(body_width,minimum,editor_label_width(ctx,id))","maximum height and live form must use the same measured labels");
+  }
+  if(file==="client_manager.rs"){
+    expect("CLIENT_EDITOR_LABELS.iter().copied().chain(labels),true","client grid must include fixed labels and dynamic business names");
+    expect("measured_form_grid(ui,preferred,100.0,|form|","client popup must have one measured label grid");
+  }
+  const measuredPopups={"alias_manager.rs":1,"brand_manager.rs":1,"category_manager.rs":3,"item_editor.rs":1,"product_manager.rs":2};
+  if(measuredPopups[file]&&contractCount(values,"crate::popup::measured_form_grid(")!==measuredPopups[file])
+    hits.push({line:1,rule:"label-input popup must retain its measured form grid"});
+  if(file==="popup/mod.rs"){
+    const code=contractValues(source);
+    for(const [name,next] of [
+      ["fn modal_section_heading","pub(crate) fn modal_master_body_section"],
+      ["pub(crate) fn modal_master_body_section","fn modal_section_frame"],
+      ["pub(crate) fn modal_section_measured","pub(crate) fn modal_parallel_sections"],
+      ["pub(crate) fn modal_parallel_sections","pub(crate) fn modal_master_controlled_spacing"],
+    ]){
+      const body=contractRange(code,name,next);
+      for(const rule of ["section_divider","section_divider_symmetric","soft_divider","soft_rule"]){
+        if(body.includes(rule))hits.push({line:1,rule:"boxed or table subheading cannot draw a redundant horizontal line"});
+      }
+    }
+    expect("typography::field_label_galley_at(ctx,label).size().x","form width must measure the rendered label font");
+    expect("with_tag_value(MODAL_LABEL_GRID_TAG,grid.clone())","measured grid must reach descendant modal rows");
+  }
+  return hits;
+}
+function measuredFormOwnershipSelfTest(){
+  const valid='fn render(){let preferred=editor_label_width(form.ctx(),id);measured_form_grid(form,preferred,minimum,|form|{});measured_form_grid_geometry(body_width,minimum,editor_label_width(ctx,id));}';
+  assert.equal(auditMeasuredFormOwnership(valid,"settings_layout.rs").length,0);
+  assert.ok(auditMeasuredFormOwnership("fn render(){modal_labeled_row_with_width(ui,label,112.0,draw);}","settings_view.rs").length>0);
+  assert.ok(auditMeasuredFormOwnership("fn render(){measured_form_grid(ui,128.0,60.0,draw);}","settings_view.rs").length>0);
+  assert.ok(auditMeasuredFormOwnership(valid.replace("editor_label_width(form.ctx(),id)","128.0"),"settings_layout.rs").length>0);
+  assert.ok(auditMeasuredFormOwnership(valid.replace("measured_form_grid(form,preferred,minimum","custom_form(form,preferred,minimum"),"settings_layout.rs").length>0);
+}
 function auditSectionTitle(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=rule=>hits.push({line:1,rule:"section title ownership: "+rule});
@@ -3809,7 +3851,7 @@ function auditSectionTitle(source,file){
   }
   if(file==="settings_layout.rs"){
     const expect=pattern=>{if(contractCount(code,pattern)!==1)flag("transfer stack requires "+pattern);};
-    expect("body.add_enabled_ui(enabled,|form|{let minimum=editor_control_min(form);crate::popup::modal_section_stack(form,Some(minimum),draw)}).inner");
+    expect("body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner");
     expect("form.section(role.sections().0,|content|{");
     expect("form.section(title,|content|{");
     expect("form.section(role.sections().4,draw)");
@@ -3828,14 +3870,14 @@ function auditNavigationStrip(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=rule=>hits.push({line:1,rule:"navigation strip ownership: "+rule});
   if(file==="button/mod.rs"){
-    for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(slot,labels,true,false)","navigation_strip(ui,labels,false,false)","navigation_strip(ui,labels,false,true)"])
+    for(const pattern of ["theme::navigation_strip_frame().show(ui,|content|{","action_with_min_width(bar,title,role,*enabled,width).clicked()","navigation_strip(slot,labels,NavigationStripKind::Main,false)","navigation_strip(ui,labels,NavigationStripKind::Management,false)","navigation_strip(ui,labels,NavigationStripKind::Page,false)","navigation_strip(ui,labels,NavigationStripKind::Management,true)"])
       if(contractCount(code,pattern)!==1)flag("shared renderer requires "+pattern);
-    if(contractCount(code,"crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|navigation_strip(slot,labels,true,false)).1")!==1)
+    if(contractCount(code,"crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|navigation_strip(slot,labels,NavigationStripKind::Main,false)).1")!==1)
       flag("main strip must occupy the centered fixed header footprint");
   }else if(file==="theme.rs"){
     if(contractCount(code,"Frame::new().fill(RAISED).corner_radius(CONTROL_RADIUS).inner_margin(egui::Margin::same(NAVIGATION_STRIP_INSET))")!==1)flag("missing common resting strip");
   }else if(file!=="highlight/mod.rs"){
-    const roles=new Set(["Navigation","ActiveNavigation","ManagementTab","ActiveManagementTab"]);
+    const roles=new Set(["Navigation","ActiveNavigation","ManagementTab","ActiveManagementTab","ActivePageTab"]);
     for(let i=0;i<v.length;i++)if(roles.has(v[i])&&v[i-1]==="::"&&v[i-2]==="ButtonRole")flag("direct tab role outside shared button owner");
     if(v.includes("navigation_strip_frame"))flag("strip frame cannot be recreated by consumer");
   }
@@ -3844,13 +3886,13 @@ function auditNavigationStrip(source,file){
   if(file!=="button/mod.rs"){
     const owners={
       "popup/mod.rs":{management_tabs:"navigation_tabs"},
-      "ui_layout.rs":{management_tabs:"management_page_header"},
+      "ui_layout.rs":{page_tabs:"management_page_header"},
       "settings_layout.rs":{management_subtabs:"transfer_mode_tabs"},
       "automatic_message_manager.rs":{management_subtabs:"show"},
       "main.rs":{management_subtabs:"source_section",main_navigation_tabs:"top_bar"}
     };
     const approved=owners[file]||{};
-    const symbols=new Set(["management_tabs","management_subtabs","main_navigation_tabs"]);
+    const symbols=new Set(["management_tabs","page_tabs","management_subtabs","main_navigation_tabs"]);
     const found=new Map();
     if(Object.keys(approved).length||v.some(x=>symbols.has(x))){
       const scopes=functionScopes(v,delimiterPairs(v));
@@ -3880,7 +3922,7 @@ function auditNavigationStrip(source,file){
   if(file==="ui_layout.rs"){
     for(const pattern of ["management_page_title_top_gap(ui);","ui.add_space(theme::MANAGEMENT_TITLE_TAB_GAP);","ui.add_space(theme::MANAGEMENT_HEADER_CONTENT_GAP);","fixed_row(top,Vec2::new(width,theme::ACTION_STANDARD_HEIGHT),Layout::left_to_right(Align::Center),|heading|{",
       "scroll_area(ScrollAxes::Horizontal).id_salt((\"management-page-tabs\",title))",
-      "crate::button::management_tabs(tabs,labels)"])
+      ".show(top,|tabs|crate::button::page_tabs(tabs,labels)).inner"])
       if(contractCount(code,pattern)!==1)flag("shared management header requires "+pattern);
   }
   return hits;
@@ -4388,9 +4430,9 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["highlights.paint_registry_inputs(ui.ctx(),account_viewport);",1],["highlight::field_outline(",0]
   ]);
   check("account_fields.rs","edit_registry_cell",[
-    ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,mut margin|",1],
+    ["crate::table::registry_edit_cell(ui,cells,column,id,highlights,|editor,width,margin|",1],
     ["edit(editor,key,bank,current,width,Some(margin),stored_number)",1],
-    ["crate::ui_primitives::paint_required_star(editor,",1]
+    ["crate::ui_primitives::paint_required_star(editor,",1],["margin.left=",0],["rect.left()+f32::from(margin.left)",1]
   ]);
   check("account_fields.rs","edit",[
     ["crate::dropdown::management_input_suggestions(ui,current,width,registry_margin,suggestions)",1],
@@ -4422,7 +4464,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["let hovered=hovered&&pointer.is_some_and(|pos|clip.contains(pos));",1]
   ]);
   check("typography.rs","registry_input_text_margin",[
-    ["input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y)",1],
+    ["input_text_margin(crate::ui_tokens::SPACE_8 as i8,0)",1],
     ["margin.left+=leading;",1],["margin.right+=trailing;",1],["margin.left=",0],["margin.right=",0]
   ]);
   check("dropdown/mod.rs","management_input_suggestions",[
@@ -4430,7 +4472,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   ]);
   check("input/mod.rs","registry_text_field",[
     ["let height=ui.max_rect().height();",1],
-    ["singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,margin).frame(false)",1],
+    ["singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,margin).frame(false).layouter(&mut layouter)",1],["let mut layouter=typography::registry_input_galley;",1],
     ["allocate_singleline_field(ui,Vec2::new(width,height),edit,None)",1],
     [".frame(true)",0],["highlight::field_outline(",0]
   ]);
@@ -4445,7 +4487,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["let height=if inline{ui.max_rect().height()}else{theme::INPUT_HEIGHT};",1],
     ["let width=if inline{width}else{form_field_width(ui,width)};",1],
     ["let margin=registry_margin.unwrap_or_else(typography::form_input_text_margin);",1],
-    ["singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,margin).frame(!inline).id(id)",1],
+    ["singleline_editor(value,egui::TextStyle::Body,width,Align::LEFT,margin).frame(!inline).id(id)",1],["let mut layouter=typography::registry_input_galley;",1],["if inline{edit=edit.layouter(&mut layouter);}",1],
     ["allocate_singleline_field_with_required(ui,Vec2::new(width,height),edit,required&&!inline)",1],
     [".frame(true)",0],["highlight::field_outline(",0]
   ]);
@@ -4544,7 +4586,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["crate::dropdown::management_dropdown(",0]
   ]);
   check("client_manager.rs","label_edit",[
-    ['let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else{FormTextRole::Full};',1],
+    ['let role=if matches!(key,"phone"|"mobile"){FormTextRole::FullPhone}else if key=="name"{FormTextRole::ClientName}else{FormTextRole::Full};',1],
     ["let response=settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false);if response.changed(){draft[key]=json!(input);}",1],
     ["crate::input::phone_field(",0],["crate::input::flexible_text_field(",0]
   ]);
@@ -4560,7 +4602,7 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',1],
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',5],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",5],['settings_layout::fulfillment_choices(ui,FormLabel::required("상품 인계 방식",!before.iter().any(|v|*v)),&mut selected)',1],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_selection_controls(",5],['channel_location_controls(ui,&mut modal.row,&locations)',1],["crate::dropdown::management_dropdown(",0],
     ["settings_layout::form_checkbox_controls(",1],["settings_layout::form_binary_switch(",1],["settings_layout::form_percent_controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
@@ -4579,8 +4621,6 @@ function auditRegistryInputContracts(sources,onlyFile=null){
   check("settings_layout.rs","address_search_controls",[["input_action_controls(ui,label,row,f32::INFINITY,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field_with_required(slot,value,width,\"\",required))",1]]);
   check("settings_layout.rs","postcode_search_controls",[["input_action_controls(ui,\"우편번호\",row,theme::SETTINGS_SENDER_POSTCODE_WIDTH,InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,\"\"))",1]]);
   check("settings_layout.rs","business_lookup_controls",[["line.add_enabled_ui(editable,|line|crate::input::fixed_hyphen_field(line,number,width,crate::input::FixedHyphenPattern::BusinessNumber,required)).inner",1]]);
-  check("settings_layout.rs","client_address_search_controls",[["input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,",1],["FormLabel::required_if(\"기본주소\",required)",1]]);
-  check("client_manager.rs","address_fields",[["crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address,required)",1],["crate::input::flexible_text_field(",0],["crate::button::action_with_min_width(",0]]);
   check("input/mod.rs","reception_text_editor_at_click",[
     ["crate::highlight_native::fixed_text_edit_geometry(&mut placed,|placed|edit.show(placed))",1],
     ["edit.show(&mut placed)",0],["edit.show(",1]
@@ -4608,8 +4648,25 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["active.recipient_read_role(index,crate::one_touch::recipient(ui,index))",1],
     ["active.recipient_editor_owns(index)",1]
   ]);
+  check("client_manager.rs","compact_contact_and_address",[
+    ["crate::popup::active_form_label_width(ui).unwrap_or_else(",1],
+    ["delivery_contact_row(",1],["worksheet_labeled_grid_row(",2],
+    ["show_required.then_some(!client_contact_complete(sender))",1]
+  ]);
+  check("client_manager.rs","editor_fields_in_grid",[
+    ["Self::compact_contact_and_address(",1],["self.search_tag_editor(",1],["client_contact_fields(",0]
+  ]);
+  check("client_manager.rs","search_tag_editor",[
+    ['modal_grid_row(ui,"검색 태그",',1]
+  ]);
+  check("ui_layout.rs","tag_block_editor",[
+    ["fixed_result_viewport(",1],
+    ["TagBlockLayout::Compact=>{let entry=draw_entry(ui);",1],
+    ["theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)",1]
+  ]);
   check("composite_reception.rs","delivery_contact_row",[
-    ["worksheet_inline_labeled_control(",2],["worksheet_labeled_grid_row(",1]
+    ["worksheet_inline_labeled_control(",2],["worksheet_labeled_grid_row(",1],
+    ['contact_label("휴대폰")',1],['contact_label("전화")',1]
   ]);
   check("composite_reception.rs","reception_recipient_fields_with_search",[
     ["recipient_read_field(",3],["crate::input::compact_text_field(line,&mut base,width,false)",1],["delivery_contact_row(",1],["worksheet_labeled_grid(",1],
@@ -4651,13 +4708,12 @@ function registryInputMutationSelfTest(sources){
     ["form directory width override","settings_layout.rs","form_selection_controls","FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)","FormSelectionRole::Directory=>line.available_width()"],
     ["form identity required lost","settings_view.rs","edit_identity","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required)","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,false)"],
     ["client form phone bypass","client_manager.rs","label_edit","settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)","crate::input::phone_field(ui,&mut input,200.0,None)"],
-    ["client input role reversed","client_manager.rs","label_edit","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::FullPhone}else{FormTextRole::Full};","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::Full}else{FormTextRole::FullPhone};"],
+    ["client input role reversed","client_manager.rs","label_edit","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::FullPhone}else if key==\"name\"{FormTextRole::ClientName}else{FormTextRole::Full};","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::Full}else{FormTextRole::FullPhone};"],
     ["client changed result discarded","client_manager.rs","label_edit","if response.changed(){draft[key]=json!(input);}","if response.changed()&&false{draft[key]=json!(input);}"],
     ["shared width budget bypass","settings_layout.rs","input_action_controls","preferred_input.min(input_width.max(1.0))","preferred_input"],
     ["address required state lost","settings_layout.rs","address_search_controls","slot,value,width,\"\",required","slot,value,width,\"\",false"],
     ["postcode width overridden","settings_layout.rs","postcode_search_controls","InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,width,\"\")","InputAction::AddressSearch,|slot,width|crate::input::flexible_text_field(slot,value,500.0,\"\")"],
     ["business lock ignored","settings_layout.rs","business_lookup_controls","line.add_enabled_ui(editable,|line|","line.add_enabled_ui(true,|line|"],
-    ["client shared row bypass","client_manager.rs","address_fields","crate::settings_view::settings_layout::client_address_search_controls(ui,&mut address,required)","client_local_address_row(ui,&mut address)"],
     ["recipient parent clip bypass","input/mod.rs","reception_recipient_inline_cell_editor",
       "ui.with_restricted_shared_clip(visible.intersect(cell),|ui|{","ui.with_restricted_shared_clip(cell,|ui|{"],
     ["recipient read clip dropped","main.rs","details_and_freight",
@@ -4678,8 +4734,8 @@ function registryInputMutationSelfTest(sources){
       "crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::TableRow,role);",
       "crate::highlight::paint_outline(&painter,rect,crate::highlight::Geometry::Control,role);"],
     ["registry native frame","input/mod.rs","registry_text_field",
-      "margin).frame(false);\n    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)",
-      "margin).frame(true);\n    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)"],
+      "margin).frame(false).layouter(&mut layouter);\n    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)",
+      "margin).frame(true).layouter(&mut layouter);\n    allocate_singleline_field(ui,Vec2::new(width,height),edit,None)"],
     ["registry suggestion frame","input/mod.rs","suggestion_text_field_inner",
       "margin).frame(!inline).id(id)","margin).frame(true).id(id)"],
     ["registry margin overwritten","typography.rs","registry_input_text_margin",
@@ -5070,6 +5126,7 @@ function main(){
   if(selection){auditSelectedContracts(root,selection);return;}
   addressDetailHierarchySelfTest(root);
   compositionAdmissionSelfTest();
+  measuredFormOwnershipSelfTest();
   maximumFormHeightSelfTest(root);
   enforcementPolicySelfTest();
   settingsSectionSelfTest();
@@ -5129,7 +5186,7 @@ function main(){
     }
     const review=[];
     // Exact table call contracts run through CT-04-C below, including selected runs.
-    for(const hit of [...audit(source,file,false,review,tableContexts.get(file)),...auditComposite(source,file,false,review,tableContexts.get(file),compositionBefore),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
+    for(const hit of [...audit(source,file,false,review,tableContexts.get(file)),...auditComposite(source,file,false,review,tableContexts.get(file),compositionBefore),...auditContextLocks(source,file),...auditCardHeights(source,file,review),...auditIndirectCardHeights(source,file),...auditCardWidths(source,file,review),...auditManagedLayout(source,file),...auditSettingsSectionContracts(source,file),...auditMaximumFormHeight(source,file),...auditAddressDetailHierarchy(source,file),...auditSectionTitle(source,file),...auditMeasuredFormOwnership(source,file),...auditNavigationStrip(source,file),...auditHighlight(source,file,false),...auditColorOwnership(source,file)]){
       // These are absence/fingerprint heuristics, not proof of a bypass.
       if(/^(?:workbook menu must use|settlement KPI geometry belongs|freight managed form\/cell entry missing)/.test(hit.rule))advise(file+":"+hit.line,hit.rule);
       else{failures++;console.error(file+":"+hit.line+" "+hit.rule);}

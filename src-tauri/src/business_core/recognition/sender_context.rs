@@ -61,7 +61,7 @@ fn admin(s:&str)->String{
 struct Address{admin:Vec<String>,street:String,number:String,detail:String}
 fn address_parts(s:&str)->Option<Address>{
     static RE:OnceLock<Regex>=OnceLock::new();
-    let re=RE.get_or_init(||Regex::new(r"(?P<street>[가-힣A-Za-z][가-힣A-Za-z0-9·.\-]*?[가-힣])\s*(?P<number>[0-9]+(?:-[0-9]+)?)(?:$|[\s,(])").unwrap());
+    let re=RE.get_or_init(||Regex::new(r"(?P<street>[가-힣A-Za-z][가-힣A-Za-z0-9\x{00B7}.\-]*?[가-힣])\s*(?P<number>[0-9]+(?:-[0-9]+)?)(?:$|[\s,(])").unwrap());
     let s=super::address_relation::normalize(s);
     let c=re.captures(&s)?;
     let m=c.get(0)?;

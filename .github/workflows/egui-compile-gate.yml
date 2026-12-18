@@ -406,6 +406,8 @@ jobs:
           $groups = @(
             'ui_regressions::shared_general_screen_audit_tests::',
             'ui_regressions::inline_labeled_form_contract_tests::',
+            'ui_regressions::general_screen_geometry_tests::actual_sender_contact_pair_and_dispatch_default_owner',
+            'freight_manager::rate_toolbar_tests::amount_tariff_required_labels_replace_inline_prompt_and_gate_save',
             'ui_regressions::structural_divider_contract_tests::',
             'ui_regressions::fixed_layout_slot_contract_tests::',
             'ui_regressions::shared_selection_interaction_tests::',

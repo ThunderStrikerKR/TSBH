@@ -45,7 +45,8 @@ pub const FONT_MANAGEMENT_TAB: f32 = 16.0;
 /// Visual hierarchy of freight KPI cards: prominent value, supporting caption.
 pub const FONT_PRIMARY_ACTION: f32 = 14.0;
 pub const FONT_STANDARD_ACTION: f32 = 13.0;
-pub(crate) const FONT_JOINED_SELECTOR: f32 = 15.0;
+const JOINED_SELECTOR_TYPE_SCALE:f32=crate::theme::JOINED_SELECTOR_OUTER_HEIGHT/34.0;
+pub(crate) const FONT_JOINED_SELECTOR: f32 = 15.0*JOINED_SELECTOR_TYPE_SCALE;
 pub const WORKFLOW_VAT_FONT_SIZE:f32=10.0;
 const INPUT_VERTICAL_PADDING:i8=2;
 const INPUT_TEXT_OPTICAL_SHIFT_Y:i8=-1;
@@ -242,7 +243,7 @@ pub fn form_input_text_margin()->egui::Margin{
 }
 /// Keep the existing content-column text anchor after including half-gaps.
 pub(crate) fn registry_input_text_margin(leading:i8,trailing:i8)->egui::Margin{
-    let mut margin=input_text_margin(crate::ui_tokens::SPACE_8 as i8,FORM_INPUT_OPTICAL_SHIFT_Y);
+    let mut margin=input_text_margin(crate::ui_tokens::SPACE_8 as i8,0);
     margin.left+=leading;
     margin.right+=trailing;
     margin
@@ -481,7 +482,14 @@ pub fn field_label(text: &str) -> RichText { render(text, Role::FieldLabel) }
 pub fn field_label_galley(
     ui: &egui::Ui, text: &str
 ) -> std::sync::Arc<egui::Galley> {
-    client_table_galley(ui,text,Role::FieldLabel,true,text_ink(spec(Role::FieldLabel).ink_role,TextState::Normal))
+    field_label_galley_at(ui.ctx(),text)
+}
+pub(crate) fn field_label_galley_at(ctx:&egui::Context,text:&str)->std::sync::Arc<egui::Galley>{
+    let role=Role::FieldLabel;
+    let font=FontId::new(spec(role).size,FontFamily::Name(EMPHASIS_FAMILY.into()));
+    let ink=text_ink(spec(role).ink_role,TextState::Normal);
+    let format=measured_role_format(role,font,ink);
+    ctx.fonts_mut(|fonts|fonts.layout_job(egui::text::LayoutJob::single_section(text.to_owned(),format)))
 }
 pub fn caption(text: &str) -> RichText { render(text, Role::Metadata) }
 
@@ -496,6 +504,17 @@ fn measured_role_format(role:Role,font_id:FontId,color:Color32)->egui::TextForma
         line_height:Some(style.line),
         ..Default::default()
     }
+}
+
+// Native editable cells use the same measured Body line and font as painted
+// table cells. Keep widget ink, caret, selection and horizontal scroll native.
+pub(crate) fn registry_input_galley(
+    ui:&egui::Ui,text:&dyn egui::TextBuffer,_wrap_width:f32
+)->std::sync::Arc<egui::Galley>{
+    let format=measured_role_format(Role::Body,FontId::proportional(FONT_BODY),Color32::PLACEHOLDER);
+    let mut job=egui::text::LayoutJob::single_section(text.as_str().to_owned(),format);
+    job.break_on_newline=false;
+    ui.fonts_mut(|fonts|fonts.layout_job(job))
 }
 
 /// Measured text for tightly packed client directory rows. Unlike egui
@@ -829,6 +848,13 @@ pub fn status(text: &str, color: Color32) -> RichText {
     render(display.as_ref(), Role::Status).color(color)
 }
 
+/// Shared physical label metrics for reception's joined selectors. State
+/// changes only the ink, never the font, tracking or baseline.
+pub(crate) fn joined_selector_label(text:&str,ink:Color32)->RichText{
+    action_label(text,FONT_JOINED_SELECTOR,false,ink)
+        .line_height(Some(20.0*JOINED_SELECTOR_TYPE_SCALE))
+}
+
 /// One button-text policy: selected tabs and high-priority actions are bold;
 /// low-priority/inactive actions remain regular. Color belongs to the theme.
 pub fn action_label(text: &str, size: f32, selected: bool, color: Color32) -> RichText {
@@ -1063,13 +1089,13 @@ mod management_table_type_roles_tests {
 
     #[test]
     fn inline_money_uses_two_fonts_in_one_body_height(){
-        let job=inline_body_money("709 · ","2,000원");
+        let job=inline_body_money("709 / ","2,000원");
         assert_eq!(job.sections.len(),2);
         assert_eq!(job.sections[0].format.font_id,FontId::proportional(FONT_BODY));
         assert_eq!(job.sections[1].format.font_id,FontId::monospace(FONT_BODY));
         assert_eq!(job.sections[0].format.line_height,Some(22.0));
         assert_eq!(job.sections[1].format.line_height,Some(22.0));
-        assert_eq!(job.text,"709 · 2,000원");
+        assert_eq!(job.text,"709 / 2,000원");
         let mixed=inline_body_values(&[
             ("709 / 배송 ",None),("2",Some(DataValueKind::Quantity)),
             ("건 / ",None),("0",Some(DataValueKind::Money)),("원",None)
@@ -1112,7 +1138,7 @@ mod management_table_type_roles_tests {
         let job=inline_body_values(&[
             ("◆ 709 × ",None),
             ("30",Some(DataValueKind::Quantity)),
-            (" · 단가 ",None),
+            (" / 단가 ",None),
             ("2,000원",Some(DataValueKind::Money)),
         ]);
         assert_eq!(job.sections.len(),4);
@@ -1121,7 +1147,7 @@ mod management_table_type_roles_tests {
         assert_eq!(job.sections[2].format.font_id,FontId::proportional(FONT_BODY));
         assert_eq!(job.sections[3].format.font_id,FontId::monospace(FONT_BODY));
         assert!(job.sections.iter().all(|section|section.format.line_height==Some(22.0)));
-        assert_eq!(job.text,"◆ 709 × 30 · 단가 2,000원");
+        assert_eq!(job.text,"◆ 709 × 30 / 단가 2,000원");
     }
 
     #[test]

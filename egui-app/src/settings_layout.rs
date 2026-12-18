@@ -82,23 +82,20 @@ impl FieldRow{
     pub(super) fn render<'a,R>(self,ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,minimum_control_width:f32,control:impl FnOnce(&mut Ui)->R)->R{
         match self{
             Self::Editor=>crate::popup::modal_grid_row(ui,label,control),
-            Self::WidePage=>{
-                let preferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;
-                let width=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));
-                crate::popup::modal_labeled_row_with_width(ui,label,width,control)
-            }
+            Self::WidePage=>crate::popup::measured_labeled_row(ui,label,minimum_control_width,control),
         }
     }
 }
 
 /// Text roles own the native control, hint and existing width policy.
 #[derive(Clone,Copy)]
-pub(crate) enum FormTextRole{Full,Identity,Date,Operator,ContactText,FullPhone,SubBusinessNumber,ChannelName}
+pub(crate) enum FormTextRole{Full,Identity,Date,Operator,ContactText,FullPhone,SubBusinessNumber,ChannelName,ClientName}
 pub(crate) fn form_text_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
     row.render(ui,label,60.0,|line|{
         let preferred=match role{
             FormTextRole::Full|FormTextRole::FullPhone|FormTextRole::ChannelName=>f32::INFINITY,
             FormTextRole::Identity|FormTextRole::Date|FormTextRole::SubBusinessNumber=>theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
+            FormTextRole::ClientName=>theme::SETTINGS_CLIENT_NAME_FIELD_WIDTH,
             FormTextRole::Operator=>theme::SETTINGS_OPERATOR_FIELD_WIDTH,
             FormTextRole::ContactText=>theme::RECIPIENT_MOBILE_INPUT_WIDTH,
         };
@@ -251,14 +248,6 @@ pub(super) fn postcode_search_controls(ui:&mut Ui,row:FieldRow,value:&mut dyn eg
     (field.changed(),button.clicked())
 }
 
-/// The client editor shares the address role, while retaining its wide label family.
-pub(crate) fn client_address_search_controls(ui:&mut Ui,value:&mut dyn egui::TextBuffer,required:Option<bool>)->(bool,bool){
-    let label=crate::ui_primitives::FormLabel::required_if("기본주소",required);
-    let (field,button)=input_action_controls(ui,label,FieldRow::WidePage,f32::INFINITY,InputAction::AddressSearch,
-        |slot,width|crate::input::flexible_text_field(slot,value,width,""));
-    (field.changed(),button.clicked())
-}
-
 pub(super) fn business_lookup_controls(
     ui:&mut Ui,number:&mut String,editable:bool,required:bool,
 )->egui::Response{
@@ -272,6 +261,10 @@ pub(super) fn business_lookup_controls(
 // Present the common options in reading order without changing the order
 // stored in existing policies or used to pick an implicit non-parcel method.
 const FULFILLMENT_DISPLAY_ORDER:[usize;5]=[0,3,2,1,4];
+
+pub(super) fn fulfillment_display_selection(selected:[bool;5])->impl Iterator<Item=(&'static str,bool)>{
+    fulfillment_display_labels().into_iter().zip(FULFILLMENT_DISPLAY_ORDER.map(|index|selected[index]))
+}
 
 fn fulfillment_display_labels()->[&'static str;5]{
     FULFILLMENT_DISPLAY_ORDER.map(|index|bando_data_access::DISPATCH_FULFILLMENT_METHODS[index].1)
@@ -304,11 +297,11 @@ fn fulfillment_choice_height(ctx:&Context,value_width:f32)->f32{
 /// before the window height is chosen.
 pub(super) fn dispatch_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
+        let (value_width,address_width,_)=measured_editor_value_widths(ctx,body_width,"dispatch-editor-body");
         let checkbox_height=fulfillment_choice_height(ctx,value_width);
         let address_height=theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width);
         [
-            (5,3.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
+            (6,4.0*theme::INPUT_HEIGHT+address_height+checkbox_height),
             if editing{(3,3.0*theme::INPUT_HEIGHT)}else{(0,0.0)},
         ]
     })
@@ -329,7 +322,7 @@ fn detail_rows(editing:bool,count:usize)->(usize,f32){
 
 pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let (value_width,address_width,lookup_width)=editor_value_widths(ctx,body_width);
+        let (value_width,address_width,lookup_width)=measured_editor_value_widths(ctx,body_width,"business-editor-body");
         let lookup_extra=input_action_extra_height(value_width,lookup_width);
         let address_extra=input_action_extra_height(value_width,address_width);
         [
@@ -343,16 +336,20 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
     })
 }
 
+pub(super) const CHANNEL_LOCATION_ROWS:usize=3;
+const CHANNEL_LOCATION_LIST_HEIGHT:f32=CHANNEL_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT
+    +theme::MANAGEMENT_TABLE_HEADER_HEIGHT+theme::SPACE_12;
+
 pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool,current:bool)->f32{
     let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,
         FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{
-        let (value_width,_,_)=editor_value_widths(ctx,body_width);
+        let (value_width,_,_)=measured_editor_value_widths(ctx,body_width,"channel-editor-body");
         let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());
         let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));
         match tab{
             0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],
             1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],
-            2=>[(2,theme::INPUT_HEIGHT+fulfillment_choice_height(ctx,value_width)),managed,(0,0.0),(0,0.0)],
+            2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)],
             _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],
         }
     });
@@ -360,16 +357,15 @@ pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,
 }
 
 // Shared maximum layout of the seven sender fields in edit and transfer.
-fn sender_field_sections(ctx:&Context,body_width:f32)->[(usize,f32);3]{
-    let (value_width,address_width,_)=editor_value_widths(ctx,body_width);
+fn sender_field_sections(ctx:&Context,body_width:f32,preferred:f32)->[(usize,f32);3]{
+    let (minimum,address_width,_)=editor_control_widths(ctx,&ctx.style());
+    let (_,value_width)=crate::popup::measured_form_grid_geometry(body_width,minimum,preferred);
     [field_rows(2),(3,3.0*theme::INPUT_HEIGHT+input_action_extra_height(value_width,address_width)),field_rows(2)]
 }
-pub(super) const SENDER_LOCATION_ROWS:usize=5;
 pub(super) fn sender_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,editing:bool)->f32{
     crate::popup::maximum_fixed_form_body_height(area,width,FORM_STATUS_LINE_HEIGHT,|body_width|{
-        let [identity,address,contact]=sender_field_sections(ctx,body_width);
+        let [identity,address,contact]=sender_field_sections(ctx,body_width,editor_label_width(ctx,"sender-editor-body"));
         [identity,address,contact,
-            (1,SENDER_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT),
             detail_rows(editing,3)]
     })
 }
@@ -398,12 +394,6 @@ fn editor_control_widths(ctx:&Context,style:&egui::Style)->(f32,f32,f32){
     let lookup=InputAction::BusinessLookup.button_width_at(ctx,style);
     let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);
     (minimum,address,lookup)
-}
-fn editor_value_widths(ctx:&Context,body_width:f32)->(f32,f32,f32){
-    let style=ctx.style();
-    let (minimum,address,lookup)=editor_control_widths(ctx,&style);
-    let (_,value)=crate::popup::modal_grid_geometry(body_width,minimum);
-    (value,address,lookup)
 }
 fn input_action_is_stacked(value_width:f32,button_width:f32)->bool{
     value_width<ADDRESS_INPUT_MIN_WIDTH+theme::SPACE_8+button_width
@@ -434,6 +424,32 @@ pub(crate) fn detail_actions(ui:&mut Ui,active:bool,transfer_reason:Option<Optio
     selected
 }
 
+fn editor_form_labels(id:&str)->&'static [&'static str]{
+    let labels:&[&str]=match id{
+        "dispatch-editor-body"=>&["입출고지 명칭","기본주소","상세주소","출고 처리 방식","기본 송하인","상품 인계 방식"],
+        "business-editor-body"=>&["사업자등록번호","상호명","대표자","개업일자","사업자 유형",
+            "사업자 분류","사업자 상태","과세 유형","등록정보 확인","이메일","종사업장번호",
+            "사업장 주소","상세주소","업태","종목","기본 입금 계좌","기존 상품군"],
+        "channel-editor-body"=>&["판매 경로 명칭","연결 사업자","거래 유형","접수 업무","플랫폼",
+            "기타 플랫폼","접수창 표시","가격 기준","입금 계좌","기본 입금 계좌","부가세 적용","부가세율",
+            "상품 인계 방식","기본 출고지","사용할 출고지","대표 출고지","송하인","운임 기준","업무 정책"],
+        "sender-editor-body"=>&["송하인 이름","관리용 별칭","우편번호","기본주소","상세주소","전화번호","휴대폰 번호"],
+        "amount-tariff-body"=>&["정책명","무료배송 기준","기본 배송비"],
+        _=>unreachable!("unregistered editor label set: {id}"),
+    };
+    labels
+}
+fn editor_label_width(ctx:&Context,id:&str)->f32{
+    crate::popup::measured_form_label_width(ctx,editor_form_labels(id).iter().copied()
+        .chain(["운영 관리","등록 관리","업무 연결"]),true)
+}
+
+fn measured_editor_value_widths(ctx:&Context,body_width:f32,id:&str)->(f32,f32,f32){
+    let (minimum,address,lookup)=editor_control_widths(ctx,&ctx.style());
+    let (_,value)=crate::popup::measured_form_grid_geometry(body_width,minimum,editor_label_width(ctx,id));
+    (value,address,lookup)
+}
+
 /// Only the section stack is available to the editor callback. Validation
 /// returns borrowed status data, not another raw layout callback.
 pub(crate) fn editor_sections<'a,S>(
@@ -445,7 +461,9 @@ pub(crate) fn editor_sections<'a,S>(
         let content_width=body.available_width();
         let (status,ink)=body.add_enabled_ui(enabled,|form|{
             let minimum=editor_control_min(form);
-            crate::popup::modal_section_stack(form,Some(minimum),|sections|draw(sections,state))
+            let preferred=editor_label_width(form.ctx(),id);
+            crate::popup::measured_form_grid(form,preferred,minimum,|form|
+                crate::popup::modal_section_stack(form,|sections|draw(sections,state)))
         }).inner;
         let paint_status=|slot:&mut Ui|{
             let _rect=crate::ui_layout::fixed_status_slot(slot,content_width,FORM_STATUS_LINE_HEIGHT,status,status,ink);
@@ -486,6 +504,16 @@ impl TransferRole{
 // The three transfer roles share chrome, not a common arbitrary height.
 // Reserve the maximum target branch (including duplicate selection and
 // status), independently of the currently selected registration tab.
+fn transfer_label_width(ctx:&Context,role:TransferRole)->f32{
+    let labels:&[&str]=match role{
+        TransferRole::Account=>&["등록된 계좌","은행명","계좌번호","예금주"],
+        TransferRole::Dispatch=>&["입출고지"],
+        TransferRole::Sender=>&["등록된 송하인"],
+    };
+    let extra=if matches!(role,TransferRole::Sender){editor_form_labels("sender-editor-body")}else{&[]};
+    crate::popup::measured_form_label_width(ctx,labels.iter().chain(extra).copied(),true)
+}
+
 fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole)->f32{
     let error_height=if matches!(role,TransferRole::Sender){theme::MANAGEMENT_COMPACT_ROW_HEIGHT}else{FORM_STATUS_LINE_HEIGHT};
     crate::popup::maximum_fixed_form_body_height(area,width,error_height,|body_width|{
@@ -504,7 +532,7 @@ fn transfer_body_height(ctx:&Context,area:egui::Rect,width:f32,role:TransferRole
             // Reserve the largest branch: mode tabs followed by the same
             // three peer sections as the sender editor. Status is reserved
             // outside the stack, not as a nested or phantom section.
-            TransferRole::Sender=>((1,tabs),sender_field_sections(ctx,body_width)),
+            TransferRole::Sender=>((1,tabs),sender_field_sections(ctx,body_width,transfer_label_width(ctx,role))),
         };
         [(1,2.0*field+gap),(3,choice_height),target,identity,address,contact]
     })
@@ -530,7 +558,10 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
     let (title,backdrop,window,body,apply_label)=role.dialog();
     crate::popup::modal_backdrop(ctx,backdrop,false);
     let close=crate::popup::fixed_form_editor_window(ctx,title,window,area,width,height,!busy,|workspace|{
-                apply=workspace.fixed_form_region(body,height,render);
+                apply=workspace.fixed_form_region(body,height,|form|{
+                    let minimum=editor_control_min(form);
+                    crate::popup::measured_form_grid(form,transfer_label_width(ctx,role),minimum,render)
+                });
                 workspace.footer(|left|{
                     if crate::button::action(left,"취소",theme::ButtonRole::Standard,!busy).clicked(){cancel=true;}
                 },|right|{
@@ -544,10 +575,7 @@ pub(super) fn transfer_dialog<R>(ctx:&Context,area:egui::Rect,role:TransferRole,
 pub(super) fn transfer_form<R>(body:&mut Ui,enabled:bool,
     draw:impl FnOnce(&mut crate::popup::ModalSectionStack<'_>)->R
 )->R{
-    body.add_enabled_ui(enabled,|form|{
-        let minimum=editor_control_min(form);
-        crate::popup::modal_section_stack(form,Some(minimum),draw)
-    }).inner
+    body.add_enabled_ui(enabled,|form|crate::popup::modal_section_stack(form,draw)).inner
 }
 
 pub(super) fn transfer_summary(form:&mut crate::popup::ModalSectionStack<'_>,role:TransferRole,identity:&str,number:&str){
@@ -648,43 +676,21 @@ pub(super) fn transfer_error(body:&mut Ui,error:Option<&str>,busy:bool){
 }
 
 
-/// Fixed half-row checkbox and owner caption; business selection remains in SettingsView.
-pub(super) fn sender_location_row(line:&mut Ui,id:&str,label:&str,checked:&mut bool,
-    active:bool,status:Option<&str>)->bool{
-    let width=line.available_width();
-    let height=theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
-    crate::ui_layout::fixed_row(line,Vec2::new(width,height),
-        Layout::left_to_right(Align::Center),|row|{
-            let (left,response)=crate::ui_layout::fixed_row(row,
-                Vec2::new((width-theme::SPACE_8).max(0.0)*0.5,height),
-                Layout::left_to_right(Align::Center),|cell|{
-                    crate::checkbox::checkbox(cell,checked,label,active&&status.is_none())
-                });
-            if let Some(status)=status{
-                crate::table::sender_location_owner_status(row,left,width,status,(id,"sender-owner"));
-                let _=response.on_disabled_hover_text(status);
-                false
-            }else if !active{
-                let _=response.on_disabled_hover_text("사용 중지 상태입니다.");
-                false
-            }else{response.changed()}
-        }).1
-}
-
 #[cfg(test)]
 mod maximum_settings_form_height_tests{
     use super::*;
     #[test]
     fn measured_editor_width_budget_reuses_native_caption_minima(){
         let ctx=Context::default();
+        crate::typography::install(&ctx);
         let _=ctx.run(egui::RawInput::default(),|ctx|{
             let style=ctx.style();
             let (minimum,address,lookup)=editor_control_widths(ctx,&style);
             for body_width in [240.0,300.0,380.0,520.0,560.0]{
-                let (value,measured_address,measured_lookup)=editor_value_widths(ctx,body_width);
+                let (value,measured_address,measured_lookup)=measured_editor_value_widths(ctx,body_width,"business-editor-body");
                 assert_eq!(measured_address,address);
                 assert_eq!(measured_lookup,lookup);
-                assert_eq!(value,crate::popup::modal_grid_geometry(body_width,minimum).1);
+                assert_eq!(value,crate::popup::measured_form_grid_geometry(body_width,minimum,editor_label_width(ctx,"business-editor-body")).1);
                 for button_width in [address,lookup]{
                     let extra=input_action_extra_height(value,button_width);
                     assert_eq!(extra,if input_action_is_stacked(value,button_width){
@@ -700,6 +706,7 @@ mod maximum_settings_form_height_tests{
     #[test]
     fn finite_editors_reserve_maximum_branches_and_only_workspace_caps_height(){
         let ctx=Context::default();
+        crate::typography::install(&ctx);
         let _=ctx.run(egui::RawInput::default(),|ctx|{
         let tall=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,1500.0));
         let short=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(1200.0,550.0));

@@ -148,6 +148,24 @@ pub(crate) fn date_navigation_segmented_surface_with_state<R>(
     add_segments:impl FnOnce(&mut Ui,Rect)->R,
     state:impl FnOnce(&R)->crate::highlight::States
 )->(Rect,R){
+    segmented_surface(ui,id_salt,size,base_role,false,add_segments,state)
+}
+
+/// Joined reception controls paint their perimeter inside the same nominal
+/// bounds as native option buttons. Calendar and quantity retain their inset.
+pub(crate) fn joined_selector_surface<R>(
+    ui:&mut Ui,id_salt:impl std::hash::Hash,width:f32,
+    add_segments:impl FnOnce(&mut Ui,Rect)->R
+)->(Rect,R){
+    segmented_surface(ui,id_salt,Vec2::new(width,theme::JOINED_SELECTOR_OUTER_HEIGHT),None,
+        true,add_segments,|_|crate::highlight::States::default())
+}
+
+fn segmented_surface<R>(
+    ui:&mut Ui,id_salt:impl std::hash::Hash,size:Vec2,base_role:Option<crate::highlight::Role>,
+    full_outline:bool,add_segments:impl FnOnce(&mut Ui,Rect)->R,
+    state:impl FnOnce(&R)->crate::highlight::States
+)->(Rect,R){
     let (outer,_)=ui.shared_allocate_exact_size(size,Sense::hover());
     #[cfg(test)]
     crate::ui_test_support::record_component_geometry("segmented frame",outer,ui.clip_rect(),None);
@@ -168,7 +186,10 @@ pub(crate) fn date_navigation_segmented_surface_with_state<R>(
     let content=add_segments(&mut segments,inner);
     let stroke=crate::highlight::prioritized_stroke(
         Stroke::new(theme::SOFT_DIVIDER_WIDTH,theme::border_ink(theme::BorderRole::Standard)),state(&content));
-    crate::highlight::paint_parts(ui.painter(),crate::highlight::segment_outline_rect(outer),
+    // Both painters use inside strokes. Applying the date-only inset to
+    // the reception pager made its visible outline shorter than the tabs.
+    let outline=if full_outline{outer}else{crate::highlight::segment_outline_rect(outer)};
+    crate::highlight::paint_parts(ui.painter(),outline,
         crate::highlight::Geometry::Control,None,Some(stroke));
     (outer,content)
 }
@@ -234,10 +255,15 @@ pub(crate) fn settings_card_title(ui:&mut Ui,title:&str,count:Option<usize>){
 /// Ordinary vertical layouts already reserve item_spacing on both sides.
 /// Count that spacing toward the 12pt clearance, not on top of it.
 pub fn section_divider(ui:&mut Ui)->Rect{
+    section_divider_geometry(ui).0
+}
+
+/// The allocated strip and visible rule for instrumentation or shared owners.
+pub(crate) fn section_divider_geometry(ui:&mut Ui)->(Rect,Rect){
     let implicit=ui.spacing().item_spacing.y;
     debug_assert!(implicit>=0.0 && implicit<=theme::SECTION_DIVIDER_GAP);
     let gap=(theme::SECTION_DIVIDER_GAP-implicit).max(0.0);
-    section_divider_with_top_gap(ui,gap).0
+    section_divider_with_top_gap(ui,gap)
 }
 
 /// The caller supplies the remaining top clearance after actual preceding
@@ -279,13 +305,18 @@ pub fn soft_divider(ui: &mut Ui) {
 /// measured and painted inside the SAME row height as its sibling TextEdit.
 /// Optical adjustment comes from the typography layer, not each screen.
 #[derive(Clone,Copy)]
-pub(crate) struct FormLabel<'a>{text:&'a str,required:Option<bool>}
+pub(crate) struct FormLabel<'a>{text:&'a str,required:Option<bool>,required_hint:Option<&'a str>}
 impl<'a> FormLabel<'a>{
-    pub(crate) fn required(text:&'a str,missing:bool)->Self{Self{text,required:Some(missing)}}
-    pub(crate) fn required_if(text:&'a str,missing:Option<bool>)->Self{Self{text,required:missing}}
+    pub(crate) fn caption(self)->&'a str{self.text}
+    pub(crate) fn has_required_gutter(self)->bool{self.required.is_some()}
+    pub(crate) fn required(text:&'a str,missing:bool)->Self{Self{text,required:Some(missing),required_hint:None}}
+    pub(crate) fn required_if(text:&'a str,missing:Option<bool>)->Self{Self{text,required:missing,required_hint:None}}
+}
+impl<'a> FormLabel<'a>{
+    pub(crate) fn with_required_hint(mut self,hint:&'a str)->Self{self.required_hint=Some(hint);self}
 }
 impl<'a> From<&'a str> for FormLabel<'a>{
-    fn from(text:&'a str)->Self{Self{text,required:None}}
+    fn from(text:&'a str)->Self{Self{text,required:None,required_hint:None}}
 }
 
 impl<'a> From<&'a String> for FormLabel<'a>{
@@ -296,7 +327,14 @@ pub(crate) fn paint_required_star(ui:&Ui,rect:Rect){
     let mut font=typography::field_label_galley(ui,"*").job.sections[0].format.font_id.clone();
     font.size=theme::REQUIRED_STAR_TEXT_SIZE;
     let painter=ui.painter().with_shared_clip(rect.intersect(ui.clip_rect()));
-    let galley=painter.layout_no_wrap("*".into(),font,theme::required_star_ink());
+    let mut galley=painter.layout_no_wrap("*".into(),font.clone(),theme::required_star_ink());
+    // A registry cell uses its existing text inset, not a separate star column.
+    let available=(rect.width()-2.0).max(1.0);
+    let glyph_width=galley.mesh_bounds.width();
+    if glyph_width>available{
+        font.size*=available/glyph_width;
+        galley=painter.layout_no_wrap("*".into(),font,theme::required_star_ink());
+    }
     // Center the visible asterisk, not the font's full line box.
     let origin=rect.center()-galley.mesh_bounds.center().to_vec2();
     painter.galley(origin,galley,theme::required_star_ink());
@@ -311,20 +349,21 @@ pub(crate) fn form_field_label_sized<'a>(ui:&mut Ui,label:impl Into<FormLabel<'a
     );
     // Right-align fitting captions. Overflow retains the readable prefix and
     // existing full-caption hover instead of painting through the column.
-    let pos=egui::pos2((rect.right()-galley.size().x).max(rect.left()),
+    let marked=label.required==Some(true);
+    let gutter=if marked{theme::SPACE_12.min(rect.width())}else{0.0};
+    let pos=egui::pos2((rect.right()-galley.size().x).max(rect.left()+gutter),
         rect.top()+typography::form_label_text_y(rect.height(),galley.size().y));
-    let overflow=galley.size().x>rect.width()+0.5;
+    let overflow=galley.size().x+gutter>rect.width()+0.5;
     ui.painter().with_shared_clip(rect.intersect(ui.clip_rect())).galley(pos,galley,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
-    if label.required==Some(true){
-        // Keep the common right-aligned label and input positions. The mark
-        // uses adjacent label whitespace; narrow rows use the existing gap.
-        let width=theme::SPACE_12;
-        let x=if pos.x-rect.left()>=width{pos.x-width}else{rect.right()};
-        paint_required_star(ui,Rect::from_min_size(egui::pos2(x,rect.top()),Vec2::new(width,rect.height())));
+    if marked{
+        paint_required_star(ui,Rect::from_min_size(egui::pos2(pos.x-gutter,rect.top()),Vec2::new(gutter,rect.height())));
     }
     #[cfg(test)]
     crate::ui_test_support::record_control_response("form label",&response,ui.clip_rect(),None);
-    if label.required==Some(true){overflow_tooltip(response,true,&format!("{}: 필수 입력",label.text))}
+    if label.required==Some(true){
+        if let Some(hint)=label.required_hint{overflow_tooltip(response,true,hint)}
+        else{overflow_tooltip(response,true,&format!("{}: 필수 입력",label.text))}
+    }
     else{overflow_tooltip(response,overflow,label.text)}
 }
 pub fn form_field_label(ui:&mut Ui,label:&str)->Response {

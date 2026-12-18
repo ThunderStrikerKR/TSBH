@@ -167,6 +167,8 @@ impl ItemEditor{
         busy:bool,align_height:Option<f32>
     ){
         let top=ui.cursor().top();
+        let label_width=crate::popup::measured_form_label_width(ui.ctx(),["상품명","카테고리","가격"],false);
+        crate::popup::measured_form_grid(ui,label_width,60.0,|ui|{
         crate::popup::modal_form_row_spacing(ui);
         crate::popup::modal_labeled_row(ui,"상품명",|row|{
             row.label(typography::subsection_heading(name));
@@ -179,6 +181,7 @@ impl ItemEditor{
                 price,typography::DataValueKind::Money,
                 typography::DataValueContext::Form
             ).line_height(Some(22.0)));
+        });
         });
         if let Some(height)=align_height{
             // Dynamic text may wrap. Only reserve the unused vertical
@@ -304,7 +307,7 @@ impl ItemEditor{
                     if self.search.is_some() || self.confirm_delete || self.confirm_discard{
                         workspace.disable();
                     }
-                    workspace.scroll_region("reception-item-detail-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
+                    workspace.fixed_form_region("reception-item-detail-body",crate::popup::modal_editor_body_max_height(work_area.height()),|ui|{
                         let outer_width=ui.available_width().max(1.0);
                         // The approved nested frame has an 8pt internal inset on
                         // each side. Its content fills the whole modal, not just
@@ -378,7 +381,7 @@ impl ItemEditor{
                         if needs_customer{
                             status_messages.push("추천 상품 고객 확인 필요".to_owned());
                         }
-                        let status_text=status_messages.join(" · ");
+                        let status_text=status_messages.join(" / ");
                         let status_color=if self.error.is_some()||invalid_selection{
                             theme::message_ink(theme::MessageInkRole::Danger)
                         }else{theme::text_ink(theme::TextRole::Label,theme::TextState::Normal)};
@@ -482,7 +485,7 @@ mod tests{
         assert!(item_detail_photo_side(480.0,480.0)>=200.0);
         assert_eq!(item_detail_photo_side(800.0,1100.0),300.0);
         assert!(ITEM_DETAIL_STACK_WIDTH>=ITEM_DETAIL_PHOTO_MIN
-            +theme::MODAL_FORM_LABEL_WIDTH);
+            +theme::MODAL_FORM_GRID_GAP);
     }
     #[test]
     fn item_detail_modal_has_one_full_width_two_column_card_and_inline_info(){
@@ -503,7 +506,7 @@ mod tests{
         }
         assert!(details.contains("상품 변경"));
         assert!(modal.contains("crate::popup::modal_flow_workspace("));
-        assert!(modal.contains("workspace.scroll_region("));
+        assert!(modal.contains("workspace.fixed_form_region("));
         assert!(modal.contains("workspace.footer("));
         assert!(!modal.contains("components::modal_action_row_split("));
     }

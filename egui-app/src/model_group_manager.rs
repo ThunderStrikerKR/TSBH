@@ -292,12 +292,9 @@ impl ModelGroupManager {
                 let body_height=crate::popup::modal_editor_body_max_height(rect.height());
                 crate::popup::modal_flow_workspace(modal,|workspace|{
                     close=workspace.header(title,"닫기",!busy&&!nested);
-                    workspace.body_region(|body|{
-                        // Keep the selected-record workspace footprint fixed.
-                        // A fitting/empty table and optional guidance must not
-                        // resize a center-pivoted window when state changes.
-                        let editing=self.draft.get(&self.selected).is_some();
-                        let mut render=|body:&mut Ui|{
+                    workspace.body_region(|body|crate::ui_layout::fixed_row(body,
+                        eframe::egui::vec2(body.available_width(),if self.draft.get(&self.selected).is_some(){body_height}else{theme::INPUT_HEIGHT}),
+                        Layout::top_down(Align::Min),|body|{
                         body.add_enabled_ui(!nested,|body|{
                             let body_top=body.cursor().top();
                             if let Some(g)=self.draft.get(&self.selected).cloned(){
@@ -331,9 +328,9 @@ impl ModelGroupManager {
                             let registered_count=registered_member_count(&g,&products);
                             let stale_count=ids.len().saturating_sub(registered_count);
                             heading.label(typography::caption(&if stale_count==0{format!("{}개",registered_count)}
-                                else{format!("{}개 · 연결 정리 필요 {}개",registered_count,stale_count)}));
+                                else{format!("{}개 / 연결 정리 필요 {}개",registered_count,stale_count)}));
                             let guidance=(!text(&g,"representativeColor").is_empty()&&text(&g,"representativeProductId").is_empty())
-                                .then(||format!("이전 대표색상: {} · 대표모델 재지정 필요",text(&g,"representativeColor")));
+                                .then(||format!("이전 대표색상: {} / 대표모델 재지정 필요",text(&g,"representativeColor")));
                             crate::ui_layout::management_status_line(heading,guidance.as_deref(),guidance.as_deref(),false);
                         });
                         let body_height=(body_height-(body.cursor().top()-body_top)-theme::MANAGEMENT_TABLE_HEADER_HEIGHT-theme::SPACE_8).max(theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
@@ -389,13 +386,7 @@ impl ModelGroupManager {
                                 });
                             }
                         });
-                        };
-                        if editing{
-                            let width=body.available_width();
-                            crate::ui_layout::fixed_row(body,eframe::egui::vec2(width,body_height),
-                                Layout::top_down(Align::Min),render);
-                        }else{render(body);}
-                    });
+                    }));
                     let mut request_delete=false;
                     workspace.footer(
                         |left|{

@@ -252,16 +252,47 @@ pub fn active_dispatch_location(state:&Value,id:&str)->bool{
     registered_dispatch_location(state,id)&&rows(field(field(state,"settings"),"dispatchLocations")).iter()
         .find(|r|str_field(r,"id")==id).is_none_or(|r|field(r,"active")!=false)
 }
-fn reception_channel<'a>(state:&'a Value,order:&Value)->Option<&'a Value>{
+pub(super) fn reception_channel<'a>(state:&'a Value,order:&Value)->Option<&'a Value>{
     let id=str_field(order,"salesChannelId");
     if id.is_empty(){return None;}
     find_by_id(field(field(state,"settings"),"salesChannels"),id)
 }
+/// Each resolved delivery has exactly one origin and one handover method.
+/// Unresolved mixed deliveries remain pending until their origins are known.
+pub(super) fn reception_location_methods(
+    state:&Value,channel:Option<&Value>,row:&Value
+)->Result<Option<super::sales_channel_policy::FulfillmentMethods>,String>{
+    use super::sales_channel_policy::{channel_allows_location,FulfillmentMethods,FULFILLMENT_METHODS};
+    let Some(channel)=channel.filter(|r|r.get("dispatchLocationIds").is_some())else{return Ok(None);};
+    let mut origins=std::collections::BTreeSet::new();
+    let origin=str_field(row,"dispatchOrigin");
+    if !origin.is_empty(){origins.insert(origin);}
+    for item in rows(field(row,"items")){
+        let origin=str_field(item,"origin");
+        if !origin.is_empty(){origins.insert(origin);}
+    }
+    if origins.is_empty(){return Ok(None);}
+    if origins.iter().any(|id|!channel_allows_location(channel,id)||!active_dispatch_location(state,id)){
+        return Err("판매 경로에서 사용하는 출고지를 확인하세요.".into());
+    }
+    let methods=FULFILLMENT_METHODS.iter().filter(|(method,_)|
+        origins.iter().all(|id|fulfillment_location_supported(state,id,method)))
+        .map(|(method,_)|(*method).to_owned()).collect::<Vec<_>>();
+    if origins.len()>1&&pending_dispatch(row){return Ok(None);}
+    if origins.len()>1{return Err("출고지별로 배송 건을 나누세요.".into());}
+    if methods.is_empty(){return Err("출고지의 상품 인계 방식을 설정하세요.".into());}
+    Ok(Some(FulfillmentMethods::Choices(methods)))
+}
+
 /// Resolve a new item from the registered product, then its channel default.
+fn catalog_dispatch_assignment<'a>(state:&'a Value,product_id:&str)->&'a str{
+    find_by_id(field(state,"products"),product_id).map(|p|str_field(p,"origin")).unwrap_or("")
+}
 pub(super) fn reception_catalog_dispatch_origin<'a>(state:&'a Value,channel:&'a Value,product_id:&str)->Option<&'a str>{
-    let assigned=find_by_id(field(state,"products"),product_id).map(|p|str_field(p,"origin")).unwrap_or("");
+    let assigned=catalog_dispatch_assignment(state,product_id);
     let candidate=if assigned.is_empty(){str_field(channel,"defaultDispatchLocationId")}else{assigned};
-    (!candidate.is_empty()&&active_dispatch_location(state,candidate)).then_some(candidate)
+    (!candidate.is_empty()&&active_dispatch_location(state,candidate)&&
+        super::sales_channel_policy::channel_allows_location(channel,candidate)).then_some(candidate)
 }
 pub fn reception_dispatch_basis(state:&Value,order:&Value)->Value{
     let id=str_field(order,"salesChannelId");
@@ -276,9 +307,15 @@ pub fn reception_dispatch_basis(state:&Value,order:&Value)->Value{
             let origin=str_field(item,"origin");if !origin.is_empty(){origins.insert(origin);}
         }
     }
+    if let Some(ids)=channel.and_then(|r|r["dispatchLocationIds"].as_array()){
+        origins.extend(ids.iter().filter_map(Value::as_str));
+    }
     json!({"channelId":id,"active":channel.map(|r|field(r,"active")),
-        "defaultDispatchLocationId":default,"locations":origins.into_iter()
-            .map(|id|json!({"id":id,"active":active_dispatch_location(state,id),"mode":dispatch_mode(state,id)})).collect::<Vec<_>>()})
+        "defaultDispatchLocationId":default,"dispatchLocationIds":channel.and_then(|r|r.get("dispatchLocationIds")),
+        "locations":origins.into_iter().map(|id|{
+            let capabilities=find_by_id(&state["settings"]["dispatchLocations"],id).and_then(|r|r.get("fulfillmentMethods"));
+            json!({"id":id,"active":active_dispatch_location(state,id),"mode":dispatch_mode(state,id),"fulfillmentMethods":capabilities})
+        }).collect::<Vec<_>>()})
 }
 /// Legacy nonempty recipient origins with no provenance are explicit, not
 /// guessed defaults. AUTO is written only by new automatic initialization.
@@ -301,6 +338,15 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
     if auto{
         if let Some(channel)=channel{
             let default=str_field(channel,"defaultDispatchLocationId");
+            // Unassigned items do not force a second (or third) delivery
+            // when another item already determines a valid origin.
+            let fallback=if channel.get("dispatchLocationIds").is_some(){
+                let fixed=rows(field(recipient,"items")).iter()
+                    .map(|item|catalog_dispatch_assignment(state,str_field(item,"productId")))
+                    .filter(|id|!id.is_empty()&&active_dispatch_location(state,id)&&
+                        super::sales_channel_policy::channel_allows_location(channel,id)).collect::<Vec<_>>();
+                if fixed.contains(&default){default}else{fixed.first().copied().unwrap_or(default)}
+            }else{default};
             let mut chosen:Option<String>=None;
             let mut conflict=false;
             let mut missing=false;
@@ -309,7 +355,10 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
                     let pid=str_field(item,"productId");
                     // An unused worksheet slot is not a competing shipment.
                     if pid.is_empty()&&str_field(item,"name").trim().is_empty(){continue;}
-                    let Some(candidate)=reception_catalog_dispatch_origin(state,channel,pid)else{
+                    let candidate=if fallback!=default&&catalog_dispatch_assignment(state,pid).is_empty(){
+                        Some(fallback)
+                    }else{reception_catalog_dispatch_origin(state,channel,pid)};
+                    let Some(candidate)=candidate else{
                         missing=true;
                         super::set(item,"origin",json!(""))?;
                         continue;
@@ -341,6 +390,9 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
         if let Some(map)=recipient.as_object_mut(){map.remove("dispatchOrigin");}
         return Ok(());
     }
+    if channel.is_some_and(|channel|!super::sales_channel_policy::channel_allows_location(channel,&origin)){
+        return Err("판매 경로에서 사용하는 출고지를 선택하세요.".into());
+    }
     if authoritative&&!registered_dispatch_location(state,&origin){return Err("등록된 출고지를 확인하세요.".into());}
     super::set(recipient,"dispatchOrigin",json!(origin))?;
     if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
@@ -348,11 +400,86 @@ pub fn resolve_reception_recipient_dispatch(state:&Value,order:&Value,recipient:
     }
     Ok(())
 }
+/// The source recipient can appear on several deliveries, each with its own
+/// destination identity, origin, actual method and accounting. Never duplicate
+/// a generic manual amount across those deliveries.
+fn split_channel_deliveries(order:&mut Value)->Result<(),String>{
+    let recipients=order["recipients"].as_array_mut().ok_or("배송 정보를 확인하세요.")?;
+    let mut ids=recipients.iter().filter_map(|r|r["id"].as_str()).map(str::to_owned)
+        .collect::<std::collections::HashSet<_>>();
+    let mut deliveries=Vec::new();
+    for row in recipients.iter().cloned(){
+        let mut groups:Vec<(String,Vec<Value>)>=Vec::new();
+        // A missing origin is still resolved in the original worksheet row.
+        if str_field(&row,"dispatchOriginSource")!="AUTO"||pending_dispatch(&row){
+            deliveries.push(row);continue;
+        }
+        for item in rows(field(&row,"items")){
+            let origin=str_field(item,"origin");
+            if let Some((_,items))=groups.iter_mut().find(|(id,_)|id==origin){items.push(item.clone());}
+            else{groups.push((origin.to_owned(),vec![item.clone()]));}
+        }
+        if groups.iter().filter(|(origin,_)|!origin.is_empty()).count()<2{
+            deliveries.push(row);continue;
+        }
+        let source=str_field(&row,"id");
+        if source.is_empty(){return Err("배송 건을 확인하세요.".into());}
+        let fallback=groups.iter().find(|(origin,_)|!origin.is_empty()).map(|(origin,_)|origin.clone()).unwrap_or_default();
+        if let Some(blank)=groups.iter().position(|(origin,_)|origin.is_empty()){
+            let (_,placeholders)=groups.remove(blank);
+            groups.iter_mut().find(|(origin,_)|*origin==fallback).unwrap().1.extend(placeholders);
+        }
+        for (index,(origin,mut items)) in groups.into_iter().enumerate(){
+            let mut delivery=row.clone();
+            if index>0{
+                let base=format!("{source}:dispatch:{origin}");
+                let mut id=base.clone();let mut collision=0;
+                while !ids.insert(id.clone()){collision+=1;id=format!("{base}:{collision}");}
+                super::set(&mut delivery,"id",json!(id))?;
+                super::set(&mut delivery,"dispatchSplitFrom",json!(source))?;
+                for item in &mut items{
+                    if let Some(spans)=item.get_mut("sources").and_then(Value::as_array_mut){
+                        for span in spans{
+                            if str_field(span,"recipientId")==source{span["recipientId"]=json!(id);}
+                        }
+                    }
+                }
+            }
+            super::set(&mut delivery,"dispatchOrigin",json!(origin))?;
+            super::set(&mut delivery,"items",json!(items))?;
+            let map=delivery.as_object_mut().ok_or("배송 정보 형식 오류")?;
+            for key in ["shippingCharge","actualFreight","fulfillmentMethod","quickDelivery"]{map.remove(key);}
+            if let Some(charges)=map.get_mut("shippingCharges").and_then(Value::as_object_mut){
+                charges.retain(|id,_|id==&origin);
+            }
+            deliveries.push(delivery);
+        }
+    }
+    *recipients=deliveries;
+    // Manual source bindings follow the item when it moves to the sibling.
+    let moves=recipients.iter().filter_map(|row|row["dispatchSplitFrom"].as_str().map(|source|(source,row)))
+        .flat_map(|(source,row)|rows(&row["items"]).iter().filter_map(move |item|
+            item["id"].as_str().map(|item|(source.to_owned(),item.to_owned(),row["id"].clone()))))
+        .collect::<Vec<_>>();
+    if let Some(assignments)=order.pointer_mut("/manualClassification/assignments").and_then(Value::as_object_mut){
+        for assignment in assignments.values_mut(){
+            if let Some((_,_,target))=moves.iter().find(|(source,item,_)|
+                assignment["recipientId"].as_str()==Some(source)&&assignment["itemId"].as_str()==Some(item)){
+                assignment["recipientId"]=target.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_reception_dispatch(state:&Value,order:&mut Value)->Result<(),String>{
     if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked")||str_field(order,"orderType").is_empty(){return Ok(());}
     let context=json!({"salesChannelId":field(order,"salesChannelId")});
     for row in order.get_mut("recipients").and_then(Value::as_array_mut).ok_or("배송 행을 확인하세요.")?{
         resolve_reception_recipient_dispatch(state,&context,row)?;
+    }
+    if reception_channel(state,&context).is_some_and(|r|r.get("dispatchLocationIds").is_some()){
+        split_channel_deliveries(order)?;
     }
     Ok(())
 }
@@ -611,7 +738,7 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 "key":key,"recipientId":field(recipient,"id"),"origin":origin,
                 "items":items,"versions":values,"description":description,
                 "recommendation":applied,"reason":if selected && recommendation.is_some() && applied.is_none()
-                    {"도서·산간 운임 금액 오류"}else{reason.as_str()},
+                    {"도서/산간 운임 금액 오류"}else{reason.as_str()},
                 "source":if selected && recommendation.is_some() && applied.is_none()
                     {"MANUAL"}else{source}
             });

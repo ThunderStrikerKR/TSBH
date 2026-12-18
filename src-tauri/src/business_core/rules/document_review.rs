@@ -178,7 +178,7 @@ pub(super) fn issues(order:&Value)->Vec<Value>{
             !rows(field(order,"recipients")).is_empty()&&
             !result.iter().any(|i|i["severity"]=="ACTION");
         let mut notice=issue(order,&id,INCOMPLETE,"발주서 분석 불완전",
-            "원문 전체를 검토하고 빠진 배송·품목이 없는지 확인하세요.",
+            "원문 전체를 검토하고 빠진 배송 건이나 품목이 없는지 확인하세요.",
             full_review_basis(order),eligible);
         // Canceling a material exclusion must reopen document validation too.
         if !eligible{notice["severity"]=json!("ACTION");notice["resolution"]=json!("UNRESOLVED");

@@ -45,7 +45,7 @@ fn read_working_authority(conn:&Connection,expected_revision:u64,order_id:&str)
     ->Result<Value,String>{
     let mut state=crate::read_envelope(conn)?;
     if state.get("revision").and_then(Value::as_u64)!=Some(expected_revision){
-        return Err("운영 거래처·가격·운임 기준이 변경됐습니다. 다시 조회한 후 저장하세요.".into());
+        return Err("운영 거래처, 가격, 운임 기준이 변경됐습니다. 다시 조회한 후 저장하세요.".into());
     }
     let confirmed:bool=conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM core_orders WHERE id=?1)",

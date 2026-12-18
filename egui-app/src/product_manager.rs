@@ -2131,12 +2131,7 @@ impl ProductManager {
     fn detail_wide_text(
         ui:&mut Ui,draft:&mut Value,key:&str,label:&str,enabled:bool
     ){
-        Self::detail_wide_text_with_width(ui,draft,key,label,enabled,theme::MODAL_FORM_LABEL_WIDTH);
-    }
-    fn detail_wide_text_with_width(
-        ui:&mut Ui,draft:&mut Value,key:&str,label:&str,enabled:bool,label_width:f32
-    ){
-        crate::popup::modal_labeled_row_with_width(ui,label,label_width,|line|{
+        crate::popup::modal_labeled_row(ui,label,|line|{
             let mut value=field(draft,key).to_owned();
             line.add_enabled_ui(enabled,|input|{
                 let width=input.available_width().max(1.0);
@@ -2365,22 +2360,31 @@ impl ProductManager {
         }
         navigation.finish(ui.ctx());
     }
+    fn detail_form_label_width(ctx:&Context,tiers:&[(&str,String)])->f32{
+        crate::popup::measured_form_label_width(ctx,
+            ["상품명","상품 옵션","카테고리","브랜드","판매 상태","판매 경로",
+             "배송 그룹","출고지","홈페이지 상품 연결"].into_iter()
+                .chain(tiers.iter().map(|(_,label)|label.as_str())),false)
+    }
     fn detail_information_column(
         ui:&mut Ui,draft:&mut Value,prices:&mut HashMap<String,String>,
         brands:&[Value],categories:&[(String,String)],
         category_nodes:&[category_dropdown::CategoryNode],catalog_groups:&[(String,String)],channels:&[Value],tiers:&[(&str,String)],editable:bool,busy:bool
     ){
-        // The shared divider owns its full 12pt on each side; group scopes
-        // own only their internal 8pt row gaps, not the structural gap.
-        crate::popup::modal_master_controlled_spacing(ui);
-        ui.scope(|group|{
-            crate::popup::modal_form_row_spacing(group);
-            Self::detail_overview_column(group,draft,brands,categories,category_nodes,catalog_groups,editable,busy);
-        });
-        crate::ui_primitives::section_divider(ui);
-        ui.scope(|group|{
-            crate::popup::modal_form_row_spacing(group);
-            Self::detail_price_column(group,draft,prices,channels,tiers,editable,busy);
+        let preferred=Self::detail_form_label_width(ui.ctx(),tiers);
+        crate::popup::measured_form_grid(ui,preferred,120.0,|ui|{
+            // The shared divider owns its full 12pt on each side; group scopes
+            // own only their internal 8pt row gaps, not the structural gap.
+            crate::popup::modal_master_controlled_spacing(ui);
+            ui.scope(|group|{
+                crate::popup::modal_form_row_spacing(group);
+                Self::detail_overview_column(group,draft,brands,categories,category_nodes,catalog_groups,editable,busy);
+            });
+            crate::ui_primitives::section_divider(ui);
+            ui.scope(|group|{
+                crate::popup::modal_form_row_spacing(group);
+                Self::detail_price_column(group,draft,prices,channels,tiers,editable,busy);
+            });
         });
     }
     pub fn show_detail(&mut self,ctx:&Context,work_area:egui::Rect){
@@ -2545,13 +2549,10 @@ impl ProductManager {
                             .default_open(false)
                             .show(body,|advanced|{
                                 crate::popup::modal_form_row_spacing(advanced);
-                                // Reserve the longest label using the shared font
-                                // metrics, and use that width for every advanced row.
-                                let label_width=typography::field_label_galley(
-                                    advanced,"홈페이지 상품 연결"
-                                ).size().x.ceil().max(theme::MODAL_FORM_LABEL_WIDTH);
-                                crate::popup::modal_labeled_row_with_width(
-                                    advanced,"배송 그룹",label_width,|group_ui|{
+                                let preferred=Self::detail_form_label_width(advanced.ctx(),&tiers);
+                                crate::popup::measured_form_grid(advanced,preferred,120.0,|advanced|{
+                                crate::popup::modal_labeled_row(
+                                    advanced,"배송 그룹",|group_ui|{
                                         let before=field(&draft,"shippingGroupId").to_owned();
                                         let mut group=before.clone();
                                         let label=groups.iter().find(|g|field(g,"id")==group)
@@ -2577,8 +2578,8 @@ impl ProductManager {
                                         }
                                     }
                                 );
-                                crate::popup::modal_labeled_row_with_width(
-                                    advanced,"출고지",label_width,|origin_ui|{
+                                crate::popup::modal_labeled_row(
+                                    advanced,"출고지",|origin_ui|{
                                         let before=field(&draft,"origin").to_owned();
                                         let mut origin=before.clone();
                                         origin_ui.add_enabled_ui(editable&&!busy,|input|{
@@ -2606,11 +2607,11 @@ impl ProductManager {
                                 );
                                 if let Some(variant)=draft["variants"].as_array_mut()
                                     .and_then(|variants|variants.first_mut()){
-                                    Self::detail_wide_text_with_width(
-                                        advanced,variant,"url","홈페이지 상품 연결",
-                                        editable&&!busy,label_width
+                                    Self::detail_wide_text(
+                                        advanced,variant,"url","홈페이지 상품 연결",editable&&!busy
                                     );
                                 }
+                                });
                                 if !is_new {
                                     let history=rows(&draft["priceHistory"]);
                                     crate::ui_primitives::section_title(advanced,
@@ -2929,7 +2930,7 @@ mod tests {
             let overview=section.find("\"상품 개요\"").unwrap();
             assert!(image<overview);
             assert!(section.contains("Self::detail_information_column("));
-            assert!(!section.contains("\"판매 · 가격\""));
+            assert!(!section.contains("\"판매 / 가격\""));
         }
         assert_eq!(theme::PRODUCT_DETAIL_IMAGE_SIZE,320.0);
         assert!(horizontal.contains("CardHeightPolicy::FitContent"));
@@ -3421,14 +3422,20 @@ mod tests {
         let work=Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(900.0,600.0));
         let mut draft=json!({"active":true,"saleStatus":"판매중"});
         let mut prices=HashMap::new();
+        let tiers=product_tiers(&Value::Null);
         for _ in 0..3{
+            let mut expected=0.0;
             crate::ui_test_support::begin_component_geometry();
             let _=ctx.run(egui::RawInput{screen_rect:Some(work),..Default::default()},|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     ui.scope(|group|{
                         group.set_width(400.0);
                         crate::popup::modal_form_row_spacing(group);
-                        ProductManager::detail_price_column(group,&mut draft,&mut prices,&[],&product_tiers(&Value::Null),true,false);
+                        let preferred=ProductManager::detail_form_label_width(ctx,&tiers);
+                        crate::popup::measured_form_grid(group,preferred,120.0,|group|{
+                            expected=(group.available_width()-preferred-theme::MODAL_FORM_GRID_GAP)*0.5;
+                            ProductManager::detail_price_column(group,&mut draft,&mut prices,&[],&tiers,true,false);
+                        });
                     });
                 });
             });
@@ -3436,9 +3443,6 @@ mod tests {
             let dropdown=trace.iter().find(|sample|sample.role=="dropdown").unwrap().rect;
             let inputs=trace.iter().filter(|sample|sample.role=="input").collect::<Vec<_>>();
             assert_eq!(inputs.len(),3);
-            // Independent, non-grid product forms retain the approved 12pt
-            // label/value gap; 8pt is spacing between controls, not this gap.
-            let expected=(400.0-theme::MODAL_FORM_LABEL_WIDTH-12.0)*0.5;
             assert!((dropdown.width()-expected).abs()<=1.0,"status width: {dropdown:?}");
             for input in inputs{
                 assert!((input.rect.left()-dropdown.left()).abs()<=1.0);
@@ -3596,7 +3600,7 @@ mod tests {
         // path rather than the retired local key-extraction implementation.
         let production=source.split("mod tests {").next().unwrap_or(source);
         let editor=production.split("let navigation_key=cell_navigation::").nth(1).unwrap()
-            .split("let action_rect=Rect::from_center_size(").next().unwrap_or("");
+            .split("crate::table::worksheet_money_text(").next().unwrap_or("");
         assert!(editor.contains("consume_worksheet_navigation_before_editor("));
         assert!(editor.contains("remember_worksheet_editor("));
         let shared_navigation=include_str!("cell_navigation.rs");
@@ -3955,7 +3959,7 @@ mod tests {
             typography::management_table_money_font());
         let source=include_str!("product_manager.rs");
         let table=source.split("let selected_variant=variants.iter().find(")
-            .nth(1).unwrap().split("let action_rect=Rect::from_center_size(")
+            .nth(1).unwrap().split("crate::table::worksheet_money_text(")
             .next().unwrap();
         assert!(table.contains("crate::table::worksheet_money_field("));
         let owner=include_str!("table/mod.rs").split("fn worksheet_money_field(").nth(1).unwrap()

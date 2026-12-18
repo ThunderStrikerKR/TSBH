@@ -196,7 +196,7 @@ fn number(s:&str)->Result<u32,String>{
 fn numbered(main:u32,sub:u32)->String{if sub==0{main.to_string()}else{format!("{main}-{sub}")}}
 fn road_text(f:&[&str],level:u32,main:u32,sub:u32)->Result<String,String>{
     let town=if f[4].ends_with('읍')||f[4].ends_with('면'){f[4]}else{""};
-    let floor=match level{0=>"",1=>"지하 ",2=>"공중 ",3=>"수상 ",_=>return Err(format!("공식 주소 지상·지하 구분 오류 (코드: {level})"))};
+    let floor=match level{0=>"",1=>"지하 ",2=>"공중 ",3=>"수상 ",_=>return Err(format!("공식 주소 지상/지하 구분 오류 (코드: {level})"))};
     Ok(normalize(&format!("{} {} {} {} {}{}",f[2],f[3],town,f[10],floor,numbered(main,sub))))
 }
 fn lot_text(f:&[&str],mountain:u32,main:u32,sub:u32)->Result<String,String>{
@@ -227,7 +227,7 @@ struct ImportProgress{records:u64,bytes:u64,total:u64,search_write_error:Option<
 impl ImportProgress{
     fn report(&self){
         let percent=(self.bytes.saturating_mul(100)/self.total.max(1)).min(99);
-        show_status(format!("주소 데이터베이스 반영 중 · 주소·관련지번 {}건 처리 / 원본 읽기 {}%",self.records,percent));
+        show_status(format!("주소 데이터베이스 반영 중 / 주소와 관련 지번 {}건 처리 / 원본 읽기 {}%",self.records,percent));
     }
 }
 fn rows(file:&Path,width:usize,progress:&mut ImportProgress,mut consume:impl FnMut(&[&str],&mut Option<String>)->Result<(),String>)->Result<u64,String>{
@@ -348,7 +348,7 @@ fn install_full(tx:&Transaction<'_>,folder:&Path,day:&str,progress:&mut ImportPr
     let pairs=files(folder,true)?;
     // Whole-country files are expected, not an individual province. Do not
     // claim completeness from a filename alone; require the full regional set.
-    if pairs.len()<16{return Err("전국 전체분의 시도별 주소·관련지번 파일을 모두 준비하세요.".into());}
+    if pairs.len()<16{return Err("전국 전체분의 시도별 주소와 관련 지번 파일을 모두 준비하세요.".into());}
     tx.execute_batch(SCHEMA).map_err(db_error)?;
     tx.execute_batch("DELETE FROM related_lots; DELETE FROM addresses;").map_err(db_error)?;
     let mut count=0;
@@ -449,13 +449,13 @@ fn installed_data_summary(day:&str,regions:&str,count:&str)->String{
     let regions=regions.parse::<u32>().ok().map(|value|format!("{value}개 시도")).unwrap_or_else(||"시도 수 미확인".into());
     let count=count.parse::<i64>().ok().filter(|value|*value>=0)
         .map(|value|format!("{}건",crate::display_format::display_money_number(value))).unwrap_or_else(||"미확인".into());
-    format!("기준일 {day}   ·   {regions}   ·   사용 가능 주소 {count}")
+    format!("기준일 {day}  / {regions}  / 사용 가능 주소 {count}")
 }
 
 #[test]
 fn installed_data_summary_formats_date_and_counts(){
     assert_eq!(installed_data_summary("20261215","16","6428955"),
-        "기준일 2026-12-15   ·   16개 시도   ·   사용 가능 주소 6,428,955건");
+        "기준일 2026-12-15  / 16개 시도  / 사용 가능 주소 6,428,955건");
     assert!(!installed_data_summary("20261215","미확인","미확인").contains("미확인건"));
 }
 
@@ -573,7 +573,7 @@ const SOURCE_ADDRESS_LIMIT:usize=256;
 fn source_address_spans(raw:&str)->Option<Vec<(usize,usize)>>{
     static TERMINAL:OnceLock<regex::Regex>=OnceLock::new();
     let pattern=TERMINAL.get_or_init(||regex::Regex::new(
-        r"[가-힣A-Za-z0-9·.]+(?:대로|로|길|동|리|읍|면)[ \t]*(?:(?:지하|공중|수상|산)[ \t]*)?[0-9]+(?:-[0-9]+)?"
+        r"[가-힣A-Za-z0-9\x{00B7}.]+(?:대로|로|길|동|리|읍|면)[ \t]*(?:(?:지하|공중|수상|산)[ \t]*)?[0-9]+(?:-[0-9]+)?"
     ).expect("source address terminal"));
     // One intact written token may contain the administrative hierarchy
     // and road/lot name. Probe that token, never enumerate its substrings.
@@ -683,7 +683,7 @@ pub(crate) fn official_source_evidence(raw:&str)->Option<Value>{
 struct NearBase<'a>{region:String,name:&'a str,kind:&'static str,level:&'a str,number:&'a str}
 fn near_base(base:&str)->Option<NearBase<'_>>{
     static RE:OnceLock<regex::Regex>=OnceLock::new();
-    let re=RE.get_or_init(||regex::Regex::new(r"^(.+?)\s+([가-힣A-Za-z0-9·.]+(?:대로|로|길|동|리|읍|면))\s*(?:(지하|공중|수상|산)\s*)?([0-9]+(?:-[0-9]+)?)$").expect("near address"));
+    let re=RE.get_or_init(||regex::Regex::new(r"^(.+?)\s+([가-힣A-Za-z0-9\x{00B7}.]+(?:대로|로|길|동|리|읍|면))\s*(?:(지하|공중|수상|산)\s*)?([0-9]+(?:-[0-9]+)?)$").expect("near address"));
     let caps=re.captures(base)?;
     let mut admin=caps.get(1)?.as_str().split_whitespace();
     let entered=admin.next()?;
@@ -1441,7 +1441,7 @@ fn synchronize_inner(allow_install:bool)->Result<Option<String>,String>{
     let stage=Stage(stage_path);
     let mut progress=ImportProgress{records:0,bytes:0,total:0,search_write_error:None};
     for (i,item) in assets.iter().enumerate().skip(start){
-        show_status(format!("주소 자료 다운로드·압축 해제 중 ({}/{})",i-start+1,assets.len()-start));
+        show_status(format!("주소 자료 다운로드 및 압축 해제 중 ({}/{})",i-start+1,assets.len()-start));
         progress.total+=fetch_archive(&client,item,&stage.0.join(i.to_string()),i==0)?;
     }
     progress.report();
@@ -1463,7 +1463,7 @@ fn synchronize_inner(allow_install:bool)->Result<Option<String>,String>{
             if i==0{install_full(tx,&folder,&item.day,progress)?;}else{apply_daily(tx,&folder,progress)?;}
         }
         ensure_search_indexes(tx)?;
-        show_status(format!("주소 데이터베이스 최종 저장 중 · 주소·관련지번 {}건 처리",progress.records));
+        show_status(format!("주소 데이터베이스 최종 저장 중 / 주소와 관련 지번 {}건 처리",progress.records));
         set_meta(tx,"archiveChain",&chain(&assets))
     };
     let tx=conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(db_error)?;

@@ -30,7 +30,7 @@ fn folder_warning(label:&str,raw:&str)->Option<String>{
         else if !path.is_dir(){"폴더를 찾을 수 없거나 접근할 수 없습니다"}
         else if std::fs::read_dir(path).is_err(){"폴더를 읽을 수 없습니다"}
         else{return None;};
-    Some(format!("{label}: {reason}. 설정 · 파일 관리에서 확인하세요."))
+    Some(format!("{label}: {reason}. 설정의 파일 관리에서 확인하세요."))
 }
 fn configured_folder_warnings(conn:&rusqlite::Connection)->Result<Vec<String>,String>{
     let mut warnings=Vec::new();

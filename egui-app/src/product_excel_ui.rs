@@ -309,7 +309,7 @@ impl ProductExcelUi {
                             }
                         });
                         let missing_note=(missing>0).then(||format!(
-                            "Excel에 없는 기존 {entity} {missing}개는 삭제·중지하지 않습니다."
+                            "Excel에 없는 기존 {entity} {missing}개는 삭제하지 않고 사용 상태도 유지합니다."
                         ));
                         let missing_width=ui.available_width();
                         crate::ui_layout::fixed_status_slot(

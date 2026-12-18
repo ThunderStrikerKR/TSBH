@@ -69,7 +69,7 @@ pub fn validate_sender_transition(before:&Value,after:&Value,orders:&Value)->Res
         let disabled=old["active"]!=false&&replacement.is_some_and(|row|row["active"]==false);
         if !removed&&!disabled{continue;}
         if sender_reference_counts(after,id).iter().any(|n|*n>0){
-            return Err("사업자·판매 경로·출고지에서 사용하는 송하인은 삭제하거나 사용 중지할 수 없습니다.".into());
+            return Err("사업자, 판매 경로, 출고지에서 사용하는 송하인은 삭제하거나 사용 중지할 수 없습니다.".into());
         }
         let explicit=|row:&Value|row["senderId"].as_str()==Some(id);
         if orders.as_array().into_iter().flatten().any(|order|explicit(order)||
@@ -112,6 +112,7 @@ pub use crate::rules::sales_channel_policy::dispatch_supports_fulfillment;
 pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),String>{
     use crate::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy,SenderPolicy,PricingPolicy,WorkflowPolicy};
     let Some(policy)=read_channel_policy(row)?else{return Ok(());};
+    crate::rules::sales_channel_policy::channel_location_methods(row,&dispatch_rows(settings))?;
     let business=dispatch_text(row,"businessId");
     let business=dispatch_list(&settings["businessProfiles"]).iter().find(|r|
         !business.is_empty()&&dispatch_text(r,"id")==business&&r["active"]!=false)
@@ -156,7 +157,7 @@ pub fn validate_channel_policy_refs(settings:&Value,row:&Value)->Result<(),Strin
             return Err("기존 업무 경로와 플랫폼의 접수 유형이 일치하지 않습니다.".into()),
         ChannelPolicy::Current(p)=>{
             let origin=dispatch_text(row,"defaultDispatchLocationId");
-            if !origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
+            if row.get("dispatchLocationIds").is_none()&&!origin.is_empty()&&!dispatch_rows(settings).iter().any(|r|
                 dispatch_text(r,"id")==origin&&r["active"]!=false&&
                 p.fulfillment_methods.supports_location(r)){
                 return Err("선택한 상품 인계 방식을 지원하는 출고지를 확인하세요.".into());
@@ -968,6 +969,7 @@ pub fn validate_business_directory(settings:&Value)->Result<(),String>{
                     }}))?;
                 }
                 check(row,"businessId","businessProfiles","사업자")?;
+                crate::rules::sales_channel_policy::channel_location_methods(row,&dispatch_rows(settings))?;
                 if let Some(value)=row.get("defaultDispatchLocationId"){
                     let id=value.as_str().ok_or("기본 출고지 연결 형식 오류")?;
                     if !id.is_empty()&&!dispatch_rows(settings).iter().any(|r|dispatch_text(r,"id")==id&&r["active"]!=false){return Err("사용 중인 기본 출고지를 선택하세요.".into());}
@@ -1434,7 +1436,7 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         let valid_before=rb.is_object()&&crate::dispatch_tariff_matches(rb,before_origin);
         let valid_after=ra.is_object()&&crate::dispatch_tariff_matches(ra,after_origin);
         if (gb&&!ga)||(valid_before&&!valid_after)||(before_origin==after_origin&&(gb!=ga||valid_before!=valid_after)){
-            return Err(format!("{} 상품과 운임·배송 그룹의 출고지가 일치하도록 이전 대상을 선택하세요.",dispatch_text(old,"name")));
+            return Err(format!("{} 상품과 운임과 배송 그룹의 출고지가 일치하도록 이전 대상을 선택하세요.",dispatch_text(old,"name")));
         }
         if rb!=ra&&!valid_after{
             return Err("개별 운임의 상품과 이전 대상 출고지가 일치하지 않습니다.".into());
@@ -1455,6 +1457,13 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         for channel in channels{
             if dispatch_text(channel,"defaultDispatchLocationId")==source{
                 channel["defaultDispatchLocationId"]=serde_json::json!(target);
+            }
+            if let Some(ids)=channel.get_mut("dispatchLocationIds").and_then(Value::as_array_mut){
+                let mut seen=std::collections::HashSet::new();
+                ids.retain_mut(|id|{
+                    if id.as_str()==Some(source){*id=serde_json::json!(target);}
+                    id.as_str().is_some_and(|id|seen.insert(id.to_owned()))
+                });
             }
         }
     }
@@ -1847,7 +1856,7 @@ pub fn validate_business_profile_transition_with_working_refs(state:&Value,updat
             return Err("연결된 업무 또는 기존 기록이 있는 사업자는 삭제하거나 사업자등록번호를 변경할 수 없습니다.".into());
         }
         if stopping&&usage[..4].iter().any(|n|*n>0){
-            return Err("사용 중인 기본 사업자·판매 경로·거래처 또는 미확정 주문의 연결을 먼저 변경하세요.".into());
+            return Err("사용 중인 기본 사업자, 판매 경로, 거래처 또는 미확정 주문의 연결을 먼저 변경하세요.".into());
         }
     }
     Ok(())
@@ -2041,7 +2050,8 @@ pub fn validate_sales_channel_transition_with_working_refs(state:&Value,settings
     Ok(())
 }
 pub fn channel_dispatch_reference_count(settings:&Value,id:&str)->usize{
-    dispatch_list(&settings["salesChannels"]).iter().filter(|row|dispatch_text(row,"defaultDispatchLocationId")==id).count()
+    dispatch_list(&settings["salesChannels"]).iter().filter(|row|dispatch_text(row,"defaultDispatchLocationId")==id||
+        row["dispatchLocationIds"].as_array().is_some_and(|ids|ids.iter().any(|value|value.as_str()==Some(id)))).count()
 }
 
 

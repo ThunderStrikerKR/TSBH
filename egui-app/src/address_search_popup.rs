@@ -204,7 +204,7 @@ impl AddressSearchPopup{
                 else{"주소 검색 중…".into()}
         }
         if self.due.is_some(){return "주소 검색 중…".into()}
-        if self.data_date.is_empty(){return "도로명·지번·건물명·우편번호 검색".into()}
+        if self.data_date.is_empty(){return "도로명, 지번, 건물명 또는 우편번호 검색".into()}
         if self.detail_pending{
             return if self.items.is_empty(){"기본주소와 상세주소를 확인하고 다시 검색하세요.".into()}
                 else if self.detail_address.trim().is_empty(){

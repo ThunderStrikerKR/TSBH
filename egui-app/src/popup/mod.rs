@@ -9,7 +9,7 @@ use crate::theme::{
     role_surface_frame, SurfaceRole, VisualState, CONTROL_RADIUS, MODAL_PANEL_PADDING_X,
     MODAL_PANEL_PADDING_Y, PANEL_RADIUS, SPACE_12, SPACE_2, SPACE_8,
 };
-use crate::ui_primitives::{truncated_label,section_divider,form_field_label_sized};
+use crate::ui_primitives::{truncated_label,form_field_label_sized};
 use crate::scrollbar::{scroll_area,ScrollAxes};
 
 const MODAL_EDGE_ACTION_SHIFT: f32 = theme::SPACE_8;
@@ -987,11 +987,29 @@ pub(crate) fn modal_form_stack<R>(
     }).inner
 }
 
+/// A form flow adds one shared rule only between groups that actually draw.
+/// The first group, including its optional heading/actions, has no rule.
+#[derive(Default)]
+pub(crate) struct ModalSectionFlow{
+    started:bool,
+}
+impl ModalSectionFlow{
+    fn advance(&mut self)->bool{
+        std::mem::replace(&mut self.started,true)
+    }
+    fn rule(ui:&mut Ui)->Rect{
+        crate::ui_primitives::section_divider_geometry(ui).1
+    }
+    pub(crate) fn begin(&mut self,ui:&mut Ui){
+        if self.advance(){Self::rule(ui);}
+    }
+}
+
 /// Continuous editor groups reuse the compact form owner. Their rule
 /// belongs between actual groups, not below every heading.
 pub(crate) struct ModalSectionStack<'a>{
     form:ModalFormStack<'a>,
-    started:bool,
+    flow:ModalSectionFlow,
     content_width:f32,
 }
 impl ModalSectionStack<'_>{
@@ -1007,16 +1025,15 @@ impl ModalSectionStack<'_>{
         // The first group's native minimum must not become the next group's
         // width policy. A fresh child starts from the original form budget.
         // Keep its actual min rect and clip observable; do not hide overflow.
-        if self.started{
-            let (_strip,_rule)=self.form.ui.scope(|divider|{
+        if self.flow.advance(){
+            let _rule=self.form.ui.scope(|divider|{
                 divider.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
-                crate::ui_primitives::section_divider_symmetric(divider,theme::SECTION_DIVIDER_GAP)
+                ModalSectionFlow::rule(divider)
             }).inner;
             #[cfg(test)]
             crate::ui_test_support::record_component_geometry(
                 "editor section boundary",_rule,self.form.ui.clip_rect(),None);
         }
-        self.started=true;
         self.form.compact_group(|group|{
             group.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,content_width);
             crate::ui_primitives::section_title(group,title);
@@ -1053,12 +1070,43 @@ fn modal_label_grid(ui:&Ui)->Option<ModalGrid>{
     ui.stack().iter().find_map(|node|node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())
 }
 
-/// Geometry used by the root renderer and the pre-window maximum budget.
-pub(crate) fn modal_grid_geometry(body_width:f32,minimum_control_width:f32)->(f32,f32){
-    let label_width=theme::MODAL_FORM_WIDE_LABEL_WIDTH.min(
-        (body_width-theme::MODAL_FORM_GRID_GAP-minimum_control_width).max(1.0));
+/// Measure the same galleys the native labels paint. Reserve a leading
+/// star slot for the entire form so adding/removing a star never shifts a field.
+pub(crate) fn measured_form_label_width<'a>(
+    ctx:&egui::Context,labels:impl IntoIterator<Item=&'a str>,required_gutter:bool,
+)->f32{
+    let text=labels.into_iter().map(|label|typography::field_label_galley_at(ctx,label).size().x)
+        .fold(0.0,f32::max).ceil();
+    (text+if required_gutter{theme::SPACE_12}else{0.0}).max(1.0)
+}
+
+pub(crate) fn measured_form_grid_geometry(body_width:f32,minimum_control_width:f32,preferred:f32)->(f32,f32){
+    let label_width=preferred.min((body_width-theme::MODAL_FORM_GRID_GAP-minimum_control_width).max(1.0));
     let value_width=(body_width-label_width-theme::MODAL_FORM_GRID_GAP).max(0.0);
     (label_width,value_width)
+}
+
+/// A measured owner can feed section-stack, compound worksheet and ordinary
+/// form rows. Capture the form's left/right budget before laying out children.
+pub(crate) fn measured_form_grid<R>(
+    ui:&mut Ui,preferred:f32,minimum_control_width:f32,contents:impl FnOnce(&mut Ui)->R,
+)->R{
+    let viewport=ui.available_rect_before_wrap();
+    let right=viewport.right().min(ui.clip_rect().right());
+    let (label_width,_)=measured_form_grid_geometry(right-viewport.left(),minimum_control_width,preferred);
+    let grid=std::sync::Arc::new(ModalGridContext{label_width,right,runs:std::sync::Mutex::new(Vec::new())});
+    let builder=egui::UiBuilder::new().ui_stack_info(
+        egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid.clone())
+    );
+    ui.scope_builder(builder,|form|{
+        let result=contents(form);
+        paint_modal_grid_dividers(form,&grid.runs.lock().expect("measured form runs"));
+        result
+    }).inner
+}
+
+pub(crate) fn active_form_label_width(ui:&Ui)->Option<f32>{
+    modal_label_grid(ui).map(|grid|grid.label_width)
 }
 
 // Merge while recording. The prior native cursor, not an inferred gap,
@@ -1092,23 +1140,15 @@ fn paint_modal_grid_dividers(ui:&Ui,runs:&[ModalGridRun]){
 }
 
 pub(crate) fn modal_section_stack<R>(
-    ui:&mut Ui,minimum_control_width:Option<f32>,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
+    ui:&mut Ui,contents:impl FnOnce(&mut ModalSectionStack<'_>)->R
 )->R{
-    let builder=egui::UiBuilder::new();
-    let builder=if modal_label_grid(ui).is_some(){builder}else{
-        let minimum=minimum_control_width.expect("root modal section stack requires a grid budget");
-        let bounds=ui.available_rect_before_wrap();
-        let right=bounds.right().min(ui.clip_rect().right());
-        let (label_width,_)=modal_grid_geometry((right-bounds.left()).max(1.0),minimum);
-        let grid=std::sync::Arc::new(ModalGridContext{label_width,right,runs:std::sync::Mutex::new(Vec::new())});
-        builder.ui_stack_info(egui::UiStackInfo::default().with_tag_value(MODAL_LABEL_GRID_TAG,grid))
-    };
-    ui.scope_builder(builder,|form|{
+    let grid=modal_label_grid(ui).expect("modal section stack requires a measured form");
+    ui.scope(|form|{
         modal_master_controlled_spacing(form);
         let bounds=form.available_rect_before_wrap();
-        let right=modal_label_grid(form).expect("section requires grid").right;
+        let right=grid.right;
         let content_width=(bounds.right().min(right)-bounds.left()).max(1.0);
-        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},started:false,content_width});
+        let result=contents(&mut ModalSectionStack{form:ModalFormStack{ui:form},flow:ModalSectionFlow::default(),content_width});
         #[cfg(test)]
         crate::ui_test_support::record_component_geometry(
             "editor section stack",Rect::from_min_max(bounds.min,egui::pos2(bounds.right(),form.min_rect().bottom())),
@@ -1126,7 +1166,7 @@ pub(crate) fn modal_form_row_spacing(ui:&mut Ui){
 pub(crate) fn modal_compact_text_field(
     ui:&mut Ui,label:&str,value:&mut String,hint:&str
 )->Response{
-    modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|field|{
+    modal_labeled_row(ui,label,|field|{
         let width=field.available_width();
         crate::input::flexible_text_field(field,value,width,hint)
     })
@@ -1136,7 +1176,7 @@ pub(crate) fn modal_compact_text_field(
 pub(crate) fn modal_named_text_field(
     ui:&mut Ui,label:&str,value:&mut String,hint:&str,enabled:bool
 )->Response{
-    modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_WIDE_LABEL_WIDTH,|field|{
+    modal_labeled_row(ui,label,|field|{
         field.add_enabled_ui(enabled,|input|{
             let width=input.available_width().min(theme::MANAGEMENT_SEARCH_MIN_WIDTH);
             crate::input::flexible_text_field(input,value,width,hint)
@@ -1208,22 +1248,21 @@ pub(crate) fn modal_master_body<R>(
         }).inner
 }
 
-/// Shared modal-section heading geometry. Both margins around its
-/// 1pt rule are explicit 16pt, independent of egui's default item spacing.
-/// Its content gets a separate scope to prevent an implicit extra 8pt gap.
-fn modal_section_heading_with_rule(ui:&mut Ui,title:&str){
+/// The heading owns a single clearance to its content, not a painted rule.
+/// Form stacks draw rules between sibling sections; a boxed frame or table
+/// already supplies its own boundary. Reset native spacing to count once.
+fn modal_section_heading(ui:&mut Ui,title:&str){
     ui.spacing_mut().item_spacing.y=0.0;
     crate::ui_primitives::section_title(ui,title);
-    section_divider(ui);
+    ui.add_space(theme::SECTION_DIVIDER_GAP);
 }
 
-/// A heading and one divider within the modal master work surface.
-/// Uses the same heading-rule-content geometry as the boxed modal section.
+/// A heading inside a framed master body or above a table.
 pub(crate) fn modal_master_body_section<R>(
     ui:&mut Ui,title:&str,contents:impl FnOnce(&mut Ui)->R
 )->R {
     ui.scope(|section|{
-        modal_section_heading_with_rule(section,title);
+        modal_section_heading(section,title);
         section.scope(|body|{
             modal_form_row_spacing(body);
             contents(body)
@@ -1247,7 +1286,7 @@ pub(crate) fn modal_section_measured<R>(
         theme::FRAME_STROKE_WIDTH,0.0,1.0);
     modal_section_frame().show(ui,|section|{
             section.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::FillAvailable,inner_width);
-            modal_section_heading_with_rule(section,title);
+            modal_section_heading(section,title);
             section.scope(|body|{
                 modal_form_row_spacing(body);
                 contents(body)
@@ -1266,7 +1305,7 @@ pub(crate) fn modal_parallel_sections(
         ui,&widths,theme::MODAL_MASTER_WORKSPACE_GAP,
         modal_section_frame(),
         policy,|index,section|{
-            modal_section_heading_with_rule(section,sections[index].0);
+            modal_section_heading(section,sections[index].0);
             section.scope(|body|{
                 modal_form_row_spacing(body);
                 contents(index,body);
@@ -1419,20 +1458,23 @@ pub(crate) fn show_name_confirmation_with_cancel(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
     label:&str,value:&mut String,hint:&str,action_label:&str,can_cancel:bool,enabled:bool
 )->ConfirmDecision{
-    show_name_confirmation_with_fields(ctx,area,id,title,label,value,hint,action_label,can_cancel,enabled,|_|{})
+    show_name_confirmation_with_fields(ctx,area,id,title,label,value,hint,action_label,can_cancel,enabled,&[],|_|{})
 }
 pub(crate) fn show_name_confirmation_with_fields(
     ctx:&egui::Context,area:Rect,id:&'static str,title:&str,
     label:&str,value:&mut String,hint:&str,action_label:&str,can_cancel:bool,enabled:bool,
-    fields:impl FnOnce(&mut Ui)
+    extra_labels:&[&str],fields:impl FnOnce(&mut Ui)
 )->ConfirmDecision{
     let mut result=ConfirmDecision::Pending;
     show_decision_window(ctx,title,id,area,|ui|{
         decision_workspace(ui,|decision|{
             let cancelled=decision.header(title,"취소",can_cancel);
             decision.body(|body|{
-                modal_named_text_field(body,label,value,hint,enabled);
-                fields(body);
+                let preferred=measured_form_label_width(body.ctx(),std::iter::once(label).chain(extra_labels.iter().copied()),false);
+                measured_form_grid(body,preferred,60.0,|body|{
+                    modal_named_text_field(body,label,value,hint,enabled);
+                    fields(body);
+                });
             });
             let confirmed=decision.actions(|actions|
                 crate::button::action(actions,action_label,theme::ButtonRole::Primary,
@@ -1609,28 +1651,32 @@ pub(crate) fn modal_foreground_for_window(
 /// The editor is responsible for its own minimum width and disabled state.
 /// Reuse this for product, client and other management dialogs instead of
 /// screen-specific vertical label/input stacks.
-pub(crate) fn modal_labeled_row<R>(
-    ui:&mut Ui,label:&str,control:impl FnOnce(&mut Ui)->R
-)->R {
-    modal_labeled_row_with_width(ui,label,theme::MODAL_FORM_LABEL_WIDTH,control)
+pub(crate) fn modal_labeled_row<'a,R>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,control:impl FnOnce(&mut Ui)->R
+)->R{
+    measured_labeled_row(ui,label,60.0,control)
 }
 
-/// A grid-owned row has no local width option.
+pub(crate) fn measured_labeled_row<'a,R>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,minimum_control_width:f32,
+    control:impl FnOnce(&mut Ui)->R
+)->R{
+    let label=label.into();
+    let grid=modal_label_grid(ui);
+    let label_width=if grid.is_none(){
+        measured_form_label_width(ui.ctx(),[label.caption()],label.has_required_gutter())
+            .min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0))
+    }else{0.0};
+    render_modal_labeled_row(ui,label,label_width,grid,control)
+}
+
+/// A grid-owned row cannot fall back to a local width.
 pub(crate) fn modal_grid_row<'a,R>(
     ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,control:impl FnOnce(&mut Ui)->R
 )->R{
     let grid=modal_label_grid(ui).expect("modal grid row requires section stack");
     let width=grid.label_width;
     render_modal_labeled_row(ui,label,width,Some(grid),control)
-}
-
-/// A wider label column for forms containing longer localized captions.
-/// The same row geometry applies to all controls, including selectors.
-pub(crate) fn modal_labeled_row_with_width<'a,R>(
-    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,control:impl FnOnce(&mut Ui)->R
-)->R {
-    let grid=modal_label_grid(ui);
-    render_modal_labeled_row(ui,label,label_width,grid,control)
 }
 
 const WORKSHEET_LABEL_GRID_TAG:&str="asterism.worksheet.label_grid";
@@ -1641,10 +1687,7 @@ const WORKSHEET_LABEL_GRID_TAG:&str="asterism.worksheet.label_grid";
 pub(crate) fn compact_worksheet_label_width<'a>(
     ui:&Ui,labels:impl IntoIterator<Item=&'a str>,max_width:f32
 )->f32{
-    let text_width=labels.into_iter().map(|label|
-        typography::field_label_galley(ui,label).size().x
-    ).fold(0.0,f32::max);
-    (text_width.ceil()+theme::SPACE_4)
+    (measured_form_label_width(ui.ctx(),labels,false)+theme::SPACE_4)
         .min(max_width.min(ui.available_width()/3.0).max(1.0))
 }
 
@@ -1668,12 +1711,13 @@ pub(crate) fn worksheet_labeled_grid<R>(
 fn worksheet_label_grid(ui:&Ui)->Option<ModalGrid>{
     ui.stack().iter().find_map(|node|
         node.tags().get_downcast::<ModalGrid>(WORKSHEET_LABEL_GRID_TAG).cloned()
+            .or_else(||node.tags().get_downcast::<ModalGrid>(MODAL_LABEL_GRID_TAG).cloned())
     )
 }
 
 /// Use the same label and rule geometry when the row is rendered alone.
-pub(crate) fn worksheet_labeled_grid_row<R>(
-    ui:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+pub(crate) fn worksheet_labeled_grid_row<'a,R>(
+    ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R{
     if let Some(grid)=worksheet_label_grid(ui){
         render_modal_labeled_row(ui,label,label_width,Some(grid),control)
@@ -1691,8 +1735,8 @@ pub(crate) fn worksheet_inline_labeled_width(label_width:f32,control_width:f32)-
     label_width+theme::MODAL_FORM_GRID_GAP+control_width
 }
 
-pub(crate) fn worksheet_inline_labeled_control<R>(
-    line:&mut Ui,label:&str,label_width:f32,control:impl FnOnce(&mut Ui)->R
+pub(crate) fn worksheet_inline_labeled_control<'a,R>(
+    line:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,label_width:f32,control:impl FnOnce(&mut Ui)->R
 )->R{
     let spacing=line.spacing().item_spacing.x;
     line.spacing_mut().item_spacing.x=theme::MODAL_FORM_GRID_GAP;
@@ -1775,12 +1819,53 @@ pub(crate) fn modal_body_pair_with_gap<S>(
 }
 
 /// Keep labeled field pairs together when the viewport is too narrow for two columns.
-pub(crate) fn modal_form_pair<S>(ui:&mut Ui,state:&mut S,label_width:f32,
+pub(crate) fn modal_form_pair<S>(ui:&mut Ui,state:&mut S,
     left:impl FnOnce(&mut Ui,&mut S),right:impl FnOnce(&mut Ui,&mut S)){
-    let minimum=2.0*(label_width+theme::SPACE_12+100.0)+theme::SPACE_8;
+    let label_width=active_form_label_width(ui).expect("form pair requires a measured form");
+    let minimum=2.0*(label_width+theme::MODAL_FORM_GRID_GAP+100.0)+theme::SPACE_8;
     if ui.available_width()>=minimum{
         ui.columns(2,|cols|{left(&mut cols[0],state);right(&mut cols[1],state);});
     }else{
         left(ui,state);right(ui,state);
+    }
+}
+
+
+#[cfg(test)]
+mod measured_form_geometry_tests{
+    use super::*;
+    #[test]
+    fn longest_label_controls_tab_alignment_and_star_does_not_shift_left_edge(){
+        let ctx=egui::Context::default();
+        crate::typography::install(&ctx);
+        let mut previous:Option<f32>=None;
+        for (caption,missing) in [("이름",true),("가장 긴 판매 경로 이름",false),("이름",false)]{
+            let _=ctx.run(egui::RawInput::default(),|ctx|{
+                egui::CentralPanel::default().show(ctx,|ui|{
+                    let labels=["이름","가장 긴 판매 경로 이름","주소"];
+                    let preferred=measured_form_label_width(ctx,labels,true);
+                    let longest=typography::field_label_galley(ui,labels[1]).size().x;
+                    assert_eq!(preferred,longest.ceil()+theme::SPACE_12);
+                    for body_width in [120.0,240.0,560.0]{
+                        let (label,value)=measured_form_grid_geometry(body_width,72.0,preferred);
+                        assert!(label<=preferred && value>=72.0);
+                        assert!((label+theme::MODAL_FORM_GRID_GAP+value-body_width).abs()<0.01);
+                    }
+                    let left=ui.available_rect_before_wrap().left();
+                    let response=measured_form_grid(ui,preferred,72.0,|ui|{
+                        let row=modal_grid_row(ui,crate::ui_primitives::FormLabel::required(caption,missing),|ui|
+                            ui.shared_allocate_exact_size(Vec2::new(72.0,theme::INPUT_HEIGHT),Sense::hover()).1);
+                        let tag=worksheet_labeled_grid_row(ui,"주소",128.0,|ui|
+                            ui.shared_allocate_exact_size(Vec2::new(72.0,theme::INPUT_HEIGHT),Sense::hover()).1);
+                        assert!((row.rect.left()-tag.rect.left()).abs()<=0.5);
+                        row
+                    });
+                    let x=response.rect.left()-left;
+                    assert!((x-preferred-theme::MODAL_FORM_GRID_GAP).abs()<=0.5);
+                    if let Some(previous_x)=previous{assert!((x-previous_x).abs()<=0.5);}
+                    previous=Some(x);
+                });
+            });
+        }
     }
 }

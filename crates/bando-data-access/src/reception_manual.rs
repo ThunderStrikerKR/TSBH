@@ -292,7 +292,7 @@ fn edit_fields(
                 .ok_or("수동 상품 행이 없습니다.")?;
             if s(product_current,"productId")!=desired_pid ||
                s(product_current,"variantId")!=desired_vid {
-                return Err("선택 상품·옵션이 Rust 재검증 결과와 다릅니다.".into());
+                return Err("선택 상품 및 옵션이 Rust 재검증 결과와 다릅니다.".into());
             }
             let submitted_q=desired_item.get("quantity").and_then(Value::as_i64);
             let confirmed=desired_item.get("quantityConfirmed")==Some(&Value::Bool(true));
@@ -364,7 +364,7 @@ fn edit_fields(
         let code=row.get("freightCode").and_then(Value::as_str)
             .unwrap_or("010");
         if !matches!(code,"010"|"020"){
-            return Err("착불·선불 구분을 확인하세요.".into());
+            return Err("착불/선불 구분을 확인하세요.".into());
         }
         let native_code=s(&list(native,"rows")?[idx],"freightCode");
         if native_code!=code && !(native_code.is_empty()&&code=="010"){
@@ -437,7 +437,7 @@ pub(crate) fn verify_apply(
        s(source,"sourceRaw")!=raw ||
        s(source,"orderType")!=s(order,"orderType") ||
        s(source,"clientId")!=s(order,"clientId"){
-        return Err("수동 분류 작업본의 원문·유형·거래처가 다릅니다.".into());
+        return Err("수동 분류 작업본의 원문, 유형, 거래처가 다릅니다.".into());
     }
     if serde_json::to_vec(source).map_err(|e|e.to_string())?.len()>2_000_000{
         return Err("수동 분류 모델 크기 한도를 초과했습니다.".into());

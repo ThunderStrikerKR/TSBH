@@ -859,7 +859,7 @@ pub(crate) fn management_page_header<R>(
             let width=top.available_width();
             scroll_area(ScrollAxes::Horizontal).id_salt(("management-page-tabs",title))
                 .max_width(width).auto_shrink([false,true])
-                .show(top,|tabs|crate::button::management_tabs(tabs,labels)).inner
+                .show(top,|tabs|crate::button::page_tabs(tabs,labels)).inner
         })
     };
     ui.add_space(theme::MANAGEMENT_HEADER_CONTENT_GAP);
@@ -1032,29 +1032,48 @@ pub(crate) struct TagBlockEdit{
     pub add:bool,
     pub remove:Option<String>,
 }
-pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str)->TagBlockEdit{
+#[derive(Clone,Copy)]
+pub(crate) enum TagBlockLayout{Standard,Compact}
+pub(crate) fn tag_block_editor(ui:&mut Ui,tags:&[String],input:&mut String,hint:&str,layout:TagBlockLayout)->TagBlockEdit{
+    let (list_height,input_max)=match layout{
+        TagBlockLayout::Standard=>(theme::INPUT_HEIGHT*2.0+theme::SPACE_8,f32::INFINITY),
+        TagBlockLayout::Compact=>(theme::INPUT_HEIGHT*2.0+theme::SPACE_8,theme::SETTINGS_CLIENT_TAG_INPUT_WIDTH),
+    };
     let mut remove=None;
-    fixed_result_viewport(ui,"tag-block-list",theme::INPUT_HEIGHT*2.0+theme::SPACE_8,|ui|{
-        // Start-align fixed-height chips so the first sibling cannot be
-        // repositioned when a later sibling expands the wrapping row.
-        ui.scope_builder(egui::UiBuilder::new()
-            .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),|chips|{
-            apply_spacing_role(chips,SpacingRole::TagChips);
-            for tag in tags{
-                if crate::popup::removable_tag_chip(chips,tag).clicked(){
-                    remove=Some(tag.clone());
+    let mut draw_list=|ui:&mut Ui|{
+        fixed_result_viewport(ui,"tag-block-list",list_height,|ui|{
+            // Fixed-height chips share the same wrapping and viewport in both editors.
+            ui.scope_builder(egui::UiBuilder::new()
+                .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),|chips|{
+                apply_spacing_role(chips,SpacingRole::TagChips);
+                for tag in tags{
+                    if crate::popup::removable_tag_chip(chips,tag).clicked(){
+                        remove=Some(tag.clone());
+                    }
                 }
-            }
+            });
         });
-    });
-    let (changed,add)=ui.horizontal(|entry|{
+    };
+    let mut draw_entry=|ui:&mut Ui|ui.horizontal(|entry|{
         apply_spacing_role(entry,SpacingRole::Toolbar);
-        let width=(entry.available_width()-theme::INPUT_HEIGHT*2.5-theme::SPACE_8).max(60.0);
+        let width=(entry.available_width()-theme::INPUT_HEIGHT*2.5-theme::SPACE_8).min(input_max).max(60.0);
         let response=crate::input::flexible_text_field(entry,input,width,hint);
         let add=crate::button::action(entry,"추가",theme::ButtonRole::Standard,
             !input.trim().is_empty()).clicked();
         (response.changed(),add)
     }).inner;
+    let (changed,add)=match layout{
+        TagBlockLayout::Standard=>{
+            draw_list(ui);
+            draw_entry(ui)
+        }
+        TagBlockLayout::Compact=>{
+            let entry=draw_entry(ui);
+            theme::role_surface_frame(theme::SurfaceRole::Input,theme::VisualState::Normal,theme::CONTROL_RADIUS)
+                .inner_margin(theme::SPACE_4 as i8).show(ui,draw_list);
+            entry
+        }
+    };
     TagBlockEdit{changed,add,remove}
 }
 

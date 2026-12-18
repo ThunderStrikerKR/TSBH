@@ -348,7 +348,7 @@ pub fn export_clients(state:&Value)->Result<Vec<u8>,String>{
         sheet.set_name("작성 안내").map_err(|e|e.to_string())?;
         for (i,(a,b)) in [("기존 거래처","ID 변경 금지. 공란은 기존 값 유지, [비우기]는 선택 항목 제거."),
             ("신규 거래처","ID를 비우고 새 행 작성. 누락된 행은 삭제되지 않습니다."),
-            ("안전","수식·병합·중복·오래된 DB 버전 거부. 미리보기 승인 및 백업 후 저장."),
+            ("안전","수식, 병합, 중복 또는 오래된 DB 버전은 허용하지 않습니다. 미리보기 승인 및 백업 후 저장."),
             ("특수 단가","참고 시트는 읽기 전용. 기존 특수 단가는 유지.")].iter().enumerate(){
             sheet.write_string(i as u32,0,*a).map_err(|e|e.to_string())?;
             sheet.write_string(i as u32,1,*b).map_err(|e|e.to_string())?;

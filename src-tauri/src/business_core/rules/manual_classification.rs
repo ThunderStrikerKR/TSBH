@@ -83,6 +83,7 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
     set(&mut next,"analysisClientId",field(order,"clientId").clone())?;
     set(&mut next,"pricesLocked",json!(false))?;
     super::shipping::resolve_reception_dispatch(field(payload,"state"),&mut next)?;
+    let projected_assignments=next["manualClassification"]["assignments"].clone();
     let recipients=next.get_mut("recipients").and_then(Value::as_array_mut)
         .ok_or("배송 행이 없습니다.")?;
     for recipient in recipients.iter_mut(){
@@ -95,7 +96,7 @@ fn apply_final(payload:&Value,draft_preview:bool)->Result<Value,String>{
         }
     }
     let blocks=rows(field(model,"blocks"));
-    let assignments=field(model,"assignments");
+    let assignments=&projected_assignments;
     let assign_order=rows(field(payload,"assignmentOrder"));
     let mut ids=assign_order.iter().filter_map(Value::as_str)
         .map(str::to_owned).collect::<Vec<_>>();
@@ -276,7 +277,7 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             .iter_mut().find(|i|str_field(i,"id")==iid)
             .ok_or("상품 ID를 확인하세요.")?;
         if str_field(item,"productId").is_empty() || str_field(item,"variantId").is_empty(){
-            return Err("등록된 상품·옵션을 확인한 뒤 단가를 수정하세요.".into());
+            return Err("등록된 상품 및 옵션을 확인한 뒤 단가를 수정하세요.".into());
         }
         if let Some(price)=parsed{
             // Explicit staff override, never a new customer tariff.
@@ -354,7 +355,8 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             }
             let (_,methods,_)=terms.as_ref().ok_or("판매 경로를 선택하세요.")?;
             let method=value.as_str().ok_or("상품 인계 방식을 선택하세요.")?;
-            super::set_fulfillment_method(recipient,methods,method)?;
+            let scoped=super::shipping::reception_location_methods(state,super::shipping::reception_channel(state,order),recipient)?;
+            super::set_fulfillment_method(recipient,scoped.as_ref().unwrap_or(methods),method)?;
             return Ok(json!({"model":model}));
         }
         let actual=terms.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?;
@@ -371,6 +373,10 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
                 let origin=value.as_str().ok_or("발송지를 선택하세요.")?;
                 if !super::shipping::active_dispatch_location(field(payload,"state"),origin){
                     return Err("등록된 출고지를 선택하세요.".into());
+                }
+                if super::shipping::reception_channel(state,order)
+                    .is_some_and(|channel|!super::sales_channel_policy::channel_allows_location(channel,origin)){
+                    return Err("판매 경로에서 사용하는 출고지를 선택하세요.".into());
                 }
                 let channel_bound=!str_field(field(payload,"order"),"salesChannelId").is_empty();
                 let old=recipient.get("dispatchOrigin").and_then(Value::as_str)

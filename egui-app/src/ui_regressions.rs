@@ -409,7 +409,12 @@ mod management_async_behavior_regression_tests {
         assert!(page.contains("crate::ui_layout::management_scroll_page(ui,(\"settings-view\",self.tab.label()),"));
         assert!(page.contains("SettingsTab::System=>{self.show_system(scroll);false}"));
         assert!(basic.contains("crate::ui_layout::management_scroll_page(ui,\"settings-basic-body\","));
-        assert!(settings.contains("fn save_enabled(&self)->bool{!self.read_only()&&!self.busy()&&self.dirty()}"));
+        let save_enabled=settings.split_once("fn save_enabled(&self)->bool{").unwrap().1
+            .split('}').next().unwrap();
+        for guard in ["!self.read_only()","!self.busy()","self.dirty()",
+            "settings_required_complete(settings(&self.source),&self.draft)"]{
+            assert!(save_enabled.contains(guard),"settings save not guarded by {guard}");
+        }
         for body in [page,basic]{
             assert!(body.contains("if clicked{self.save(gateway,ui.ctx().clone());}"));
         }
@@ -871,8 +876,9 @@ mod shared_selection_interaction_tests {
     // Actual idle paint, not merely a palette assertion.
     fn assert_native_navigation_strip(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
-        let renderers:[fn(&mut egui::Ui,&[(&str,bool,bool)])->Option<usize>;3]=[
-            crate::button::main_navigation_tabs,crate::button::management_tabs,crate::button::management_subtabs];
+        let renderers:[fn(&mut egui::Ui,&[(&str,bool,bool)])->Option<usize>;4]=[
+            crate::button::main_navigation_tabs,crate::button::page_tabs,
+            crate::button::management_tabs,crate::button::management_subtabs];
         for (kind,render) in renderers.into_iter().enumerate(){
             let ctx=test_context();
             let mut previous:Vec<Rect>=Vec::new();
@@ -932,7 +938,7 @@ mod shared_selection_interaction_tests {
                     }
                 }
                 let (mut strips,mut active)=(0,0);
-                let expected_fill=egui::Color32::from_rgb(41,72,92);
+                let expected_fill=egui::Color32::from_rgb(0x32,0x49,0x62);
                 for shape in &output.shapes{collect(&shape.shape,shape.clip_rect,union,buttons[selected],expected_fill,&mut strips,&mut active);}
                 assert_eq!(strips,1,"one resting shared navigation strip");
                 assert_eq!(active,1,"selected tab must paint without a resting border");
@@ -1598,6 +1604,64 @@ pub(crate) mod general_screen_geometry_tests {
     }
 
     #[test]
+    fn actual_sender_contact_pair_and_dispatch_default_owner(){
+        use crate::ui_test_support::painted_text_rects;
+        let ctx=test_context();
+        let gateway:Arc<dyn BandoGateway>=Arc::new(GeometryGateway);
+        let mut page=crate::settings_view::SettingsView::geometry_registry_fixture(Arc::clone(&gateway),ctx.clone(),7,1,false);
+        page.geometry_seed_default_sender();
+        let screen=Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1000.0,1000.0));
+        let area=screen.shrink(12.0);
+        let draw=|page:&mut crate::settings_view::SettingsView,events:Vec<egui::Event>|ctx.run(
+            egui::RawInput{screen_rect:Some(screen),time:Some(ctx.input(|i|i.time)+0.05),events,..Default::default()},|ctx|{
+                egui::CentralPanel::default().show(ctx,|_|{});
+                page.geometry_draw_scroll_form(ctx,area,Arc::clone(&gateway));
+            });
+        let click=|page:&mut crate::settings_view::SettingsView,label:&str|{
+            let output=draw(page,vec![]);
+            let pos=painted_text_rects(&output,label).into_iter()
+                .find(|(rect,clip)|clip.expand(0.5).contains_rect(*rect))
+                .unwrap_or_else(||panic!("missing editor control: {label}")).0.center();
+            let _=draw(page,vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true,false]{
+                let _=draw(page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+            }
+        };
+        for (phone,mobile,expected) in [(" ","",2),("02-1111-2222","",0),("","010-1111-2222",0)]{
+            page.geometry_open_sender_required(phone,mobile);
+            for _ in 0..4{let _=draw(&mut page,vec![]);}
+            let output=draw(&mut page,vec![]);
+            let stars=painted_text_rects(&output,"*");
+            assert_eq!(stars.len(),expected);
+            for (label,(star,_)) in ["전화번호","휴대폰 번호"].into_iter().zip(stars){
+                let (caption,_)=painted_text_rects(&output,label)[0];
+                assert!(star.center().x<caption.left() && (star.center().y-caption.center().y).abs()<7.0);
+            }
+            assert!(painted_text_rects(&output,"송하인 이름, 주소 및 연락처를 입력하세요.").is_empty());
+            assert!(painted_text_rects(&output,"기본 송하인으로 사용할 출고지").is_empty());
+            if expected==2{
+                click(&mut page,"적용");
+                assert!(page.has_sender_modal());
+                click(&mut page,"취소");
+            }else if !phone.trim().is_empty(){
+                click(&mut page,"적용");
+                assert!(!page.has_sender_modal());
+                assert_eq!(page.geometry_dispatch_fulfillment_state().0["senderId"],"sender-0");
+            }else{click(&mut page,"취소");}
+        }
+        page.geometry_open_dispatch_detail(0);
+        for _ in 0..4{let _=draw(&mut page,vec![]);}
+        let output=draw(&mut page,vec![]);
+        assert!(!painted_text_rects(&output,"기본 송하인").is_empty());
+        click(&mut page,"합성 송하인 0");
+        click(&mut page,"미지정");
+        assert_eq!(page.geometry_dispatch_fulfillment_state().1.unwrap()["senderId"],"");
+        click(&mut page,"적용");
+        assert!(page.geometry_dispatch_fulfillment_state().1.is_none());
+        assert_eq!(page.geometry_dispatch_fulfillment_state().0["senderId"],"");
+    }
+
+    #[test]
     fn actual_current_channel_tabs_preserve_draft_and_close_only_on_valid_apply(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,assert_rect_geometry};
         for (width,scale) in [(1000.0,1.0),(620.0,1.25),(420.0,1.0)]{
@@ -1644,6 +1708,23 @@ pub(crate) mod general_screen_geometry_tests {
             assert!(page.geometry_current_channel_state().1.is_none());
             let (output,_)=draw(&mut page,vec![]);
             assert!(painted_text_rects(&output,error).is_empty(),"cancel clears the toast");
+            // No dependent tabs in a new draft; both choices reveal them.
+            let dependent=["\u{D310}\u{B9E4} \u{C124}\u{C815}","\u{BC30}\u{C1A1} \u{C124}\u{C815}"];
+            page.geometry_open_current_channel(false);
+            for _ in 0..3{let _=draw(&mut page,vec![]);}
+            let (hidden,_)=draw(&mut page,vec![]);
+            for label in dependent{assert!(painted_text_rects(&hidden,label).is_empty(),"premature tab: {label}");}
+            for kind in ["B2B","B2C"]{
+                page.geometry_select_channel_transaction(kind);
+                let (visible,_)=draw(&mut page,vec![]);
+                for label in dependent{assert!(!painted_text_rects(&visible,label).is_empty(),"missing tab for {kind}: {label}");}
+            }
+            click(&mut page,dependent[1]);
+            assert_eq!(page.geometry_current_channel_state().1.unwrap().0,2);
+            page.geometry_select_channel_transaction("");
+            let (hidden,_)=draw(&mut page,vec![]);
+            assert_eq!(page.geometry_current_channel_state().1.unwrap().0,0,"invalid type returns to Basic");
+            for label in dependent{assert!(painted_text_rects(&hidden,label).is_empty());}
             page.geometry_open_current_channel(true);
             for _ in 0..4{let _=draw(&mut page,vec![]);}
             let draft=page.geometry_current_channel_state().1.unwrap().1.clone();
@@ -1669,7 +1750,7 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
                     "modal tabs-to-content gap: {:?} {:?}",strip,first);
                 assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
-                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"상품 인계 방식"};
+                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"사용할 출고지"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
                 assert!(painted_text_rects(&output,"*").is_empty(),"completed draft has no required mark on tab {tab}");
                 assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
@@ -1677,18 +1758,12 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
                     "normal current-channel editor must not expose migration mapping");
                 if tab==2{
-                    let options=["택배","퀵 배송","직접 인계","화물","기타"].map(|label|
-                        painted_text_rects(&output,label).into_iter().find(|(rect,_)|rect.is_positive())
-                            .unwrap_or_else(||panic!("missing handover option {label}")).0.left_center());
-                    let [parcel,quick,handover,cargo,other]=options;
-                    if (parcel.y-quick.y).abs()<1.0{
-                        assert!(parcel.x<quick.x && handover.x<cargo.x);
-                        assert!((handover.y-cargo.y).abs()<1.0);
-                        assert!(parcel.y<handover.y && handover.y<other.y);
-                        assert!((parcel.x-handover.x).abs()<3.0);
-                    }else{
-                        assert!(options.windows(2).all(|pair|pair[0].y<pair[1].y));
-                    }
+                    assert!(!painted_text_rects(&output,"대표 출고지").is_empty());
+                    let text_rect=|caption|painted_text_rects(&output,caption).into_iter().next()
+                        .unwrap_or_else(||panic!("missing location-table text: {caption}")).0;
+                    assert!(text_rect("출고지").left()<text_rect("상품 인계 방식").left());
+                    assert!(text_rect("검증 매장").left()<text_rect("직접 인계").left());
+                    assert!(painted_text_rects(&output,"검증 매장  (직접 인계)").is_empty());
                     assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
                     assert!(painted_text_rects(&output,"운임 기준").is_empty(),"pickup has no parcel freight");
                 }
@@ -1739,7 +1814,20 @@ pub(crate) mod general_screen_geometry_tests {
                 let (_,before)=draw(&mut page,vec![]);
                 let baseline=before.iter().find(|s|s.role=="stable form viewport").and_then(|s|s.form).expect("channel form").outer;
                 click(&mut page,"배송 설정");
-                click(&mut page,"택배");
+                let (_,geometry)=draw(&mut page,vec![]);
+                let mut origin_controls=geometry.iter().filter(|s|s.role=="checkbox"&&s.form.is_some())
+                    .map(|s|s.rect.intersect(s.clip)).filter(|rect|rect.is_positive()).collect::<Vec<_>>();
+                origin_controls.sort_by(|a,b|a.top().total_cmp(&b.top()));
+                assert!(origin_controls.len()>=2,"the first two shipment-origin controls are visible");
+                let rect=origin_controls[1];
+                let pos=egui::pos2(rect.left()+8.0,rect.center().y);
+                let _=draw(&mut page,vec![egui::Event::PointerMoved(pos)]);
+                for pressed in [true,false]{
+                    let _=draw(&mut page,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);
+                }
+                let row=page.geometry_current_channel_state().1.unwrap().1;
+                assert_eq!(row["dispatchLocationIds"],serde_json::json!(["location-0","location-1"]));
+                assert_eq!(row["defaultDispatchLocationId"],"location-0");
                 for _ in 0..4{let _=draw(&mut page,vec![]);}
                 let (output,samples)=draw(&mut page,vec![]);
                 let form=samples.iter().find(|s|s.role=="stable form viewport").and_then(|s|s.form)
@@ -1748,13 +1836,11 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
                     "ample height must fit the full shipping branch without rail");
                 let choices=samples.iter().filter(|s|s.role=="checkbox"&&s.form.is_some()).collect::<Vec<_>>();
-                assert_eq!(choices.len(),5,"all fulfillment choices");
-                for sample in &choices{
-                    assert!(form.inner.expand(0.5).contains_rect(sample.rect)
-                        &&sample.clip.expand(0.5).contains_rect(sample.rect),"clipped shipping choice");
-                }
+                assert!(choices.iter().filter(|sample|sample.clip.expand(0.5).contains(
+                    egui::pos2(sample.rect.left()+8.0,sample.rect.center().y))).count()>=2,
+                    "both configured origin checkbox hit targets are accessible");
                 assert_eq!(painted_text_rects(&output,"*").len(),2,"parcel requires sender and freight");
-                for label in ["기본 출고지","송하인","운임 기준"]{
+                for label in ["대표 출고지","송하인","운임 기준"]{
                     assert!(painted_text_rects(&output,label).iter().any(|(rect,clip)|
                         form.inner.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)),
                         "shipping branch field must fit: {label}");
@@ -1857,10 +1943,10 @@ pub(crate) mod general_screen_geometry_tests {
                                 &&(label.rect.right()-first.right()).abs()<=0.5,
                                 "settings editor {kind}: all sections must share one native label column: {:?} {:?}",first,label.rect);
                         }
-                        if width>=620.0{
-                            assert!((first.width()-128.0).abs()<=0.5,
-                                "normal editor grid must reserve the approved 128pt label column");
-                        }
+                        // The exact font-measured width and stable star gutter are
+                        // covered by measured_form_geometry_tests. Here check that
+                        // native labels and controls stay aligned in the live forms.
+                        assert!(first.width()>0.0,"editor must reserve space for its labels");
                         for input in samples.iter().filter(|s|s.form.is_some()&&matches!(s.role,"input"|"dropdown")){
                             // Adjacent controls may follow the leading field; no control may
                             // start to the left of the shared value column.
@@ -1869,13 +1955,13 @@ pub(crate) mod general_screen_geometry_tests {
                         }
                     }
                     if kind==1{
-                        assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),8,
-                            "dispatch information including separate base and detail address labels must use the traced common form owner");
+                        assert_eq!(samples.iter().filter(|s|s.form.is_some()&&s.role=="form label").count(),9,
+                            "dispatch fields including base address, detail address, and default sender must use the traced common form owner");
                     }
                     let groups=samples.iter().filter(|s|s.role=="editor section group").collect::<Vec<_>>();
                     let rules=samples.iter().filter(|s|s.role=="editor section boundary").collect::<Vec<_>>();
                     let stacks=samples.iter().filter(|s|s.role=="editor section stack").collect::<Vec<_>>();
-                    let expected:usize=match kind{0|7=>4,4|5|3=>3,1=>2,2=>5,6=>6,_=>0};
+                    let expected:usize=match kind{0|7|2=>4,4|5|3=>3,1=>2,6=>6,_=>0};
                     let statuses=samples.iter().filter(|s|s.role=="settings editor status").collect::<Vec<_>>();
                     assert_eq!(statuses.len(),if needs_status{1}else{0},"settings form {kind}: status owner");
                     assert_eq!(groups.len(),expected,"settings form {kind}: section groups");
@@ -2050,14 +2136,16 @@ pub(crate) mod general_screen_geometry_tests {
                             .expect("native input preceding action");
                         let button=controls[index];
                         assert_eq!(input.role,"input");
-                        if width==420.0{
-                            assert!((input.rect.left()-button.rect.left()).abs()<=0.5
-                                &&input.rect.bottom()<=button.rect.top()+0.5,
-                                "narrow input action must stack inside its label column");
+                        let inline=(input.rect.center().y-button.rect.center().y).abs()<=0.5;
+                        if inline{
+                            assert!(input.rect.width()>=60.0-0.5
+                                &&button.rect.left()-input.rect.right()>=8.0-0.5,
+                                "inline action must preserve the input minimum and inter-control gap");
                         }else{
-                            assert!(input.rect.right()<=button.rect.left()+0.5
-                                &&(input.rect.center().y-button.rect.center().y).abs()<=0.5,
-                                "wide input action must retain its inline row");
+                            assert!(width==420.0
+                                &&(input.rect.left()-button.rect.left()).abs()<=0.5
+                                &&input.rect.bottom()<=button.rect.top()+0.5,
+                                "only a narrow action may stack, aligned to the value column");
                         }
                     }
                     if baseline.is_empty(){
@@ -2457,7 +2545,7 @@ pub(crate) mod general_screen_geometry_tests {
     fn assert_dispatch_fulfillment_registry_content(){
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,painted_text_rects,
             assert_caption_visibility,assert_rect_geometry,ComponentGeometry};
-        const FULL:&str="택배, 화물, 직접 인계, 퀵 배송, 기타";
+        const FULL:&str="택배, 퀵 배송, 직접 인계, 화물, 기타";
         fn cells(samples:&[ComponentGeometry])->Vec<&ComponentGeometry>{
             let cells=samples.iter().filter(|s|s.role=="registry detail cell").collect::<Vec<_>>();
             assert_eq!(cells.len(),12,"three actual dispatch rows with four data columns");
@@ -2634,6 +2722,28 @@ pub(crate) mod general_screen_geometry_tests {
             for _ in 0..3{let _=draw(vec![egui::Event::PointerGone]);}
             let (output,baseline)=draw(vec![egui::Event::PointerGone]);
             assert_registry_input_highlights(&output,&baseline,&[]);
+            // Compare actual painted text against row bounds at each scale.
+            // Unlike the hover/focus outline checks, this catches baseline drift.
+            fn text_shapes<'a>(shape:&'a egui::Shape,out:&mut Vec<&'a egui::epaint::TextShape>){
+                match shape{
+                    egui::Shape::Text(text)=>out.push(text),
+                    egui::Shape::Vec(shapes)=>for child in shapes{text_shapes(child,out);},
+                    _=>{},
+                }
+            }
+            let mut painted=Vec::new();
+            for clipped in &output.shapes{text_shapes(&clipped.shape,&mut painted);}
+            for (cell,clip,_,_) in &baseline{
+                if !clip.expand(0.5).contains_rect(*cell){continue;}
+                let matching=painted.iter().copied().filter(|text|
+                    !text.galley.text().is_empty()&&cell.contains(text.pos+egui::vec2(0.5,text.galley.size().y*0.5))
+                ).collect::<Vec<_>>();
+                assert_eq!(matching.len(),1,"each account cell must paint exactly one value");
+                let value=matching[0];
+                assert_eq!(value.galley.job.sections[0].format.line_height,Some(22.0));
+                assert!((value.pos.y+value.galley.size().y*0.5-cell.center().y).abs()<=1.0/scale,
+                    "account value must center like ordinary table text: scale={scale} value={:?} cell={cell:?}",value.pos);
+            }
             let stable=|now:&[(Rect,Rect,egui::Id,bool)]|{
                 assert_eq!(now.len(),baseline.len(),"registry editor count changed with state");
                 for &(cell,clip,id,enabled) in &baseline{
@@ -2679,6 +2789,26 @@ pub(crate) mod general_screen_geometry_tests {
                         stable(&targets);
                         assert_registry_input_highlights(&both,&targets,&[id,other_id]);
                         let _=draw(vec![egui::Event::PointerGone]);
+                        let select_all=egui::Event::Key{
+                            key:egui::Key::A,physical_key:None,pressed:true,repeat:false,
+                            modifiers:egui::Modifiers{ctrl:true,command:true,..Default::default()},
+                        };
+                        let (empty,_)=draw(vec![select_all,egui::Event::Key{
+                            key:egui::Key::Backspace,physical_key:None,pressed:true,
+                            repeat:false,modifiers:egui::Modifiers::NONE,
+                        }]);
+                        let star=crate::ui_test_support::painted_text_rects(&empty,"*");
+                        assert_eq!(star.len(),1,"only the cleared account cell must show a star");
+                        assert!(cell.contains(star[0].1.center()),"star belongs to its account row and column");
+                        let short="QA Holder".to_owned();
+                        let (filled,_)=draw(vec![egui::Event::Text(short.clone())]);
+                        assert!(crate::ui_test_support::painted_text_rects(&filled,"*").is_empty(),
+                            "the star must disappear when the cell is filled");
+                        let title=crate::ui_test_support::painted_text_rects(&filled,"\u{C608}\u{AE08}\u{C8FC}");
+                        let actual=crate::ui_test_support::painted_text_rects(&filled,&short);
+                        assert_eq!((title.len(),actual.len()),(1,1));
+                        assert!((title[0].0.left()-actual[0].0.left()).abs()<=1.0/scale,
+                            "heading and input must share the same left anchor: {:?} {:?}",title[0],actual[0]);
                         let text="LongAccountHolder012345678901234567890123456789".to_owned();
                         let (edited,targets)=draw(vec![egui::Event::Key{
                             key:egui::Key::A,physical_key:None,pressed:true,repeat:false,
@@ -4030,8 +4160,12 @@ mod inline_labeled_form_contract_tests{
             let output=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
                 egui::CentralPanel::default().show(ctx,|ui|{
                     crate::popup::modal_form_row_spacing(ui);
-                    crate::popup::modal_compact_text_field(ui,"브랜드명",&mut value,"");
-                    crate::popup::modal_named_text_field(ui,"그룹 이름",&mut value,"",true);
+                    let captions=["브랜드명","그룹 이름"];
+                    let preferred=crate::popup::measured_form_label_width(ui.ctx(),captions,false);
+                    crate::popup::measured_form_grid(ui,preferred,60.0,|ui|{
+                        crate::popup::modal_compact_text_field(ui,captions[0],&mut value,"");
+                        crate::popup::modal_named_text_field(ui,captions[1],&mut value,"",true);
+                    });
                 });
             });
             let trace=crate::ui_test_support::finish_component_geometry(screen);
@@ -4052,7 +4186,7 @@ mod inline_labeled_form_contract_tests{
         for (start,end) in [("fn modal_compact_text_field(","fn modal_named_text_field("),
             ("fn modal_named_text_field(","enum ManagementMenuRole")]{
             let section=popup.split(start).nth(1).unwrap().split(end).next().unwrap();
-            assert!(section.contains("modal_labeled_row_with_width("));
+            assert!(section.contains("modal_labeled_row("));
             assert!(!section.contains(".label(typography::field_label("));
         }
         for source in [include_str!("brand_manager.rs"),include_str!("alias_manager.rs"),
@@ -4068,7 +4202,7 @@ mod inline_labeled_form_contract_tests{
             for (start,end,entry) in [
                 ("fn edit_input_width<'a>(","fn card_section(",
                     "settings_layout::form_text_controls(ui,label,row_role,role,&mut current,false)"),
-                ("fn directory_picker<'a>(","fn settings_title_row(",
+                ("fn directory_picker<'a>(","fn channel_location_controls(",
                     "settings_layout::form_selection_controls(ui,label,row_role,FormSelectionRole::Directory,caption,&mut selected,choices)"),
             ]{
                 let Some((_,tail))=settings.split_once(start)else{return false;};
@@ -4091,19 +4225,14 @@ mod inline_labeled_form_contract_tests{
             let Some((owner,_))=owners.split_once("enum FormTextRole")else{return false;};
             let compact=owner.split_whitespace().collect::<String>();
             compact.contains("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),")
-                &&compact.contains("Self::WidePage=>{")
-                &&compact.contains("letpreferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;")
-                &&compact.contains("letwidth=preferred.min((ui.available_width()-theme::SPACE_12-minimum_control_width).max(1.0));")
-                &&compact.contains("crate::popup::modal_labeled_row_with_width(ui,label,width,control)")
+                &&compact.contains("Self::WidePage=>crate::popup::measured_labeled_row(ui,label,minimum_control_width,control),")
                 &&!compact.contains(".label(")
         }
         assert!(has_settings_row_contract(settings,layout),"settings field role/owner contract");
         for (from,to) in [
             ("Self::Editor=>crate::popup::modal_grid_row(ui,label,control),",
                 "Self::Editor=>control(ui),"),
-            ("let preferred=theme::MODAL_FORM_WIDE_LABEL_WIDTH;",
-                "let preferred=theme::MODAL_FORM_LABEL_WIDTH;"),
-            ("crate::popup::modal_labeled_row_with_width(ui,label,width,control)",
+            ("crate::popup::measured_labeled_row(ui,label,minimum_control_width,control)",
                 "control(ui)"),
         ]{
             let changed=layout.replacen(from,to,1);
