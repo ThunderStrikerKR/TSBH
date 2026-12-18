@@ -876,6 +876,7 @@ const rejectedUiCopy=[
   "사업자번호만 입력하면 상태를 조회합니다. 상호명, 대표자, 개업일자까지 입력하면 등록정보를 확인합니다."
 ];
 const approvedUiCopy=new Map([
+  ['settings_view.rs:show_channel_free_parcel_controls:body:"이상이면 택배비를 별도로 청구하지 않습니다."',1],
   ["freight_manager.rs:show_basis_management:body:\"전체 운임 기준을 변경하면 기존 운임의 자동 추천을 중단합니다. \\\n                 변경 후 그룹별, 상품별 운임을 다시 확인하여 등록해야 합니다.\"",1],
   // Existing copy, with only the forbidden punctuation removed.
   ['category_manager.rs:show_folder_confirmation:body:"하위 분류 {}개 / 연결 상품 {}개"',1],

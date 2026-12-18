@@ -616,7 +616,7 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
             let actual=current.as_ref().map(|(_,methods,_)|methods.actual(recipient)).transpose()?;
             let group_allowed=if let Some((_,_,freight))=current.as_ref(){
                 actual==Some("PARCEL")
-                    &&matches!(freight.as_ref(),Some(FreightPolicy::DeliveryGroup))
+                    &&freight.as_ref().is_some_and(FreightPolicy::uses_delivery_group)
                     &&!flag(recipient,"quickDelivery")
             }else{parcel_combination_allowed(order,recipient)};
             if !group_allowed{
@@ -848,6 +848,14 @@ pub(super) fn billing_charge(applied:Option<i64>,exempt:bool,code:&str)->(Option
     else{(applied,"CHARGED")}
 }
 
+/// The threshold waives the billed parcel charge, never the outlet tariff.
+pub(super) fn parcel_charge_waived(row:&Value,freight:Option<&super::sales_channel_policy::FreightPolicy>,code:&str)->bool{
+    if flag(row,"quickDelivery")||code=="020"{return false;}
+    let Some(super::sales_channel_policy::FreightPolicy::DeliveryGroupWithFreeParcel{minimum})=freight
+        else{return false;};
+    super::pricing::item_subtotal(rows(field(row,"items")).iter()).is_some_and(|amount|amount>=*minimum)
+}
+
 pub(super) fn reception_client_exempt(order:&Value,state:&Value,client:&Value)->Result<bool,String>{
     let current=super::sales_channel_decision::current_order_terms(state,order,client)?;
     let dealer=if let Some((transaction,_,_))=current{
@@ -864,14 +872,15 @@ pub(super) fn reception_recommend_for_client(order:&Value,state:&Value,client:&V
     for bundle in bundles{
         let quick=rows(field(order,"recipients")).iter().find(|r|field(r,"id")==field(bundle,"recipientId"))
             .is_some_and(|r|flag(r,"quickDelivery"));
-        let (amount,reason)=billing_charge(safe(field(bundle,"appliedCharge")),exempt&&!quick,str_field(bundle,"freightCode"));
+        let (amount,reason)=if exempt&&!quick{(Some(0),"EXEMPT")}
+            else{(safe(field(bundle,"billableCharge")),str_field(bundle,"billingReason"))};
         let reason=if (bundle["source"]=="AMOUNT_TARIFF" ||
             (super::sales_channel_decision::legacy_direct_payment(state,order)))
             && !quick && reason=="CHARGED" && amount==Some(0){
             "DIRECT_EXEMPT"
         }else{reason};
-        bundle["billableCharge"]=json!(amount);
         bundle["billingReason"]=json!(reason);
+        bundle["billableCharge"]=json!(amount);
         charges.push(amount);
     }
     quote["total"]=json!(if rows(field(order,"recipients")).iter().any(pending_dispatch){None}
@@ -904,7 +913,11 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
         });
         let code=super::workflow::shipment_freight_code(order,recipient);
         bundle["freightCode"]=json!(if code=="020"{"020"}else{"010"});
-        let (billable,reason)=billing_charge(applied,false,code);
+        let free_parcel=if nonparcel{false}else{
+            parcel_charge_waived(recipient,current.as_ref().and_then(|(_,_,freight)|freight.as_ref()),code)
+        };
+        let (billable,reason)=billing_charge(applied,free_parcel,code);
+        let reason=if free_parcel{"DIRECT_EXEMPT"}else{reason};
         bundle["billableCharge"]=json!(billable);
         bundle["billingReason"]=json!(reason);
         billed.push(billable);
@@ -1793,6 +1806,77 @@ mod frozen_channel_freight_tests{
         order.as_object_mut().unwrap().remove("confirmationSnapshot");
         order.as_object_mut().unwrap().remove("salesChannelId");
         assert_eq!(recommend(&order,&state).unwrap()["total"],3000);
+    }
+    #[test]
+    fn free_parcel_preserves_origin_rates_and_uses_frozen_terms(){
+        let mut state=json!({"products":[
+            {"id":"p","origin":"FACTORY","shippingGroupId":"g-f","variants":[{"id":"v"}]},
+            {"id":"q","origin":"STORE","variants":[{"id":"v"}]}],
+            "shipping":{"epoch":1,"groups":[{"id":"g-f","dispatchLocationId":"FACTORY",
+                "current":{"version":"v-f","fees":{"1":4000}}}],
+                "productRules":{"q":{"dispatchLocationId":"STORE","version":"v-s","fees":{"1":5500}}}},
+            "settings":{"salesChannels":[{"id":"c","policy":{"version":2,"freight":"DELIVERY_GROUP"}}]}});
+        let policy=json!({"kind":"DELIVERY_GROUP_WITH_FREE_PARCEL","minimum":50_000});
+        let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","confirmedAt":"2026-12-14","pricesLocked":true,
+            "confirmationSnapshot":{"data":{"salesChannelId":"c"},"salesChannelTerms":{
+                "transactionType":"B2B","fulfillmentMethods":["PARCEL","QUICK"],"freight":policy}},
+            "recipients":[{"id":"r","items":[
+                {"id":"i","productId":"p","variantId":"v","origin":"FACTORY","quantity":1,"unitPrice":30_000},
+                {"id":"j","productId":"q","variantId":"v","origin":"STORE","quantity":1,"unitPrice":19_999}
+            ]} ]});
+        let ship=json!({"charges":{"FACTORY":4000,"STORE":5500}});
+        let client=json!({"shippingFeeExcluded":false});
+        for (unit,expected) in [(19_999,9500),(20_000,0),(20_001,0)]{
+            order["recipients"][0]["items"][1]["unitPrice"]=json!(unit);
+            let quote=reception_recommend_for_client(&order,&state,&client).unwrap();
+            let bundles=rows(&quote["bundles"]);
+            for (origin,amount) in [("FACTORY",4000),("STORE",5500)]{
+                let bundle=bundles.iter().find(|b|b["origin"]==origin).unwrap();
+                assert_eq!(bundle["appliedCharge"],amount);
+                assert_eq!(bundle["billableCharge"],if expected==0{0}else{amount});
+            }
+            assert_eq!(quote["total"],expected);
+            assert_eq!(super::super::workflow::billable_fee_total(&state,&ship,&order["recipients"][0],&order,&client),
+                Some(expected));
+        }
+        order["freightCode"]=json!("020");
+        let collect=reception_recommend_for_client(&order,&state,&client).unwrap();
+        assert!(rows(&collect["bundles"]).iter().all(|b|b["billingReason"]=="COLLECT"));
+        order["freightCode"]=json!("010");
+        order["id"]=json!("order");
+        order["clientSnapshot"]=client.clone();
+        state["orders"]=json!([order]);
+        state["shipping"]["combinations"]=json!([]);
+        state["workflow"]=json!({"events":[],"queue":[],"deliveries":[],"shipments":[{
+            "id":"shipment","orderId":"order","recipientId":"r","groupId":"group",
+            "transferred":true,"step":4,"charges":ship["charges"]}]});
+        let completed=super::super::workflow::apply(&json!({
+            "state":state,"action":"complete_delivery","shipmentId":"shipment",
+            "actual":{"FACTORY":4200,"STORE":5800},"eventId":"free-delivery","now":"2026-12-19T09:00:00+09:00",
+            "combinationIds":["cs","cf"],"deliveryIds":["ds","df"]
+        })).unwrap();
+        for (origin,actual) in [("FACTORY",4200),("STORE",5800)]{
+            let record=rows(&completed["state"]["workflow"]["deliveries"]).iter()
+                .find(|r|r["origin"]==origin).unwrap();
+            assert_eq!(record["charge"],0);
+            assert_eq!(record["actual"],actual);
+            let combination=rows(&completed["state"]["shipping"]["combinations"]).iter()
+                .find(|r|r["key"].as_str().unwrap().starts_with(origin)).unwrap();
+            assert_eq!(combination["charge"],actual);
+            assert_eq!(combination["observedCharge"],0);
+        }
+        order["recipients"][0]["quickDelivery"]=json!(true);
+        order["recipients"][0]["shippingCharges"]=json!({"FACTORY":14000,"STORE":11000});
+        assert_eq!(reception_recommend_for_client(&order,&state,&client).unwrap()["total"],25_000);
+        order["recipients"][0]["quickDelivery"]=json!(false);
+        order["recipients"][0].as_object_mut().unwrap().remove("shippingCharges");
+        order["recipients"][0]["items"][0]["unitPrice"]=Value::Null;
+        assert_eq!(reception_recommend_for_client(&order,&state,&client).unwrap()["total"],9_500);
+        order["recipients"][0]["items"][0]["unitPrice"]=json!(30_000);
+        state["shipping"]["groups"][0]["current"]["fees"]["1"]=Value::Null;
+        let free_unknown=reception_recommend_for_client(&order,&state,&client).unwrap();
+        assert_eq!(free_unknown["total"],0);
+        assert!(rows(&free_unknown["bundles"]).iter().find(|b|b["origin"]=="FACTORY").unwrap()["appliedCharge"].is_null());
     }
     #[test]
     fn first_freight_uses_current_version_of_frozen_tariff_not_changed_channel(){

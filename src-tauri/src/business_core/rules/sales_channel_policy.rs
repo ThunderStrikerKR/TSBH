@@ -19,7 +19,21 @@ pub enum PaymentPolicy { ClientTerms, DirectSettlement }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SenderPolicy { RecognizedClient, BusinessDefault, RegisteredSender }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FreightPolicy { DeliveryGroup, RegisteredTariff(String) }
+pub enum FreightPolicy { DeliveryGroup, DeliveryGroupWithFreeParcel { minimum: i64 }, RegisteredTariff(String) }
+impl FreightPolicy {
+    pub(super) fn uses_delivery_group(&self)->bool{
+        matches!(self,Self::DeliveryGroup|Self::DeliveryGroupWithFreeParcel{..})
+    }
+    fn validate(&self)->Result<(),String>{
+        match self{
+            Self::RegisteredTariff(id)=>{reference_id(&json!(id))?;}
+            Self::DeliveryGroupWithFreeParcel{minimum} if !(1..=super::MAX_SAFE).contains(minimum)=>
+                return Err("택배 무료배송 금액을 확인하세요.".into()),
+            _=>{}
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VatPolicy {
     pub enabled: bool,
@@ -67,6 +81,13 @@ fn parse_pricing(value:&Value)->Result<PricingPolicy,String>{
 pub(super) fn parse_freight(value:&Value)->Result<FreightPolicy,String>{
         let freight = match value["freight"].as_str() {
             Some("DELIVERY_GROUP") => FreightPolicy::DeliveryGroup,
+            _ if value["freight"]["kind"]=="DELIVERY_GROUP_WITH_FREE_PARCEL" => {
+                let option=&value["freight"];
+                exact_keys(option,&["kind","minimum"])?;
+                let minimum=option["minimum"].as_i64().filter(|n|(1..=super::MAX_SAFE).contains(n))
+                    .ok_or("택배 무료배송 금액을 확인하세요.")?;
+                FreightPolicy::DeliveryGroupWithFreeParcel{minimum}
+            }
             _ if value["freight"].is_object() => {
                 let option = &value["freight"];
                 exact_keys(option, &["kind", "tariffId"])?;
@@ -97,6 +118,9 @@ fn pricing_value(pricing:&PricingPolicy)->Value{
 fn freight_value(freight:&FreightPolicy)->Value{
     match freight{
         FreightPolicy::DeliveryGroup=>json!("DELIVERY_GROUP"),
+        FreightPolicy::DeliveryGroupWithFreeParcel{minimum}=>json!({
+            "kind":"DELIVERY_GROUP_WITH_FREE_PARCEL","minimum":minimum
+        }),
         FreightPolicy::RegisteredTariff(id)=>json!({"kind":"REGISTERED_TARIFF","tariffId":id}),
     }
 }
@@ -151,9 +175,7 @@ impl SalesChannelPolicy {
         if let PricingPolicy::RegisteredTier(id) = &self.pricing {
             reference_id(&json!(id))?;
         }
-        if let FreightPolicy::RegisteredTariff(id) = &self.freight {
-            reference_id(&json!(id))?;
-        }
+        self.freight.validate()?;
         Ok(())
     }
 
@@ -449,7 +471,7 @@ impl CurrentSalesChannelPolicy{
         }
         if self.vat.rate_bps>10_000{return Err("부가세율이 허용 범위를 벗어났습니다.".into());}
         if let PricingPolicy::RegisteredTier(id)=&self.pricing{reference_id(&json!(id))?;}
-        if let Some(FreightPolicy::RegisteredTariff(id))=&self.freight{reference_id(&json!(id))?;}
+        if let Some(freight)=&self.freight{freight.validate()?;}
         Ok(())
     }
     pub fn to_value(&self)->Result<Value,String>{

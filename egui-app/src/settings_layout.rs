@@ -153,6 +153,14 @@ pub(super) fn form_percent_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_pri
         response
     })
 }
+pub(super) fn form_money_sentence_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,
+    value:&mut String,suffix:egui::RichText)->egui::Response{
+    FieldRow::Editor.render(ui,label,60.0,|line|{
+        let response=crate::input::money_field_with_unit(line,value,true,"원",6.0);
+        line.label(suffix);
+        response
+    })
+}
 pub(super) fn readonly_row(ui:&mut Ui,label:&str,value:&str){
     crate::popup::modal_grid_row(ui,label,|line|{
         let text=if value.is_empty(){typography::caption("미확인")}else{typography::body(value)};

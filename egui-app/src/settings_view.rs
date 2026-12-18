@@ -994,6 +994,111 @@ fn channel_location_controls(ui:&mut Ui,row:&mut Value,locations:&[Value])->bool
     true
 }
 
+// Read the location groups only; a channel's customer charge policy is separate.
+fn channel_freight_reference(row:&Value,locations:&[Value],shipping:Option<&Value>)->Vec<(String,String,bool)>{
+    use bando_data_access::native_rules::sales_channel_policy::dispatch_supports_fulfillment;
+    let primary=row["defaultDispatchLocationId"].as_str().unwrap_or_default();
+    let selected=row["dispatchLocationIds"].as_array();
+    let mut result=locations.iter().filter_map(|location|{
+        let id=location["id"].as_str().filter(|id|!id.is_empty())?;
+        if location["active"]==false||!selected.map_or(id==primary,|ids|ids.iter().any(|v|v.as_str()==Some(id))){
+            return None;
+        }
+        let method=if !dispatch_supports_fulfillment(location,"PARCEL"){
+            "택배 미사용".to_owned()
+        }else{
+            let count=shipping.and_then(|snapshot|snapshot["groups"].as_array()).map(|groups|
+                groups.iter().filter(|group|group["deletedAt"].is_null()&&
+                    bando_data_access::shipping_group_origin(group)==id).count());
+            match count{
+                Some(0)=>"배송그룹별 운임 (등록된 그룹 없음)".to_owned(),
+                _=>"배송그룹별 운임".to_owned(),
+            }
+        };
+        Some((field(location,"name"),method,id==primary))
+    }).collect::<Vec<_>>();
+    result.sort_by_key(|(_,_,primary)| !*primary);
+    result
+}
+
+fn show_channel_free_parcel_controls(ui:&mut Ui,row:&mut Value){
+    let freight=&mut row["policy"]["freight"];
+    if freight.is_null(){*freight=json!("DELIVERY_GROUP");}
+    let mut enabled=freight["kind"]=="DELIVERY_GROUP_WITH_FREE_PARCEL";
+    let mut selected=if enabled{"on".to_owned()}else{"off".to_owned()};
+    if settings_layout::form_selection_controls(ui,"택배 무료배송 정책",FieldRow::Editor,
+        FormSelectionRole::Directory,if enabled{"있음"}else{"없음"},&mut selected,
+        [("off".into(),"없음".into()),("on".into(),"있음".into())]){
+        let next=selected=="on";
+        if enabled!=next{
+            *freight=if next{json!({"kind":"DELIVERY_GROUP_WITH_FREE_PARCEL","minimum":null})}
+                else{json!("DELIVERY_GROUP")};
+            enabled=next;
+        }
+    }
+    if enabled{
+        let mut amount=freight["minimum"].as_i64().map(crate::input::money_edit_text).unwrap_or_default();
+        if settings_layout::form_money_sentence_controls(ui,FormLabel::required("상품 합계가",amount.is_empty()),
+            &mut amount,typography::body("이상이면 택배비를 별도로 청구하지 않습니다.")).changed(){
+            freight["minimum"]=json!(crate::input::parse_money_input(&amount).filter(|amount|*amount>0));
+        }
+    }
+}
+
+fn show_channel_freight_reference(ui:&mut Ui,row:&Value,locations:&[Value],shipping:Option<&Value>){
+    crate::popup::modal_form_row_spacing(ui);
+    crate::button::collapsing_header("출고지별 택배비 설정 보기")
+        .id_salt(("channel-freight-reference",field(row,"id")))
+        .default_open(false)
+        .show_unindented(ui,|ui|{
+            let reference=channel_freight_reference(row,locations,shipping);
+            if reference.is_empty(){
+                settings_layout::readonly_row(ui, "출고지", "미지정");
+                return;
+            }
+            use typography::ManagementTableCellRole::Text;
+            let columns=crate::table::RegistryColumns::balanced_text([150.0,250.0],1).left_text_headings();
+            crate::table::registry_table_framed_rows(ui,"channel-freight-reference-table",
+                ["출고지","택배비 계산 방식"],columns,reference.len().clamp(1,4),reference.len(),
+                |index|crate::table::RowTone::SelectedIf(reference[index].2),
+                |row,[name_cell,method_cell],index,_|{
+                    let (name,method,primary)=&reference[index];
+                    let caption=if *primary{format!("{name} (주 사용)")}else{name.clone()};
+                    crate::table::registry_cell(row,name_cell,&caption,Text,false,(index,"origin"));
+                    crate::table::registry_cell(row,method_cell,method,Text,false,(index,"method"));
+                });
+        });
+}
+
+#[cfg(test)]
+#[test]
+fn channel_freight_reference_tracks_selection_and_actual_settings(){
+    let locations=vec![
+        json!({"id":"STORE","name":"매장","fulfillmentMethods":["PARCEL"]}),
+        json!({"id":"FACTORY","name":"공장","fulfillmentMethods":["PARCEL"]}),
+        json!({"id":"quick","name":"퀵","fulfillmentMethods":["QUICK"]}),
+        json!({"id":"retired","name":"이전 공장","active":false,"fulfillmentMethods":["PARCEL"]}),
+        json!({"id":"other","name":"별관","fulfillmentMethods":["PARCEL"]}),
+    ];
+    let shipping=json!({"groups":[{"id":"legacy"},{"id":"deleted","dispatchLocationId":"STORE","deletedAt":"old"}],
+        "amountTariffs":[{"id":"named","name":"이전 금액별 정책"}]});
+    let mut row=json!({"defaultDispatchLocationId":"FACTORY","dispatchLocationIds":["STORE","FACTORY","quick","retired"],
+        "policy":{"freight":"DELIVERY_GROUP"}});
+    let snapshot=row.clone();
+    let reference=channel_freight_reference(&row,&locations,Some(&shipping));
+    assert_eq!(row,snapshot);
+    assert_eq!(reference.len(),3);
+    assert_eq!(reference[0],("공장".to_owned(),"배송그룹별 운임".to_owned(),true));
+    assert_eq!(reference[1].1,"배송그룹별 운임 (등록된 그룹 없음)");
+    assert_eq!(reference[2].1,"택배 미사용");
+    row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":"named"});
+    assert_eq!(channel_freight_reference(&row,&locations,Some(&shipping)),reference);
+    row["dispatchLocationIds"]=json!([]);
+    assert!(channel_freight_reference(&row,&locations,Some(&shipping)).is_empty());
+    row.as_object_mut().unwrap().remove("dispatchLocationIds");
+    assert_eq!(channel_freight_reference(&row,&locations,Some(&shipping)).len(),1);
+}
+
 fn settings_title_row(
     ui:&mut Ui,conflict:bool,restore_enabled:bool,labels:&[(&str,bool,bool)]
 )->(bool,Option<egui::Rect>,egui::Rect,f32,Option<usize>){
@@ -2164,23 +2269,30 @@ impl SettingsView{
                                     let manage=settings_layout::managed_directory_controls(ui,FormLabel::required("송하인",!choices.iter().any(|(id,_)|id==&selected)),&caption,&mut selected,choices);
                                     if previous!=selected{apply_channel_sender_choice(&mut modal.row,&selected);}
                                     if manage{self.sender_management=Some(field(&modal.row,"senderId"));}
-                                    let records=modal.amount_manager.as_ref().and_then(|m|m.amount_policy_records());
-                                    let mut choices=vec![("group".to_owned(),"배송그룹 기준".to_owned())];
-                                    for record in records.and_then(Value::as_array).into_iter().flatten().filter(|r|r["active"]!=false){
-                                        choices.push((format!("tariff:{}",field(record,"id")),field(record,"name")));
+                                    // Existing fixed-price policies are not converted without an explicit change.
+                                    if modal.row["policy"]["freight"]["kind"]=="REGISTERED_TARIFF"{
+                                        let records=modal.amount_manager.as_ref().and_then(|m|m.amount_policy_records());
+                                        let mut choices=vec![("group".to_owned(),"출고지 택배비 사용".to_owned())];
+                                        for record in records.and_then(Value::as_array).into_iter().flatten().filter(|r|r["active"]!=false){
+                                            choices.push((format!("tariff:{}",field(record,"id")),field(record,"name")));
+                                        }
+                                        let mut selected=if modal.row["policy"]["freight"]=="DELIVERY_GROUP"{"group".into()}
+                                            else{format!("tariff:{}",field(&modal.row["policy"]["freight"],"tariffId"))};
+                                        let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.clone())
+                                            .unwrap_or_else(||"기존 정책 선택".into());
+                                        let previous=selected.clone();
+                                        let manage=settings_layout::managed_directory_controls(ui,FormLabel::required("기존 금액별 운임 정책", selected=="tariff:"||(records.is_some()&&!choices.iter().any(|(id,_)|id==&selected))),&caption,&mut selected,choices);
+                                        if selected!=previous{
+                                            modal.pending_direct_tariff=false;
+                                            if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
+                                            else if let Some(id)=selected.strip_prefix("tariff:"){modal.row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":id});}
+                                        }
+                                        if manage{modal.amount_management_open=true;}
+                                    }else if !modal.pending_direct_tariff{
+                                        show_channel_free_parcel_controls(ui,&mut modal.row);
                                     }
-                                    let mut selected=if modal.row["policy"]["freight"]=="DELIVERY_GROUP"{"group".into()}
-                                        else{format!("tariff:{}",field(&modal.row["policy"]["freight"],"tariffId"))};
-                                    let caption=choices.iter().find(|(id,_)|id==&selected).map(|(_,name)|name.clone())
-                                        .unwrap_or_else(||"운임 기준 선택".into());
-                                    let previous=selected.clone();
-                                    let manage=settings_layout::managed_directory_controls(ui,FormLabel::required("운임 기준", selected=="tariff:"||(records.is_some()&&!choices.iter().any(|(id,_)|id==&selected))),&caption,&mut selected,choices);
-                                    if selected!=previous{
-                                        modal.pending_direct_tariff=false;
-                                        if selected=="group"{modal.row["policy"]["freight"]=json!("DELIVERY_GROUP");}
-                                        else if let Some(id)=selected.strip_prefix("tariff:"){modal.row["policy"]["freight"]=json!({"kind":"REGISTERED_TARIFF","tariffId":id});}
-                                    }
-                                    if manage{modal.amount_management_open=true;}
+                                    show_channel_freight_reference(ui,&modal.row,&locations,
+                                        modal.amount_manager.as_ref().and_then(|manager|manager.channel_shipping_snapshot()));
                                 });
                             }
                             if !current_policy||modal.tab==0{

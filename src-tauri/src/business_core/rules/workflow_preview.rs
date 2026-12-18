@@ -108,6 +108,8 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 super::shipping::reception_client_exempt(order,state,client)?
             }else{flag(client,"shippingFeeExcluded")}) && !flag(recipient,"quickDelivery");
             let nonparcel=current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
+            let free_parcel=super::shipping::parcel_charge_waived(recipient,
+                current.as_ref().and_then(|(_,_,freight)|freight.as_ref()),freight_code);
             let remote = super::remote_delivery::resolve_shipment(recipient,ship,order)?;
             let mut display_charges = serde_json::Map::new();
             let mut billing_reasons = serde_json::Map::new();
@@ -118,10 +120,10 @@ pub(super) fn project(payload: &Value) -> Result<Value, String> {
                 let base=safe(field(field(ship,"charges"),origin));
                 let applied=if nonparcel{base}else{super::remote_delivery::multiply_shipment(
                     base,recipient,ship,order)};
-                let (amount,reason)=super::shipping::billing_charge(applied,excluded,freight_code);
+                let (amount,reason)=super::shipping::billing_charge(applied,excluded||free_parcel,freight_code);
                 let amount_policy=current.as_ref().is_some_and(|(_,_,freight)|
                     matches!(freight,Some(super::sales_channel_policy::FreightPolicy::RegisteredTariff(_))));
-                let reason=if (super::sales_channel_decision::legacy_direct_payment(state,order)||amount_policy)
+                let reason=if free_parcel{"DIRECT_EXEMPT"}else if (super::sales_channel_decision::legacy_direct_payment(state,order)||amount_policy)
                     && !flag(recipient,"quickDelivery") && reason=="CHARGED" && amount==Some(0){
                     "DIRECT_EXEMPT"
                 }else{reason};

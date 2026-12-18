@@ -195,15 +195,17 @@ pub(super) fn billable_fee_total(state:&Value,ship:&Value,row:&Value,order:&Valu
     let exempt=if super::sales_channel_decision::is_current_order(state,order){
         super::shipping::reception_client_exempt(order,state,client).ok()?
     }else{flag(client,"shippingFeeExcluded")};
-    let nonparcel=super::sales_channel_decision::current_shipment_terms(state,order,client,row).ok()?
-        .is_some_and(|(_,method,_)|method!="PARCEL");
+    let current=super::sales_channel_decision::current_shipment_terms(state,order,client,row).ok()?;
+    let nonparcel=current.as_ref().is_some_and(|(_,method,_)|method!="PARCEL");
+    let free_parcel=super::shipping::parcel_charge_waived(row,
+        current.as_ref().and_then(|(_,_,freight)|freight.as_ref()),shipment_freight_code(order,row));
     let fee=if nonparcel{
         let origins=row_origins(row);
         if origins.is_empty(){None}else{origins.iter().map(|origin|
             safe(field(field(ship,"charges"),origin))).collect::<Option<Vec<_>>>().and_then(checked_sum)}
     }else{fee_total(ship,row,order)};
     super::shipping::billing_charge(fee,
-        exempt&&!flag(row,"quickDelivery"),shipment_freight_code(order,row)).0
+        (exempt&&!flag(row,"quickDelivery"))||free_parcel,shipment_freight_code(order,row)).0
 }
 fn frozen_snapshot<'a>(state: &'a Value, ship: &'a Value) -> Option<&'a Value> {
     if !flag(ship,"transferred") || has_value(field(ship,"latestRecipient")) {return None;}
@@ -2301,7 +2303,10 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                 }else{flag(client,"shippingFeeExcluded")}) && !flag(&recipient,"quickDelivery");
                 let applied=super::remote_delivery::multiply_shipment(
                     safe(field(field(&ship,"charges"),origin)),&recipient,&ship,&order);
-                let (charged,_)=super::shipping::billing_charge(applied,exempt,
+                let current=super::sales_channel_decision::current_shipment_terms(&state,&order,client,&recipient)?;
+                let free_parcel=super::shipping::parcel_charge_waived(&recipient,
+                    current.as_ref().and_then(|(_,_,freight)|freight.as_ref()),shipment_freight_code(&order,&recipient));
+                let (charged,_)=super::shipping::billing_charge(applied,exempt||free_parcel,
                     shipment_freight_code(&order,&recipient));
                 let charged=charged.ok_or("청구 운임 확인 필요")?;
                 let applied=if has_value(field(&ship,"latestRecipient")) {None}
@@ -2317,8 +2322,8 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     .ok_or("운임 조합 ID 누락")?.to_string();
                 let delivery_id=delivery_ids[index].as_str().filter(|v|!v.is_empty())
                     .ok_or("배송 증빙 ID 누락")?.to_string();
-                let learn=if let Some((_,method,freight))=super::sales_channel_decision::current_shipment_terms(&state,&order,client,&recipient)?{
-                    method=="PARCEL"&&matches!(freight,Some(super::sales_channel_policy::FreightPolicy::DeliveryGroup))
+                let learn=if let Some((_,method,freight))=current{
+                    method=="PARCEL"&&freight.as_ref().is_some_and(super::sales_channel_policy::FreightPolicy::uses_delivery_group)
                         &&!flag(&recipient,"quickDelivery")
                 }else{super::shipping::parcel_combination_allowed(&order,&recipient)};
                 if (learn && find_by_id(field(field(&state,"shipping"),"combinations"),&combo_id).is_some())

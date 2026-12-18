@@ -2557,6 +2557,10 @@ impl FreightManager {
         });
         close
     }
+    pub(crate) fn channel_shipping_snapshot(&self)->Option<&Value>{
+        if self.refresh_job.required(){return None;}
+        self.state.as_ref().map(|state|&state["shipping"])
+    }
     pub(crate) fn amount_policy_records(&self)->Option<&Value>{
         if self.refresh_job.required(){return None;}
         self.state.as_ref().map(|state|&state["shipping"]["amountTariffs"])
