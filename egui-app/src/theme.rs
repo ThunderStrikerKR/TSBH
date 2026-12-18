@@ -957,9 +957,9 @@ pub(crate) fn role_surface_frame(role:SurfaceRole,state:VisualState,radius:u8)->
     if role==SurfaceRole::Modal{
         frame.shadow(egui::epaint::Shadow{
             offset:[0,SPACE_4 as i8],
-            blur:SPACE_12 as u8,
+            blur:28,
             spread:0,
-            color:shadow_ink(112),
+            color:shadow_ink(156),
         })
     }else{frame}
 }
@@ -1043,6 +1043,32 @@ mod shared_visual_role_contract_tests{
         assert_eq!(table.width,standard.width);
         assert_eq!(table.minimum_handle,standard.minimum_handle);
         assert_eq!((table.inner_margin,table.outer_margin),(0.0,0.0));
+    }
+
+    #[test]
+    fn modal_shadow_is_paint_only_and_keeps_other_surfaces_flat(){
+        let frame=crate::popup::modal_frame();
+        let shadow=frame.shadow;
+        assert_eq!(shadow.color,shadow_ink(156));
+        assert_eq!(shadow.blur,28);
+        for extent in [shadow.margin().left,shadow.margin().right,
+            shadow.margin().top,shadow.margin().bottom]{
+            assert!(extent>0.0 && extent<=MODAL_VIEWPORT_GUTTER);
+        }
+        for (w,h) in [(240.0,160.0),(440.0,360.0),(720.0,570.0)]{
+            let content=egui::Rect::from_min_size(egui::pos2(40.0,40.0),egui::vec2(w,h));
+            let flat=frame.shadow(egui::epaint::Shadow::NONE);
+            assert_eq!(frame.outer_rect(content),flat.outer_rect(content));
+            let egui::Shape::Vec(layers)=frame.paint(content) else {panic!("expected shadow and surface")};
+            assert_eq!(layers.len(),2);
+            assert_eq!(layers[0],egui::Shape::Rect(shadow.as_shape(frame.widget_rect(content),frame.corner_radius)));
+            assert_eq!(layers[1],flat.paint(content));
+        }
+        for role in [SurfaceRole::Workspace,SurfaceRole::Inset,SurfaceRole::ModalSection,
+            SurfaceRole::Section,SurfaceRole::Notice]{
+            assert_eq!(role_surface_frame(role,VisualState::Normal,CONTROL_RADIUS).shadow,
+                egui::epaint::Shadow::NONE);
+        }
     }
 
     #[test]

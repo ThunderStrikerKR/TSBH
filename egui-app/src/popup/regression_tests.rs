@@ -372,7 +372,7 @@ mod modal_editor_workspace_geometry_tests {
     }
 
     #[test]
-    fn rendered_popup_section_has_clearance_and_no_redundant_rule(){
+    fn rendered_popup_section_has_exactly_one_heading_rule_with_symmetric_clearance(){
         for width in [360.0,560.0,880.0]{
             for boxed in [false,true]{
                 let ctx=test_context();
@@ -407,7 +407,8 @@ mod modal_editor_workspace_geometry_tests {
                 }
                 let rules=rules.into_iter().filter(|rect|
                     outer.contains(rect.center())).collect::<Vec<_>>();
-                assert!(rules.is_empty(),"unexpected heading rule; boxed={boxed} width={width}: {rules:?}");
+                assert_eq!(rules.len(),1,"one heading rule; boxed={boxed} width={width}: {rules:?}");
+                let rule=rules[0];
                 let title=headings.into_iter().find(|rect|outer.contains(rect.center()))
                     .expect("actual section heading");
                 let accents=accents.into_iter().filter(|rect|outer.contains(rect.center())).collect::<Vec<_>>();
@@ -419,8 +420,11 @@ mod modal_editor_workspace_geometry_tests {
                 close_pt(title.left()-accent.right(),10.0,"accent/title gap");
                 close_pt(accent.center().y,title.center().y,"accent/title vertical center");
                 assert!(outer.contains_rect(accent)&&outer.contains_rect(title),"section title outside frame");
-                close_pt(first.top()-accent.bottom(),theme::SECTION_DIVIDER_GAP,
-                    "heading to first field");
+                close_pt(rule.top()-accent.bottom(),theme::SECTION_DIVIDER_GAP,"heading to rule");
+                close_pt(first.top()-rule.bottom(),theme::SECTION_DIVIDER_GAP,"rule to first field");
+                close_pt(rule.height(),theme::SOFT_DIVIDER_WIDTH,"rule height");
+                close_pt(rule.left(),first.left(),"rule and section body left");
+                close_pt(rule.right(),first.right(),"rule and section body right");
                 close_pt(last.top()-first.bottom(),theme::SPACING,"ordinary inner field spacing");
                 if boxed{
                     let edge=12.0+theme::FRAME_STROKE_WIDTH;

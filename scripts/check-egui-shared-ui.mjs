@@ -656,7 +656,6 @@ const indirectHeightAllowances=new Map([
   ["card/mod.rs:align_management_primary_card:ui.add_space(remaining)",1],
   ["popup/mod.rs:before_body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:navigation_tabs:ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP)",1],
-  ["popup/mod.rs:modal_section_heading:ui.add_space(theme::SECTION_DIVIDER_GAP)",1],
   ["popup/mod.rs:before_footer:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:editor_body_with_policy:ui.add_space((target_top-cursor_top).max(0.0))",1],
   ["popup/mod.rs:body:ui.add_space((target-top).max(0.0))",1],
@@ -3784,15 +3783,21 @@ function auditMeasuredFormOwnership(source,file){
     hits.push({line:1,rule:"label-input popup must retain its measured form grid"});
   if(file==="popup/mod.rs"){
     const code=contractValues(source);
+    const heading=contractRange(code,"fn modal_section_heading","pub(crate) fn modal_master_body_section");
+    const headingRule="crate::ui_primitives::section_divider_symmetric(ui,theme::SECTION_DIVIDER_GAP);";
+    if(contractCount(heading,"crate::ui_primitives::section_title(ui,title);"+headingRule)!==1||
+       contractCount(heading,"section_divider_symmetric(")!==1){
+      hits.push({line:1,rule:"shared popup heading must paint exactly one symmetric divider after its title"});
+    }
     for(const [name,next] of [
-      ["fn modal_section_heading","pub(crate) fn modal_master_body_section"],
       ["pub(crate) fn modal_master_body_section","fn modal_section_frame"],
       ["pub(crate) fn modal_section_measured","pub(crate) fn modal_parallel_sections"],
       ["pub(crate) fn modal_parallel_sections","pub(crate) fn modal_master_controlled_spacing"],
     ]){
       const body=contractRange(code,name,next);
+      if(contractCount(body,"modal_section_heading(")!==1)hits.push({line:1,rule:"boxed and table sections must use the shared heading with its divider"});
       for(const rule of ["section_divider","section_divider_symmetric","soft_divider","soft_rule"]){
-        if(body.includes(rule))hits.push({line:1,rule:"boxed or table subheading cannot draw a redundant horizontal line"});
+        if(body.includes(rule))hits.push({line:1,rule:"boxed or table subheading cannot draw a second horizontal line"});
       }
     }
     expect("typography::field_label_galley_at(ctx,label).size().x","form width must measure the rendered label font");
@@ -3807,6 +3812,17 @@ function measuredFormOwnershipSelfTest(){
   assert.ok(auditMeasuredFormOwnership("fn render(){measured_form_grid(ui,128.0,60.0,draw);}","settings_view.rs").length>0);
   assert.ok(auditMeasuredFormOwnership(valid.replace("editor_label_width(form.ctx(),id)","128.0"),"settings_layout.rs").length>0);
   assert.ok(auditMeasuredFormOwnership(valid.replace("measured_form_grid(form,preferred,minimum","custom_form(form,preferred,minimum"),"settings_layout.rs").length>0);
+  const divider="crate::ui_primitives::section_divider_symmetric(ui,theme::SECTION_DIVIDER_GAP);";
+  const heading="fn modal_section_heading(ui:&mut Ui,title:&str){crate::ui_primitives::section_title(ui,title);"+divider+"}";
+  const skeleton=heading+"pub(crate) fn modal_master_body_section(){modal_section_heading(ui,title);}fn modal_section_frame(){}"+
+    "pub(crate) fn modal_section_measured(){modal_section_heading(ui,title);}"+
+    "pub(crate) fn modal_parallel_sections(){modal_section_heading(ui,title);}"+
+    "pub(crate) fn modal_master_controlled_spacing(){}"+
+    "fn measured(){typography::field_label_galley_at(ctx,label).size().x;with_tag_value(MODAL_LABEL_GRID_TAG,grid.clone());}";
+  assert.equal(auditMeasuredFormOwnership(skeleton,"popup/mod.rs").length,0);
+  for(const replacement of ["",divider+divider]){
+    assert.ok(auditMeasuredFormOwnership(skeleton.replace(divider,replacement),"popup/mod.rs").length>0);
+  }
 }
 function auditSectionTitle(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);

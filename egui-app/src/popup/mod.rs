@@ -1268,13 +1268,12 @@ pub(crate) fn modal_master_body<R>(
         }).inner
 }
 
-/// The heading owns a single clearance to its content, not a painted rule.
-/// Form stacks draw rules between sibling sections; a boxed frame or table
-/// already supplies its own boundary. Reset native spacing to count once.
+/// One divider directly below the section title in a boxed or table popup.
+/// Its edges match the section body; reset native spacing to keep both gaps equal.
 fn modal_section_heading(ui:&mut Ui,title:&str){
     ui.spacing_mut().item_spacing.y=0.0;
     crate::ui_primitives::section_title(ui,title);
-    ui.add_space(theme::SECTION_DIVIDER_GAP);
+    crate::ui_primitives::section_divider_symmetric(ui,theme::SECTION_DIVIDER_GAP);
 }
 
 /// A heading inside a framed master body or above a table.
