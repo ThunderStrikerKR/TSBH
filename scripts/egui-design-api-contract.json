@@ -84,7 +84,6 @@
     "module | pub const ADDRESS_DETAIL_MODAL_WIDTH : f32 =",
     "module | pub const BRAND_ICON_OPTICAL_CENTER_Y : f32 =",
     "module | pub const BRAND_ICON_SIZE : f32 =",
-    "module | pub const BRAND_WORDMARK_GAP : f32 =",
     "module | pub const BUTTON_HOVER_BORDER_WIDTH : f32 =",
     "module | pub const CATALOG_MAP_TOOLBAR_ACTIONS_WIDTH : f32 =",
     "module | pub const CATALOG_MAP_TOOLBAR_STACK_WIDTH : f32 =",
