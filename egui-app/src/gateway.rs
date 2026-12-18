@@ -804,8 +804,8 @@ impl BandoGateway for LocalGateway {
         let saved=bando_data_access::patch_product_v2(&mut conn,&request)?;
         drop(conn);
         let mut catalog=product_catalog_projection(&saved)?;
-        if let Some(result)=saved.get("productSalesChannelResult"){
-            catalog["productSalesChannelResult"]=result.clone();
+        for key in ["productSalesChannelResult","productDispatchLocationResult"]{
+            if let Some(result)=saved.get(key){catalog[key]=result.clone();}
         }
         Ok(catalog)
     }

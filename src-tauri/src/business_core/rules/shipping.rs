@@ -2,7 +2,7 @@
 //! Tariff selection is read-only; historical shipment charges are not rewritten.
 use std::collections::{BTreeMap,HashMap};
 use serde_json::{json, Value};
-use super::{checked_sum, field, find_by_id, flag, has_value, rows, safe, str_field};
+use super::{checked_sum, field, find_by_id, flag, has_value, rows, safe, set, str_field};
 
 // Read-only shipping-manager projections from editableShippingRule and
 // combinationCurrent. Active pricing never depends on historical tariff dates.
@@ -28,7 +28,7 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
     // The canonical key names each product even when an older version map
     // contains only group tariffs. Preserve the record, not its eligibility.
     let key=str_field(record,"key");
-    let origin=key.split('|').next().unwrap_or("");
+    let origin=key.split('|').next().filter(|s|!s.is_empty()).unwrap_or("FACTORY");
     let custom=!origin.is_empty()&&!matches!(origin,"STORE"|"FACTORY");
     if custom&&!registered_dispatch_location(state,origin){return false;}
     for chunk in key.split('|').skip(1){
@@ -36,12 +36,10 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
         if !registered(pid){return false;}
         let Some(product)=find_by_id(field(state,"products"),pid)else{return false;};
         let actual=str_field(product,"origin");
-        if !actual.is_empty()&&(custom||!matches!(actual,"STORE"|"FACTORY"))&&actual!=origin{return false;}
+        let group=active_group_at(shipping,product,origin);
+        if group.is_none()&&!actual.is_empty()&&(custom||!matches!(actual,"STORE"|"FACTORY"))&&actual!=origin{return false;}
         if actual.is_empty()&&rule_for_at(shipping,product,origin).1.is_none(){return false;}
-        if let Some(group)=find_by_id(field(shipping,"groups"),str_field(product,"shippingGroupId")){
-            if !str_field(group,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(group,origin){return false;}
-        }
-        if active_group_at(shipping,product,tariff_origin(product,origin)).is_none(){
+        if group.is_none(){
             let rule=field(field(shipping,"productRules"),pid);
             if !str_field(rule,"dispatchLocationId").is_empty()&&!dispatch_tariff_matches(rule,origin){return false;}
         }
@@ -55,7 +53,7 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
         }
         let expected=if let Some(group_id)=key.strip_prefix("group:"){
             rows(field(shipping,"groups")).iter().any(|g|
-                str_field(g,"id")==group_id &&
+                str_field(g,"id")==group_id && shipping_group_origin(g)==origin &&
                 field(field(g,"current"),"version")==version &&
                 !field(g,"current").is_null())
         }else if let Some(pid)=key.strip_prefix("product:"){
@@ -64,12 +62,12 @@ pub(super) fn current_combination(record:&Value,state:&Value,shipping:&Value)->b
             actual==version.as_str().unwrap_or("") 
         }else if let Some(pid)=key.strip_prefix("assignment:"){
             let product=find_by_id(field(state,"products"),pid);
-            let group=product.map(|p|str_field(p,"shippingGroupId"))
+            let group=product.map(|p|shipping_group_id_at(p,shipping,origin))
                 .filter(|v|!v.is_empty()).unwrap_or("individual");
             group==version.as_str().unwrap_or("")
         }else{
             rows(field(shipping,"groups")).iter().any(|g|
-                str_field(g,"id")==key &&
+                str_field(g,"id")==key && shipping_group_origin(g)==origin &&
                 field(field(g,"current"),"version")==version)
         };
         if !expected{return false;}
@@ -135,6 +133,54 @@ pub fn dispatch_tariff_matches(scope:&Value,origin:&str)->bool{
     if assigned.is_empty(){matches!(origin,""|"STORE"|"FACTORY")}
     else{assigned==origin}
 }
+/// Unscoped legacy delivery groups belong to the built-in factory.
+pub fn shipping_group_origin(group:&Value)->&str{
+    match str_field(group,"dispatchLocationId"){""=>"FACTORY",id=>id}
+}
+/// Read only the group registered for the applicable dispatch location.
+pub fn shipping_group_id_at<'a>(product:&'a Value,shipping:&Value,origin:&str)->&'a str{
+    let origin=if origin.is_empty(){"FACTORY"}else{origin};
+    if let Some(value)=field(product,"shippingGroupIdsByDispatchLocation").get(origin){
+        return value.as_str().unwrap_or("");
+    }
+    let legacy=str_field(product,"shippingGroupId");
+    if !legacy.is_empty()&&rows(field(shipping,"groups")).iter().any(|g|
+        str_field(g,"id")==legacy&&shipping_group_origin(g)==origin){
+        legacy
+    }else{""}
+}
+pub fn set_shipping_group_at(product:&mut Value,origin:&str,group:&str)->Result<(),String>{
+    if origin.trim().is_empty(){return Err("출고지를 선택하세요.".into());}
+    if !field(product,"shippingGroupIdsByDispatchLocation").is_object(){
+        set(product,"shippingGroupIdsByDispatchLocation",json!({}))?;
+    }
+    set(&mut product["shippingGroupIdsByDispatchLocation"],origin,json!(group))
+}
+#[test]
+fn scoped_group_assignments_preserve_factory_and_never_supply_another_location(){
+    let old=json!({"products":[{"id":"p","name":"Item","origin":"FACTORY","shippingGroupId":"g-f"}],
+        "shipping":{"epoch":1,"productRules":{},"productHistory":{},"combinations":[],"groups":[
+            {"id":"g-f","current":{"version":"vf","maxBundle":1,"maxConfirmed":true,"fees":{"1":3100}}},
+            {"id":"g-s","dispatchLocationId":"STORE","current":{"version":"vs","maxBundle":1,"maxConfirmed":true,"fees":{"1":5700}}}
+        ]}});
+    let quote=|state:&Value,scope:&str|recommend(&json!({
+        "orderType":"AGENCY","recipients":[{"id":"r","dispatchOrigin":scope,
+            "items":[{"productId":"p","variantId":"v","origin":scope,"quantity":1}]}]}),state).unwrap()["total"].clone();
+    assert_eq!(quote(&old,"FACTORY"),3100);
+    assert!(quote(&old,"STORE").is_null());
+    let assign_at=|state:&Value,target:&str|shipping_action(&json!({
+        "action":"assign_products","state":state,"assignments":{"p":target},
+        "dispatchLocationId":"STORE","now":"2026-12-18T10:00:00Z"
+    }));
+    assert!(assign_at(&old,"g-f").is_err());
+    let configured=assign_at(&old,"g-s").unwrap()["state"].clone();
+    assert_eq!(quote(&configured,"FACTORY"),3100);
+    assert_eq!(quote(&configured,"STORE"),5700);
+    let removed=assign_at(&configured,"").unwrap()["state"].clone();
+    assert_eq!(quote(&removed,"FACTORY"),3100);
+    assert!(quote(&removed,"STORE").is_null());
+    assert_eq!(removed["shipping"]["productRules"],old["shipping"]["productRules"]);
+}
 fn product_rule_at<'a>(shipping:&'a Value,product:&Value,origin:&str)->Option<&'a Value>{
     let rule=field(field(shipping,"productRules"),str_field(product,"id"));
     rule.as_object().filter(|_|dispatch_tariff_matches(rule,origin)).map(|_|rule)
@@ -143,9 +189,10 @@ fn product_rule<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
     product_rule_at(shipping,product,str_field(product,"origin"))
 }
 fn active_group_at<'a>(shipping:&'a Value,product:&Value,origin:&str)->Option<&'a Value>{
-    let group_id=str_field(product,"shippingGroupId");
+    let origin=if origin.is_empty(){"FACTORY"}else{origin};
+    let group_id=shipping_group_id_at(product,shipping,origin);
     rows(field(shipping,"groups")).iter()
-        .find(|g|str_field(g,"id")==group_id&&!has_value(field(g,"deletedAt"))&&dispatch_tariff_matches(g,origin))
+        .find(|g|!group_id.is_empty()&&str_field(g,"id")==group_id&&!has_value(field(g,"deletedAt"))&&shipping_group_origin(g)==origin)
 }
 pub(super) fn active_group<'a>(shipping:&'a Value,product:&Value)->Option<&'a Value>{
     active_group_at(shipping,product,str_field(product,"origin"))
@@ -162,11 +209,11 @@ fn tariff_origin<'a>(product:&'a Value,origin:&'a str)->&'a str{
 }
 fn combination_versions(key: &str, shipping: &Value, state: &Value) -> Vec<(String, String)> {
     let mut versions = Vec::new();
-    let origin=key.split('|').next().unwrap_or("");
+    let origin=key.split('|').next().filter(|s|!s.is_empty()).unwrap_or("FACTORY");
     for chunk in key.split('|').skip(1) {
         let pid = chunk.split('@').next().unwrap_or("");
         let product = find_by_id(field(state, "products"), pid);
-        let group = product.and_then(|p|active_group_at(shipping,p,tariff_origin(p,origin)));
+        let group = product.and_then(|p|active_group_at(shipping,p,origin));
         let group_id = group.map(|g| str_field(g, "id")).unwrap_or("individual");
         assign(&mut versions, format!("assignment:{pid}"), group_id.to_string());
         let rule_key = group.map(|g| format!("group:{}",str_field(g,"id")))
@@ -597,10 +644,11 @@ pub(super) fn recommend(order: &Value, state: &Value) -> Result<Value, String> {
                 let product = find_by_id(field(state,"products"),str_field(item,"productId"))
                     .filter(|p|super::catalog_membership::registered_product(p));
                 let Some(product) = product else { unknown = true; continue };
-                let (group,basis)=rule_for_at(shipping,product,tariff_origin(product,origin));
-                let scoped=group.is_some_and(|g|!str_field(g,"dispatchLocationId").is_empty())
-                    || basis.is_some_and(|r|!str_field(r,"dispatchLocationId").is_empty());
-                if (has_value(field(recipient,"dispatchOrigin"))||scoped||!matches!(origin,"STORE"|"FACTORY")
+                let group=active_group_at(shipping,product,origin);
+                let basis=group.map(|g|field(g,"current"))
+                    .or_else(||product_rule_at(shipping,product,tariff_origin(product,origin)));
+                let scoped=basis.is_some_and(|r|!str_field(r,"dispatchLocationId").is_empty());
+                if group.is_none()&&(has_value(field(recipient,"dispatchOrigin"))||scoped||!matches!(origin,"STORE"|"FACTORY")
                     ||!matches!(str_field(product,"origin"),""|"STORE"|"FACTORY"))
                     && !str_field(product,"origin").is_empty() && str_field(product,"origin") != origin {
                     unknown = true;
@@ -872,7 +920,7 @@ pub(super) fn reception_recommend(order:&Value,state:&Value)->Result<Value,Strin
 /// State-changing tariff operations corresponding to src/shipping.ts. IDs and
 /// timestamps are supplied by the caller instead of reading process globals.
 pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
-    use super::{req, required_str, set};
+    use super::{req, required_str};
     let action=required_str(payload,"action")?;
     match action {
         "upgrade" => {
@@ -1019,17 +1067,24 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             if !field(&state,"shipping").is_object() {
                 return Err("운임 기준을 확인하세요.".into());
             }
+            let scope=str_field(payload,"dispatchLocationId");
+            if !scope.is_empty()&&!active_dispatch_location(&state,scope){
+                return Err("사용 중인 출고지를 선택하세요.".into());
+            }
             for (pid,group) in assignments {
                 let target=group.as_str().ok_or("배송 그룹 값을 확인하세요.")?;
                 if !target.is_empty() {
                     let product=find_by_id(field(&state,"products"),pid).ok_or("등록 상품을 확인하세요.")?;
                     let group=find_by_id(field(field(&state,"shipping"),"groups"),target)
                         .filter(|g|!has_value(field(g,"deletedAt"))).ok_or("현재 배송 그룹을 선택하세요.")?;
-                    if !dispatch_tariff_matches(group,str_field(product,"origin")){
+                    let origin=if scope.is_empty(){match str_field(product,"origin"){""=>"FACTORY",id=>id}}else{scope};
+                    if shipping_group_origin(group)!=origin{
                         return Err("상품과 배송 그룹의 출고지가 다릅니다.".into());
                     }
                     continue;
                 }
+                // The other locations' product tariffs are not changed.
+                if !scope.is_empty(){continue;}
                 if !field(&state["shipping"],"productRules").is_object() {
                     set(&mut state["shipping"],"productRules",json!({}))?;
                 }
@@ -1061,7 +1116,9 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 .ok_or("상품 목록을 확인하세요.")? {
                 let pid=str_field(product,"id");
                 let Some(group)=assignments.get(pid).and_then(Value::as_str) else {continue};
-                if group.is_empty() {
+                if !scope.is_empty(){
+                    set_shipping_group_at(product,scope,group)?;
+                }else if group.is_empty() {
                     product.as_object_mut().ok_or("상품 정보 형식 오류")?
                         .remove("shippingGroupId");
                 } else {
@@ -1122,12 +1179,12 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let version=required_str(payload,"versionId")?;
             let now=required_str(payload,"now")?;
             if name.is_empty() {return Err("새 배송 그룹명을 입력하세요.".into());}
+            let scope=match str_field(payload,"dispatchLocationId"){""=>"FACTORY",id=>id};
             if rows(field(&shipping,"groups")).iter().any(|g|
-                str_field(g,"name")==name) {
+                str_field(g,"name")==name&&shipping_group_origin(g)==scope) {
                 return Err("같은 배송 그룹이 있습니다.".into());
             }
-            let scope=str_field(payload,"dispatchLocationId");
-            if !scope.is_empty()&&!registered_dispatch_location(field(payload,"state"),scope){
+            if payload.get("state").is_some()&&!active_dispatch_location(field(payload,"state"),scope){
                 return Err("등록된 출고지를 선택하세요.".into());
             }
             let mut group=json!({
@@ -1136,7 +1193,7 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                     "maxConfirmed":false,"perItem":null,"notes":"운임 확인 필요"},
                 "history":[]
             });
-            if !scope.is_empty(){set(&mut group,"dispatchLocationId",json!(scope))?;}
+            set(&mut group,"dispatchLocationId",json!(scope))?;
             shipping["groups"].as_array_mut().ok_or("운임 그룹 목록 오류")?.push(group);
             Ok(json!({"shipping":shipping}))
         }
@@ -1150,6 +1207,11 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let index=rows(field(&shipping,"groups")).iter()
                 .position(|g|str_field(g,"id")==group_id)
                 .ok_or("수정할 운임 그룹이 없습니다.")?;
+            let scope=shipping_group_origin(&shipping["groups"][index]);
+            if rows(field(&shipping,"groups")).iter().any(|g|str_field(g,"id")!=group_id&&
+                str_field(g,"name")==name&&shipping_group_origin(g)==scope&&field(g,"deletedAt").is_null()){
+                return Err("이 출고지에 같은 이름의 배송 그룹이 있습니다.".into());
+            }
             set(&mut shipping["groups"][index],"name",json!(name))?;
             Ok(json!({"shipping":shipping}))
         }
@@ -1227,15 +1289,20 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
                 .ok_or("현재 그룹이 없습니다.")?;
             let linked=rows(field(&state,"products")).iter().filter(|p|
                 super::catalog_membership::registered_product(p) &&
-                str_field(p,"shippingGroupId")==id)
+                shipping_group_id_at(p,field(&state,"shipping"),shipping_group_origin(&state["shipping"]["groups"][idx]))==id)
                 .map(|p|str_field(p,"name").to_string())
                 .collect::<Vec<_>>();
             if !linked.is_empty() && !flag(payload,"detach") {
                 return Err(format!("사용 중인 상품: {}",linked.join(", ")));
             }
             for product in state["products"].as_array_mut().ok_or("상품 목록 누락")? {
-                if str_field(product,"shippingGroupId")==id &&
-                    !super::catalog_membership::archived_product(product) {
+                if super::catalog_membership::archived_product(product){continue;}
+                if let Some(locations)=product.get_mut("shippingGroupIdsByDispatchLocation").and_then(Value::as_object_mut){
+                    for group in locations.values_mut().filter(|group|group.as_str()==Some(id)){
+                        *group=json!("");
+                    }
+                }
+                if str_field(product,"shippingGroupId")==id {
                     product.as_object_mut().ok_or("상품 정보 오류")?.remove("shippingGroupId");
                 }
             }
@@ -1367,10 +1434,9 @@ pub(super) fn shipping_action(payload: &Value) -> Result<Value, String> {
             let now=required_str(payload,"now")?;
             let product=find_by_id(field(&state,"products"),pid)
                 .ok_or("등록된 상품을 확인하세요.")?;
-            let group_id=str_field(product,"shippingGroupId").to_string();
+            let group_id=active_group(field(&state,"shipping"),product).map(|g|str_field(g,"id")).unwrap_or("").to_owned();
             let group_index=rows(field(field(&state,"shipping"),"groups")).iter()
-                .position(|g|str_field(g,"id")==group_id &&
-                    field(g,"deletedAt").is_null()&&dispatch_tariff_matches(g,str_field(product,"origin")));
+                .position(|g|!group_id.is_empty()&&str_field(g,"id")==group_id);
             let product_origin=str_field(product,"origin").to_owned();
             let mut default=json!({
                 "version":version,"at":now,

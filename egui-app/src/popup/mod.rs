@@ -183,6 +183,7 @@ pub(crate) fn bounded_modal_window(
 #[derive(Clone,Debug,Default)]
 pub(crate) struct ModalEditorBodyGeometry {
     pub(crate) cards:Vec<Rect>,
+    pub(crate) lower_section:Option<Rect>,
     pub(crate) divider:Option<Rect>,
     pub(crate) advanced_header:Option<Rect>,
 }
@@ -214,8 +215,12 @@ impl ModalEditorGeometry {
         }
         if let Some(rule)=self.content.divider{
             if !self.content.cards.is_empty(){
-                let bottom=self.content.cards.iter()
+                let mut bottom=self.content.cards.iter()
                     .map(Rect::bottom).fold(f32::NEG_INFINITY,f32::max);
+                if let Some(section)=self.content.lower_section{
+                    out.push(("cards_to_lower_section",section.top()-bottom));
+                    bottom=section.bottom();
+                }
                 out.push(("card_to_rule",rule.top()
                     +theme::MODAL_MASTER_WORKSPACE_GAP-bottom));
             }
@@ -383,8 +388,23 @@ impl ModalEditorWorkspace<'_> {
         response
     }
 
+    #[cfg(test)]
     pub(crate) fn body<R>(
         &mut self,max_height:f32,
+        contents:impl FnOnce(&mut Ui)->(R,ModalEditorBodyGeometry),
+    )->R{
+        self.editor_body_with_policy(max_height,false,contents)
+    }
+
+    pub(crate) fn fixed_body<R>(
+        &mut self,height:f32,
+        contents:impl FnOnce(&mut Ui)->(R,ModalEditorBodyGeometry),
+    )->R{
+        self.editor_body_with_policy(height,true,contents)
+    }
+
+    fn editor_body_with_policy<R>(
+        &mut self,max_height:f32,fixed:bool,
         contents:impl FnOnce(&mut Ui)->(R,ModalEditorBodyGeometry),
     )->R{
         // Use the *allocated header rect*, not an assumed cursor position.
@@ -400,7 +420,7 @@ impl ModalEditorWorkspace<'_> {
             let scroll=scroll_area(ScrollAxes::Vertical)
                 .id_salt("modal-editor-workspace-body")
                 .max_height(max_height)
-                .auto_shrink([false,true])
+                .auto_shrink([false,!fixed])
                 .show(host,|scroller|{
                     Frame::NONE.inner_margin(egui::Margin::symmetric(
                         theme::MODAL_MASTER_CONTENT_INSET as i8,0

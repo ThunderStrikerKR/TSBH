@@ -580,6 +580,8 @@ pub const PRODUCT_TABLE_NAME_MIN_WIDTH:f32 = 340.0;
 pub const PRODUCT_TABLE_OPTION_WIDTH:f32 = 182.0;
 pub const PRODUCT_TABLE_PRICE_WIDTH:f32 = 116.0;
 pub const PRODUCT_TABLE_ACTION_WIDTH:f32 = 100.0;
+pub const PRODUCT_TABLE_DISPATCH_WIDTH:f32 = 140.0;
+pub const PRODUCT_TABLE_CHANNEL_WIDTH:f32 = 180.0;
 // Read-only product picker: one link control instead of two actions.
 pub const PRODUCT_PICKER_DIALOG_WIDTH:f32 = 1280.0;
 pub const PRODUCT_PICKER_LINK_WIDTH:f32 = 64.0;

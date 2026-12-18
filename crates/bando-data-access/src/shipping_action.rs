@@ -70,6 +70,11 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
             }
             let existing=before["products"].as_array().ok_or("상품 목록이 없습니다.")?;
             let groups=shipping["groups"].as_array().ok_or("배송 그룹 목록이 없습니다.")?;
+            let scope=data["dispatchLocationId"].as_str().unwrap_or("");
+            if !scope.is_empty(){
+                if !crate::active_dispatch_location(before,scope){return Err("사용 중인 출고지를 선택하세요.".into());}
+                payload["dispatchLocationId"]=json!(scope);
+            }
             let mut versions=Map::new();
             for (index,(product_id,target)) in assignments.iter().enumerate() {
                 if !existing.iter().any(|product|product["id"].as_str()==Some(product_id.as_str())
@@ -82,7 +87,10 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
                         .ok_or("현재 존재하는 배송 그룹만 지정할 수 있습니다.")?;
                     let product=existing.iter().find(|p|p["id"].as_str()==Some(product_id.as_str()))
                         .ok_or("등록된 상품을 확인하세요.")?;
-                    if !crate::dispatch_tariff_matches(group,product["origin"].as_str().unwrap_or("")){
+                    let origin=if scope.is_empty(){
+                        product["origin"].as_str().filter(|id|!id.is_empty()).unwrap_or("FACTORY")
+                    }else{scope};
+                    if crate::shipping_group_origin(group)!=origin{
                         return Err("상품과 배송 그룹의 출고지가 다릅니다.".into());
                     }
                 }
@@ -134,7 +142,7 @@ pub fn action_payload(action: &str, data: &Value, before: &Value) -> Result<Valu
                 p["id"].as_str()==Some(product_id) &&
                 crate::selectable_product(p)
             ).ok_or("등록된 상품을 찾을 수 없습니다.")?;
-            let group_id=product["shippingGroupId"].as_str().unwrap_or("");
+            let group_id=crate::shipping_group_id_at(product,shipping,product["origin"].as_str().unwrap_or(""));
             if action=="save_product_rule" && shipping["groups"].as_array()
                 .is_some_and(|groups|groups.iter().any(|g|
                     g["id"].as_str()==Some(group_id) && g["deletedAt"].is_null())){

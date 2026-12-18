@@ -658,7 +658,7 @@ const indirectHeightAllowances=new Map([
   ["popup/mod.rs:navigation_tabs:ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP)",1],
   ["popup/mod.rs:modal_section_heading:ui.add_space(theme::SECTION_DIVIDER_GAP)",1],
   ["popup/mod.rs:before_footer:ui.add_space((target-top).max(0.0))",1],
-  ["popup/mod.rs:body:ui.add_space((target_top-cursor_top).max(0.0))",1],
+  ["popup/mod.rs:editor_body_with_policy:ui.add_space((target_top-cursor_top).max(0.0))",1],
   ["popup/mod.rs:body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:framed_body:ui.add_space((target-top).max(0.0))",1],
   ["popup/mod.rs:before_actions:ui.add_space((target-top).max(0.0))",1],
@@ -1494,7 +1494,8 @@ const compositeContracts = {
   "excel_manager.rs:management_items_table":{"table::management_data_cell":2},
   "excel_manager.rs:show_page":{"table::management_data_cell":6,"table::export_history_action_cell":1},
   "daily_settlement_manager.rs:report_table":{"table::management_data_cell":1},
-  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":7,"table::management_status_cell":2,"table::worksheet_money_text":1,"table::worksheet_money_field":1,"table::product_variant_cell":1,"table::worksheet_money_cell":1,"table::product_link_cell":1},
+  "product_manager.rs:product_scope_cell":{"table::management_data_cell":1},
+  "product_manager.rs:show_catalog_surface":{"table::management_data_cell":6,"product_scope_cell":4,"table::management_status_cell":2,"table::worksheet_money_text":1,"table::worksheet_money_field":1,"table::product_variant_cell":1,"table::worksheet_money_cell":1,"table::product_link_cell":1},
   "table/mod.rs:management_data_cell":{"management_data_content":1,"paint_management_text_cell_with_state":1},
   "table/mod.rs:management_status_cell":{"management_data_content":1,"paint_management_status_cell":1},
   "settings_view.rs:show_account_transfer":{"settings_layout::transfer_dialog":1,"settings_layout::transfer_form":1,"settings_layout::transfer_summary":1,"settings_layout::transfer_choices":1,"settings_layout::transfer_target":1,"settings_layout::transfer_status":1,"settings_layout::transfer_error":1},
@@ -3778,7 +3779,7 @@ function auditMeasuredFormOwnership(source,file){
     expect("CLIENT_EDITOR_LABELS.iter().copied().chain(labels),true","client grid must include fixed labels and dynamic business names");
     expect("measured_form_grid(ui,preferred,100.0,|form|","client popup must have one measured label grid");
   }
-  const measuredPopups={"alias_manager.rs":1,"brand_manager.rs":1,"category_manager.rs":3,"item_editor.rs":1,"product_manager.rs":2};
+  const measuredPopups={"alias_manager.rs":1,"brand_manager.rs":1,"category_manager.rs":3,"item_editor.rs":1,"product_manager.rs":3};
   if(measuredPopups[file]&&contractCount(values,"crate::popup::measured_form_grid(")!==measuredPopups[file])
     hits.push({line:1,rule:"label-input popup must retain its measured form grid"});
   if(file==="popup/mod.rs"){

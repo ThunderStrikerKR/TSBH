@@ -172,9 +172,22 @@ pub(super) fn shipping(before:&Value,next:&Value)->CheckResult{
         }
     }
     for p in list(&next["products"]).iter().filter(|p|!archived(p)){
+        let old=find(&before["products"],text(p,"id"));
+        if !p["shippingGroupIdsByDispatchLocation"].is_null(){
+            let assignments=p["shippingGroupIdsByDispatchLocation"].as_object()
+                .ok_or("출고지별 배송 그룹 설정을 확인하세요.")?;
+            for (origin,value) in assignments{
+                let id=value.as_str().ok_or("배송 그룹 설정을 확인하세요.")?;
+                if id.is_empty(){continue;}
+                let valid=crate::registered_dispatch_location(next,origin)&&
+                    active_group(next,id).is_some_and(|group|crate::shipping_group_origin(group)==origin);
+                if !valid && old.is_none_or(|before|before["shippingGroupIdsByDispatchLocation"][origin]!=*value){
+                    return Err("출고지가 일치하는 배송 그룹을 지정하세요.".into());
+                }
+            }
+        }
         let id=text(p,"shippingGroupId");
         if id.is_empty()||active_group(next,id).is_some(){continue;}
-        let old=find(&before["products"],text(p,"id"));
         if old.is_none_or(|o|text(o,"shippingGroupId")!=id)||active_group(before,id).is_some(){
             return Err("상품 배송 그룹 연결 오류".into());
         }

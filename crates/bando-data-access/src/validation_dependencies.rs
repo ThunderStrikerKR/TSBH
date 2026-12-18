@@ -46,7 +46,7 @@ fn product_field(name:&str)->Option<&'static [Validator]>{
         "siteCode"|"siteRefs"|"saleUnit"|"requiresOption"=>PRODUCT_IDENTITY,
         "categories"|"category"=>&[Product,Category,Shipping],
         "brandId"=>&[Product,BrandLink,Alias,Reception,Workflow],
-        "origin"|"shippingGroupId"=>&[Product,Shipping,ShippingHistory,Reception,Workflow],
+        "origin"|"shippingGroupId"|"shippingGroupIdsByDispatchLocation"=>&[Product,Shipping,ShippingHistory,Reception,Workflow],
         "baseRetail"=>PRICE_ONLY,
         "priceHistory"=>PRICE_HISTORY_ONLY,
         "createdAt"|"updatedAt"=>&[Product],

@@ -197,6 +197,18 @@ fn freight_sort_key(
     (value.to_lowercase(),text(product,"id").to_owned())
 }
 
+pub(crate) fn freight_dispatch_locations(state:&Value)->Vec<(String,String)>{
+    let settings=&state["settings"];
+    let registered=rows(&settings["dispatchLocations"]);
+    if settings["dispatchLocations"].is_null(){
+        return ["FACTORY","STORE"].into_iter().map(|id|
+            (id.to_owned(),crate::display_format::dispatch_location_label(settings,id))).collect();
+    }
+    registered.iter().filter(|row|row["active"]!=false)
+        .map(|row|text(row,"id"))
+        .filter(|id|!id.is_empty()&&bando_data_access::active_dispatch_location(state,id))
+        .map(|id|(id.to_owned(),crate::display_format::dispatch_location_label(settings,id))).collect()
+}
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
 }

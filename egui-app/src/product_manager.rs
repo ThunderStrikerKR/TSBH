@@ -240,6 +240,24 @@ fn product_picker_column_widths<const N:usize>(data_width:f32,mut base:[f32;N])-
     base
 }
 
+fn product_dispatch_caption(settings:&Value,product:&Value)->String{
+    match field(product,"origin"){
+        ""=>"판매 경로 기본".into(),
+        id=>crate::display_format::dispatch_location_label(settings,id),
+    }
+}
+fn product_channel_caption(channels:&[Value],product:&Value)->String{
+    let labels=rows(&product["salesChannelIds"]).iter().filter_map(Value::as_str)
+        .map(|id|channels.iter().find(|c|field(c,"id")==id).map(|channel|{
+            let name=field(channel,"name");
+            if channel["active"]==false{format!("{name} (중지)")}else{name.to_owned()}
+        }).unwrap_or_else(||"확인 필요".to_owned())).collect::<Vec<_>>();
+    if labels.is_empty(){"미지정".into()}else{labels.join(", ")}
+}
+fn product_scope_cell(row:&mut Ui,cell:Rect,label:&str,pid:&str,role:&str){
+    crate::table::management_data_cell(row,cell,label,typography::ManagementTableCellRole::Option,
+        egui::Align2::LEFT_CENTER,("product-scope",(pid,role)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
+}
 fn product_grid_base(count:usize)->Vec<f32>{
     let mut widths=product_table_base_widths().to_vec();
     for _ in 3..count{widths.insert(widths.len()-1,theme::PRODUCT_TABLE_PRICE_WIDTH);}
@@ -255,6 +273,8 @@ fn product_grid_widths(base:&[f32],data_width:f32,selecting:bool)->Vec<f32>{
         6=>columns::<6>(base.try_into().expect("six columns"),data_width,selecting),
         7=>columns::<7>(base.try_into().expect("seven columns"),data_width,selecting),
         8=>columns::<8>(base.try_into().expect("eight columns"),data_width,selecting),
+        9=>columns::<9>(base.try_into().expect("nine columns"),data_width,selecting),
+        10=>columns::<10>(base.try_into().expect("ten columns"),data_width,selecting),
         _=>unreachable!("registered price slot count"),
     }
 }
@@ -263,6 +283,8 @@ fn product_grid_row(ui:&mut Ui,id:impl std::hash::Hash,rect:Rect,index:usize,wid
         6=>crate::table::fixed_row(ui,id,rect,index,<&[f32;6]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
         7=>crate::table::fixed_row(ui,id,rect,index,<&[f32;7]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
         8=>crate::table::fixed_row(ui,id,rect,index,<&[f32;8]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
+        9=>crate::table::fixed_row(ui,id,rect,index,<&[f32;9]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
+        10=>crate::table::fixed_row(ui,id,rect,index,<&[f32;10]>::try_from(widths).unwrap(),theme::SPACE_8,tone,|row,cells|draw(row,&cells)),
         _=>unreachable!("registered price slot count"),
     }
 }
@@ -271,6 +293,8 @@ fn product_grid_header(origin:egui::Pos2,widths:&[f32],height:f32)->Vec<Rect>{
         6=>crate::table::management_table_cells(origin,<&[f32;6]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
         7=>crate::table::management_table_cells(origin,<&[f32;7]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
         8=>crate::table::management_table_cells(origin,<&[f32;8]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
+        9=>crate::table::management_table_cells(origin,<&[f32;9]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
+        10=>crate::table::management_table_cells(origin,<&[f32;10]>::try_from(widths).unwrap(),height,theme::SPACE_8).to_vec(),
         _=>unreachable!("registered price slot count"),
     }
 }
@@ -475,6 +499,8 @@ pub struct ProductManager {
     bulk_channel_filter:Option<String>,
     bulk_target:String,
     bulk_add:bool,
+    bulk_dispatch:bool,
+    bulk_dispatch_target:Option<String>,
     price_drafts:HashMap<String,PriceDraft>,
     price_write_queue:VecDeque<QueuedPriceWrite>,
     price_mode_exit_requested:bool,
@@ -593,6 +619,7 @@ impl ProductManager {
             confirm_discard:false,confirm_archive:false,
             price_mode:false,bulk_mode:false,bulk_selected:Default::default(),
             bulk_channel_filter:None,bulk_target:String::new(),bulk_add:true,
+            bulk_dispatch:false,bulk_dispatch_target:None,
             price_drafts:HashMap::new(),
             price_write_queue:VecDeque::new(),
             price_mode_exit_requested:false,
@@ -699,6 +726,7 @@ impl ProductManager {
     fn reset_bulk_mode(&mut self){
         self.bulk_mode=false;self.bulk_selected.clear();self.bulk_channel_filter=None;
         self.bulk_target.clear();self.bulk_add=true;
+        self.bulk_dispatch=false; self.bulk_dispatch_target=None;
     }
     fn sync_tab_navigation(&mut self,ctx:Context){
         if !self.tab_snapshots.visit(self.tab,Instant::now()){return;}
@@ -919,6 +947,10 @@ impl ProductManager {
                         let result=catalog.as_object_mut().and_then(|map|map.remove("productSalesChannelResult"));
                         result.map(|r|format!("{} {}건, 변경 없음 {}건",
                             if r["operation"]=="add"{"연결"}else{"해제"},r["changed"],r["unchanged"]))
+                    }else if job.kind=="change_product_dispatch_location"{
+                        self.bulk_selected.clear();
+                        catalog.as_object_mut().and_then(|map|map.remove("productDispatchLocationResult"))
+                            .map(|r|format!("기본 출고지 변경 {}건, 변경 없음 {}건",r["changed"],r["unchanged"]))
                     }else{None};
                     let price_job=job.kind=="set_price";
                     if let Some(update)=job.price_update.as_ref(){
@@ -1373,6 +1405,12 @@ impl ProductManager {
             );
             let dual_slot=toolbar_width>=1500.0&&!self.bulk_mode;
             let channels=self.catalog.as_ref().map(|c|rows(&c["settings"]["salesChannels"]).to_vec()).unwrap_or_default();
+            let dispatch_settings=self.catalog.as_ref().map(|c|{
+                json!({"dispatchLocations":c["settings"]["dispatchLocations"]})
+            }).unwrap_or(Value::Null);
+            let dispatch_options=if self.bulk_mode{
+                self.catalog.as_ref().map(crate::freight_manager::freight_dispatch_locations).unwrap_or_default()
+            }else{Vec::new()};
             panel.horizontal_wrapped(|filter|{
                     crate::ui_layout::apply_spacing_role(filter,crate::ui_layout::SpacingRole::Toolbar);
                     let before=self.query.clone();
@@ -1487,6 +1525,31 @@ impl ProductManager {
                             self.result.cancel();
                         }
                         let ready=can_edit&&!saving&&!self.result.pending()&&self.next_query.is_none();
+                        if self.bulk_dispatch{
+                            let chosen=self.bulk_dispatch_target.as_deref();
+                            let preview=match chosen{
+                                None=>"출고지 선택",
+                                Some("")=>"판매 경로 기본 출고지",
+                                Some(id)=>dispatch_options.iter().find(|(key,_)|key==id)
+                                    .map(|(_,name)|name.as_str()).unwrap_or("출고지 선택"),
+                            };
+                            let allowed=chosen.is_some_and(|id|id.is_empty()||dispatch_options.iter().any(|(key,_)|key==id));
+                            if crate::button::action(actions,"선택 상품에 적용",theme::ButtonRole::Standard,
+                                ready&&allowed&&!self.bulk_selected.is_empty()).clicked(){
+                                let products=self.products.iter().filter(|p|self.bulk_selected.contains(field(p,"id")))
+                                    .map(|p|json!({"productId":p["id"],"expectedOrigin":field(p,"origin")})).collect::<Vec<_>>();
+                                bulk_write=Some(("change_product_dispatch_location",json!({
+                                    "dispatchLocationId":chosen,"products":products
+                                })));
+                            }
+                            crate::dropdown::management_dropdown(actions,preview,theme::FREIGHT_BULK_GROUP_WIDTH,!saving,|menu|{
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_dispatch_target,
+                                    Some(String::new()),"판매 경로 기본 출고지");
+                                for (id,name) in &dispatch_options{
+                                    crate::dropdown::management_dropdown_option(menu,&mut self.bulk_dispatch_target,Some(id.clone()),name);
+                                }
+                            });
+                        }else{
                         let target=channels.iter().find(|c|field(c,"id")==self.bulk_target);
                         let target_ok=target.is_some_and(|c|!self.bulk_add||c["active"]!=false);
                         if crate::button::action(actions,"선택 상품에 적용",theme::ButtonRole::Standard,
@@ -1494,8 +1557,8 @@ impl ProductManager {
                             let products=self.products.iter().filter(|p|self.bulk_selected.contains(field(p,"id")))
                                 .map(|p|json!({"productId":p["id"],"expectedLinked":rows(&p["salesChannelIds"])
                                     .iter().any(|id|id.as_str()==Some(self.bulk_target.as_str()))})).collect::<Vec<_>>();
-                            bulk_write=Some(json!({"salesChannelId":self.bulk_target,
-                                "operation":if self.bulk_add{"add"}else{"remove"},"products":products}));
+                            bulk_write=Some(("change_product_sales_channels",json!({"salesChannelId":self.bulk_target,
+                                "operation":if self.bulk_add{"add"}else{"remove"},"products":products})));
                         }
                         crate::dropdown::management_dropdown(actions,if self.bulk_add{"연결"}else{"해제"},
                             theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH,!saving,|menu|{
@@ -1511,6 +1574,12 @@ impl ProductManager {
                                     crate::dropdown::management_dropdown_option(menu,&mut self.bulk_target,
                                         field(channel,"id").to_owned(),&label);
                                 }
+                            });
+                        }
+                        crate::dropdown::management_dropdown(actions,if self.bulk_dispatch{"기본 출고지"}else{"판매 경로"},
+                            theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH,!saving,|menu|{
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_dispatch,true,"기본 출고지");
+                                crate::dropdown::management_dropdown_option(menu,&mut self.bulk_dispatch,false,"판매 경로");
                             });
                         actions.label(typography::caption(&format!("{}개 선택",self.bulk_selected.len())));
                         return;
@@ -1573,24 +1642,28 @@ impl ProductManager {
                 ProductSortColumn::Price5=>!tiers.iter().any(|(id,_)|*id=="price5"),
                 _=>false,
             }){self.sort=None;self.order_cache.invalidate();}
-            let base=product_grid_base(tiers.len());
-            let min_width=if !selecting&&self.bulk_mode{
-                product_table_base_widths().iter().sum::<f32>()+5.0*theme::SPACE_8
-            }else{base.iter().sum::<f32>()+(base.len()-1) as f32*theme::SPACE_8};
+            let mut base=product_grid_base(tiers.len());
+            let bulk_base=[44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
+                theme::PRODUCT_TABLE_DISPATCH_WIDTH,theme::PRODUCT_TABLE_CHANNEL_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH];
+            if !selecting{
+                base.splice(base.len()-1..base.len()-1,[theme::PRODUCT_TABLE_DISPATCH_WIDTH,theme::PRODUCT_TABLE_CHANNEL_WIDTH]);
+            }
+            let active_base=if !selecting&&self.bulk_mode{bulk_base.as_slice()}else{base.as_slice()};
+            let min_width=active_base.iter().sum::<f32>()+(active_base.len()-1) as f32*theme::SPACE_8;
             let min_table_width=if selecting{1.0}else{theme::PRODUCT_TABLE_MIN_WIDTH.max(min_width)};
             crate::table::show(panel,crate::table::Header::Sticky(min_table_width),|panel,layout|{
             let table_width=layout.table_width;
             let bulk=!selecting&&self.bulk_mode;
             let bulk_widths=theme::management_single_stretch_columns(
-                [44.0,theme::PRODUCT_TABLE_NAME_MIN_WIDTH,theme::PRODUCT_TABLE_OPTION_WIDTH,
-                 3.0*theme::PRODUCT_TABLE_PRICE_WIDTH,theme::PRODUCT_TABLE_ACTION_WIDTH],
-                table_width,theme::SPACE_8,3);
+                bulk_base,table_width,theme::SPACE_8,4);
             let widths=product_grid_widths(&base,table_width,selecting);
             let mut headings=vec![crate::table::ManagementTableColumnLabel::ProductName.text(),"색상/옵션"];
             headings.extend(tiers.iter().map(|(_,name)|name.as_str()));
+            let first_scope_column=tiers.len()+2;
+            if !selecting{headings.extend(["기본 출고지","판매 경로"]);}
             headings.push(if selecting{"링크"}else{"판매 상태"});
-            let headings=if bulk{&["","상품명","색상/옵션","판매 경로","판매 상태"][..]}else{&headings[..]};
-            let action_column=tiers.len()+2;
+            let headings=if bulk{&["","상품명","색상/옵션","기본 출고지","판매 경로","판매 상태"][..]}else{&headings[..]};
+            let action_column=if selecting{first_scope_column}else{first_scope_column+2};
             let bulk_ready=bulk&&can_edit&&!saving&&!self.result.pending()&&self.next_query.is_none();
             let selection_locked=self.has_pending_prices();
             let selection_ready=selecting && self.next_query.is_none()
@@ -1671,13 +1744,10 @@ impl ProductManager {
                             let option=displayed_variant(product,&self.selected_variants).map(|v|option_text(product,v)).unwrap_or_default();
                             crate::table::management_data_cell(row,cells[2],&option,typography::ManagementTableCellRole::Option,
                             egui::Align2::LEFT_CENTER,("product-table-text",(product_id,1)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
-                            let names=rows(&product["salesChannelIds"]).iter().filter_map(Value::as_str)
-                                .map(|id|channels.iter().find(|c|field(c,"id")==id)
-                                    .map(|c|field(c,"name")).unwrap_or(id)).collect::<Vec<_>>().join(", ");
-                            crate::table::management_data_cell(row,cells[3],if names.is_empty(){"미지정"}else{&names},typography::ManagementTableCellRole::Option,
-                            egui::Align2::LEFT_CENTER,("product-table-text",(product_id,2)),theme::TextState::Normal,crate::table::ManagementCellInset::Standard);
+                            product_scope_cell(row,cells[3],&product_dispatch_caption(&dispatch_settings,product),product_id,"dispatch");
+                            product_scope_cell(row,cells[4],&product_channel_caption(&channels,product),product_id,"channels");
                             let status=displayed_sale_status(product);
-                            crate::table::management_status_cell(row,cells[4],
+                            crate::table::management_status_cell(row,cells[5],
                                 status,sale_status_color(status),egui::Align2::CENTER_CENTER,("product-table-text",(product_id,5)));
                             });
                             continue;
@@ -1702,7 +1772,7 @@ impl ProductManager {
                                 // Keep nested option controls and external links independent.
                                 if allowed{
                                     for (column,cell) in cells.iter().enumerate(){
-                                        if (column==1&&variants.len()>1)||(column==5&&link.is_some()){continue;}
+                                        if (column==1&&variants.len()>1)||(column==action_column&&link.is_some()){continue;}
                                         let hit=cell.expand2(Vec2::new(theme::SPACE_8/2.0,0.0))
                                             .intersect(row_clip).intersect(row_rect);
                                         if !hit.is_positive(){continue;}
@@ -1717,7 +1787,7 @@ impl ProductManager {
                                     let has_variant_menu=rows(&product["variants"]).len()>1;
                                     let has_price_editor=self.price_mode&&!rows(&product["variants"]).is_empty();
                                     for (column,cell) in cells.iter().enumerate(){
-                                        if (column==1&&has_variant_menu)||(has_price_editor&&matches!(column,2|3|4)){continue;}
+                                        if (column==1&&has_variant_menu)||(has_price_editor&&(2..first_scope_column).contains(&column)){continue;}
                                         let hit=cell.expand2(Vec2::new(theme::SPACE_8/2.0,0.0))
                                             .intersect(row_clip).intersect(row_rect);
                                         if !hit.is_positive(){continue;}
@@ -1970,6 +2040,8 @@ impl ProductManager {
                                         );
                                     }
                                 }else{
+                                    product_scope_cell(row,cells[first_scope_column],&product_dispatch_caption(&dispatch_settings,product),product_id,"dispatch");
+                                    product_scope_cell(row,cells[first_scope_column+1],&product_channel_caption(&channels,product),product_id,"channels");
                                     let status=displayed_sale_status(product);
                                     crate::table::management_status_cell(
                                         row,cells[action_column],
@@ -2024,9 +2096,9 @@ impl ProductManager {
                     (typography::management_table_header_galley(panel,text),color)
                 });
                 let alignment=if bulk{
-                    if index==4{crate::table::HeadingAlign::Center{min_left:None}}
+                    if index==5{crate::table::HeadingAlign::Center{min_left:None}}
                     else{crate::table::HeadingAlign::Left(theme::SPACE_8)}
-                }else if (2..action_column).contains(&index){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
+                }else if (2..first_scope_column).contains(&index){crate::table::HeadingAlign::Right{inset:theme::SPACE_8,min_left:Some(theme::SPACE_8)}}
                     else if index==action_column{crate::table::HeadingAlign::Center{min_left:None}}
                     else{crate::table::HeadingAlign::Left(theme::SPACE_8)};
                 crate::table::heading(panel,header_cells[index],header_text_rect,rect,alignment,title_galley,arrow);
@@ -2072,8 +2144,8 @@ impl ProductManager {
         if let Some((key,data))=price_write {
             self.start_write("set_price",data,Some(key),ui.ctx().clone());
         }
-        if let Some(data)=bulk_write{
-            self.start_write("change_product_sales_channels",data,None,ui.ctx().clone());
+        if let Some((kind,data))=bulk_write{
+            self.start_write(kind,data,None,ui.ctx().clone());
         }
         if self.price_mode_exit_requested{
             if let Err(message)=self.queue_dirty_price_writes(ui.ctx().clone()){
@@ -2363,8 +2435,67 @@ impl ProductManager {
     fn detail_form_label_width(ctx:&Context,tiers:&[(&str,String)])->f32{
         crate::popup::measured_form_label_width(ctx,
             ["상품명","상품 옵션","카테고리","브랜드","판매 상태","판매 경로",
-             "배송 그룹","출고지","홈페이지 상품 연결"].into_iter()
+             "배송 그룹","기본 출고지","홈페이지 상품 연결"].into_iter()
                 .chain(tiers.iter().map(|(_,label)|label.as_str())),false)
+    }
+    fn detail_dispatch_settings(ui:&mut Ui,draft:&mut Value,shipping:&Value,groups:&[Value],
+        locations:&[(String,String)],editable:bool){
+        let preferred=crate::popup::measured_form_label_width(ui.ctx(),["기본 출고지","배송 그룹"],false);
+        crate::popup::measured_form_grid(ui,preferred,120.0,|form|{
+            let selector_id=form.make_persistent_id(("product-dispatch-group-location",field(draft,"id")));
+            let mut preferred_group_location=form.ctx().data(|memory|memory.get_temp::<String>(selector_id));
+            crate::popup::modal_labeled_row(form,"기본 출고지",|line|{
+                let before=field(draft,"origin").to_owned();
+                let mut chosen=before.clone();
+                let caption=if chosen.is_empty(){"판매 경로 기본 출고지"}
+                    else{locations.iter().find(|(id,_)|id==&chosen).map(|(_,name)|name.as_str()).unwrap_or(&chosen)}.to_owned();
+                let width=line.available_width();
+                crate::dropdown::management_dropdown(line,&caption,width,editable,|options|{
+                    crate::dropdown::management_dropdown_option(options,&mut chosen,String::new(),"판매 경로 기본 출고지");
+                    for (id,name) in locations{
+                        crate::dropdown::management_dropdown_option(options,&mut chosen,id.clone(),name);
+                    }
+                });
+                if chosen!=before{
+                    preferred_group_location=(!chosen.is_empty()).then(||chosen.clone());
+                    draft["origin"]=json!(chosen);
+                }
+            });
+            crate::popup::modal_labeled_row(form,"배송 그룹",|line|{
+                let default=field(draft,"origin");
+                let mut scope=preferred_group_location.take().filter(|id|locations.iter().any(|(key,_)|key==id))
+                    .or_else(||locations.iter().find(|(id,_)|id==default).map(|(id,_)|id.clone()))
+                    .or_else(||locations.iter().find(|(id,_)|id=="FACTORY").map(|(id,_)|id.clone()))
+                    .or_else(||locations.first().map(|(id,_)|id.clone())).unwrap_or_default();
+                line.columns(2,|cols|{
+                    let location_label=locations.iter().find(|(id,_)|id==&scope).map(|(_,name)|name.as_str()).unwrap_or("출고지 미지정");
+                    let left=&mut cols[0];
+                    let width=left.available_width();
+                    crate::dropdown::management_dropdown(left,location_label,width,locations.len()>1,|options|{
+                        for (id,name) in locations{
+                            crate::dropdown::management_dropdown_option(options,&mut scope,id.clone(),name);
+                        }
+                    });
+                    let old=bando_data_access::shipping_group_id_at(draft,shipping,&scope).to_owned();
+                    let mut chosen=old.clone();
+                    let caption=groups.iter().find(|g|field(g,"id")==chosen)
+                        .map(|g|field(g,"name")).unwrap_or("미지정");
+                    let right=&mut cols[1];
+                    let width=right.available_width();
+                    crate::dropdown::management_dropdown(right,caption,width,editable&&!scope.is_empty(),|options|{
+                        crate::dropdown::management_dropdown_option(options,&mut chosen,String::new(),"미지정");
+                        for group in groups.iter().filter(|g|bando_data_access::shipping_group_origin(g)==scope){
+                            crate::dropdown::management_dropdown_option(options,&mut chosen,field(group,"id").to_owned(),field(group,"name"));
+                        }
+                    });
+                    if old!=chosen {
+                        bando_data_access::set_shipping_group_at(draft,&scope,&chosen)
+                            .expect("product editor owns a product draft and selected dispatch id");
+                    }
+                });
+                line.ctx().data_mut(|memory|memory.insert_temp(selector_id,scope));
+            });
+        });
     }
     fn detail_information_column(
         ui:&mut Ui,draft:&mut Value,prices:&mut HashMap<String,String>,
@@ -2453,45 +2584,34 @@ impl ProductManager {
             rows(&state["shipping"]["groups"]).iter()
                 .filter(|g|g.get("deletedAt").is_none_or(Value::is_null))
                 .cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let shipping=json!({"groups":groups.clone()});
         let origin_settings=self.catalog.as_ref().map(|v|&v["settings"]).unwrap_or(&Value::Null);
         let catalog_groups=bando_data_access::registered_catalog_groups(self.catalog.as_ref().unwrap_or(&Value::Null));
         let channels=rows(&origin_settings["salesChannels"]).to_vec();
         let tiers=product_tiers(origin_settings);
         let tier_settings=json!({"priceTiers":origin_settings["priceTiers"]});
-        let store_label=crate::display_format::dispatch_location_label(origin_settings,"STORE");
-        let factory_label=crate::display_format::dispatch_location_label(origin_settings,"FACTORY");
-        let origin_options=origin_settings["dispatchLocations"].as_array().into_iter().flatten()
-            .filter(|row|row["active"]!=false)
-            .filter_map(|row|{
-                let id=row["id"].as_str().filter(|id|!id.is_empty()&&!matches!(*id,"STORE"|"FACTORY"))?;
-                Some((id.to_owned(),crate::display_format::dispatch_location_label(origin_settings,id)))
-            }).collect::<Vec<_>>();
+        let origin_options=crate::freight_manager::freight_dispatch_locations(self.catalog.as_ref().unwrap_or(&Value::Null));
         let mut prices=self.detail_prices.clone();
         let mut request_close=false;
         let mut request_save=false;
         let mut request_archive=false;
         let mut photo_error=None;
         let modal_width=Self::detail_modal_width(work_area.width());
+        let body_height=crate::popup::modal_editor_body_max_height(work_area.height());
+        let shell_height=body_height+theme::MODAL_HEADER_HEIGHT+theme::MODAL_MASTER_WORKSPACE_GAP
+            +crate::popup::modal_workspace_footer_reserve();
         crate::popup::modal_backdrop(ctx,"egui-product-detail-backdrop",false);
         crate::popup::modal_window(ctx,
             if is_new {"상품 등록"} else {"상품 상세 관리"},
             "egui-product-detail",work_area
-        ).resizable(false)
-            // Constrain both limits as well as the default so the previous
-            // 1120pt window memory cannot keep the old three-column width.
-            .default_width(modal_width)
-            .min_width(modal_width)
-            .max_width(modal_width)
+        ).fixed_size(Vec2::new(modal_width,shell_height))
             .show(ctx,|modal|{
                 let dialog_title=if is_new{"상품 등록"}else{"상품 상세 관리"};
                 // One shared owner allocates the true header, scrolling
                 // body, and footer. Every boundary can now be measured.
                 let (closed,_,geometry)=crate::popup::modal_editor_workspace(
                     modal,dialog_title,"취소",!busy,|workspace|{
-                        workspace.body(
-                            crate::popup::modal_editor_body_max_height(
-                                work_area.height()
-                            ),|body|{
+                        workspace.fixed_body(body_height,|body|{
                         let mut measured=crate::popup::ModalEditorBodyGeometry::default();
                         let content_width=body.available_width().max(1.0);
                         if let Some((overview_width,image_width))=
@@ -2537,8 +2657,12 @@ impl ProductManager {
                                 measured.cards.push(section.response.rect);
                             });
                         }
-                        // A single shared structural separator reserves
-                        // exactly 12pt on both sides of its divider.
+                        body.add_space(theme::SPACE_12);
+                        let dispatch_section=crate::popup::modal_section_measured(body,"출고지와 배송 그룹",|section|{
+                            Self::detail_dispatch_settings(section,&mut draft,&shipping,&groups,&origin_options,editable&&!busy);
+                        });
+                        measured.lower_section=Some(dispatch_section.response.rect);
+                        // Preserve the divider's gap above the advanced header.
                         measured.divider=Some(
                             crate::ui_primitives::section_divider(body)
                         );
@@ -2551,60 +2675,6 @@ impl ProductManager {
                                 crate::popup::modal_form_row_spacing(advanced);
                                 let preferred=Self::detail_form_label_width(advanced.ctx(),&tiers);
                                 crate::popup::measured_form_grid(advanced,preferred,120.0,|advanced|{
-                                crate::popup::modal_labeled_row(
-                                    advanced,"배송 그룹",|group_ui|{
-                                        let before=field(&draft,"shippingGroupId").to_owned();
-                                        let mut group=before.clone();
-                                        let label=groups.iter().find(|g|field(g,"id")==group)
-                                            .map(|g|field(g,"name")).unwrap_or("미지정");
-                                        group_ui.add_enabled_ui(editable&&!busy,|input|{
-                                            let width=input.available_width().max(1.0);
-                                            crate::dropdown::management_dropdown(
-                                                input,crate::dropdown::DropdownCaption::new(label,
-                                                    !groups.iter().any(|g|!group.is_empty()&&field(g,"id")==group)),width,true,|choices|{
-                                                    crate::dropdown::management_dropdown_option(
-                                                        choices,&mut group,String::new(),"미지정");
-                                                    for row in &groups{
-                                                        crate::dropdown::management_dropdown_option(
-                                                            choices,&mut group,field(row,"id").to_owned(),
-                                                            field(row,"name"));
-                                                    }
-                                                });
-                                        });
-                                        if group!=before{
-                                            draft["shippingGroupId"]=if group.is_empty(){
-                                                Value::Null
-                                            }else{json!(group)};
-                                        }
-                                    }
-                                );
-                                crate::popup::modal_labeled_row(
-                                    advanced,"출고지",|origin_ui|{
-                                        let before=field(&draft,"origin").to_owned();
-                                        let mut origin=before.clone();
-                                        origin_ui.add_enabled_ui(editable&&!busy,|input|{
-                                            let width=input.available_width().max(1.0);
-                                            crate::dropdown::management_dropdown(
-                                                input,if origin.is_empty(){"판매 경로 기본 출고지"}else if origin=="STORE"{store_label.as_str()}else if origin=="FACTORY"{factory_label.as_str()}else{
-                                                    origin_options.iter().find(|(id,_)|id==&before).map(|(_,label)|label.as_str()).unwrap_or(before.as_str())
-                                                },
-                                                width,true,|options|{
-                                                    crate::dropdown::management_dropdown_option(
-                                                        options,&mut origin,String::new(),"판매 경로 기본 출고지");
-                                                    crate::dropdown::management_dropdown_option(
-                                                        options,&mut origin,
-                                                        "FACTORY".into(),&factory_label);
-                                                    crate::dropdown::management_dropdown_option(
-                                                        options,&mut origin,
-                                                        "STORE".into(),&store_label);
-                                                    for (id,label) in &origin_options{
-                                                        crate::dropdown::management_dropdown_option(options,&mut origin,id.clone(),label);
-                                                    }
-                                                });
-                                        });
-                                        if origin!=before{draft["origin"]=json!(origin);}
-                                    }
-                                );
                                 if let Some(variant)=draft["variants"].as_array_mut()
                                     .and_then(|variants|variants.first_mut()){
                                     Self::detail_wide_text(
@@ -2863,7 +2933,7 @@ mod tests {
             .split("        self.selected=Some(draft.clone());").next().unwrap();
         assert!(!composition.contains("modal_header_with_workspace_gap("));
         assert!(composition.contains("crate::popup::modal_editor_workspace("));
-        assert!(composition.contains("workspace.body("));
+        assert!(composition.contains("workspace.fixed_body("));
         assert!(composition.contains("workspace.footer("));
         assert!(composition.contains("ModalEditorBodyGeometry::default()"));
         assert!(composition.contains("section_divider(body)"));

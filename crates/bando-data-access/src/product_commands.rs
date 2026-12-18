@@ -165,7 +165,7 @@ pub fn management_scope_token(state:&Value,domain:&str)->String{
     let keys:&[&str]=if domain=="categories"{
         &["id","category","categories","catalog","deletedAt","supersededBy"]
     }else{
-        &["id","shippingGroupId","origin","active","deletedAt","supersededBy"]
+        &["id","shippingGroupId","shippingGroupIdsByDispatchLocation","origin","active","deletedAt","supersededBy"]
     };
     let products=state["products"].as_array().into_iter().flatten().map(|p|{
         let mut row=serde_json::Map::new();
@@ -186,7 +186,7 @@ pub fn management_scope_token(state:&Value,domain:&str)->String{
 
 fn check_catalog_write_scope(before:&Value,action:&str,data:&Value,
     expected:u64,current:u64)->Result<(),String>{
-    if matches!(action,"set_price"|"change_product_sales_channels"){return Ok(());}
+    if matches!(action,"set_price"|"change_product_sales_channels"|"change_product_dispatch_location"){return Ok(());}
     if matches!(action,"change_category"|"delete_category"|"move_products_to_category"){
         if let Some(token)=data["expectedScope"].as_str(){
             if token!=management_scope_token(before,"categories"){
@@ -485,6 +485,52 @@ fn apply_product_sales_channel_changes(before:&Value,data:&Value)
     Ok((next,counts))
 }
 
+/// Batch edit just the default dispatch decision. Scope and all selected rows
+/// are validated against the latest snapshot inside the write transaction.
+fn apply_product_dispatch_location_changes(before:&Value,data:&Value)->Result<(Value,[usize;2]),String>{
+    let origin=data["dispatchLocationId"].as_str()
+        .ok_or("변경할 기본 출고지를 선택하세요.")?;
+    if !origin.is_empty()&&!crate::active_dispatch_location(before,origin){
+        return Err("사용 중인 출고지를 선택하세요.".into());
+    }
+    let requested=data["products"].as_array().filter(|rows|(1..=20_000).contains(&rows.len()))
+        .ok_or("변경할 상품을 1개 이상, 20,000개 이하로 선택하세요.")?;
+    let products=before["products"].as_array().ok_or("상품 목록을 확인하세요.")?;
+    let indexed:std::collections::HashMap<&str,usize>=products.iter().enumerate()
+        .filter_map(|(index,p)|p["id"].as_str().map(|id|(id,index))).collect();
+    let mut seen=std::collections::HashSet::new();
+    let mut changes=Vec::new();
+    let mut unchanged=0;
+    for request in requested{
+        let id=required(request,"productId")?;
+        let expected=request["expectedOrigin"].as_str()
+            .ok_or("기존 기본 출고지를 확인할 수 없습니다. 목록을 새로고침하세요.")?;
+        if !seen.insert(id){return Err("같은 상품이 두 번 선택됐습니다.".into());}
+        let index=*indexed.get(id).ok_or("선택한 상품을 찾을 수 없습니다. 목록을 새로고침하세요.")?;
+        let prior=&products[index];
+        if !crate::registered_product(prior){
+            return Err("삭제되었거나 등록되지 않은 상품은 변경할 수 없습니다.".into());
+        }
+        let actual=match prior.get("origin"){
+            None|Some(Value::Null)=>"",
+            Some(value)=>value.as_str().ok_or("상품에 저장된 기본 출고지를 확인하세요.")?,
+        };
+        if actual==origin{unchanged+=1;continue;}
+        if actual!=expected{
+            return Err("선택한 상품의 기본 출고지가 바뀌었습니다. 목록을 새로고침하세요.".into());
+        }
+        changes.push(index);
+    }
+    let mut next=before.clone();
+    let at=chrono::Utc::now().to_rfc3339();
+    for index in &changes{
+        let product=&mut next["products"][*index];
+        product["origin"]=json!(origin);
+        product["updatedAt"]=json!(at);
+    }
+    Ok((next,[changes.len(),unchanged]))
+}
+
 pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,String>{
     let expected=request.get("expectedRevision").and_then(Value::as_u64)
         .ok_or("상품 변경 비교 리비전이 없습니다.")?;
@@ -497,6 +543,7 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
     if !crate::supported_relational_version(version){return Err("지원하지 않는 운영 DB 버전입니다.".into());}
     let data=request.get("data").ok_or("상품 변경 입력이 없습니다.")?;
     let mut channel_result=None;
+    let mut dispatch_result=None;
     let mutate=|before:&Value|->Result<Option<Value>,String>{
     let current=before["revision"].as_u64().ok_or("운영 DB revision 오류")?;
     check_catalog_write_scope(before,action,data,expected,current)?;
@@ -568,6 +615,12 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
         "change_product_sales_channels"=>{
             let (candidate,counts)=apply_product_sales_channel_changes(before,data)?;
             channel_result=Some(json!({"changed":counts[0],"unchanged":counts[1],"operation":data["operation"]}));
+            candidate
+        }
+        "change_product_dispatch_location"=>{
+            let (candidate,counts)=apply_product_dispatch_location_changes(before,data)?;
+            dispatch_result=Some(json!({"changed":counts[0],"unchanged":counts[1],
+                "dispatchLocationId":data["dispatchLocationId"]}));
             candidate
         }
         "upsert_product"=>{
@@ -746,13 +799,14 @@ pub fn patch_product_v2(conn:&mut Connection, request:&Value)->Result<Value,Stri
         crate::storage::update_v2_brand_delete(conn,mutate)
     }else if matches!(action,"move_products_to_category"|"change_category"|"delete_category"){
         crate::storage::update_v2_category_change(conn,mutate)
-    }else if action=="change_product_sales_channels"{
+    }else if matches!(action,"change_product_sales_channels"|"change_product_dispatch_location"){
         crate::storage::update_v2_entity_with_color_policy(conn,true,false,mutate)
     }else{
         crate::storage::update_v2_entity_if_changed(conn,true,mutate)
     }?;
     // Result metadata is returned only after commit; never stored in the snapshot.
     if let Some(result)=channel_result{saved["productSalesChannelResult"]=result;}
+    if let Some(result)=dispatch_result{saved["productDispatchLocationResult"]=result;}
     Ok(saved)
 }
 
@@ -800,6 +854,104 @@ mod drag_write_replay_tests{
             "changes":before["products"].as_array().unwrap().iter().map(|p|
                 json!({"expectedEntity":p,"source":"a","target":"b"})).collect::<Vec<_>>()
         }})
+    }
+    fn dispatch_fixture()->Connection{
+        let conn=fixture();
+        let raw:String=conn.query_row("SELECT payload FROM app_state WHERE id=1",[],|row|row.get(0)).unwrap();
+        let mut root:Value=serde_json::from_str(&raw).unwrap();
+        root["settings"]["dispatchLocations"]=json!([
+            {"id":"FACTORY","name":"Factory","mode":"REQUEST","active":true},
+            {"id":"branch","name":"Branch","mode":"DIRECT","active":true},
+            {"id":"retired","name":"Retired","mode":"DIRECT","active":false}
+        ]);
+        root["settings"]["salesChannels"]=json!([{"id":"web","name":"Web","active":true}]);
+        root["shipping"]=json!({"groups":[
+            {"id":"factory-package","dispatchLocationId":"FACTORY"},
+            {"id":"branch-package","dispatchLocationId":"branch"}
+        ],"productRules":{},"productHistory":{},"combinations":[]});
+        conn.execute("UPDATE app_state SET payload=?1 WHERE id=1",[root.to_string()]).unwrap();
+        for id in ["p1","p2"]{
+            let raw:String=conn.query_row("SELECT payload FROM core_products WHERE id=?1",[id],|row|row.get(0)).unwrap();
+            let mut product:Value=serde_json::from_str(&raw).unwrap();
+            product["salesChannelIds"]=json!(["web"]);
+            product["shippingGroupIdsByDispatchLocation"]=json!({"FACTORY":"factory-package","branch":"branch-package"});
+            conn.execute("UPDATE core_products SET payload=?1 WHERE id=?2",
+                rusqlite::params![product.to_string(),id]).unwrap();
+        }
+        conn
+    }
+    fn dispatch_request(target:&str,expected:&str)->Value{
+        json!({"expectedRevision":7,"action":"change_product_dispatch_location","data":{
+            "dispatchLocationId":target,"products":[
+                {"productId":"p1","expectedOrigin":expected},
+                {"productId":"p2","expectedOrigin":expected}
+            ]
+        }})
+    }
+    #[test]
+    fn dispatch_location_batch_keeps_channels_groups_prices_and_explicit_channel_default(){
+        let mut conn=dispatch_fixture();
+        let before=crate::read_v2_snapshot(&conn).unwrap();
+        let request=dispatch_request("branch","FACTORY");
+        let saved=patch_product_v2(&mut conn,&request).unwrap();
+        assert_eq!(saved["revision"],8);
+        assert_eq!(saved["productDispatchLocationResult"],json!({"changed":2,"unchanged":0,"dispatchLocationId":"branch"}));
+        let persisted=crate::read_v2_snapshot(&conn).unwrap();
+        assert!(persisted.get("productDispatchLocationResult").is_none());
+        assert_eq!(persisted["shipping"],before["shipping"]);
+        for (after,prior) in persisted["products"].as_array().unwrap().iter().zip(before["products"].as_array().unwrap()){
+            assert_eq!(after["origin"],"branch");
+            for key in ["salesChannelIds","shippingGroupIdsByDispatchLocation","variants","priceHistory","categories","active"]{
+                assert_eq!(after[key],prior[key],"{key} changed");
+            }
+        }
+        let committed=count(&conn);
+        let replay=patch_product_v2(&mut conn,&request).unwrap();
+        assert_eq!(replay["revision"],8);
+        assert_eq!(replay["productDispatchLocationResult"]["unchanged"],2);
+        assert_eq!(count(&conn),committed);
+        let cleared=patch_product_v2(&mut conn,&dispatch_request("","branch")).unwrap();
+        assert_eq!(cleared["revision"],9);
+        for product in cleared["products"].as_array().unwrap(){
+            assert_eq!(product["origin"],"");
+            assert_eq!(product["salesChannelIds"],json!(["web"]));
+            assert_eq!(product["shippingGroupIdsByDispatchLocation"],json!({"FACTORY":"factory-package","branch":"branch-package"}));
+        }
+    }
+    #[test]
+    fn dispatch_location_batch_rolls_back_all_rows_on_stale_invalid_or_duplicate_selection(){
+        let mut conn=dispatch_fixture();
+        let before=crate::read_v2_snapshot(&conn).unwrap();
+        let original=count(&conn);
+        let valid=dispatch_request("branch","FACTORY");
+        let mut stale=valid.clone();
+        stale["data"]["products"][1]["expectedOrigin"]=json!("");
+        let mut missing=valid.clone();
+        missing["data"]["products"][1]["productId"]=json!("absent");
+        let mut duplicate=valid.clone();
+        duplicate["data"]["products"][1]=duplicate["data"]["products"][0].clone();
+        let mut omitted=valid.clone();
+        omitted["data"]["products"][1].as_object_mut().unwrap().remove("expectedOrigin");
+        for rejected in [stale,missing,duplicate,omitted,dispatch_request("retired","FACTORY"),dispatch_request("missing","FACTORY")]{
+            assert!(patch_product_v2(&mut conn,&rejected).is_err());
+            assert_eq!(crate::read_v2_snapshot(&conn).unwrap(),before);
+            assert_eq!(count(&conn),original);
+        }
+    }
+    #[test]
+    fn dispatch_location_and_sales_channel_batches_do_not_erase_each_other(){
+        let mut conn=dispatch_fixture();
+        let remove=json!({"expectedRevision":7,"action":"change_product_sales_channels","data":{
+            "salesChannelId":"web","operation":"remove",
+            "products":[{"productId":"p2","expectedLinked":true}]
+        }});
+        let first=patch_product_v2(&mut conn,&remove).unwrap();
+        assert_eq!(first["revision"],8);
+        let second=patch_product_v2(&mut conn,&dispatch_request("branch","FACTORY")).unwrap();
+        assert_eq!(second["revision"],9);
+        assert_eq!(second["products"][0]["salesChannelIds"],json!(["web"]));
+        assert_eq!(second["products"][1]["salesChannelIds"],json!([]));
+        assert!(second["products"].as_array().unwrap().iter().all(|p|p["origin"]=="branch"));
     }
     #[test]
     fn archive_product_detaches_model_group_atomically_in_sqlite(){

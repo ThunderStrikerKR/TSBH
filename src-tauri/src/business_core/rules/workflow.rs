@@ -2372,7 +2372,12 @@ pub(super) fn apply(payload:&Value)->Result<Value,String> {
                     let product=find_by_id(field(&state,"products"),pid);
                     json!({"productId":field(item,"productId"),
                         "variantId":field(item,"variantId"),"quantity":field(item,"quantity"),
-                        "shippingGroupId":product.and_then(|p|p.get("shippingGroupId"))})
+                        "shippingGroupId":if let Some(group)=basis_versions[format!("assignment:{pid}")].as_str(){
+                            (group!="individual"&&!group.is_empty()).then_some(group)
+                        }else{
+                            product.map(|p|super::shipping::shipping_group_id_at(p,&state["shipping"],origin))
+                                .filter(|id|!id.is_empty())
+                        }})
                 }).collect::<Vec<_>>();
                 let record=json!({"id":delivery_id,"shipmentId":shipment_id,
                     "recipientId":field(&ship,"recipientId"),
