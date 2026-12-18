@@ -20,13 +20,16 @@ pub(crate) fn freight_target_catalog(state:&Value,order:&Value)->Value{
         .filter(|product|used.contains(text(product,"id")))
         .map(|product|json!({
             "id":product["id"],"name":product["name"],"shippingGroupId":product["shippingGroupId"],
+            "shippingGroupIdsByDispatchLocation":product["shippingGroupIdsByDispatchLocation"],
             "deletedAt":product["deletedAt"],"active":product["active"],"supersededBy":product["supersededBy"]
         })).collect::<Vec<_>>();
     let groups_used:std::collections::HashSet<&str>=products.iter()
-        .map(|product|text(product,"shippingGroupId")).filter(|id|!id.is_empty()).collect();
+        .flat_map(|product|std::iter::once(text(product,"shippingGroupId")).chain(
+            product["shippingGroupIdsByDispatchLocation"].as_object().into_iter().flat_map(|m|m.values().filter_map(Value::as_str))))
+        .filter(|id|!id.is_empty()).collect();
     let groups=state["shipping"]["groups"].as_array().into_iter().flatten()
         .filter(|group|groups_used.contains(text(group,"id")))
-        .map(|group|json!({"id":group["id"],"name":group["name"],"deletedAt":group["deletedAt"]}))
+        .map(|group|json!({"id":group["id"],"name":group["name"],"deletedAt":group["deletedAt"],"dispatchLocationId":group["dispatchLocationId"]}))
         .collect::<Vec<_>>();
     json!({"products":products,"shipping":{"groups":groups}})
 }
@@ -43,14 +46,25 @@ pub(crate) fn freight_rate_targets(state:&Value,recipient:&Value,origins:&[&str]
         if pid.is_empty(){continue;}
         let Some(product)=products.iter().find(|p|text(p,"id")==pid&&
             p["deletedAt"].is_null()&&p["active"]!=false&&p["supersededBy"].is_null())else{continue};
-        let gid=text(product,"shippingGroupId");
+        let origin=text(item,"origin");
+        let scoped=bando_data_access::shipping_group_id_at(product,&state["shipping"],origin);
+        // A missing legacy group id was historically suppressed instead of
+        // offering an unrelated default freight edit.
+        let stale_legacy=scoped.is_empty()&&matches!(origin,""|"FACTORY")&&
+            !product["shippingGroupIdsByDispatchLocation"].get("FACTORY").is_some()&&
+            !text(product,"shippingGroupId").is_empty()&&
+            !state["shipping"]["groups"].as_array().into_iter().flatten().any(|g|text(g,"id")==text(product,"shippingGroupId"));
+        if stale_legacy{continue;}
+        let gid=scoped;
         let name=if gid.is_empty(){text(product,"name")}else{
             let Some(group)=state["shipping"]["groups"].as_array().and_then(|groups|
                 groups.iter().find(|g|text(g,"id")==gid&&g["deletedAt"].is_null()))else{continue};
             text(group,"name")
         };
-        if seen.insert((!gid.is_empty(),if gid.is_empty(){pid}else{gid})){
-            targets.push(json!({"productId":pid,"groupId":gid,"name":name}));
+        if seen.insert((origin,!gid.is_empty(),if gid.is_empty(){pid}else{gid})){
+            let mut target=json!({"productId":pid,"groupId":gid,"name":name});
+            if !origin.is_empty(){target["origin"]=json!(origin);}
+            targets.push(target);
         }
     }
     targets
@@ -91,9 +105,9 @@ fn freight_rate_targets_deduplicate_groups_and_respect_origin_and_identity(){
         {"id":"i4","productId":"p4","origin":"FACTORY"}
     ]});
     let factory=freight_rate_targets(&state,&recipient,&["FACTORY"],None);
-    assert_eq!(factory,vec![json!({"productId":"p1","groupId":"g","name":"그룹"})]);
+    assert_eq!(factory,vec![json!({"productId":"p1","groupId":"g","name":"그룹","origin":"FACTORY"})]);
     let store=freight_rate_targets(&state,&recipient,&["STORE"],None);
-    assert_eq!(store,vec![json!({"productId":"p3","groupId":"","name":"C"})]);
+    assert_eq!(store,vec![json!({"productId":"p3","groupId":"","name":"C","origin":"STORE"})]);
     assert!(freight_rate_targets(&state,&recipient,&["FACTORY"],Some("i3")).is_empty());
 }
 
@@ -111,7 +125,7 @@ fn compact_freight_catalog_preserves_existing_target_resolution(){
         {"id":"unrelated","name":"unrelated"}
     ],"shipping":{"groups":[
         {"id":"g","name":"그룹","current":{"fees":{"1":3000}},"history":[{}]},
-        {"id":"deleted-group","name":"삭제","deletedAt":"yesterday"},
+        {"id":"deleted-group","name":"삭제","deletedAt":"yesterday","dispatchLocationId":"STORE"},
         {"id":"unrelated-group","name":"무관"}
     ],"combinations":[{}]},"clients":[{}],"settings":{}});
     let recipient=json!({"items":[

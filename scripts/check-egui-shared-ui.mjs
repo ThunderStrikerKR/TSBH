@@ -1427,6 +1427,11 @@ function compositionAdmissionSelfTest(){
 }
 
 const compositeContracts = {
+  "freight_manager.rs:show_combination_modal":reviewedComposition({
+    "popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1,".body_region":1
+  },"modal"),
+  "freight_manager.rs:show_combination_detail":reviewedComposition({"table::registry_table_reserved_rows_with_budget":1}),
+  "freight_manager.rs:show_basis_management":reviewedComposition({"table::registry_table_reserved_rows_with_budget":1}),
   "dropdown/mod.rs:management_input_suggestions":{"scrollbar::fixed_result_viewport":1},
   "ui_layout.rs:fixed_row":{"geometry::fixed_detached_row":1},
   "ui_layout.rs:fixed_result_viewport":{"scrollbar::fixed_result_viewport":1},
@@ -3828,7 +3833,7 @@ function auditSectionTitle(source,file){
   const tokens=productionTokens(source),v=tokens.map(t=>t.v),code=tokens.map(t=>t.literal??t.v);
   const hits=[],flag=rule=>hits.push({line:1,rule:"section title ownership: "+rule});
   const allowed={"typography.rs":1,"card/mod.rs":2,"settings_layout.rs":1,
-    "freight_manager.rs":3,"order_history_detail.rs":2,"daily_settlement_manager.rs":2,
+    "freight_manager.rs":2,"order_history_detail.rs":2,"daily_settlement_manager.rs":2,
     "automatic_message_manager.rs":6,"excel_manager.rs":1,"navigation.rs":1};
   const count=name=>v.filter(t=>t===name).length;
   if(count("section_heading")!==(allowed[file]??0))flag("unreviewed bare section text role");

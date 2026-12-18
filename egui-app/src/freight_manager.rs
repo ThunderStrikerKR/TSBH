@@ -22,7 +22,7 @@ use std::sync::{
 // Temporary presentation-only switch. Keep shipping.groups[*].history
 // writes and archived records intact until the user chooses the final UI.
 /// Display the persisted global basis start in Korea business dates.
-fn freight_basis_label(shipping:&Value)->String{
+fn freight_basis_date(shipping:&Value)->Option<String>{
     let epoch=shipping["epoch"].as_i64().unwrap_or(1).to_string();
     let stored=shipping["basisStartedAtByEpoch"].get(&epoch);
     let at=match stored{
@@ -30,10 +30,11 @@ fn freight_basis_label(shipping:&Value)->String{
         Some(value)=>value.as_str(),
         None=>None,
     };
-    let date=at.and_then(|at|chrono::DateTime::parse_from_rfc3339(at).ok())
-        .map(|at|at.with_timezone(&chrono::FixedOffset::east_opt(9*3600).expect("KST"))
-            .format("%Y_%m_%d").to_string());
-    format!("운임_기준_시작일_{}",date.as_deref().unwrap_or("미확인"))
+    at.and_then(|at|freight_korea_datetime(at,"%Y.%m.%d"))
+}
+fn freight_basis_label(shipping:&Value)->String{
+    format!("운임_기준_시작일_{}",freight_basis_date(shipping)
+        .map(|date|date.replace('.',"_")).as_deref().unwrap_or("미확인"))
 }
 
 #[cfg(test)]
@@ -243,6 +244,45 @@ fn as_fee(value: &Value) -> String {
     value.as_i64().map(crate::display_format::display_won)
         .unwrap_or_else(|| "미등록".to_owned())
 }
+fn combination_contents(record:&Value,products:&[Value])->Option<Vec<Vec<String>>>{
+    let (origin,parts)=text(record,"key").split_once('|')?;
+    if origin.is_empty(){return None;}
+    let mut result=Vec::new();
+    for part in parts.split('|'){
+        let (sku,count)=part.rsplit_once(':')?;
+        let (pid,vid)=sku.split_once('@')?;
+        let quantity=count.parse::<i64>().ok().filter(|n|*n!=0)?;
+        if pid.is_empty()||vid.is_empty()||vid.contains('@'){return None;}
+        let label=products.iter().find(|p|text(p,"id")==pid)
+            .map(|p|{
+                let name=text(p,"name").trim();
+                let option=rows(&p["variants"]).iter().find(|v|text(v,"id")==vid)
+                    .map(|v|variant_label(p,v)).unwrap_or_default();
+                match (name.is_empty(),option.is_empty()){
+                    (false,false)=>format!("{name} / {option}"),
+                    (false,true)=>name.to_owned(),
+                    _=>"상품명 미확인".to_owned(),
+                }
+            }).unwrap_or_else(||"등록 상품을 찾을 수 없음".to_owned());
+        result.push(vec![label,format!("{quantity}개")]);
+    }
+    Some(result)
+}
+
+fn combination_status(current:Option<bool>)->&'static str{
+    match current{
+        Some(true)=>"자동 운임 추천에 사용 가능",
+        Some(false)=>"과거 이력",
+        None=>"운임 기준 조회 중",
+    }
+}
+
+fn freight_korea_datetime(value:&str,format:&str)->Option<String>{
+    chrono::DateTime::parse_from_rfc3339(value).ok().map(|date|
+        date.with_timezone(&chrono::FixedOffset::east_opt(9*3600).expect("KST"))
+            .format(format).to_string())
+}
+
 fn group_name<'a>(groups: &'a [Value], id: &str) -> &'a str {
     groups.iter().find(|g| active(g) && text(g, "id") == id)
         .map(|g| text(g, "name")).unwrap_or("그룹 미지정")
@@ -295,10 +335,15 @@ fn rate_editor_members(
     let group_id=group_id?;
     let state=state?;
     Some(cache.get(group_id.to_owned(),||{
-        let products=rows(&state["products"]).iter()
-            .filter(|product|text(product,"shippingGroupId")==group_id&&registered_product(product))
-            .collect::<Vec<_>>();
-        group_product_labels(&products).remove(group_id).unwrap_or_default()
+        let shipping=&state["shipping"];
+        let Some(group)=rows(&shipping["groups"]).iter().find(|g|text(g,"id")==group_id&&active(g))else{return Vec::new();};
+        let origin=bando_data_access::shipping_group_origin(group);
+        let products=rows(&state["products"]).iter().filter(|product|registered_product(product)&&
+            bando_data_access::shipping_group_id_at(product,shipping,origin)==group_id)
+            .map(|product|{
+                let mut projected=product.clone(); projected["shippingGroupId"]=json!(group_id); projected
+            }).collect::<Vec<_>>();
+        group_product_labels(&products.iter().collect::<Vec<_>>()).remove(group_id).unwrap_or_default()
     }))
 }
 
@@ -559,13 +604,12 @@ pub struct FreightManager {
     bulk_group: Option<String>,
     bulk_feedback: Option<String>,
     new_name: String,
-    new_group_origin:String,
+    dispatch_location:String,
     create_group_open: bool,
     delete_target: Option<String>,
     rate_editor: Option<RateEditor>,
     basis_target: Option<Option<String>>,
     amount_editor: Option<AmountTariffEditor>,
-    amount_registry_open:bool,
     exception_target: Option<(String,String)>,
     product_reset_target: Option<String>,
     requested_tab: Option<FreightTab>,
@@ -573,7 +617,7 @@ pub struct FreightManager {
     refresh_job: crate::screen_refresh::ReadRefresh<(Value,Value)>,
     deferred_refresh: Option<(Value,Value)>,
     state: Option<Value>,
-    display_cache:crate::screen_refresh::ViewProjectionCache<(),(Vec<Value>,Vec<usize>,ProductCategoryPaths,usize)>,
+    display_cache:crate::screen_refresh::ViewProjectionCache<String,(Vec<Value>,Vec<Value>,ProductCategoryPaths,usize)>,
     rate_members_cache:crate::screen_refresh::ViewProjectionCache<String,Vec<String>>,
     assignment_cache:crate::screen_refresh::ViewProjectionCache<(String,String,Option<FreightSort>),Vec<usize>>,
     projection: Option<Value>,
@@ -684,12 +728,12 @@ impl FreightManager {
             bulk_group: None,
             bulk_feedback: None,
             new_name: String::new(),
-            new_group_origin:String::new(),
+            dispatch_location:"FACTORY".into(),
             create_group_open: false,
             delete_target: None,
             rate_editor: None,
             basis_target: None,
-            amount_editor: None,amount_registry_open:false,
+            amount_editor: None,
             exception_target: None,
             product_reset_target: None,
             requested_tab: None,
@@ -717,7 +761,8 @@ impl FreightManager {
         let pid=text(target,"productId");
         let product=rows(&state["products"]).iter().find(|p|text(p,"id")==pid&&bando_data_access::selectable_product(p))
             .ok_or("상품을 찾을 수 없습니다. 확인할 내용을 다시 확인하세요.")?;
-        let gid=text(product,"shippingGroupId");
+        let origin=target["origin"].as_str().unwrap_or_else(||text(product,"origin"));
+        let gid=bando_data_access::shipping_group_id_at(product,&state["shipping"],origin);
         if gid!=text(target,"groupId"){
             return Err("배송 그룹 소속이 변경되었습니다. 확인할 내용을 다시 확인하세요.".into());
         }
@@ -749,7 +794,7 @@ impl FreightManager {
         let Some(products)=state["products"].as_array() else {return updates;};
         for (id,group) in &self.pending {
             if let Some(product)=products.iter().find(|p|text(p,"id")==id.as_str()){
-                if text(product,"shippingGroupId")!=group.as_str(){
+                if bando_data_access::shipping_group_id_at(product,&state["shipping"],&self.dispatch_location)!=group.as_str(){
                     updates.insert(id.clone(),json!(group));
                 }
             }
@@ -768,7 +813,7 @@ impl FreightManager {
                 !self.pending_changes().is_empty())
     }
     fn has_other_modal(&self)->bool{
-        self.create_group_open || self.amount_registry_open || self.amount_editor.is_some() ||
+        self.create_group_open || self.amount_editor.is_some() ||
             self.delete_target.is_some() || self.basis_target.is_some() ||
             self.exception_target.is_some() ||
             self.product_reset_target.is_some()
@@ -806,7 +851,7 @@ impl FreightManager {
         self.rate_editor=None;
         self.delete_target=None;
         self.basis_target=None;
-        self.amount_editor=None;self.amount_registry_open=false;
+        self.amount_editor=None;
         self.exception_target=None;
         self.product_reset_target=None;
         self.requested_tab=None;
@@ -907,7 +952,7 @@ impl FreightManager {
                         match action.as_str(){
                             "create_group"=>{
                                 self.new_name.clear();
-                                self.new_group_origin.clear();
+
                                 self.create_group_open=false;
                             },
                             "delete_group"=>{self.delete_target=None;self.rate_editor=None;},
@@ -966,6 +1011,9 @@ impl FreightManager {
         if self.refresh_job.required() || self.write_receiver.is_some() || !self.gateway.shipping_write_enabled(){
             return;
         }
+        if matches!(action.as_str(),"assign_products"|"create_group"){
+            data["dispatchLocationId"]=json!(self.dispatch_location);
+        }
         crate::floating_notice::dispatch_pointer(&ctx,"freight.action");
         let Some(revision)=self.state.as_ref()
             .and_then(|s|s["revision"].as_u64()) else {
@@ -991,6 +1039,7 @@ impl FreightManager {
 
     pub fn show_page(&mut self, ui: &mut Ui) {
         let page_origin_y=ui.cursor().top();
+        let work_area=ui.max_rect().intersect(ui.clip_rect());
         // Non-floating, always legible scrollbar geometry for every freight
         // management tab. This is scoped to the freight page, not global nav.
         crate::scrollbar::apply_management_scroll_role(ui,crate::scrollbar::ManagementScrollRole::Standard);
@@ -1017,7 +1066,7 @@ impl FreightManager {
             (FreightTab::LABELS[3], self.tab == FreightTab::Basis, true),
         ],|heading|{
             settings_help::icon(heading,"운임 관리");
-            if let Some(state)=self.state.as_ref(){
+            if let Some(state)=self.state.as_ref().filter(|_|self.tab!=FreightTab::Basis){
                 heading.with_layout(egui::Layout::right_to_left(egui::Align::Center),|right|{
                     right.label(typography::caption(&freight_basis_label(&state["shipping"])));
                 });
@@ -1037,9 +1086,40 @@ impl FreightManager {
             }
         }
         self.sync_tab_navigation();
+        if matches!(self.tab,FreightTab::Groups|FreightTab::Rates){
+            let options=self.state.as_ref().map(freight_dispatch_locations).unwrap_or_default();
+            if !options.iter().any(|(id,_)|id==&self.dispatch_location)&&!options.is_empty(){
+                self.dispatch_location=options[0].0.clone();
+            }
+            let old=self.dispatch_location.clone();
+            let caption=options.iter().find(|(id,_)|id==&old).map(|(_,name)|name.as_str()).unwrap_or("출고지");
+            let can_switch=options.len()>1&&self.write_receiver.is_none()&&self.pending.is_empty()&&
+                !self.create_group_open&&self.rate_editor.is_none()&&self.delete_target.is_none()&&
+                self.product_reset_target.is_none()&&!self.refresh_job.required();
+            crate::ui_layout::management_top_content(ui,|row|{
+                crate::dropdown::management_dropdown(row,caption,theme::MANAGEMENT_FILTER_DROPDOWN_WIDTH,
+                    can_switch,|choices|{
+                        for (id,name) in &options {
+                            crate::dropdown::management_dropdown_option(choices,&mut self.dispatch_location,id.clone(),name);
+                        }
+                    });
+            });
+            if old!=self.dispatch_location{
+                self.selected.clear();
+                self.bulk_group=None;
+                self.bulk_feedback=None;
+                self.group_filter.clear();
+                self.assignment_cache.invalidate();
+            }
+        }
         ui.push_id(("freight-navigation",self.tab as usize,self.tab_snapshots.epoch(self.tab as usize)),|ui|{
         let (Some(state), Some(projection)) = (self.state.as_ref(), self.projection.as_ref())
         else {
+            if self.tab==FreightTab::Basis{
+                ui.add_space(theme::SPACE_12);
+                crate::card::management_pending_primary_card(ui);
+                return;
+            }
             // Initial loading/error state gets the SAME four KPI footprints
             // and principal-card top edge; only the real table contents await
             // the native state/projection. Never represent missing data as 0.
@@ -1058,43 +1138,48 @@ impl FreightManager {
             crate::card::management_pending_primary_card(ui);
             return;
         };
-        let display=self.display_cache.get((),||{
-            let groups:Vec<Value>=rows(&state["shipping"]["groups"]).iter().filter(|g|active(g)).cloned().collect();
-            let indices:Vec<usize>=rows(&state["products"]).iter().enumerate()
-                .filter(|(_,p)|registered_product(p)).map(|(i,_)|i).collect();
-            let products:Vec<&Value>=indices.iter().map(|&i|&rows(&state["products"])[i]).collect();
+        let display=self.display_cache.get(self.dispatch_location.clone(),||{
+            let shipping=&state["shipping"];
+            let groups:Vec<Value>=rows(&shipping["groups"]).iter().filter(|g|active(g)&&
+                bando_data_access::shipping_group_origin(g)==self.dispatch_location).cloned().collect();
+            // A view of the selected location, never a catalog write.
+            let catalog:Vec<Value>=rows(&state["products"]).iter().filter(|p|registered_product(p))
+                .map(|p|{
+                    let mut projected=p.clone();
+                    projected["shippingGroupId"]=json!(bando_data_access::shipping_group_id_at(p,shipping,&self.dispatch_location));
+                    projected
+                }).collect();
+            let products:Vec<&Value>=catalog.iter().collect();
             let category_paths=ProductCategoryPaths::new(state,&products);
             let group_ids:HashSet<&str>=groups.iter().map(|g|text(g,"id")).collect();
             let assigned=products.iter().filter(|p|{
                 let id=text(p,"shippingGroupId");
                 !id.is_empty()&&group_ids.contains(id)
             }).count();
-            (groups,indices,category_paths,assigned)
+            (groups,catalog,category_paths,assigned)
         });
         let groups=&display.0;
-        let products:Vec<&Value>=display.1.iter().map(|&i|&rows(&state["products"])[i]).collect();
+        let products:Vec<&Value>=display.1.iter().collect();
         let category_paths=&display.2;
         let assigned=display.3;
         let shipping=&state["shipping"];
-        // KPI cards follow the same 16pt content guide as the page heading
-        // and sub-tabs. Their individual 228pt widths and 8pt gaps stay intact.
-        // On narrow panes the four complete cards still wrap, never compress.
-        crate::ui_layout::management_top_content(ui,|top|{
-            top.horizontal_wrapped(|strip|{
-                crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
-                summary(strip,"등록 상품",products.len());
-                summary(strip,"그룹 지정 완료",assigned);
-                summary(strip,"그룹 미지정",products.len()-assigned);
-                summary(strip,"배송 그룹",groups.len());
+        if self.tab!=FreightTab::Basis{
+            crate::ui_layout::management_top_content(ui,|top|{
+                top.horizontal_wrapped(|strip|{
+                    crate::ui_layout::apply_spacing_role(strip,crate::ui_layout::SpacingRole::SummaryStrip);
+                    summary(strip,"등록 상품",products.len());
+                    summary(strip,"그룹 지정 완료",assigned);
+                    summary(strip,"그룹 미지정",products.len()-assigned);
+                    summary(strip,"배송 그룹",groups.len());
+                });
             });
-        });
-        // One 12pt boundary between the stats strip and the next section.
-        // show_groups() must not add a second top margin on top of this.
-        ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
-        // Keep the approved Freight Assignment as the layout reference,
-        // including when the four KPIs wrap in narrower workspaces.
-        crate::card::align_management_primary_card(ui,page_origin_y);
-        let enabled=self.gateway.shipping_write_enabled()&&!self.refresh_job.required()&&self.write_receiver.is_none();
+            ui.add_space(theme::MANAGEMENT_AUXILIARY_BODY_GAP);
+            crate::card::align_management_primary_card(ui,page_origin_y);
+        }else{
+            ui.add_space(theme::SPACE_12);
+        }
+        let enabled=self.gateway.shipping_write_enabled()&&!self.refresh_job.required()&&self.write_receiver.is_none()&&
+            (!matches!(self.tab,FreightTab::Groups|FreightTab::Rates)||bando_data_access::active_dispatch_location(state,&self.dispatch_location));
         let mut action:Option<(String,Value)>=None;
         // The assignment tab owns its own scrollable *rows*. Do not wrap
         // the heading in a second page-wide vertical scroll, which previously
@@ -1107,7 +1192,7 @@ impl FreightManager {
                 &mut self.bulk_group, &mut self.bulk_feedback,
                 &mut self.rate_editor, &mut self.product_reset_target,
                 &mut self.error, &self.gateway, &projection["productViews"],
-                enabled, &mut action
+                &self.dispatch_location,enabled, &mut action
             );
         }else{
             match self.tab {
@@ -1142,8 +1227,8 @@ impl FreightManager {
                     }
                 }
                 FreightTab::Basis => Self::show_basis_management(
-                    ui,shipping,enabled&&!self.amount_registry_open&&self.amount_editor.is_none(),&mut self.basis_target,
-                    &mut self.amount_registry_open
+                    ui,shipping,enabled&&self.amount_editor.is_none()&&self.basis_target.is_none(),
+                    &mut self.basis_target,&mut self.amount_editor
                 ),
                 FreightTab::Groups => {}
             }
@@ -1158,42 +1243,25 @@ impl FreightManager {
             let mut close_product_reset=false;
             if self.tab==FreightTab::Rates && self.create_group_open {
                 crate::popup::modal_backdrop(ctx,"freight-create-backdrop",false);
-                let locations=rows(&state["settings"]["dispatchLocations"]);
-                let decision=if locations.is_empty(){
-                    crate::popup::show_name_confirmation_with_cancel(
-                        ctx,area,"freight-create","배송 그룹 추가",
-                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled
-                    )
-                }else{
-                    let selected=&mut self.new_group_origin;
-                    crate::popup::show_name_confirmation_with_fields(
-                        ctx,area,"freight-create","배송 그룹 추가",
-                        "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled,&["출고지"],|body|{
-                            let preview=if selected.is_empty(){"기존 출고지 공통".to_owned()}
-                                else{crate::display_format::dispatch_location_label(&state["settings"],selected)};
-                            crate::popup::modal_labeled_row(body,"출고지",|line|{
-                                let width=line.available_width();
-                                crate::dropdown::management_dropdown(line,preview.as_str(),width,enabled,|menu|{
-                                    crate::dropdown::management_dropdown_option(menu,selected,String::new(),"기존 출고지 공통");
-                                    for location in locations{
-                                        if location["active"]==false{continue;}
-                                        crate::dropdown::management_dropdown_option(menu,selected,text(location,"id").to_owned(),text(location,"name"));
-                                    }
-                                });
-                            });
-                        }
-                    )
-                };
+                let origin=crate::display_format::dispatch_location_label(&state["settings"],&self.dispatch_location);
+                let decision=crate::popup::show_name_confirmation_with_fields(
+                    ctx,area,"freight-create","배송 그룹 추가",
+                    "배송 그룹명",&mut self.new_name,"그룹 이름 입력","배송 그룹 추가",self.write_receiver.is_none(),enabled,&["출고지"],|body|{
+                        crate::popup::modal_labeled_row(body,"출고지",|row|{
+                            row.label(typography::body(&origin));
+                        });
+                    }
+                );
                 match decision{
                     crate::popup::ConfirmDecision::Cancel=>close_create=true,
                     crate::popup::ConfirmDecision::Confirm=>action=Some(("create_group".into(),json!({
-                        "name":self.new_name.trim(),"dispatchLocationId":self.new_group_origin
+                        "name":self.new_name.trim()
                     }))),
                     crate::popup::ConfirmDecision::Pending=>{}
                 }
             }else if let Some(id)=self.delete_target.as_ref(){
                 let affected=products.iter().copied().filter(|p|
-                    text(p,"shippingGroupId")==id.as_str()).collect::<Vec<_>>();
+                    bando_data_access::shipping_group_id_at(p,shipping,&self.dispatch_location)==id.as_str()).collect::<Vec<_>>();
                 let name=group_name(&groups,id);
                 crate::popup::modal_backdrop(ctx,"freight-delete-backdrop",false);
                 let decision=crate::popup::show_delete_confirmation(
@@ -1271,7 +1339,7 @@ impl FreightManager {
             if close_create{
                 self.create_group_open=false;
                 self.new_name.clear();
-                self.new_group_origin.clear();
+
             }
             if close_delete{self.delete_target=None;}
             if close_product_reset{self.product_reset_target=None;}
@@ -1320,70 +1388,19 @@ impl FreightManager {
             if close_editor{self.rate_editor=None;}
             if close_basis{self.basis_target=None;}
         }
-        if self.tab==FreightTab::Basis&&self.amount_registry_open{
-            if Self::show_amount_registry(ui.ctx(),ui.max_rect(),Some(state),&mut self.amount_editor,&[],
-                enabled,self.write_receiver.is_some(),self.error.as_deref(),&mut action){
-                self.amount_registry_open=false;
-            }
+        if self.tab==FreightTab::Basis{
+            Self::show_amount_editor_if_open(ui.ctx(),ui.max_rect(),Some(state),&mut self.amount_editor,&[],
+                enabled,self.write_receiver.is_some(),self.error.as_deref(),&mut action);
         }
         if self.tab==FreightTab::History {
-            let mut close=false;
             if let Some((id,amount))=self.exception_target.as_mut(){
-                let ctx=ui.ctx();
-                crate::popup::modal_backdrop(ctx,"freight-exception-backdrop",false);
-                crate::popup::modal_window(ctx,"배송 조합 상세관리","freight-exception",ui.max_rect())
-                    .min_width(crate::popup::modal_bounded_content_width(ui.max_rect().width(),340.0))
-                    .resizable(false).show(ctx,|dialog|{
-                        crate::popup::modal_flow_workspace(dialog,|workspace|{
-                            if workspace.header("배송 조합 상세관리","닫기",self.write_receiver.is_none()){close=true;}
-                            workspace.fixed_form_region("freight-combination-detail",crate::popup::modal_editor_body_max_height(ui.max_rect().height()).min(360.0),|body|{
-                                if let Some(record)=rows(&shipping["combinations"]).iter().find(|r|text(r,"id")==id.as_str()){
-                                    let status=match projection["currentCombinations"].get(id.as_str()).and_then(Value::as_bool){
-                                        Some(true)=>"현재 유효",Some(false)=>"과거 이력",None=>"운임 기준 조회 중"
-                                    };
-                                    let at=text(record,"at");
-                                    let verified_at=text(record,"verifiedAt");
-                                    let verified=if verified_at.is_empty(){"실배송 검증 기록 없음 (사용자 등록)".to_owned()}
-                                        else{format!("{verified_at} / 실배송 검증 {}회",record["sampleCount"].as_u64().unwrap_or(1))};
-                                    let summary=[
-                                        ("조합",text(record,"description").to_owned()),
-                                        ("현재 청구 운임",as_fee(&record["charge"])),
-                                        ("발생 운임",as_fee(&record["actual"])),
-                                        ("기준",status.to_owned()),
-                                        ("등록일",if at.is_empty(){"등록일 미확인".into()}else{at.into()}),
-                                        ("검증 이력",verified),
-                                    ];
-                                    let amount_label="새 청구 운임 (원)";
-                                    let preferred=crate::popup::measured_form_label_width(body.ctx(),
-                                        summary.iter().map(|(label,_)|*label).chain([amount_label]),false);
-                                    crate::popup::measured_form_grid(body,preferred,60.0,|body|{
-                                        for (label,value) in summary{
-                                            crate::popup::modal_labeled_row(body,label,|line|{
-                                                line.add(egui::Label::new(typography::body(&value)).wrap());
-                                            });
-                                        }
-                                        crate::popup::modal_master_body_section(body,"예외 운임",|body|{
-                                            crate::popup::modal_labeled_row(body,amount_label,|line|{
-                                                crate::input::money_field(line,amount,enabled);
-                                            });
-                                        });
-                                    });
-                                }
-                            });
-                            workspace.footer_single(|bar|{
-                                let original=rows(&shipping["combinations"]).iter().find(|r|text(r,"id")==id.as_str()).and_then(|r|r["charge"].as_i64());
-                                let changed=crate::input::parse_money_input(amount)!=original;
-                                if crate::button::action(bar,"예외 운임 변경",theme::ButtonRole::Primary,enabled&&changed).clicked(){
-                                    match crate::input::parse_money_input(amount){
-                                        Some(value)=>action=Some(("revise_combination".into(),json!({"combinationId":id,"charge":value}))),
-                                        None=>self.error=Some("올바른 운임을 입력하세요.".into())
-                                    }
-                                }
-                            });
-                        });
-                    });
+                let record=rows(&shipping["combinations"]).iter().find(|r|text(r,"id")==id.as_str());
+                let status=projection["currentCombinations"].get(id.as_str()).and_then(Value::as_bool);
+                if Self::show_combination_modal(ui.ctx(),work_area,id,amount,record,rows(&state["products"]),
+                    status,enabled,self.write_receiver.is_some(),&mut self.error,&mut action){
+                    self.exception_target=None;
+                }
             }
-            if close{self.exception_target=None;}
         }
         if let Some(next)=self.requested_tab {
             let can_save=self.can_save_dirty();
@@ -1432,7 +1449,7 @@ impl FreightManager {
         reset_target: &mut Option<String>,
         error: &mut Option<String>,
         gateway: &Arc<dyn BandoGateway>,
-        product_views: &Value, enabled:bool,
+        product_views: &Value, dispatch_location:&str,enabled:bool,
         action:&mut Option<(String,Value)>,
     ) {
         // Full-height SINGLE table: preserve 12pt padding on all four sides.
@@ -1467,7 +1484,7 @@ impl FreightManager {
                 crate::ui_layout::ToolbarPart::Search,true,|tools|{
                     // Search stays at 36pt; the shared 34pt dropdown trigger
                     // is vertically centered within the same 36pt toolbar.
-                    
+
                 crate::input::management_search_field(
                     tools,search,theme::MANAGEMENT_SEARCH_MIN_WIDTH,
                     "모델명 / 상품명 / 카테고리 검색"
@@ -1550,7 +1567,7 @@ impl FreightManager {
                 crate::ui_layout::ToolbarPart::Actions,enabled,|bulk|{
                     // Bulk selection uses the same 34pt split-chevron
                     // trigger as the filter and every product-row selector.
-                    
+
                         settings_help::icon(bulk,"배송 그룹 일괄 지정");
                         if crate::button::action(bulk,"선택 상품에 적용",
                             theme::ButtonRole::Standard,
@@ -1717,7 +1734,6 @@ impl FreightManager {
                                             menu,&mut current,String::new(),"그룹 선택"
                                         );
                                         for group in groups {
-                                            if !bando_data_access::dispatch_tariff_matches(group,text(product,"origin")){continue;}
                                             crate::dropdown::management_dropdown_option(
                                                 menu,&mut current,text(group,"id").into(),
                                                 text(group,"name")
@@ -1764,12 +1780,14 @@ impl FreightManager {
                                 // the setting cell intentionally stays empty.
                                 // Use current (including pending autosave) so
                                 // the button hides immediately on selection.
-                                if current.is_empty(){
+                                let product_origin=text(product,"origin");
+                                let own_origin=if product_origin.is_empty(){"FACTORY"}else{product_origin};
+                                if current.is_empty()&&own_origin==dispatch_location{
                                     // Use the shared standard action surface (#292929).
                                     // Keep the existing visibility and 34pt geometry.
                                     if crate::button::action(actions,"기본 운임 설정",
                                         theme::ButtonRole::Standard,editable)
-                                        
+
                                         .clicked(){
                                         let initial=effective
                                             .and_then(|entry|entry.get("editableRule"))
@@ -1808,7 +1826,7 @@ impl FreightManager {
                         // of the column gaps. No opacity multiplication:
                         // 0.30 × DIVIDER was darker than the row background,
                         // which made the separators effectively invisible.
-                        
+
                             }
                         );
                     }
@@ -1861,12 +1879,12 @@ impl FreightManager {
                     crate::table::heading(section,region,header_text_rect,region.intersect(header_text_rect),alignment,label,indicator);
                 }
             }
-            
+
             // This shared painter preserves the exact master 2pt bottom band.
-            
+
                 ()
             });
-            
+
 
             // This is the single "select all" control for the currently
             // filtered product list (not only the virtualized visible rows).
@@ -2080,11 +2098,11 @@ impl FreightManager {
                 };
                 crate::table::heading(section,cell,header_text_rect,cell.intersect(header_text_rect),alignment,galley,indicator);
             }
-            
-            
+
+
                 ()
             });
-            
+
             if ordered.is_empty(){
                 let caption=if groups.is_empty(){
                     "등록된 배송 그룹이 없습니다."
@@ -2296,53 +2314,186 @@ impl FreightManager {
             if count>0{navigation.finish(ui.ctx());}
     }
 
-    /// Global rate-basis changes are intentionally NOT available on the
-    /// routine group-edit toolbar. This page exposes scope and consequences
-    /// before letting the user open the existing confirmation dialog.
+    fn show_combination_modal(ctx:&egui::Context,area:egui::Rect,id:&str,amount:&mut String,
+        record:Option<&Value>,products:&[Value],status:Option<bool>,enabled:bool,writing:bool,
+        error:&mut Option<String>,action:&mut Option<(String,Value)>)->bool{
+        let mut close=false;
+        let height=(crate::popup::modal_editor_body_max_height(area.height())
+            -theme::SPACE_24-110.0).clamp(90.0,420.0);
+        crate::popup::modal_backdrop(ctx,"freight-exception-backdrop",false);
+        let window=crate::popup::bounded_modal_window(ctx,"배송 조합 상세 관리","freight-exception",area,540.0)
+            .resizable(false).show(ctx,|dialog|{
+                crate::popup::modal_flow_workspace(dialog,|workspace|{
+                    if workspace.header("배송 조합 상세 관리","닫기",!writing){close=true;}
+                    workspace.fixed_form_region("freight-combination-detail",height,|details|{
+                        Self::show_combination_detail(details,record,products,status,height);
+                    });
+                    workspace.body_region(|body|{
+                        if record.is_some(){
+                            body.add_space(theme::SPACE_8);
+                            crate::popup::modal_master_body_section(body,"예외 운임",|section|{
+                                let label="새 청구 운임 (원)";
+                                let preferred=crate::popup::measured_form_label_width(section.ctx(),[label],false);
+                                crate::popup::measured_form_grid(section,preferred,60.0,|form|{
+                                    crate::popup::modal_labeled_row(form,label,|line|{
+                                        let field=crate::input::money_field(line,amount,enabled);
+                                        #[cfg(test)]
+                                        crate::ui_test_support::record("combination amount",field.rect);
+                                        #[cfg(not(test))]
+                                        let _=field;
+                                    });
+                                });
+                            });
+                        }
+                    });
+                    workspace.footer_single(|bar|{
+                        let original=record.and_then(|r|r["charge"].as_i64());
+                        let changed=crate::input::parse_money_input(amount)!=original;
+                        let save=crate::button::action(bar,"예외 운임 변경",theme::ButtonRole::Primary,enabled&&record.is_some()&&changed);
+                        #[cfg(test)]
+                        crate::ui_test_support::record("combination save",save.rect);
+                        if save.clicked(){
+                            match crate::input::parse_money_input(amount){
+                                Some(value)=>*action=Some(("revise_combination".into(),json!({"combinationId":id,"charge":value}))),
+                                None=>*error=Some("올바른 운임을 입력하세요.".into())
+                            }
+                        }
+                    });
+                });
+            });
+        #[cfg(test)]
+        if let Some(window)=window.as_ref(){
+            crate::ui_test_support::record("combination window",window.response.rect);
+        }
+        #[cfg(not(test))]
+        let _=window;
+        close
+    }
+
+    fn show_combination_detail(ui:&mut Ui,record:Option<&Value>,products:&[Value],status:Option<bool>,height:f32){
+        let Some(record)=record else{
+            ui.label(typography::caption("조합 품목 미확인"));
+            return;
+        };
+        ui.label(typography::caption(combination_status(status)));
+        ui.add_space(theme::SPACE_8);
+        crate::popup::modal_master_body_section(ui,"조합 상품",|section|{
+            let items=combination_contents(record,products)
+                .unwrap_or_else(||vec![vec!["조합 품목을 확인할 수 없음".into(),String::new()]]);
+            crate::table::registry_table_reserved_rows_with_budget(
+                section,("freight-combination-products",text(record,"id")),["상품명","수량"],
+                crate::table::RegistryColumns::balanced_text([140.0,72.0],0).left_text_headings(),
+                6,Some((height-170.0).clamp(68.0,240.0)),items.len(),None,
+                |_|crate::table::RowTone::SelectedIf(false),
+                |row,cells,index,_|{
+                    let item=&items[index];
+                    crate::table::registry_cell(row,cells[0],&item[0],
+                        typography::ManagementTableCellRole::Text,false,("combination-name",index));
+                    crate::table::registry_cell(row,cells[1],&item[1],
+                        typography::ManagementTableCellRole::Quantity,true,("combination-qty",index));
+                }
+            );
+        });
+        ui.add_space(theme::SPACE_8);
+        ui.columns(2,|columns|{
+            for (column,(label,key)) in columns.iter_mut().zip([
+                ("현재 청구 운임","charge"),("발생 운임","actual")
+            ]){
+                crate::card::measured_management_section_card(column,|metric|{
+                    metric.add(crate::ui_primitives::truncated_label(typography::caption(label)));
+                    metric.add(crate::ui_primitives::truncated_label(typography::data_value_text(&as_fee(&record[key]),typography::DataValueKind::Money,typography::DataValueContext::Summary)));
+                });
+            }
+        });
+        ui.add_space(theme::SPACE_8);
+        let at=freight_korea_datetime(text(record,"at"),"%Y.%m.%d %H:%M")
+            .or_else(||record["at"].as_str().filter(|s|!s.is_empty()).map(str::to_owned))
+            .unwrap_or_else(||"미확인".into());
+        let verified_at=text(record,"verifiedAt");
+        let verification=if verified_at.is_empty(){"실배송 검증 기록 없음 (사용자 등록)".to_owned()}
+            else{
+                let date=freight_korea_datetime(verified_at,"%Y.%m.%d %H:%M").unwrap_or_else(||verified_at.to_owned());
+                format!("{} / 실배송 검증 {}회",date,record["sampleCount"].as_u64().unwrap_or(1))
+            };
+        let labels=["등록일","검증 이력"];
+        let preferred=crate::popup::measured_form_label_width(ui.ctx(),labels,false);
+        crate::popup::measured_form_grid(ui,preferred,60.0,|form|{
+            for (label,value) in labels.into_iter().zip([at,verification]){
+                crate::popup::modal_labeled_row(form,label,|line|{
+                    line.add(crate::ui_primitives::truncated_label(typography::body(&value)));
+                });
+            }
+        });
+    }
+
     fn show_basis_management(
         ui:&mut Ui,shipping:&Value,enabled:bool,
-        basis:&mut Option<Option<String>>,amount_registry_open:&mut bool,
+        basis:&mut Option<Option<String>>,amount_editor:&mut Option<AmountTariffEditor>,
     ){
-        let card_min_height=crate::card::management_primary_card_min_inner_height(
-            ui,theme::SECTION_PADDING
-        );
+        use bando_data_access::native_rules::amount_freight::registered_amount_tariff;
         crate::card::measured_management_section_card(ui,|section|{
-            crate::card::fill_management_primary_card(section,card_min_height);
-            section.label(typography::section_heading("전체 운임 기준"));
-            section.add_space(theme::SPACE_12);
-            section.label(typography::body(&freight_basis_label(shipping)));
-            section.add_space(theme::SPACE_12);
-            section.label(typography::body(
-                "전체 운임 기준을 변경하면 기존 운임의 자동 추천을 중단합니다. \
-                 변경 후 그룹별, 상품별 운임을 다시 확인하여 등록해야 합니다."
-            ));
-            section.add_space(theme::SPACE_12);
-            // A dedicated, explicitly labeled destructive action. It still
-            // opens freight-basis-confirm and does not mutate on click.
-            section.horizontal(|row|{
-                row.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),|right|{
-                        if crate::button::action(
-                            right,"전체 운임 기준 변경",
-                            theme::ButtonRole::Danger,enabled
-                        ).clicked(){
+            crate::popup::modal_master_body_section(section,"전체 운임 기준",|body|{
+                body.horizontal(|row|{
+                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center),|right|{
+                        if crate::button::action(right,"전체 운임 기준 변경",theme::ButtonRole::Danger,enabled).clicked(){
                             *basis=Some(None);
                         }
-                    }
-                );
+                        right.with_layout(egui::Layout::top_down(egui::Align::Min),|left|{
+                            left.label(typography::caption("현재 기준 시작일"));
+                            left.label(typography::data_value_text(&freight_basis_date(shipping).unwrap_or_else(||"미확인".into()),typography::DataValueKind::Date,typography::DataValueContext::Summary));
+                        });
+                    });
+                });
             });
-            section.add_space(theme::SPACE_12);
-            crate::ui_primitives::section_title(section,"금액별 운임 정책");
-            section.add_space(theme::SPACE_12);
-            if crate::button::action(section,"관리",theme::ButtonRole::Standard,enabled).clicked(){
-                *amount_registry_open=true;
-            }
+        });
+        ui.add_space(theme::SPACE_12);
+        crate::card::measured_management_section_card(ui,|section|{
+            section.horizontal(|row|{
+                row.with_layout(egui::Layout::right_to_left(egui::Align::Center),|right|{
+                    if crate::button::action(right,"+ 정책 추가",theme::ButtonRole::Primary,enabled).clicked(){
+                        *amount_editor=Some(AmountTariffEditor::create());
+                    }
+                    right.with_layout(egui::Layout::left_to_right(egui::Align::Center),|left|{
+                        crate::ui_primitives::section_title(left,"금액별 운임 정책");
+                    });
+                });
+            });
+            section.scope(|body|{
+                crate::ui_layout::apply_spacing_role(body,crate::ui_layout::SpacingRole::ExplicitVertical);
+                crate::ui_primitives::section_divider_symmetric(body,theme::SECTION_DIVIDER_GAP);
+                let records=rows(&shipping["amountTariffs"]);
+                let count=records.len().max(1);
+                let body_budget=body.available_height().max(theme::MANAGEMENT_TABLE_HEADER_HEIGHT+theme::MANAGEMENT_COMPACT_ROW_HEIGHT);
+                crate::table::registry_table_reserved_rows_with_budget(body,"freight-basis-amount-policy-table",
+                    ["정책명","무료배송 기준","기본 배송비","상태"],
+                    crate::table::RegistryColumns::balanced_text([145.0,110.0,95.0,80.0],0).left_text_headings(),
+                    count.min(6),Some(body_budget),count,None,|_|crate::table::RowTone::SelectedIf(false),|row,cells,index,rect|{
+                        let Some(entry)=records.get(index) else{
+                            crate::table::registry_cell(row,cells[0],"등록된 정책 없음",typography::ManagementTableCellRole::Muted,false,"amount-policy-empty");
+                            return;
+                        };
+                        let id=text(entry,"id");
+                        let active=entry["active"]!=false;
+                        let values=[text(entry,"name").to_owned(),as_fee(&entry["current"]["freeThreshold"]),
+                            as_fee(&entry["current"]["baseFee"]),if active{"사용 중".into()}else{"사용 중지".into()}];
+                        for (column,value) in values.iter().enumerate(){
+                            let role=if active{typography::ManagementTableCellRole::Text}else{typography::ManagementTableCellRole::Muted};
+                            crate::table::registry_cell(row,cells[column],value,role,column==1||column==2,(id,column));
+                        }
+                        let clicked=crate::table::registry_row_hit(row,rect,row.id().with("basis-amount-tariff"),enabled).clicked();
+                        if clicked{
+                            if let Ok(Some(rule))=registered_amount_tariff(shipping,id){
+                                *amount_editor=Some(AmountTariffEditor::new(id,text(entry,"name"),rule));
+                            }
+                        }
+                    });
+            });
         });
     }
 
     /// One registry and editor for both entry points. Native FreightManager
     /// owns the read snapshot, CAS write, refresh and error handling.
-    fn show_amount_registry(ctx:&egui::Context,area:egui::Rect,state:Option<&Value>,
+    fn show_amount_editor_if_open(ctx:&egui::Context,area:egui::Rect,state:Option<&Value>,
         editor:&mut Option<AmountTariffEditor>,protected:&[String],enabled:bool,writing:bool,error:Option<&str>,
         action:&mut Option<(String,Value)>)->bool{
         if let Some(current)=editor.as_mut(){
@@ -2358,6 +2509,15 @@ impl FreightManager {
             }else if Self::show_amount_tariff_editor(ctx,area,current,active,used,deletable,enabled,writing,error,action){
                 *editor=None;
             }
+            return true;
+        }
+        false
+    }
+
+    fn show_amount_registry(ctx:&egui::Context,area:egui::Rect,state:Option<&Value>,
+        editor:&mut Option<AmountTariffEditor>,protected:&[String],enabled:bool,writing:bool,error:Option<&str>,
+        action:&mut Option<(String,Value)>)->bool{
+        if Self::show_amount_editor_if_open(ctx,area,state,editor,protected,enabled,writing,error,action){
             return false;
         }
         use bando_data_access::native_rules::amount_freight::registered_amount_tariff;
@@ -2564,11 +2724,7 @@ impl FreightManager {
                     }
                     let validity=projection["currentCombinations"]
                         .get(id).and_then(Value::as_bool);
-                    let status=match validity{
-                        Some(true)=>"현재 유효",
-                        Some(false)=>"과거 이력",
-                        None=>"운임 기준 조회 중",
-                    };
+                    let status=combination_status(validity);
                     crate::table::management_shortened_data_cell(
                             row,cells[3],status,status,typography::ManagementTableCellRole::Status,
                             egui::Align2::CENTER_CENTER,("freight-history-cell",(id,3)),crate::table::ManagementCellInset::SymmetricSix
@@ -2726,7 +2882,7 @@ fn freight_history_table<const N:usize>(
                 first_row_left.get_or_insert(row_rect.left());
                 crate::table::fixed_row(table,(id,index),row_rect,index,&widths,theme::FREIGHT_ASSIGNMENT_COL_GAP,crate::table::RowTone::Interactive(interactive),|row,cells|{
                         render_row(row,&cells,index);
-                        
+
                     }
                 );
             }
@@ -2776,11 +2932,11 @@ fn freight_history_table<const N:usize>(
         };
         crate::table::heading(ui,cell,header_text_rect,cell.intersect(header_text_rect),alignment,label,indicator);
     }
-    
-    
+
+
                 ()
             });
-    
+
     if total_rows==0 {
         if let Some(message)=empty_message {
             // D-type state paints in the body, with no extra title/footer
@@ -3073,7 +3229,7 @@ mod rate_toolbar_tests{
     #[test]
     fn rate_editor_members_reuse_snapshot_until_publication_and_skip_product_editor(){
         let mut cache=crate::screen_refresh::ViewProjectionCache::default();
-        let mut state=json!({"products":[
+        let mut state=json!({"shipping":{"groups":[{"id":"a"},{"id":"b"}]},"products":[
             {"id":"p1","name":"709","subtitle":"민판","shippingGroupId":"a"},
             {"id":"p2","name":"GT-1","shippingGroupId":"a"},
             {"id":"p3","name":"TS","shippingGroupId":"b"},
@@ -3219,4 +3375,120 @@ fn freight_refresh_preserves_draft_and_publishes_only_current_revision(){
     assert_eq!(manager.projection.as_ref().unwrap()["productViews"],json!([]));
     assert!(!manager.refresh_job.required());
     assert!(manager.deferred_refresh.is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn freight_combination_contents_use_keys_and_keep_exact_variant_quantities(){
+    let products=vec![json!({"id":"p","name":"709","variants":[
+        {"id":"clear","color":"Clear"},{"id":"black","color":"Black","option":"50cm"}
+    ]})];
+    let record=json!({"key":"FACTORY|p@clear:2|p@black:3|archived@v:4",
+        "description":"가상 수취인 / 화면에 쓰지 않는 이력 문장"});
+    assert_eq!(combination_contents(&record,&products).unwrap(),vec![
+        vec!["709 / 클리어","2개"],vec!["709 / 블랙 / 50cm","3개"],
+        vec!["등록 상품을 찾을 수 없음","4개"],
+    ]);
+    assert!(combination_contents(&json!({"description":"709 × 2"}),&products).is_none());
+    assert!(combination_contents(&json!({"key":"FACTORY|p@clear:2|bad"}),&products).is_none());
+    assert_eq!(combination_status(Some(false)),"과거 이력");
+    assert_eq!(freight_basis_date(&json!({"epoch":1})).as_deref(),Some("2026.12.01"));
+    assert_eq!(freight_basis_date(&json!({"epoch":2})),None);
+}
+
+#[cfg(test)]
+#[test]
+fn freight_combination_popup_keeps_exact_shell_input_and_footer_across_item_counts(){
+    use crate::ui_test_support::{begin_component_geometry,finish_component_geometry,test_context,TRACE};
+    for (width,height) in [(1280.0,800.0),(720.0,615.0),(480.0,465.0)]{
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(width,height));
+        let ctx=test_context();
+        let gateway=Arc::new(crate::ui_test_support::PopupGeometryGateway{writable:true});
+        let mut manager=FreightManager::geometry_fixture(gateway,ctx.clone(),2,true);
+        manager.exception_target=Some(("c".to_owned(),"5520".to_owned()));
+        let mut baseline:Option<Vec<egui::Rect>>=None;
+        for count in [1,10,50,1]{
+            let products=(0..count).map(|i|json!({"id":format!("p{i}"),"name":if i==0{
+                "709".to_owned()
+            }else{format!("긴 검증 상품명과 옵션이 표시되는 상품 {i} 검증용 문구 검증용 문구")},
+                "variants":[{"id":"v","color":"Clear"}]})).collect::<Vec<_>>();
+            let key=format!("FACTORY|{}",(0..count).map(|i|format!("p{i}@v:2")).collect::<Vec<_>>().join("|"));
+            manager.state=Some(json!({"revision":1,"products":products,"categories":[],
+                "shipping":{"groups":[],"epoch":1,"combinations":[{"id":"c","key":key,
+                    "description":"검증용 이력","charge":5520,"actual":5420,"at":"2026-11-20T10:14:00+09:00"}]}}));
+            manager.projection=Some(json!({"productViews":[],"currentCombinations":{"c":true}}));
+            let mut samples=Vec::new();
+            let mut components=Vec::new();
+            for _ in 0..4{
+                let _=ctx.run(egui::RawInput{screen_rect:Some(screen),..Default::default()},|ctx|{
+                    TRACE.with(|trace|*trace.borrow_mut()=Some(Vec::new()));
+                    begin_component_geometry();
+                    egui::CentralPanel::default().show(ctx,|ui|manager.show_page(ui));
+                });
+                samples=TRACE.with(|trace|trace.borrow_mut().take().unwrap());
+                components=finish_component_geometry(screen);
+            }
+            let mut got=["combination window","combination amount","combination save"]
+                .into_iter().map(|name|samples.iter().find(|(n,_)|*n==name)
+                    .unwrap_or_else(||panic!("{name} missing at {width}x{height}, {count}")).1)
+                .collect::<Vec<_>>();
+            for role in ["registry grid row"]{
+                got.push(components.iter().find(|sample|sample.role==role).expect(role).rect);
+            }
+            let viewport=components.iter().find(|sample|sample.role=="reserved registry viewport").unwrap().rect;
+            // The native rail can appear as rows grow. Its space is outside the fixed row columns.
+            got.push(egui::Rect::from_min_max(viewport.min,egui::pos2(viewport.left(),viewport.bottom())));
+            assert!(screen.expand(1.0).contains_rect(got[0]),"{width}x{height} shell {:?}",got[0]);
+            assert!(got[2].bottom()<=screen.bottom() && got[1].bottom()<got[2].top(),
+                "fixed input or save outside viewport: {got:?}");
+            if let Some(known)=&baseline{
+                for (previous,new) in known.iter().zip(&got){
+                    assert!((previous.min-new.min).length()<0.55 && (previous.max-new.max).length()<0.55,
+                        "{width}x{height} {count} items changed {previous:?} to {new:?}");
+                }
+            }else{baseline=Some(got);}
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn freight_basis_inline_policy_table_opens_existing_editor_without_mutating_shipping(){
+    use crate::ui_test_support::{test_context,painted_text_rects};
+    let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,egui::vec2(1024.0,720.0));
+    let ctx=test_context();
+    let shipping=json!({"epoch":1,"amountTariffs":[{
+        "id":"a","name":"검증 정책","active":true,
+        "current":{"version":"v","at":"2026-12-14","baseFee":3000,"freeThreshold":50000},"history":[]
+    }]});
+    let initial=shipping.clone();
+    let draw=|events,basis:&mut Option<Option<String>>,editor:&mut Option<AmountTariffEditor>|ctx.run(
+        egui::RawInput{screen_rect:Some(screen),events,..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                FreightManager::show_basis_management(ui,&shipping,true,basis,editor);
+            });
+        });
+    let mut basis=None;
+    let mut editor=None;
+    let click=|label,basis:&mut Option<Option<String>>,editor:&mut Option<AmountTariffEditor>|{
+        for _ in 0..3{let _=draw(vec![],basis,editor);}
+        let out=draw(vec![],basis,editor);
+        assert!(!painted_text_rects(&out,"2026.12.01").is_empty());
+        let pos=painted_text_rects(&out,label).into_iter().find(|(r,c)|c.expand(0.5).contains_rect(*r))
+            .unwrap_or_else(||panic!("unreachable basis action: {label}")).0.center();
+        let _=draw(vec![egui::Event::PointerMoved(pos)],basis,editor);
+        for pressed in [true,false]{
+            let _=draw(vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,
+                pressed,modifiers:egui::Modifiers::NONE}],basis,editor);
+        }
+    };
+    click("검증 정책",&mut basis,&mut editor);
+    assert_eq!(editor.as_ref().and_then(|e|e.id.as_deref()),Some("a"));
+    editor=None;
+    click("+ 정책 추가",&mut basis,&mut editor);
+    assert!(editor.as_ref().is_some_and(|e|e.id.is_none()));
+    editor=None;
+    click("전체 운임 기준 변경",&mut basis,&mut editor);
+    assert_eq!(basis,Some(None));
+    assert_eq!(shipping,initial);
 }

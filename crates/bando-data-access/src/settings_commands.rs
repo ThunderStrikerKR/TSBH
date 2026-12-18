@@ -1258,21 +1258,14 @@ fn dispatch_list(value:&Value)->&[Value]{value.as_array().map(Vec::as_slice).unw
 fn dispatch_name(row:&Value)->String{dispatch_text(row,"name").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()}
 struct DispatchCatalogRefs<'a>{
     products:std::collections::HashMap<&'a str,&'a Value>,
-    group_origins:std::collections::HashMap<&'a str,Option<&'a str>>,
 }
 impl<'a> DispatchCatalogRefs<'a>{
     fn new(state:&'a Value)->Self{
         let mut products=std::collections::HashMap::new();
-        let mut group_origins=std::collections::HashMap::new();
         for row in dispatch_list(&state["products"]).iter().filter(|p|!crate::archived_product(p)){
             products.insert(dispatch_text(row,"id"),row);
-            let group=dispatch_text(row,"shippingGroupId");
-            if group.is_empty(){continue;}
-            let origin=dispatch_text(row,"origin");
-            let entry=group_origins.entry(group).or_insert(Some(origin));
-            if *entry!=Some(origin){*entry=None;}
         }
-        Self{products,group_origins}
+        Self{products}
     }
 }
 fn dispatch_rule_owner(catalog:&DispatchCatalogRefs<'_>,id:&str,rule:&Value,source:&str)->bool{
@@ -1281,12 +1274,8 @@ fn dispatch_rule_owner(catalog:&DispatchCatalogRefs<'_>,id:&str,rule:&Value,sour
         scope==source||(scope.is_empty()&&dispatch_text(p,"origin")==source&&crate::dispatch_tariff_matches(rule,source))
     })
 }
-fn dispatch_group_owner(catalog:&DispatchCatalogRefs<'_>,group:&Value,source:&str)->bool{
-    if !group["deletedAt"].is_null(){return false;}
-    let scope=dispatch_text(group,"dispatchLocationId");
-    if !scope.is_empty(){return scope==source;}
-    let id=dispatch_text(group,"id");
-    catalog.group_origins.get(id).copied().flatten()==Some(source)&&crate::dispatch_tariff_matches(group,source)
+fn dispatch_group_owner(group:&Value,source:&str)->bool{
+    group["deletedAt"].is_null()&&crate::shipping_group_origin(group)==source
 }
 // Historical references are checked without editing or rebasing any recorded snapshot.
 fn dispatch_history_reference(value:&Value,id:&str)->bool{
@@ -1308,7 +1297,7 @@ fn dispatch_counts(state:&Value,catalog:&DispatchCatalogRefs<'_>,location:&Value
     let groups=dispatch_list(&shipping["groups"]);
     let product_count=products.iter().filter(|p|!crate::archived_product(p)&&dispatch_text(p,"origin")==id).count();
     let rule_count=rules.into_iter().flatten().filter(|(pid,rule)|dispatch_rule_owner(catalog,pid,rule,id)).count();
-    let group_count=groups.iter().filter(|g|dispatch_group_owner(catalog,g,id)).count();
+    let group_count=groups.iter().filter(|g|dispatch_group_owner(g,id)).count();
     let historical=products.iter().filter(|p|crate::archived_product(p)&&dispatch_text(p,"origin")==id).count()
         +groups.iter().filter(|g|!g["deletedAt"].is_null()&&dispatch_text(g,"dispatchLocationId")==id).count()
         +rules.into_iter().flatten().filter(|(pid,rule)|dispatch_text(rule,"dispatchLocationId")==id&&!dispatch_rule_owner(catalog,pid,rule,id)).count()
@@ -1398,10 +1387,12 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         }
     }
     if selected[2]{
+        let mut moved=std::collections::HashSet::new();
         let groups=next["shipping"]["groups"].as_array_mut().ok_or("배송 그룹 목록 오류")?;
         for group in groups{
-            if !dispatch_group_owner(&catalog,group,source){continue;}
+            if !dispatch_group_owner(group,source){continue;}
             let id=dispatch_text(group,"id").to_owned();
+            moved.insert(id.clone());
             let old=group["current"].clone();
             if !old.is_object(){return Err("배송 그룹 운임 기준 오류".into());}
             if group["history"].is_null(){group["history"]=serde_json::json!([]);}
@@ -1411,6 +1402,18 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
             rate["at"]=serde_json::json!(now);
             group["current"]=rate;
             group["dispatchLocationId"]=serde_json::json!(target);
+        }
+        for product in next["products"].as_array_mut().ok_or("상품 목록을 확인하세요.")?{
+            if crate::archived_product(product){continue;}
+            let Some(old)=catalog.products.get(dispatch_text(product,"id"))else{continue;};
+            let group=crate::shipping_group_id_at(old,&state["shipping"],source);
+            if !moved.contains(group){continue;}
+            let existing=crate::shipping_group_id_at(old,&state["shipping"],target);
+            if !existing.is_empty()&&existing!=group{
+                return Err(format!("{} 상품에 옮길 출고지의 배송 그룹이 이미 있습니다.",dispatch_text(product,"name")));
+            }
+            crate::set_shipping_group_at(product,source,"")?;
+            crate::set_shipping_group_at(product,target,group)?;
         }
     }
     // Reject partial selections that would disconnect an existing valid tariff,
@@ -1426,11 +1429,10 @@ pub fn apply_dispatch_transfer(state:&Value,request:&Value)->Result<Value,String
         let id=dispatch_text(old,"id");
         let Some(new)=new_catalog.products.get(id)else{continue;};
         let before_origin=dispatch_text(old,"origin");let after_origin=dispatch_text(new,"origin");
-        let group_id=dispatch_text(old,"shippingGroupId");
-        let group_before=old_groups.get(group_id).copied();
-        let group_after=new_groups.get(group_id).copied();
-        let gb=group_before.is_some_and(|g|crate::dispatch_tariff_matches(g,before_origin));
-        let ga=group_after.is_some_and(|g|crate::dispatch_tariff_matches(g,after_origin));
+        let group_before=crate::shipping_group_id_at(old,&state["shipping"],before_origin);
+        let group_after=crate::shipping_group_id_at(new,&next["shipping"],after_origin);
+        let gb=old_groups.contains_key(group_before);
+        let ga=new_groups.contains_key(group_after);
         let rb=&state["shipping"]["productRules"][id];
         let ra=&next["shipping"]["productRules"][id];
         let valid_before=rb.is_object()&&crate::dispatch_tariff_matches(rb,before_origin);

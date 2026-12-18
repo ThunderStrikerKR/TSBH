@@ -71,6 +71,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     let shipping=value(state,"shipping");
     let mut used=BTreeMap::<String,BTreeSet<String>>::new();
     let mut combination_keys=BTreeSet::<String>::new();
+    let mut product_origins=BTreeMap::<String,BTreeSet<String>>::new();
     let mut catalog_priced=BTreeSet::<(String,String)>::new();
     for recipient in list(order,"recipients"){
         let mut by_origin=BTreeMap::<&str,BTreeMap<String,i64>>::new();
@@ -84,6 +85,7 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
             }
             let origin=text(item,"origin");
             if origin.is_empty(){continue;}
+            product_origins.entry(pid.to_owned()).or_default().insert(origin.to_owned());
             let count=item.get("quantity").and_then(Value::as_i64).unwrap_or(0);
             let total=by_origin.entry(origin).or_default().entry(format!("{pid}@{vid}")).or_default();
             *total=total.saturating_add(count);
@@ -97,10 +99,14 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
     let mut chosen_products=Vec::new();
     for (pid,variants) in used {
         let product=products.iter().find(|p|text(p,"id")==pid);
-        let group=product.map(|p|text(p,"shippingGroupId"))
-            .unwrap_or("").to_owned();
-        if !group.is_empty(){chosen_groups.insert(group.clone());}
         let origin=product.map(|p|value(p,"origin")).unwrap_or(&Value::Null);
+        let mut origins=product_origins.remove(&pid).unwrap_or_default();
+        if origins.is_empty(){origins.insert(origin.as_str().unwrap_or("").to_owned());}
+        let assignments=origins.iter().map(|location|{
+            let group=product.map(|p|bando_data_access::shipping_group_id_at(p,shipping,location)).unwrap_or("");
+            if !group.is_empty(){chosen_groups.insert(group.to_owned());}
+            (location.clone(),json!(group))
+        }).collect::<serde_json::Map<String,Value>>();
         let mut priced_variants=Vec::new();
         for vid in variants {
             let variant=product.and_then(|p|list(p,"variants").iter()
@@ -133,16 +139,16 @@ pub fn snapshot(state:&Value,client:&Value,order:&Value)->Value{
                 "overrides":override_prices
             }));
         }
-        let group_is_active=list(shipping,"groups").iter().any(|record|
-            text(record,"id")==group &&
+        let has_standalone_location=assignments.iter().any(|(location,id)|!list(shipping,"groups").iter().any(|record|
+            !text(record,"id").is_empty() && Some(text(record,"id"))==id.as_str() &&
             record.get("deletedAt").is_none_or(Value::is_null)&&
-            bando_data_access::dispatch_tariff_matches(record,origin.as_str().unwrap_or(""))
-        );
-        let standalone_rule=if !group_is_active||origin.as_str().is_none_or(str::is_empty){
+            bando_data_access::shipping_group_origin(record)==if location.is_empty(){"FACTORY"}else{location.as_str()}
+        ));
+        let standalone_rule=if has_standalone_location||origin.as_str().is_none_or(str::is_empty){
             value(value(shipping,"productRules"),&pid)
         }else{&Value::Null};
         chosen_products.push(json!({
-            "id":pid,"origin":origin,"shippingGroupId":group,
+            "id":pid,"origin":origin,"shippingGroupIdsByDispatchLocation":assignments,
             "productRule":rule_inputs(standalone_rule),
             "variants":priced_variants
         }));

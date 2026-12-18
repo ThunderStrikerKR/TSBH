@@ -1356,7 +1356,7 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
     // Anchor on the production signature, not a test string containing the name.
     let (group,rate)=source.split_once("fn group_rate_dialog(ui:").unwrap().1
         .split_once("    fn rate_dialog(").unwrap();
-    let rate=rate.split_once("    /// Global rate-basis changes").unwrap().0;
+    let rate=rate.split_once("    fn show_combination_modal(").unwrap().0;
     assert!(rate.contains("crate::popup::modal_form_stack("));
     assert!(rate.contains("form.section("));
     assert!(rate.contains("form.compact_group("));
@@ -1373,7 +1373,7 @@ fn freight_modal_content_uses_shared_layout_and_controls(){
     assert!(source.contains("crate::popup::modal_wide_content_width(area.width())"));
     assert!(!rate.contains("count.min(10)"));
     assert!(!rate.contains("ui.add_space("));
-    assert_eq!(source.matches("crate::popup::show_name_confirmation_with_cancel(").count(),1);
+    assert_eq!(source.matches("crate::popup::show_name_confirmation_with_fields(").count(),1);
     assert_eq!(source.matches("crate::popup::show_management_menu(").count(),0);
     assert!(!source.contains("menu.close("));
     assert!(source.contains("crate::popup::modal_compact_table_height("));
