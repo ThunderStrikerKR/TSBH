@@ -12662,6 +12662,15 @@ fn startup_failure(message:&str,error:&str)->!{
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg|arg=="--initialize-bando-database"){
+        if std::env::args_os().count()!=2{
+            startup_failure("신규 설치에 추가 인수를 지정할 수 없습니다.","invalid first-install arguments");
+        }
+        business_state::initialize_bando_first_install().unwrap_or_else(|error|
+            startup_failure(&error,"fresh Bando database not installed"));
+        return Ok(());
+    }
     if std::env::args_os().nth(1).is_some_and(|arg|arg=="--recognition-correction-audit"){
         match recognition_correction_audit_summary(){
             Ok(summary)=>println!("{summary}"),

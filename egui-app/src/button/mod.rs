@@ -1,4 +1,5 @@
 //! Shared native button rendering and hover/focus policy.
+use crate::ui_layout::geometry::SharedUiClipExt as _;
 use crate::ui_layout::geometry::SharedPainterClipExt as _;
 use crate::ui_layout::geometry::SharedAllocationExt as _;
 use eframe::egui::{self,Color32,Rect,Response,Sense,Stroke,Ui,Vec2};
@@ -845,7 +846,27 @@ pub(crate) fn management_pair_tabs_height_at(ctx:&egui::Context,style:&egui::Sty
     }else{single}
 }
 
-pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)]) -> Option<usize> {
+pub(crate) fn management_tabs(ui:&mut Ui,labels:&[(&str,bool,bool)],reveal:Option<f32>) -> Option<usize> {
+    if let (Some(progress),Some(first))=(reveal,labels.first()){
+        // The original row height and final horizontal positions are
+        // allocated once. Only the visible right edge moves.
+        let tab_width=|(title,active,_):&(&str,bool,bool)|{
+            let role=if *active{ButtonRole::ActiveManagementTab}else{ButtonRole::ManagementTab};
+            navigation_intrinsic_width(ui,title,role)
+        };
+        let frame=theme::navigation_strip_frame();
+        let margins=f32::from(frame.inner_margin.left)+f32::from(frame.inner_margin.right);
+        let base=tab_width(first)+margins;
+        let full=labels.iter().map(tab_width).sum::<f32>()+margins;
+        let visible=base+(full-base)*progress.clamp(0.0,1.0);
+        let size=Vec2::new(full,management_tabs_height());
+        return crate::ui_layout::geometry::fixed_detached_row(ui,size,egui::Layout::top_down(egui::Align::Min),|slot|{
+            let mut clip=slot.clip_rect();
+            clip.max.x=clip.right().min(slot.max_rect().left()+visible);
+            slot.restrict_shared_clip(clip);
+            navigation_strip(slot,labels,NavigationStripKind::Management,false)
+        }).1;
+    }
     navigation_strip(ui,labels,NavigationStripKind::Management,false)
 }
 
@@ -929,5 +950,45 @@ fn paint_collapsing_header_icon(
     );
 }
 
+#[cfg(test)]
+#[test]
+fn management_tab_reveal_clips_a_stationary_row_without_moving_the_form(){
+    use egui::{CentralPanel,RawInput,Shape};
+    let labels=[("기본 정보",true,true),("판매 설정",false,false),("배송 설정",false,false)];
+    let ctx=crate::ui_test_support::test_context();
+    let frame=|visible_count:usize,reveal:Option<f32>|{
+        let mut below=0.0;
+        let out=ctx.run(RawInput::default(),|ctx|{
+            CentralPanel::default().show(ctx,|ui|{
+                let _=management_tabs(ui,&labels[..visible_count],reveal);
+                below=ui.cursor().top();
+            });
+        });
+        let mut base=None;
+        let mut right=None;
+        for clipped in out.shapes{
+            if let Shape::Text(text)=clipped.shape{
+                match text.galley.text(){
+                    "기본 정보"=>base=Some(text.pos),
+                    "배송 설정"=>right=Some((text.pos,clipped.clip_rect.right())),
+                    _=>{}
+                }
+            }
+        }
+        (below,base.unwrap(),right)
+    };
+    let one=frame(1,None);
+    let closed=frame(3,Some(0.0));
+    let midway=frame(3,Some(0.75));
+    let done=frame(3,None);
+    for state in [closed,midway,done]{
+        assert!((state.0-one.0).abs()<=0.5,"form moved vertically: {state:?} / {one:?}");
+        assert!(state.1.distance(one.1)<=0.5,"basic tab moved: {state:?} / {one:?}");
+    }
+    let (_,mid_clip)=midway.2.expect("right tab paints into the reveal clip");
+    let (final_right,final_clip)=done.2.expect("right tab paints in the full strip");
+    assert!(mid_clip>midway.1.x&&mid_clip<final_clip);
+    assert!(midway.2.unwrap().0.distance(final_right)<=0.5,"right tab moved as it was revealed");
+}
 #[cfg(test)]
 mod regression_tests;

@@ -80,21 +80,29 @@ struct DispatchTransfer{
     source:String,revision:u64,counts:[usize;6],selected:[bool;5],choice:String,
 }
 struct ChannelModal{row:Value,other_platform:bool,business_locked:bool,
-    tab:usize,vat_rate:String,
+    tab:usize,vat_rate:String,tab_reveal_started:Option<f64>,
     amount_manager:Option<crate::freight_manager::FreightManager>,amount_management_open:bool,
     pending_direct_tariff:bool}
+// Clock time belongs to the draft's availability transition, never the
+// active tab. A fresh editor with all tabs available has no start time.
+const CHANNEL_TAB_REVEAL_SECONDS:f64=0.5;
+fn channel_tab_reveal_progress(started:f64,now:f64)->Option<f32>{
+    let time=((now-started)/CHANNEL_TAB_REVEAL_SECONDS).clamp(0.0,1.0) as f32;
+    (time<1.0).then(||1.0-(1.0-time).powi(3))
+}
 fn channel_current_policy(row:&Value)->bool{
     row["policy"]["version"].as_u64()==Some(bando_data_access::native_rules::sales_channel_policy::CURRENT_VERSION)
 }
 impl ChannelModal{
     fn from_row(row:Value,business_locked:bool)->Self{
-        let pending=bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(&row).map(str::to_owned);
+        let pending=bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(&row)
+            .or_else(||crate::business_state::bando_first_install_template(&row)).map(str::to_owned);
         let platform=bando_data_access::sales_channel_platform_key(&row);
         let other_platform=!platform.is_empty()&&!matches!(platform.as_str(),"b2b"|"kakao")&&
             !bando_data_access::CURRENT_PLATFORMS.iter().any(|(key,_)|*key==platform.as_str());
         let vat_rate=row["policy"]["vat"]["rateBps"].as_i64().map(crate::vat_rate_text).unwrap_or_default();
         let mut modal=Self{row,other_platform,business_locked,
-            tab:0,vat_rate,amount_manager:None,amount_management_open:false,
+            tab:0,vat_rate,tab_reveal_started:None,amount_manager:None,amount_management_open:false,
             pending_direct_tariff:pending.as_deref()==Some(bando_data_access::native_rules::sales_channel_policy::LEGACY_DIRECT_ROUTE)};
         if let Some(key)=pending{
             // Prepare the existing editor draft, not the stored row. Cancel
@@ -159,7 +167,7 @@ impl ChannelModal{
         self.vat_rate=template.vat_rate;
         self.tab=0;
     }
-    // Only an existing migration record supplies these defaults.
+    // Reuse the approved workflow for a migration or a fresh Bando preset.
     fn prepare_legacy_intake_draft(&mut self,key:&str){
         use bando_data_access::native_rules::sales_channel_policy::current_legacy_template_policy;
         if let Ok(defaults)=current_legacy_template_policy(key).and_then(|policy|policy.to_value()){
@@ -243,6 +251,37 @@ fn old_agency_kind_is_retained_when_removing_parcel_and_explicit_kind_is_indepen
     assert_eq!(policy.reception_order_type(),"DEALER");
     channel_set_transaction(&mut row,"B2C");
     assert!(row["policy"].get("b2bIntakeKind").is_none());
+}
+#[cfg(test)]
+#[test]
+fn channel_tab_reveal_uses_half_a_second_of_draft_time(){
+    assert_eq!(ChannelModal::new().tab_reveal_started,None);
+    let saved=json!({"id":"saved","policy":{"transactionType":"B2B"}});
+    assert_eq!(ChannelModal::from_row(saved,false).tab_reveal_started,None);
+    assert_eq!(channel_tab_reveal_progress(20.0,20.0),Some(0.0));
+    let midpoint=channel_tab_reveal_progress(20.0,20.25).unwrap();
+    assert!(midpoint>0.5&&midpoint<1.0);
+    assert!(channel_tab_reveal_progress(20.0,20.49).unwrap()>midpoint);
+    assert_eq!(channel_tab_reveal_progress(20.0,20.5),None);
+}
+#[cfg(test)]
+#[test]
+fn first_install_route_opens_a_template_without_overriding_an_operator_policy(){
+    use bando_data_access::native_rules::sales_channel_policy::{LEGACY_TEMPLATES,LEGACY_DIRECT_ROUTE};
+    for (key,name) in LEGACY_TEMPLATES{
+        let pending=json!({
+            "id":format!("{}{key}",crate::business_state::BANDO_FIRST_INSTALL_ROUTE_PREFIX),
+            "name":name,"active":false,"showInReception":false,"platform":"발주서 접수"
+        });
+        let draft=ChannelModal::from_registry_row(pending.clone(),false,&json!({}));
+        assert!(channel_current_policy(&draft.row),"settings editor must expose the template tabs");
+        assert_eq!(draft.row["policy"]["transactionType"],if key==LEGACY_DIRECT_ROUTE{"B2C"}else{"B2B"});
+        assert!(draft.row.get("businessId").is_none()&&field(&draft.row,"senderId").is_empty());
+        let mut configured=draft.row.clone();
+        configured["policy"]["fulfillmentMethods"]=json!(["DIRECT_HANDOVER"]);
+        let reopened=ChannelModal::from_registry_row(configured.clone(),false,&json!({}));
+        assert_eq!(reopened.row,configured,"reopen must not apply the initial template twice");
+    }
 }
 #[cfg(test)]
 #[test]
@@ -1909,6 +1948,8 @@ impl SettingsView{
                         .map(|r|field(r,"name")).unwrap_or_else(||"미지정".into());
                     let name=if bando_data_access::native_rules::sales_channel_policy::pending_legacy_intake_route(row).is_some(){
                         format!("{} (이관 확인 필요)",field(row,"name"))
+                    }else if crate::business_state::bando_first_install_template(row).is_some(){
+                        format!("{} (설정 필요)",field(row,"name"))
                     }else if active{field(row,"name")}else{format!("{} (사용 중지)",field(row,"name"))};
                     let visibility=if row["showInReception"]==true{
                         if active{"표시"}else{"표시 대기"}
@@ -1980,8 +2021,15 @@ impl SettingsView{
                             if current_policy{
                                 let tab_count=if matches!(modal.row["policy"]["transactionType"].as_str(),Some("B2B"|"B2C")){3}else{1};
                                 if modal.tab>=tab_count{modal.tab=0;}
-                                let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,true),("배송 설정",modal.tab==2,true)];
-                                if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count]){
+                                let reveal=if tab_count==3{
+                                    modal.tab_reveal_started.and_then(|started|
+                                        channel_tab_reveal_progress(started,ctx.input(|input|input.time)))
+                                }else{None};
+                                if reveal.is_some(){ctx.request_repaint();}
+                                else{modal.tab_reveal_started=None;}
+                                let ready=reveal.is_none();
+                                let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,ready),("배송 설정",modal.tab==2,ready)];
+                                if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count],reveal){
                                     modal.tab=tab;
                                 }
                             }
@@ -2000,7 +2048,12 @@ impl SettingsView{
                                     if settings_layout::form_selection_controls(ui,FormLabel::required("거래 유형",!matches!(selected.as_str(),"B2B"|"B2C")),FieldRow::Editor,FormSelectionRole::Directory,caption,&mut selected,
                                         types.iter().map(|(id,label)|(id.to_string(),label.to_string()))){
                                         modal.pending_direct_tariff=false;
+                                        let reveal_tabs=original.is_none()&&!matches!(before["policy"]["transactionType"].as_str(),Some("B2B"|"B2C"))&&matches!(selected.as_str(),"B2B"|"B2C");
                                         channel_set_transaction(&mut modal.row,&selected);
+                                        if reveal_tabs{
+                                            modal.tab_reveal_started=Some(ctx.input(|input|input.time));
+                                            ctx.request_repaint();
+                                        }
                                     }
                                     if modal.row["policy"]["transactionType"]=="B2B"{
                                         let mut selected=field(&modal.row["policy"],"b2bIntakeKind");

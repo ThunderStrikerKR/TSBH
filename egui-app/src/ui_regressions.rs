@@ -878,7 +878,7 @@ mod shared_selection_interaction_tests {
         use crate::ui_test_support::{begin_component_geometry,finish_component_geometry};
         let renderers:[fn(&mut egui::Ui,&[(&str,bool,bool)])->Option<usize>;4]=[
             crate::button::main_navigation_tabs,crate::button::page_tabs,
-            crate::button::management_tabs,crate::button::management_subtabs];
+            |ui,labels|crate::button::management_tabs(ui,labels,None),crate::button::management_subtabs];
         for (kind,render) in renderers.into_iter().enumerate(){
             let ctx=test_context();
             let mut previous:Vec<Rect>=Vec::new();

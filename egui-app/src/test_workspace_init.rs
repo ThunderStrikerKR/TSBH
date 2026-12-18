@@ -1,12 +1,23 @@
-//! Test-only fresh v2 database from the bundled product seed. No live DB read.
+//! Shared atomic fresh v2 writer and the separate developer seed admission.
 use rusqlite::{Connection,OpenFlags,params};
 use serde_json::Value;
 use std::path::Path;
 
 pub(super) fn initialize_new(path:&Path)->Result<(),String>{
-    if path.exists(){return Err("기존 테스트 DB를 덮어쓰지 않습니다.".into());}
+    initialize_from_seed(path,bundled_seed()?)
+}
+
+pub(super) fn bundled_seed()->Result<Value,String>{
+    let mut state:Value=serde_json::from_str(include_str!("../../src-tauri/resources/state-seed.json"))
+        .map_err(|e|e.to_string())?;
+    state["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
+    Ok(state)
+}
+
+pub(super) fn initialize_from_seed(path:&Path,state:Value)->Result<(),String>{
+    if std::fs::symlink_metadata(path).is_ok(){return Err("기존 DB는 덮어쓰지 않습니다.".into());}
     let parent=path.parent().ok_or("테스트 DB 폴더 없음")?;
-    let temp=parent.join(format!("test-initializing-{}.sqlite",uuid::Uuid::new_v4()));
+    let temp=parent.join(format!("initializing-{}.sqlite",uuid::Uuid::new_v4()));
     // Reserve exclusively, create and validate off-path, then publish without
     // overwriting a DB created concurrently by another launcher.
     std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
@@ -15,9 +26,6 @@ pub(super) fn initialize_new(path:&Path)->Result<(),String>{
         let mut db=Connection::open_with_flags(&temp,OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|e|e.to_string())?;
         db.execute_batch(include_str!("test_workspace_schema.sql")).map_err(|e|e.to_string())?;
-        let mut state:Value=serde_json::from_str(include_str!("../../src-tauri/resources/state-seed.json"))
-            .map_err(|e|e.to_string())?;
-        state["settings"]["legacySalesRoutesMigrated"]=serde_json::json!(true);
         bando_data_access::valid_state(&state)?;
         for key in ["clients","orders","aliases","exports","factoryReplies"]{
             if state[key].as_array().map(Vec::len)!=Some(0){
@@ -41,7 +49,7 @@ pub(super) fn initialize_new(path:&Path)->Result<(),String>{
             .map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())?;
         if bando_data_access::read_v2_snapshot(&db)?!=state{
-            return Err("테스트 초기 DB 재조회 불일치".into());
+            return Err("초기 DB 재조회 불일치".into());
         }
         drop(db);
         drop(bando_data_access::backup_service::read_backup(&temp)?);

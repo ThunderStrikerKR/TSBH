@@ -1033,8 +1033,8 @@ pub(crate) struct ModalSectionStack<'a>{
     content_width:f32,
 }
 impl ModalSectionStack<'_>{
-    pub(crate) fn navigation_tabs(&mut self,labels:&[(&str,bool,bool)])->Option<usize>{
-        let tabs=self.form.ui.scope(|ui|crate::button::management_tabs(ui,labels));
+    pub(crate) fn navigation_tabs(&mut self,labels:&[(&str,bool,bool)],reveal:Option<f32>)->Option<usize>{
+        let tabs=self.form.ui.scope(|ui|crate::button::management_tabs(ui,labels,reveal));
         #[cfg(test)]
         crate::ui_test_support::record_component_geometry("modal navigation tabs",tabs.response.rect,self.form.ui.clip_rect(),None);
         self.form.ui.add_space(theme::MODAL_MASTER_WORKSPACE_GAP);

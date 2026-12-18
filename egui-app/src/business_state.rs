@@ -11,6 +11,21 @@ use std::path::PathBuf;
 
 #[path="test_workspace_init.rs"]
 mod test_workspace_init;
+#[cfg(windows)]
+#[path="first_install.rs"]
+mod first_install;
+#[cfg(windows)]
+pub(crate) use first_install::initialize_bando_first_install;
+
+/// The setup namespace is separate from migrated identities. It may
+/// prefill an unconfigured draft, never overwrite an operator's policy.
+pub(crate) const BANDO_FIRST_INSTALL_ROUTE_PREFIX:&str="bando-first-install:";
+pub(crate) fn bando_first_install_template(row:&Value)->Option<&'static str>{
+    if row["active"]!=false || row.get("policy").is_some(){return None;}
+    let key=row["id"].as_str()?.strip_prefix(BANDO_FIRST_INSTALL_ROUTE_PREFIX)?;
+    bando_data_access::native_rules::sales_channel_policy::LEGACY_TEMPLATES.iter()
+        .find_map(|&(allowed,_)|(key==allowed).then_some(allowed))
+}
 #[path="developer_ui_samples.rs"]
 mod developer_ui_samples;
 

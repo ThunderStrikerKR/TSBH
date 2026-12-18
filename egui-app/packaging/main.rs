@@ -141,6 +141,10 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
     let exe_hash=archive::hash_file(&exe)?;
     copy_file(&exe,&stage.join("BANDO-HUB.exe"))?;
     copy_file(&repo.join("scripts/RUN_BANDO_HUB.cmd"),&stage.join("RUN_BANDO_HUB.cmd"))?;
+    if full{
+        fs::write(stage.join("SETUP_NEW_BANDO_DATABASE.cmd"),include_str!("../../scripts/SETUP_NEW_BANDO_DATABASE.cmd")
+            .replace("\r\n","\n").replace('\n',"\r\n"))?;
+    }
     fs::write(stage.join("ocr-required-id.txt"),format!("{fingerprint}\r\n"))?;
     let lines=[
         format!("BANDO HUB v{version} - Windows x64"),
@@ -149,11 +153,14 @@ fn package(repo:&Path,opts:policy::Options)->Result<()>{
         "Keep the ocr folder next to BANDO-HUB.exe.".into(),
         if opts.images{"MAINTENANCE: import bundled product images into the existing database and remove the verified image pack."}else{"Product images are read from the existing database. Image migration is disabled."}.into(),
         "Close the old app and back up existing business data before upgrading.".into(),
-        "This package does not contain, initialize or replace a business database.".into(),
+        if full{"NEW BANDO INSTALL ONLY: run SETUP_NEW_BANDO_DATABASE.cmd once if this PC has never used BANDO HUB. Confirm the setup prompt, then open BANDO-HUB.exe. Do not use this command to recover a missing database."}
+            else{"This update does not contain, initialize or replace a business database."}.into(),
         "The app binds its existing standard production database; the developer TEST launcher is not included.".into(),
     ];
     fs::write(stage.join("README.txt"),lines.join("\r\n")+"\r\n")?;
-    write_json(&stage.join("build-info.json"),&json!({"commit":commit,"executableSha256":exe_hash.to_uppercase(),"architecture":"Windows x64","version":version,"packageType":selected.kind(),"productImageMigration":opts.images,"ocrFingerprint":fingerprint}))?;
+    let mut build_info=json!({"commit":commit,"executableSha256":exe_hash.to_uppercase(),"architecture":"Windows x64","version":version,"packageType":selected.kind(),"productImageMigration":opts.images,"ocrFingerprint":fingerprint});
+    if full{build_info["firstInstallProfile"]=json!("bandostand-v1");}
+    write_json(&stage.join("build-info.json"),&build_info)?;
     let zip=scratch.0.join("candidate.zip");
     let unpacked=scratch.0.join("extracted");
     // OCR is independently verified against the approved inventory above
