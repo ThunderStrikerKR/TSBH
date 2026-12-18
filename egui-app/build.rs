@@ -1,4 +1,5 @@
-// Embed the shared 별무리 Windows icon in the native egui EXE.
+// Reuse the already-shipped Tauri Windows .ico in the native egui EXE.
+// This is a build resource only; do not copy or regenerate brand artwork.
 fn main() {
     println!("cargo:rerun-if-changed=../src-tauri/icons/icon.ico");
     // React __BANDO_BUILD_ID__ uses 'git rev-parse --short=7 HEAD'.

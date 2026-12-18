@@ -291,9 +291,13 @@ pub const SETTINGS_CHANNEL_COLUMNS:[f32;4]=[180.0,140.0,160.0,140.0];
 pub const SETTINGS_SENDER_COLUMNS:[f32;4]=[160.0,300.0,240.0,78.0];
 pub const SPACING: f32 = SPACE_8;
 const HEADER_PADDING_X: i8 = SPACE_16 as i8;
-pub const BRAND_ICON_SIZE: f32 = 46.0;
-// The trimmed horizontal artwork is centered on the global navigation row.
-pub const BRAND_ICON_OPTICAL_CENTER_Y: f32 = 0.0;
+pub const BRAND_ICON_SIZE: f32 = 38.0;
+// Optical alignment of the visible red glyph within the PNG canvas.
+// Keep text and navigation on the original header centerline.
+pub const BRAND_ICON_OPTICAL_CENTER_Y: f32 = 2.0;
+// A small positive gap keeps the wordmark visually separate from the logo.
+// This affects only the brand slot, not navigation or header geometry.
+pub const BRAND_WORDMARK_GAP: f32 = 3.0;
 pub const HEADER_DRAG_STRIP: f32 = 8.0;
 // Semantic spacing contracts; existing values are deliberately unchanged.
 pub const MANAGEMENT_TITLE_TOP_INSET: f32 = SPACE_12;

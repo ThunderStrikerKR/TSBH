@@ -6908,14 +6908,17 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     Layout::left_to_right(Align::Center),
                     |bar| {
                         crate::ui_layout::apply_spacing_role(bar,crate::ui_layout::SpacingRole::Toolbar);
-                        // The supplied horizontal logo already contains the Korean wordmark.
-                        let fallback = self.brand_texture.is_none().then(||typography::brand_galley(bar,"별무리"));
-                        let logo_size = self.brand_texture.as_ref().map(|texture| {
-                            let original=texture.size_vec2();
-                            Vec2::new(theme::BRAND_ICON_SIZE*original.x/original.y,theme::BRAND_ICON_SIZE)
-                        });
-                        let brand_width=logo_size.map(|size|size.x)
-                            .or_else(||fallback.as_ref().map(|text|text.size().x)).unwrap_or(0.0);
+                        // The nested horizontal_centered row used the font
+                        // line box for layout, leaving the visible capitals
+                        // above the icon's optical center. Allocate ONE fixed
+                        // brand slot and paint both elements against its
+                        // explicit vertical center; no layout or hover styling change.
+                        let wordmark = typography::brand_galley(bar, "BANDO HUB");
+                        let icon_and_gap = if self.brand_texture.is_some() {
+                            theme::BRAND_ICON_SIZE + theme::BRAND_WORDMARK_GAP
+                        } else {
+                            0.0
+                        };
                         // The native window owner schedules minimum-size
                         // changes. Measure the current logical header only
                         // when that owner needs to refresh the constraint.
@@ -6925,7 +6928,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             // Shared strip width reserves both caption weights.
                             let margin=theme::navigation_header_frame().inner_margin;
                             let header_width=f32::from(margin.left)+f32::from(margin.right)
-                                +brand_width+theme::SPACE_12
+                                +icon_and_gap+wordmark.size().x+theme::SPACE_12
                                 +menu_width
                                 +bar.spacing().item_spacing.x*3.0
                                 +crate::button::header_actions_min_width(bar);
@@ -6933,28 +6936,35 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                             Vec2::new(minimum,MIN_WINDOW_HEIGHT)
                         });
                         let (_, brand_slot) = bar.shared_allocate_space(Vec2::new(
-                            brand_width,
+                            icon_and_gap + wordmark.size().x,
                             theme::HEADER_HEIGHT,
                         ));
-                        if let (Some(texture),Some(size))=(&self.brand_texture,logo_size) {
-                            let logo_rect=Rect::from_center_size(
-                                brand_slot.center()+Vec2::new(0.0,theme::BRAND_ICON_OPTICAL_CENTER_Y),
-                                size,
+                        if let Some(texture) = &self.brand_texture {
+                            let icon_rect = Rect::from_center_size(
+                                egui::pos2(
+                                    brand_slot.left() + theme::BRAND_ICON_SIZE / 2.0,
+                                    brand_slot.center().y + theme::BRAND_ICON_OPTICAL_CENTER_Y,
+                                ),
+                                Vec2::splat(theme::BRAND_ICON_SIZE),
                             );
                             bar.painter().image(
                                 texture.id(),
-                                logo_rect,
-                                Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),
+                                icon_rect,
+                                Rect::from_min_max(
+                                    egui::Pos2::ZERO, egui::pos2(1.0, 1.0),
+                                ),
                                 theme::image_tint(),
                             );
-                        } else if let Some(wordmark)=fallback {
-                            bar.painter().galley(
-                                egui::pos2(brand_slot.left(),brand_slot.center().y-wordmark.size().y/2.0
-                                    +typography::BRAND_OPTICAL_CENTER_Y),
-                                wordmark,
-                                theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
-                            );
                         }
+                        bar.painter().galley(
+                            egui::pos2(
+                                brand_slot.left() + icon_and_gap,
+                                brand_slot.center().y - wordmark.size().y / 2.0
+                                    + typography::BRAND_OPTICAL_CENTER_Y,
+                            ),
+                            wordmark,
+                            theme::text_ink(theme::TextRole::Heading,theme::TextState::Normal),
+                        );
                         let brand_drag_rect=Rect::from_min_max(
                             egui::pos2(brand_slot.left(),brand_slot.top().max(strip.bottom())),
                             brand_slot.right_bottom(),
@@ -12747,8 +12757,9 @@ fn main() -> eframe::Result<()> {
             startup_failure("접수 원문을 복원하지 못했습니다. 기존 저장 데이터를 확인해 주세요.",&error.to_string());
         }
     };
-    // The square Windows icon and wide header image share the supplied SVG.
-    let app_icon = match eframe::icon_data::from_png_bytes(
+    // Both the taskbar icon and the static left wordmark derive from the
+    // original Tauri icon, not a re-created/re-designed logo.
+    let existing_icon = match eframe::icon_data::from_png_bytes(
         include_bytes!("../../src-tauri/icons/icon.png")
     ) {
         Ok(icon) => icon,
@@ -12756,20 +12767,13 @@ fn main() -> eframe::Result<()> {
             startup_failure("프로그램 리소스를 불러오지 못했습니다. 배포 파일을 확인해 주세요.",&error.to_string());
         }
     };
-    let logo = match eframe::icon_data::from_png_bytes(
-        include_bytes!("../../public/branding/asterism-header.png")
-    ) {
-        Ok(logo) => logo,
-        Err(error) => {
-            startup_failure("별무리 로고를 불러오지 못했습니다.",&error.to_string());
-        }
-    };
     let brand_image = egui::ColorImage::from_rgba_unmultiplied(
-        [logo.width as usize,logo.height as usize],&logo.rgba,
+        [existing_icon.width as usize, existing_icon.height as usize],
+        &existing_icon.rgba,
     );
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(app_icon)
+            .with_icon(existing_icon)
             .with_inner_size([1600.0, 900.0])
             .with_min_inner_size([minimum_workspace_window_width(), MIN_WINDOW_HEIGHT])
             .with_title("BANDO HUB")
@@ -12787,7 +12791,7 @@ fn main() -> eframe::Result<()> {
             holiday_calendar::initialize(&cc.egui_ctx);
             address_service::initialize(&cc.egui_ctx);
             let brand_texture = cc.egui_ctx.load_texture(
-                "asterism-brand",
+                "bando-original-brand",
                 brand_image,
                 egui::TextureOptions::LINEAR,
             );
