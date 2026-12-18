@@ -336,7 +336,7 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
     })
 }
 
-pub(super) const CHANNEL_LOCATION_ROWS:usize=3;
+pub(super) const CHANNEL_LOCATION_ROWS:usize=5;
 const CHANNEL_LOCATION_LIST_HEIGHT:f32=CHANNEL_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT
     +theme::MANAGEMENT_TABLE_HEADER_HEIGHT+theme::SPACE_12;
 

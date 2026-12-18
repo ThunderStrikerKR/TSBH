@@ -953,12 +953,12 @@ fn channel_location_controls(ui:&mut Ui,row:&mut Value,locations:&[Value])->bool
     let active=locations.iter().filter(|location|location["active"]!=false).collect::<Vec<_>>();
     crate::popup::modal_grid_row(ui,FormLabel::required("사용할 출고지",included.is_empty()),|line|{
         use typography::ManagementTableCellRole::Text;
-        let columns=crate::table::RegistryColumns::balanced_text([44.0,88.0,235.0],3)
-            .left_text_headings().redistribute_to([0.65,0.82,1.0],2);
+        let columns=crate::table::RegistryColumns::balanced_text([56.0,100.0,245.0],3)
+            .left_text_headings().redistribute_to([0.90,0.90,1.0],2);
         let mut change=None;
-        line.vertical(|table|crate::table::registry_table_reserved_rows(table,"channel-dispatch-locations",
+        line.vertical(|table|crate::table::registry_table_framed_rows(table,"channel-dispatch-locations",
             ["사용","출고지","상품 인계 방식"],columns,settings_layout::CHANNEL_LOCATION_ROWS,
-            active.len(),None,|index|crate::table::RowTone::SelectedIf(
+            active.len(),|index|crate::table::RowTone::SelectedIf(
                 active[index]["id"].as_str().is_some_and(|id|included.iter().any(|old|old==id))),
             |row,[use_cell,name_cell,methods_cell],index,rect|{
                 let location=active[index];
@@ -2012,7 +2012,7 @@ impl SettingsView{
         let mut detail_action=None;
         let title=if field(&modal.row,"id").is_empty(){"판매 경로 등록"}else{"판매 경로 수정"};
         let mut cancel=false;let mut apply=false;
-        let width=crate::popup::modal_bounded_content_width(area.width(),560.0);
+        let width=crate::popup::modal_bounded_content_width(area.width(),if current_policy{640.0}else{560.0});
         let height=settings_layout::channel_editor_body_height(ctx,area,width,original.is_some(),current_policy);
         crate::popup::modal_backdrop(ctx,"channel-editor-backdrop",false);
         let close=crate::popup::fixed_form_editor_window(ctx,title,"channel-editor",area,width,height,true,|workspace|{

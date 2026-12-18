@@ -1762,6 +1762,13 @@ pub(crate) mod general_screen_geometry_tests {
                     let text_rect=|caption|painted_text_rects(&output,caption).into_iter().next()
                         .unwrap_or_else(||panic!("missing location-table text: {caption}")).0;
                     assert!(text_rect("출고지").left()<text_rect("상품 인계 방식").left());
+                    assert!(painted_text_rects(&output,"사용").iter().any(|(rect,clip)|
+                        clip.expand(0.5).contains_rect(*rect)),"selection column heading must not be clipped");
+                    let list=samples.iter().find(|s|s.role=="framed registry viewport").expect("framed location list").rect;
+                    assert!((list.height()-5.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
+                        "five rows are reserved even before the list fills: {list:?}");
+                    assert!(text_rect("대표 출고지").top()>list.bottom(),
+                        "representative origin stays below the reserved area");
                     assert!(text_rect("검증 매장").left()<text_rect("직접 인계").left());
                     assert!(painted_text_rects(&output,"검증 매장  (직접 인계)").is_empty());
                     assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");

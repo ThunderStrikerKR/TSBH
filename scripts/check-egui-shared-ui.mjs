@@ -3539,7 +3539,7 @@ function auditMaximumFormHeight(source,file){
   if(file==="settings_view.rs"){
     for(const role of roles){
       const body=scope("show_"+role+"_modal");
-      expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),560.0);");
+      expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),"+(role==="channel"?"if current_policy{640.0}else{560.0}":"560.0")+");");
       expect(body,"let height=settings_layout::"+role+"_editor_body_height(ctx,area,width,original.is_some()"+(role==="channel"?",current_policy":"")+");");
       const enabled=role==="channel"?"true":"!busy";
       expect(body,'crate::popup::fixed_form_editor_window(ctx,title,"'+role+'-editor",area,width,height,'+enabled+',|workspace|{');

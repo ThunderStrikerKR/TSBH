@@ -520,6 +520,19 @@ pub(crate) fn registry_table_reserved_rows<const N:usize>(
     viewport
 }
 
+/// Keep the vacant portion inside the table frame without drawing empty rows.
+pub(crate) fn registry_table_framed_rows<const N:usize>(
+    ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
+    reserved_rows:usize,count:usize,tone:impl Fn(usize)->RowTone,
+    draw:impl FnMut(&mut Ui,[Rect;N],usize,Rect),
+)->Rect{
+    let height=reserved_rows as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT;
+    let viewport=registry_table_inner(ui,id,labels,columns,height,true,false,count,count,None,tone,draw);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("framed registry viewport",viewport,ui.clip_rect(),None);
+    viewport
+}
+
 fn registry_table_inner<const N:usize>(
     ui:&mut Ui,id:impl std::hash::Hash,labels:[&str;N],columns:impl Into<RegistryColumns<N>>,
     height:f32,reserve_rows:bool,real_rows_only:bool,count:usize,display_count:usize,reveal:Option<usize>,tone:impl Fn(usize)->RowTone,
