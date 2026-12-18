@@ -776,6 +776,10 @@ const CLIENT_TIER_SEMI_TEXT: Color32 = Color32::from_rgb(255,227,147);
 const CLIENT_TIER_RETAIL_BG: Color32 = Color32::from_rgb(84,44,48);
 const CLIENT_TIER_RETAIL_TEXT: Color32 = Color32::from_rgb(255,178,185);
 const CLIENT_TIER_SPECIAL_BG: Color32 = Color32::from_rgb(68,48,92);
+const CLIENT_TIER_PRICE4_BG: Color32 = Color32::from_rgb(51,72,95);
+const CLIENT_TIER_PRICE4_TEXT: Color32 = Color32::from_rgb(196,219,247);
+const CLIENT_TIER_PRICE5_BG: Color32 = Color32::from_rgb(36,83,79);
+const CLIENT_TIER_PRICE5_TEXT: Color32 = Color32::from_rgb(166,238,227);
 const CLIENT_TIER_SPECIAL_TEXT: Color32 = Color32::from_rgb(218,181,255);
 pub const MANAGEMENT_MODAL_BODY_MAX_HEIGHT: f32 = 670.0;
 // Fixed cells fit a ten-character client name, an 11-digit phone number
@@ -1392,13 +1396,15 @@ pub(crate) const fn sale_status_ink(role:SaleStatusRole)->Color32 {
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(crate) enum ClientTierRole { Wholesale, Semi, Retail, Special, Unclassified }
+pub(crate) enum ClientTierRole { Wholesale, Semi, Retail, Special, Price4, Price5, Unclassified }
 pub(crate) const fn client_tier_palette(role:ClientTierRole)->(Color32,Color32) {
     match role {
         ClientTierRole::Wholesale=>(CLIENT_TIER_WHOLESALE_BG,CLIENT_TIER_WHOLESALE_TEXT),
         ClientTierRole::Semi=>(CLIENT_TIER_SEMI_BG,CLIENT_TIER_SEMI_TEXT),
         ClientTierRole::Retail=>(CLIENT_TIER_RETAIL_BG,CLIENT_TIER_RETAIL_TEXT),
         ClientTierRole::Special=>(CLIENT_TIER_SPECIAL_BG,CLIENT_TIER_SPECIAL_TEXT),
+        ClientTierRole::Price4=>(CLIENT_TIER_PRICE4_BG,CLIENT_TIER_PRICE4_TEXT),
+        ClientTierRole::Price5=>(CLIENT_TIER_PRICE5_BG,CLIENT_TIER_PRICE5_TEXT),
         ClientTierRole::Unclassified=>(
             surface_palette(SurfaceRole::Button,VisualState::Normal).fill,
             text_ink(TextRole::Label,TextState::Normal)),

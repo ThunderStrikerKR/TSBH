@@ -124,6 +124,8 @@ fn client_tier_colors(tier:&str)->(Color32,Color32) {
         "semi"=>ClientTierRole::Semi,
         "retail"=>ClientTierRole::Retail,
         "special"=>ClientTierRole::Special,
+        "price4"=>ClientTierRole::Price4,
+        "price5"=>ClientTierRole::Price5,
         _=>ClientTierRole::Unclassified,
     })
 }
@@ -395,6 +397,22 @@ mod client_display_summary_tests{
         assert_eq!(summary.conditions,"");
         assert_eq!(summary.primary_phone(),"02-1111-2222");
         assert_eq!(summary.secondary_mobile(),"010-1111-2222");
+    }
+    #[test]
+    fn extra_price_tiers_use_distinct_badge_palettes_by_id(){
+        let slate=(Color32::from_rgb(51,72,95),Color32::from_rgb(196,219,247));
+        let teal=(Color32::from_rgb(36,83,79),Color32::from_rgb(166,238,227));
+        let settings=json!({"priceTiers":[{"id":"price4","name":"Renamed","active":true}]});
+        let row=ClientDisplaySummary::from_client_with_settings(&json!({"tier":"price4"}),&settings);
+        assert_eq!(row.tier,"price4");
+        assert_eq!(row.tier_name,"Renamed");
+        assert_eq!(client_tier_colors(&row.tier),slate);
+        assert_eq!(client_tier_colors("price5"),teal);
+        for id in ["wholesale","semi","retail","special",""]{
+            assert_ne!(client_tier_colors(id).0,slate.0);
+            assert_ne!(client_tier_colors(id).0,teal.0);
+        }
+        assert_eq!(client_tier_colors("unknown"),client_tier_colors(""));
     }
     #[test]
     fn exceptional_conditions_are_shared(){

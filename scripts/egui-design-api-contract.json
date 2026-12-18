@@ -20,7 +20,7 @@
     "module | # [ derive ( Clone , Copy , Debug , PartialEq ) ] pub ( crate ) struct ScrollRailGeometry {",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum BorderRole { Standard , Divider , Focus , TableHeader , TreeGuide }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum CategoryInkRole { Current , Ancestor , Separator }",
-    "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ClientTierRole { Wholesale , Semi , Retail , Special , Unclassified }",
+    "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum ClientTierRole { Wholesale , Semi , Retail , Special , Price4 , Price5 , Unclassified }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum IconRole { Secondary , Interactive , Navigation , SortIndicator }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum KakaoIconPart { Background , Bubble }",
     "module | # [ derive ( Clone , Copy , Debug , PartialEq , Eq ) ] pub ( crate ) enum KeycapPart { Face , Side , Edge , Highlight , BottomHighlight }",
