@@ -173,3 +173,5 @@ security-local/
 
 # Isolated Rust packaging tool outputs
 egui-app/packaging/target/
+crates/bando-data-access/target/
+tests/rust-migration/rules/target/
