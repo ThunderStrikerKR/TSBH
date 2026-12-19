@@ -411,6 +411,7 @@ pub struct ReceptionItemCells {
     pub quantity: Response,
     pub amount: Response,
     pub remove_clicked: bool,
+    pub vat_changed:Option<bool>,
 }
 
 /// Render one item row; editability and action-column allocation are independent.
@@ -418,8 +419,19 @@ pub fn reception_item_row(
     ui: &mut Ui, name: &str, quantity: &str, amount: &str,
     active: impl Into<crate::highlight::FieldHighlights<3>>,editable:bool,remove_slot:bool,
 ) -> ReceptionItemCells {
+    reception_item_row_with_vat(ui,name,quantity,amount,active,editable,remove_slot,None)
+}
+
+#[derive(Clone,Copy)]
+pub(crate) struct ReceptionLineVat<'a>{pub id:&'a str,pub included:Option<bool>,pub enabled:bool,pub charge:Option<i64>}
+
+pub(crate) fn reception_item_row_with_vat(
+    ui: &mut Ui, name: &str, quantity: &str, amount: &str,
+    active: impl Into<crate::highlight::FieldHighlights<3>>,editable:bool,remove_slot:bool,
+    vat:Option<ReceptionLineVat<'_>>,
+) -> ReceptionItemCells {
     let active=active.into();
-    let geometry=crate::table::reception_item_row_layout(ui,remove_slot);
+    let geometry=crate::table::reception_item_row_layout(ui,remove_slot,vat.is_some());
     let rect=geometry.rect;
     let cells=geometry.cells;
     let mut item_overflow=[false;3];
@@ -467,7 +479,61 @@ pub fn reception_item_row(
     for (name,response) in [("item product",&product),("item quantity",&quantity),("item amount",&amount)]{
         crate::ui_test_support::record(name,response.rect);
     }
-    ReceptionItemCells { product, quantity, amount, remove_clicked }
+    if let Some(cell)=geometry.charge{crate::table::reception_charge_value(ui,cell,vat.and_then(|line|line.charge));}
+    let vat_changed=vat.zip(geometry.vat).and_then(|(vat,cell)|{
+        let mut included=vat.included?;
+        crate::checkbox::management_table_checkbox(ui,cell,rect,&mut included,vat.enabled,("line-vat",vat.id))
+            .changed().then_some(included)
+    });
+    ReceptionItemCells { product, quantity, amount, remove_clicked, vat_changed }
+}
+
+/// Keep the freight price in the worksheet columns and leave carrier
+/// options in the delivery form. Only the price cell can enter edit mode.
+pub(crate) fn reception_freight_table_row(
+    ui:&mut Ui,amount:Option<i64>,editable:bool,editing:bool,remove_slot:bool,
+    vat:ReceptionLineVat<'_>,
+)->(Response,Option<bool>){
+    let amount=amount.map(crate::display_format::display_won)
+        .unwrap_or_else(||RECEPTION_MONEY_PENDING.to_owned());
+    let active=crate::highlight::FieldHighlights::new([false;3],[false;3],[false,false,editing]);
+    let cells=reception_item_row_with_vat(ui,"운임","",&amount,active,false,remove_slot,Some(vat));
+    let hit=crate::table::editable_cell_hit(ui,cells.amount.rect,
+        ui.make_persistent_id(("reception-freight-table-edit",vat.id)),editable,
+        egui::CursorIcon::Text,false,&amount);
+    crate::one_touch::reveal_target(ui,crate::one_touch::Stage::Freight,hit.rect);
+    #[cfg(test)]
+    {
+        crate::ui_test_support::record("freight amount",hit.rect);
+        crate::ui_test_support::record_control_response("freight value hit",&hit,ui.clip_rect(),None);
+    }
+    (hit,cells.vat_changed)
+}
+
+const RECEPTION_CARRIER_LABEL:&str="운임 결제";
+pub(crate) fn reception_carrier_grid<R>(ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R)->R{
+    reception_delivery_grid_with_freight_labels(ui,[RECEPTION_CARRIER_LABEL],contents)
+}
+
+pub(crate) fn reception_carrier_controls(
+    ui:&mut Ui,collect:Option<bool>,visible:bool,editable:bool,options:DeliveryOptions<'_>,
+)->(bool,DeliveryChange){
+    if !visible{return (false,reception_delivery_options_only(ui,options));}
+    let width=delivery_label_width(ui,[RECEPTION_CARRIER_LABEL]);
+    let mut changed=false;
+    let mut delivery=DeliveryChange::default();
+    let mut fallback=false;
+    crate::popup::worksheet_labeled_grid_row(ui,RECEPTION_CARRIER_LABEL,width,|line|{
+        let review=crate::one_touch::stage(line).freight();
+        changed=reception_cod_dropdown(line,collect,(editable,review,true)).0;
+        let options_width=options.minimum_width(line);
+        if options_width>0.0{
+            fallback=line.available_size_before_wrap().x<options_width+theme::SPACE_16;
+            if !fallback{delivery=right_aligned_delivery_options(line,options,options_width);}
+        }
+    });
+    if fallback{delivery=reception_delivery_options_only(ui,options);}
+    (changed,delivery)
 }
 
 /// Presentation-only freight amount supplied by native Rust. The region
@@ -523,10 +589,6 @@ fn delivery_label_width<'a>(ui:&Ui,freight_labels:impl IntoIterator<Item=&'a str
         ui,[FREIGHT_LABEL,DISPATCH_ORIGIN_LABEL].into_iter().chain(freight_labels),
         DELIVERY_LABEL_MAX_WIDTH
     )
-}
-
-pub(crate) fn reception_delivery_grid<R>(ui:&mut Ui,contents:impl FnOnce(&mut Ui)->R)->R{
-    reception_delivery_grid_with_freight_labels(ui,std::iter::empty(),contents)
 }
 
 pub(crate) fn reception_delivery_grid_with_freight_labels<'a,R>(
@@ -891,6 +953,51 @@ mod delivery_layout_tests{
     }
 
     #[test]
+    fn reception_vat_table_has_independent_product_freight_and_all_hits(){
+        let ctx=test_context();
+        let draw=|events:Vec<Event>|{
+            let mut changes=(false, None, None);
+            crate::ui_test_support::begin_component_geometry();
+            let _=ctx.run(RawInput{
+                screen_rect:Some(Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(598.0,280.0))),
+                events,..Default::default()
+            },|ctx|CentralPanel::default().show(ctx,|ui|{
+                crate::ui_layout::reception_worksheet_items_body(ui);
+                let mut all=false;
+                crate::table::inline(ui,crate::table::InlineHeader::ReceptionVat{
+                    editable:true,rail:None,all:Some(&mut all),enabled:true
+                },|ui|{
+                    changes.1=reception_item_row_with_vat(ui,"보면대","1개","3,000원",[false;3],true,true,
+                        Some(ReceptionLineVat{id:"product",included:Some(false),enabled:true,charge:Some(3_300)})).vat_changed;
+                    changes.2=reception_freight_table_row(ui,Some(3_300),true,false,true,
+                        ReceptionLineVat{id:"freight",included:Some(false),enabled:true,charge:Some(3_300)}).1;
+                });
+                changes.0=all;
+            }).inner);
+            (changes,crate::ui_test_support::finish_component_geometry(Rect::EVERYTHING))
+        };
+        let (_,geometry)=draw(vec![]);
+        let header=geometry.iter().find(|sample|sample.role=="reception charge header").unwrap().rect;
+        let amounts=geometry.iter().filter(|sample|sample.role=="reception charge value").collect::<Vec<_>>();
+        assert_eq!(amounts.len(),2);
+        for amount in amounts{
+            assert!((amount.rect.right()-header.right()).abs()<0.5);
+            assert!(amount.rect.right()<=598.0);
+        }
+        let hits=geometry.iter().filter(|sample|sample.role=="checkbox")
+            .map(|sample|sample.rect.center()).collect::<Vec<_>>();
+        assert_eq!(hits.len(),3);
+        assert!(hits.windows(2).all(|pair|pair[0].y<pair[1].y));
+        assert!((hits[1].x-hits[2].x).abs()<0.5,"same VAT data column");
+        for (i,expected) in [(0,(true,None,None)),(1,(false,Some(true),None)),(2,(false,None,Some(true)))]{
+            let at=hits[i];
+            let button=|pressed|Event::PointerButton{pos:at,button:PointerButton::Primary,pressed,modifiers:Modifiers::NONE};
+            let _=draw(vec![Event::PointerMoved(at),button(true)]);
+            assert_eq!(draw(vec![button(false)]).0,expected);
+        }
+    }
+
+    #[test]
     fn parcel_quick_checkbox_toggles_native_method_without_legacy_edit(){
         let two=[json!("QUICK"),json!("PARCEL")];
         assert_eq!(parcel_quick_toggle(&two,"PARCEL"),Some(false));
@@ -940,7 +1047,7 @@ mod delivery_layout_tests{
                         TRACE.with(|t|*t.borrow_mut()=Some(Vec::new()));
                         // Deliberately set a mismatched parent gap; the form owns its rhythm.
                         ui.spacing_mut().item_spacing.y=theme::SPACE_2;
-                        results=reception_delivery_grid(ui,|ui|{
+                        results=reception_delivery_grid_with_freight_labels(ui,std::iter::empty(),|ui|{
                             let freight=reception_freight_row_controls(ui,"운임",Some(3000),Some(false),true,true,true,false,
                                 DeliveryOptions{quick:Some((quick_on,true)),remote:(!quick_on).then_some((Some(false),true)),..Default::default()});
                             let origin=reception_item_origin_action_editable(ui,Some("FACTORY"),true);

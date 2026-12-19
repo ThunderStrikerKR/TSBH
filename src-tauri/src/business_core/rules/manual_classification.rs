@@ -349,6 +349,33 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
             .ok_or("배송 행을 선택하세요.")?
             .iter_mut().find(|r|str_field(r,"id")==rid)
             .ok_or("배송 행을 선택하세요.")?;
+        if option=="lineVatIncluded"{
+            if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
+                return Err("확정 전 주문에서만 거래 방식을 변경할 수 있습니다.".into());
+            }
+            let valid=value.as_object().is_some_and(|v|v.len()==3);
+            let ids=field(value,"itemIds").as_array().filter(|_|valid)
+                .ok_or("부가세를 변경할 품목을 확인해 주세요.")?;
+            let freight=field(value,"freight").as_bool().ok_or("운임 거래 방식을 확인해 주세요.")?;
+            let included=field(value,"included").as_bool().ok_or("거래 방식을 확인해 주세요.")?;
+            if ids.is_empty()&&!freight{return Err("거래 방식을 변경할 행을 선택해 주세요.".into());}
+            let known=rows(field(recipient,"items"));
+            let mut ids_seen=std::collections::HashSet::new();
+            for id in ids{
+                let id=id.as_str().filter(|id|!id.is_empty()&&ids_seen.insert(*id)&&
+                    known.iter().any(|item|str_field(item,"id")==*id))
+                    .ok_or("품목 목록이 바뀌었습니다. 다시 선택해 주세요.")?;
+                debug_assert!(!id.is_empty());
+            }
+            let mut overrides=field(recipient,"lineVatOverrides").as_object().cloned().unwrap_or_default();
+            let mut items=overrides.get("items").and_then(Value::as_object).cloned().unwrap_or_default();
+            items.retain(|id,v|v.is_boolean()&&known.iter().any(|item|str_field(item,"id")==id));
+            for id in ids_seen{items.insert(id.to_owned(),json!(included));}
+            overrides.insert("items".into(),Value::Object(items));
+            if freight{overrides.insert("freight".into(),json!(included));}
+            set(recipient,"lineVatOverrides",Value::Object(overrides))?;
+            return Ok(json!({"model":model}));
+        }
         if option=="fulfillmentMethod"{
             if has_value(field(order,"confirmedAt"))||flag(order,"pricesLocked"){
                 return Err("확정 배송은 처리 중 주문에서 수정하세요.".into());
@@ -514,6 +541,21 @@ pub(super) fn apply(payload: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn line_vat_mutation_validates_every_id_and_retains_editable_other_rows(){
+        let model=json!({"rows":[{"id":"r","items":[{"id":"i"},{"id":"j"}]},
+            {"id":"x","items":[{"id":"other"}]}]});
+        let toggle=|ids:Value,locked|json!({"action":"set_manual_delivery_option",
+            "cell":{"recipientId":"r","field":"lineVatIncluded"},"model":model,
+            "value":{"itemIds":ids,"freight":true,"included":true},"order":{"pricesLocked":locked}});
+        let next=apply(&toggle(json!(["i","j"]),false)).unwrap();
+        assert_eq!(next["model"]["rows"][0]["lineVatOverrides"],
+            json!({"items":{"i":true,"j":true},"freight":true}));
+        assert!(next["model"]["rows"][1].get("lineVatOverrides").is_none());
+        assert!(apply(&toggle(json!(["i","other"]),false)).is_err());
+        assert!(apply(&toggle(json!(["i","i"]),false)).is_err());
+        assert!(apply(&toggle(json!(["i"]),true)).is_err());
+    }
     #[test]
     fn order_wide_vat_policy_changes_all_rows_and_validates_selection(){
         let model=json!({"rows":[{"id":"a"},{"id":"b"},{"id":"c"}]});

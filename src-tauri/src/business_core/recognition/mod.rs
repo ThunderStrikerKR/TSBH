@@ -9157,7 +9157,7 @@ fn reanalyze(payload: &Value) -> Result<Value, String> {
             recipient_rewrites.insert(from.to_owned(),to.to_owned());
         }
         row["id"]=old_row["id"].clone();
-        for key in ["shippingCharges","freightCode","vatDefault","vatOverride"] {
+        for key in ["shippingCharges","freightCode","vatDefault","vatOverride","lineVatOverrides"] {
             if let Some(v)=old_row.get(key) {row[key]=v.clone();}
         }
         let confirmed=old_row.get("confirmedFields").and_then(Value::as_array)

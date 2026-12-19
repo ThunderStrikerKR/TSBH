@@ -1153,7 +1153,7 @@ pub(crate) fn record_highlight_target(role:&'static str,rect:Rect,clip:Rect){
     });
 }
 #[derive(Debug)]
-struct PaintedLabel{ text:String,rect:Rect,clip:Rect }
+pub(crate) struct PaintedLabel{ pub text:String,pub rect:Rect,pub ink:Rect,pub baseline:f32,pub font:Option<egui::FontId>,clip:Rect }
 pub(crate) struct HighlightSnapshot{
     slots:Vec<Sample>,
     components:Vec<ComponentGeometry>,
@@ -1162,13 +1162,16 @@ pub(crate) struct HighlightSnapshot{
     icon_segments:Vec<([egui::Pos2;2],Rect)>,
     unaligned:Vec<(Rect,Rect)>,
 }
-fn painted_labels(output:&egui::FullOutput,screen:Rect)->Vec<PaintedLabel>{
+pub(crate) fn painted_labels(output:&egui::FullOutput,screen:Rect)->Vec<PaintedLabel>{
     fn visit(shape:&egui::Shape,clip:Rect,screen:Rect,out:&mut Vec<PaintedLabel>){
         match shape{
             egui::Shape::Text(text)=>{
                 let rect=text.galley.rect.translate(text.pos.to_vec2());
                 if rect.intersect(clip).intersect(screen).is_positive()&&!text.galley.text().is_empty(){
-                    out.push(PaintedLabel{text:text.galley.text().to_owned(),rect,clip});
+                    let baseline=text.pos.y+text.galley.rows.first()
+                        .and_then(|row|row.glyphs.first()).map_or(0.0,|glyph|glyph.pos.y);
+                    let font=text.galley.job.sections.first().map(|section|section.format.font_id.clone());
+                    out.push(PaintedLabel{text:text.galley.text().to_owned(),rect,ink:text.visual_bounding_rect(),baseline,font,clip});
                 }
             }
             egui::Shape::Vec(shapes)=>for shape in shapes{visit(shape,clip,screen,out);},

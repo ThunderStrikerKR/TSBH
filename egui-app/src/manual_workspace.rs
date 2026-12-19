@@ -853,6 +853,7 @@ fn price_input_snapshot(order:&Value)->Value{
             "shippingCharge":get("shippingCharge"),
             "remoteDelivery":get("remoteDelivery"),
             "vatDefault":get("vatDefault"),
+            "lineVatOverrides":get("lineVatOverrides"),
             "vatOverride":get("vatOverride"),
             "vatRateBps":get("vatRateBps"),
             "items":items
@@ -1122,7 +1123,7 @@ pub(crate) fn apply_inline_with_selection(
             "addressReview"=>"resolve_address_review",
             "name"|"address"|"mobile"|"phone"|"note"|"deliverySender"|"addressDetail"=>"set_manual_recipient_field",
             "shippingCharge"|"dispatchOrigin"|"freightCode"|
-            "remoteDelivery"|"vatOverride"|"quickDelivery"|"fulfillmentMethod"=>"set_manual_delivery_option",
+            "remoteDelivery"|"vatOverride"|"quickDelivery"|"fulfillmentMethod"|"lineVatIncluded"=>"set_manual_delivery_option",
             "vatSettings"=>"set_manual_vat_settings",
             "addItem"=>"add_manual_item",
             _=>return Err("지원하지 않는 수취인 입력 항목입니다.".into())
@@ -2759,7 +2760,22 @@ impl ManualWorkspace {
                                                                 ).clicked();
                                                         },|items_ui|{
                                                             crate::ui_layout::reception_worksheet_items_body(items_ui);
-                                                            crate::table::inline(items_ui,crate::table::InlineHeader::Reception{editable:true},|items_ui|{
+                                                            let quote=quote_index.as_deref();
+                                                            let freight_vat=crate::indexed_freight_vat(quote,row);
+                                                            let freight_included=freight_vat.and_then(crate::configured_line_vat);
+                                                            let item_ids=list(row,"items").iter().filter_map(|item|{
+                                                                let id=item["id"].as_str()?;
+                                                                crate::configured_line_vat(quote?.item(id)?)?;
+                                                                Some(id.to_owned())
+                                                            }).collect::<Vec<_>>();
+                                                            let has_vat=!item_ids.is_empty()||freight_included.is_some();
+                                                            let mut all_included=has_vat&&freight_included!=Some(false)&&item_ids.iter().all(|id|
+                                                                quote.and_then(|q|q.item(id)).is_some_and(|line|line["vatIncluded"]==true));
+                                                            let previous_all=all_included;
+                                                            let vat_editable=can_mutate&&self.edit_text==self.current_value();
+                                                            crate::table::inline(items_ui,crate::table::InlineHeader::ReceptionVat{
+                                                                editable:true,rail:None,all:has_vat.then_some(&mut all_included),enabled:vat_editable
+                                                            },|items_ui|{
                                                             for item in list(row,"items"){
                                                                 let item_id=text(item,"id");
                                                                 let quantity=item.get("quantity")
@@ -2769,7 +2785,7 @@ impl ManualWorkspace {
                                                                 // Exactly the same native line amount as reception.
                                                                 let price=quote_index.as_deref()
                                                                     .and_then(|quote|quote.item(item_id))
-                                                                    .and_then(|line|line["amount"].as_i64())
+                                                                    .and_then(|line|line["transactionAmount"].as_i64().or_else(||line["amount"].as_i64()))
                                                                     .map(crate::display_format::display_won)
                                                                     .unwrap_or_else(||"—".into());
                                                                 let product_key=source_highlight::key(
@@ -2789,10 +2805,18 @@ impl ManualWorkspace {
                                                                         active_link.as_ref(),&key
                                                                     )
                                                                 );
-                                                                let cells=crate::composite_reception::reception_item_row(
+                                                                let cells=crate::composite_reception::reception_item_row_with_vat(
                                                                     items_ui,crate::reception_service::item_title_ref(item),
-                                                                    &quantity,&price,active_fields,can_switch,true
+                                                                    &quantity,&price,active_fields,can_switch,true,
+                                                                    Some(crate::composite_reception::ReceptionLineVat{id:item_id,
+                                                                        included:quote.and_then(|q|q.item(item_id)).and_then(crate::configured_line_vat),
+                                                                        enabled:vat_editable,charge:quote.and_then(|q|q.item(item_id)).and_then(|line|line["totalAmount"].as_i64())})
                                                                 );
+                                                                if let Some(included)=cells.vat_changed{
+                                                                    chosen=Some(("set_manual_delivery_option".into(),json!({
+                                                                        "cell":{"recipientId":rid,"field":"lineVatIncluded"},
+                                                                        "value":crate::reception_line_vat_value(vec![item_id.to_owned()],false,included)})));
+                                                                }
                                                                 if cells.remove_clicked && can_mutate{
                                                                     remove_item=Some((rid.to_owned(),item_id.to_owned()));
                                                                 }
@@ -2863,7 +2887,7 @@ impl ManualWorkspace {
                                                                         response
                                                                     };
                                                                     if field!="product" && interaction.clicked(){clicked_target=Some(target.clone());}
-                                                                    // Keep the shared three-column table. Product replacement
+                                                                    // Keep the shared worksheet table. Product replacement
                                                                     // and removal target the actual clicked native item, not
                                                                     // a separate selection-dependent toolbar.
                                                                     let actions_enabled=can_mutate
@@ -2924,7 +2948,38 @@ impl ManualWorkspace {
                                                                     paint_manual_assignment_recommendation(items_ui,response.rect,hovered);
                                                                 }
                                                             }
+                                                            let amount=freight_vat.and_then(|line|line["transactionAmount"].as_i64())
+                                                                .or_else(||crate::indexed_billable_freight(quote,row));
+                                                            let can_fee=self.manual_freight_allowed()&&!crate::uses_item_origins(row)
+                                                                &&(text(row,"freightCode")!="020"||row["quickDelivery"]==true)
+                                                                &&(!crate::indexed_freight_exempt(quote,row)||self.order_type=="RETAIL");
+                                                            let editing=self.selected_item.is_none()&&self.selected_field=="shippingCharge"&&self.cell_editor_open();
+                                                            let (hit,changed)=crate::composite_reception::reception_freight_table_row(
+                                                                items_ui,amount,can_mutate&&can_fee,editing,true,
+                                                                crate::composite_reception::ReceptionLineVat{id:rid,included:freight_included,enabled:vat_editable,
+                                                                    charge:freight_vat.and_then(|line|line["totalAmount"].as_i64())});
+                                                            if let Some(included)=changed{
+                                                                chosen=Some(("set_manual_delivery_option".into(),json!({
+                                                                    "cell":{"recipientId":rid,"field":"lineVatIncluded"},
+                                                                    "value":crate::reception_line_vat_value(vec![],true,included)})));
+                                                            }
+                                                            if hit.clicked(){
+                                                                self.queue_cell_selection(ManualCellTarget{row:index,item:None,field:"shippingCharge".into()},
+                                                                    hit.interact_pointer_pos(),&mut submit_direct);
+                                                            }
+                                                            if editing&&can_fee{
+                                                                let (_,navigation,finished)=self.selected_cell_editor_on_rect(items_ui,hit.rect,hit.rect,false,busy);
+                                                                if finished&&self.edit_text!=self.current_value(){submit_direct=true;blur_commit=true;}
+                                                                if let Some(navigation)=navigation{
+                                                                    self.queue_cell_navigation(navigation,&mut submit_direct,&mut navigate_now);
+                                                                }
+                                                            }
                                                             });
+                                                            if all_included!=previous_all{
+                                                                chosen=Some(("set_manual_delivery_option".into(),json!({
+                                                                    "cell":{"recipientId":rid,"field":"lineVatIncluded"},
+                                                                    "value":crate::reception_line_vat_value(item_ids,freight_included.is_some(),all_included)})));
+                                                            }
                                                             crate::ui_layout::reception_items_to_freight_gap(items_ui);
                                                             let current_method=crate::indexed_fulfillment_method(quote_index.as_deref(),row);
                                                             let collect_visible=current_method!=Some("DIRECT_HANDOVER");
@@ -2941,52 +2996,18 @@ impl ManualWorkspace {
                                                                 .unwrap_or(false);
                                                             let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                             let remote_ready=remote_value.is_some()&&parcel_controls;
-                                                            crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
+                                                            crate::composite_reception::reception_carrier_grid(items_ui,|items_ui|{
                                                                 let methods=crate::indexed_fulfillment_methods(quote_index.as_deref(),row)
                                                                     .zip(current_method).map(|(methods,current)|(methods,current,can_mutate));
-                                                                let freight=crate::composite_reception::reception_freight_row_controls(
-                                                                    items_ui,"운임",
-                                                                    crate::indexed_billable_freight(quote_index.as_deref(),row),
-                                                                    collect_visible.then_some(code=="020"),
-                                                                    can_mutate&&self.manual_freight_allowed()&&!crate::uses_item_origins(row),collect_visible,can_mutate,
-                                                                    (crate::indexed_freight_exempt(quote_index.as_deref(),row),false,false,self.order_type=="RETAIL",row["quickDelivery"]==true),
+                                                                let (collect_clicked,delivery)=crate::composite_reception::reception_carrier_controls(
+                                                                    items_ui,collect_visible.then_some(code=="020"),collect_visible,can_mutate,
                                                                     crate::composite_reception::DeliveryOptions{
                                                                         quick:crate::indexed_quick_checkbox(quote_index.as_deref(),row,
                                                                             self.base_order.as_ref().is_some_and(|order|!text(order,"salesChannelId").is_empty()),can_mutate),
                                                                         methods,remote:parcel_controls.then_some((remote_ready.then_some(remote),can_mutate&&row["quickDelivery"]!=true)),
                                                                     }
                                                                 );
-                                                                if freight.amount_clicked {
-                                                                    self.queue_cell_selection(
-                                                                        ManualCellTarget{
-                                                                            row:index,item:None,
-                                                                            field:"shippingCharge".into()
-                                                                        },freight.amount_click_pos,&mut submit_direct
-                                                                    );
-                                                                }
-                                                                if self.selected_item.is_none() &&
-                                                                    self.selected_field=="shippingCharge" && self.manual_freight_allowed() &&
-                                                                    (code!="020" || row["quickDelivery"]==true) &&
-                                                                    (!crate::indexed_freight_exempt(quote_index.as_deref(),row) || self.order_type=="RETAIL") &&
-                                                                    self.cell_editor_open() {
-                                                                    if let Some(rect)=freight.amount_rect {
-                                                                        let (_,navigation,finished)=
-                                                                            self.selected_cell_editor_on_rect(
-                                                                                items_ui,rect,rect,false,busy
-                                                                            );
-                                                                        if finished && self.edit_text!=self.current_value(){
-                                                                            submit_direct=true;
-                                                                            blur_commit=true;
-                                                                        }
-                                                                        if let Some(navigation)=navigation{
-                                                                            self.queue_cell_navigation(
-                                                                                navigation,&mut submit_direct,
-                                                                                &mut navigate_now
-                                                                            );
-                                                                        }
-                                                                    }
-                                                                }
-                                                                if freight.collect_clicked {
+                                                                if collect_clicked {
                                                                     chosen=Some(("set_manual_delivery_option".into(),
                                                                         json!({"cell":{
                                                                             "recipientId":rid,"field":"freightCode"
@@ -2995,7 +3016,7 @@ impl ManualWorkspace {
                                                                 }
                                                                 let origin=text(row,"dispatchOrigin");
                                                                 let next_origin=crate::composite_reception::reception_item_origin_action_editable(items_ui,Some(origin),can_mutate);
-                                                                let crate::composite_reception::DeliveryChange{quick,method,remote_clicked:remote_changed}=freight.delivery;
+                                                                let crate::composite_reception::DeliveryChange{quick,method,remote_clicked:remote_changed}=delivery;
                                                                 if remote_changed {
                                                                     chosen=Some(("set_manual_delivery_option".into(),
                                                                         json!({"cell":{"recipientId":rid,"field":"remoteDelivery"},"value":!remote})));
@@ -4182,8 +4203,8 @@ mod manual_workspace_modal_routing_tests {
             "all cards must be in the right independent scroll area");
         assert!(layout.contains("crate::ui_layout::fixed_result_viewport("),
             "the shared fixed viewport owns the right card scroll and body height");
-        assert!(layout.contains("reception_freight_row_controls("),
-            "freight controls must use the Reception component in the scroll");
+        assert!(layout.contains("reception_freight_table_row(") && layout.contains("reception_carrier_controls("),
+            "the price row and carrier selectors must both use the shared Reception components in the scroll");
         assert!(layout.contains("reception_item_origin_action_editable("),
             "dispatch origin must stay inside the product/freight card");
         assert!(layout.contains("self.selected_field==\"shippingCharge\""),
@@ -4212,9 +4233,9 @@ mod manual_workspace_modal_routing_tests {
         for common in [
             "crate::composite_reception::reception_recipient_fields_with_search(",
             "crate::table::inline(",
-            "reception_item_row(",
+            "reception_item_row_with_vat(",
             "reception_item_header_action(",
-            "reception_freight_row_controls(",
+            "reception_freight_table_row(",
             "reception_item_origin_action_editable(",
             "reception_recipient_navigator_with_feedback("
         ] {
@@ -4228,8 +4249,8 @@ mod manual_workspace_modal_routing_tests {
         assert!(shared_recipient.contains(")->([Response;5],bool,bool){"));
         assert!(render.contains("let (responses,search_clicked,base_hovered)=crate::composite_reception::reception_recipient_fields_with_search("));
         assert!(intake.contains("let (responses,search_clicked,base_hovered) = crate::composite_reception::reception_recipient_fields_with_search("));
-        for shared in ["crate::table::inline(","reception_item_row(",
-            "reception_item_numeric_editor(","reception_freight_row_controls(",
+        for shared in ["crate::table::inline(","reception_item_row_with_vat(",
+            "reception_item_numeric_editor(","reception_freight_table_row(",
             "show_selection_modal("]{
             assert!(intake.contains(shared)&&source.contains(shared),
                 "intake/manual editable contract drift: {shared}");
@@ -4668,6 +4689,7 @@ mod quote_reuse_tests {
             ("freightCode",json!("020")),
             ("shippingCharges",json!({"FACTORY":4500})),
             ("remoteDelivery",json!({"checked":true,"manual":true})),
+            ("lineVatOverrides",json!({"items":{"item":true},"freight":false})),
             ("vatOverride",json!(true)),
             ("vatRateBps",json!(2000)),
         ]{
@@ -5118,19 +5140,20 @@ mod manual_workspace_layout_tests{
     #[test]
     fn horizontal_scroll_is_created_only_when_minimum_columns_exceed_the_viewport(){
         let narrow=manual_workspace_content_width(700.0,theme::MANUAL_SOURCE_MIN_WIDTH);
-        assert_eq!(narrow,702.0);
+        assert_eq!(narrow,theme::MANUAL_SOURCE_MIN_WIDTH+theme::MANUAL_SHEET_MIN_WIDTH+theme::MANUAL_COLUMN_GAP);
+        assert!(theme::MANUAL_SHEET_MIN_WIDTH>=theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+theme::RECEPTION_VAT_COLUMN_WIDTH);
         assert!(manual_workspace_needs_horizontal_scroll(700.0,narrow));
 
         // A half-point rounding tolerance matches the main Reception layout.
         assert!(!manual_workspace_needs_horizontal_scroll(900.0,900.5));
         assert!(manual_workspace_needs_horizontal_scroll(900.0,900.51));
 
-        let fitted_manual=manual_workspace_content_width_for_mode(900.0,360.0,false);
-        let fitted_direct=manual_workspace_content_width_for_mode(900.0,360.0,true);
-        assert_eq!(fitted_manual,900.0);
-        assert_eq!(fitted_direct,900.0);
-        assert!(!manual_workspace_needs_horizontal_scroll(900.0,fitted_manual));
-        assert!(!manual_workspace_needs_horizontal_scroll(900.0,fitted_direct));
+        let fitted_manual=manual_workspace_content_width_for_mode(1_000.0,360.0,false);
+        let fitted_direct=manual_workspace_content_width_for_mode(1_000.0,360.0,true);
+        assert_eq!(fitted_manual,1_000.0);
+        assert_eq!(fitted_direct,1_000.0);
+        assert!(!manual_workspace_needs_horizontal_scroll(1_000.0,fitted_manual));
+        assert!(!manual_workspace_needs_horizontal_scroll(1_000.0,fitted_direct));
     }
 
     #[test]

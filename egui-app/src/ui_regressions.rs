@@ -1327,6 +1327,7 @@ mod shared_general_screen_audit_tests {
         ("TextEdit::singleline(",&["input/mod.rs"]),
         ("TextEdit::multiline(",&["input/mod.rs"]),
         ("Checkbox::new(",&["checkbox/mod.rs"]),
+        ("RadioButton::new(",&["checkbox/mod.rs"]),
         ("ComboBox::",&["dropdown/mod.rs"]),
         (".button(",&[]),(".checkbox(",&[]),
         (".text_edit_singleline(",&[]),(".text_edit_multiline(",&[]),
@@ -1348,8 +1349,12 @@ mod shared_general_screen_audit_tests {
             let compact=code.split_whitespace().collect::<String>();
             for &(token,owners) in PRIMITIVES{
                 if owners.contains(&name){continue;}
-                if let Some(pos)=compact.find(token){
-                    if !compact[..pos].contains('"'){
+                for (pos,_) in compact.match_indices(token){
+                    // Match the owning Rust identifier, not a suffix of
+                    // another constructor such as RadioButton::new.
+                    let previous=compact[..pos].chars().next_back();
+                    let embedded=!token.starts_with('.')&&previous.is_some_and(|ch|ch.is_alphanumeric()||ch=='_');
+                    if !embedded&&!compact[..pos].contains('"'){
                         violations.push(format!("{name}:{}: {token}",index+1));
                     }
                 }
@@ -1373,6 +1378,9 @@ mod shared_general_screen_audit_tests {
     #[test]
     fn primitive_ownership_rejects_bypasses_but_allows_implementations(){
         assert!(primitive_violations("button/mod.rs","egui::Button::new(label);").is_empty());
+        assert!(primitive_violations("checkbox/mod.rs","egui::RadioButton::new(true,label);").is_empty());
+        assert_eq!(primitive_violations("settings_view.rs","egui::RadioButton::new(true,label);").len(),1);
+        assert_eq!(primitive_violations("checkbox/mod.rs","egui::Button::new(label);").len(),1);
         assert_eq!(primitive_violations("button/mod.rs","egui::TextEdit::singleline(value);").len(),1);
         assert_eq!(primitive_violations("review_panel.rs","ui.collapsing(label, |ui| {});").len(),1);
         assert_eq!(primitive_violations("settings_view.rs","egui::ScrollArea::vertical();").len(),1);
@@ -1712,12 +1720,51 @@ pub(crate) mod general_screen_geometry_tests {
             let dependent=["\u{D310}\u{B9E4} \u{C124}\u{C815}","\u{BC30}\u{C1A1} \u{C124}\u{C815}"];
             page.geometry_open_current_channel(false);
             for _ in 0..3{let _=draw(&mut page,vec![]);}
-            let (hidden,_)=draw(&mut page,vec![]);
+            let (hidden,baseline)=draw(&mut page,vec![]);
             for label in dependent{assert!(painted_text_rects(&hidden,label).is_empty(),"premature tab: {label}");}
-            for kind in ["B2B","B2C"]{
+            let transaction_caption="\u{ac70}\u{b798} \u{c720}\u{d615}";
+            let transaction_y=painted_text_rects(&hidden,transaction_caption)[0].0.center().y;
+            let transaction=baseline.iter().find(|s|s.role=="dropdown"
+                && (s.rect.center().y-transaction_y).abs()<8.0).expect("transaction selector").rect;
+            let common_labels=|output:&egui::FullOutput|{
+                crate::ui_test_support::painted_labels(output,screen).into_iter()
+                    .filter(|label|!transaction.contains_rect(label.rect)
+                        && !(label.text=="*" && (label.rect.center().y-transaction_y).abs()<8.0)
+                        && !dependent.contains(&label.text.as_str()))
+                    .collect::<Vec<_>>()
+            };
+            let baseline_labels=common_labels(&hidden);
+            assert!(!baseline_labels.is_empty()&&!baseline.is_empty(),"fixture must paint the basic panel");
+            let compare=|output:&egui::FullOutput, samples:&[crate::ui_test_support::ComponentGeometry], kind:&str|{
+                let same=|a:Rect,b:Rect|a.min.distance(b.min)<=0.5&&a.max.distance(b.max)<=0.5;
+                let mut used=vec![false;samples.len()];
+                // Check every original allocation, allowing only new tabs to extend their strip to the right.
+                for original in &baseline{
+                    let idx=samples.iter().enumerate().position(|(i,current)| !used[i]&&original.role==current.role&&
+                        (same(original.rect,current.rect)||original.role=="modal navigation tabs"
+                            &&original.rect.min.distance(current.rect.min)<=0.5
+                            &&(original.rect.bottom()-current.rect.bottom()).abs()<=0.5))
+                        .unwrap_or_else(||panic!("{kind} at {width}pt / {scale}: component moved or vanished: {} {:?}",original.role,original.rect));
+                    used[idx]=true;
+                }
+                let current=common_labels(output);
+                let mut used=vec![false;current.len()];
+                for original in &baseline_labels{
+                    let idx=current.iter().enumerate().position(|(i,other)|
+                        !used[i]&&original.text==other.text&&same(original.rect,other.rect))
+                        .unwrap_or_else(||panic!("{kind} at {width}pt / {scale}: text moved or vanished: {original:?}"));
+                    used[idx]=true;
+                }
+            };
+            for kind in ["B2B","B2C","","B2C","B2B"]{
                 page.geometry_select_channel_transaction(kind);
-                let (visible,_)=draw(&mut page,vec![]);
-                for label in dependent{assert!(!painted_text_rects(&visible,label).is_empty(),"missing tab for {kind}: {label}");}
+                for _ in 0..6{
+                    let (visible,samples)=draw(&mut page,vec![]);
+                    compare(&visible,&samples,kind);
+                    for label in dependent{
+                        assert_eq!(painted_text_rects(&visible,label).is_empty(),kind.is_empty(),"wrong tab visibility for {kind}: {label}");
+                    }
+                }
             }
             click(&mut page,dependent[1]);
             assert_eq!(page.geometry_current_channel_state().1.unwrap().0,2);
@@ -1729,7 +1776,8 @@ pub(crate) mod general_screen_geometry_tests {
             for _ in 0..4{let _=draw(&mut page,vec![]);}
             let draft=page.geometry_current_channel_state().1.unwrap().1.clone();
             let (_,samples)=draw(&mut page,vec![]);
-            let initial=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
+            let initial=samples.iter().find(|sample|sample.role=="stable form viewport").and_then(|sample|sample.form).expect("channel form").outer;
+            let initial_section=samples.iter().find(|sample|sample.role=="editor section group").expect("initial section").rect;
             for (tab,label) in [(1,"판매 설정"),(2,"배송 설정"),(0,"기본 정보")]{
                 click(&mut page,label);
                 let (output,samples)=draw(&mut page,vec![]);
@@ -1738,11 +1786,16 @@ pub(crate) mod general_screen_geometry_tests {
                 assert_eq!(row,&draft,"tab navigation may not mutate policy");
                 assert_eq!(page.geometry_current_channel_state().0,&original);
                 let viewport=samples.iter().find(|sample|sample.role=="stable form viewport").expect("channel form").rect;
-                assert_rect_geometry("channel tab viewport",viewport,initial,0.5);
+                let outer=samples.iter().find(|sample|sample.role=="stable form viewport").and_then(|sample|sample.form).expect("channel form owner").outer;
+                assert_rect_geometry("channel tab modal slot",outer,initial,0.5);
                 let strips=samples.iter().filter(|s|s.role=="modal navigation tabs").collect::<Vec<_>>();
                 assert_eq!(strips.len(),1,"one shared modal tab strip");
                 let strip=strips[0].rect;
                 let first=samples.iter().find(|s|s.role=="editor section group").expect("first tab section").rect;
+                // A native rail can change the clip, but not the actual rendered section width.
+                assert!((first.left()-initial_section.left()).abs()<=0.5&&
+                    (first.right()-initial_section.right()).abs()<=0.5,
+                    "channel tab content geometry changed at {width}pt/{scale}: {first:?} vs {initial_section:?}");
                 let header=samples.iter().find(|s|s.role=="popup"&&s.rect.bottom()<=strip.top()+0.5)
                     .expect("fixed header").rect;
                 assert!((strip.top()-header.bottom()-12.0).abs()<=0.5,
@@ -1750,7 +1803,7 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!((first.top()-strip.bottom()-12.0).abs()<=0.5,
                     "modal tabs-to-content gap: {:?} {:?}",strip,first);
                 assert!(viewport.expand(0.5).contains_rect(strip),"tab strip must fit the viewport");
-                let expected=match tab{0=>"판매 경로 명칭",1=>"가격 기준",_=>"사용할 출고지"};
+                let expected=match tab{0=>"판매 경로 명칭",1=>"적용 가격표",_=>"주 사용"};
                 assert!(!painted_text_rects(&output,expected).is_empty(),"actual tab field {expected}");
                 assert!(painted_text_rects(&output,"*").is_empty(),"completed draft has no required mark on tab {tab}");
                 assert_eq!(!painted_text_rects(&output,"거래 유형").is_empty(),tab==0,
@@ -1758,7 +1811,8 @@ pub(crate) mod general_screen_geometry_tests {
                 assert!(painted_text_rects(&output,"기존 접수 버튼").is_empty(),
                     "normal current-channel editor must not expose migration mapping");
                 if tab==2{
-                    assert!(!painted_text_rects(&output,"대표 출고지").is_empty());
+                    assert!(painted_text_rects(&output,"대표 출고지").is_empty());
+                     assert!(painted_text_rects(&output,"사용할 출고지").is_empty());
                     let text_rect=|caption|painted_text_rects(&output,caption).into_iter().next()
                         .unwrap_or_else(||panic!("missing location-table text: {caption}")).0;
                     assert!(text_rect("출고지").left()<text_rect("상품 인계 방식").left());
@@ -1767,8 +1821,8 @@ pub(crate) mod general_screen_geometry_tests {
                     let list=samples.iter().find(|s|s.role=="framed registry viewport").expect("framed location list").rect;
                     assert!((list.height()-5.0*theme::MANAGEMENT_COMPACT_ROW_HEIGHT).abs()<=1.0,
                         "five rows are reserved even before the list fills: {list:?}");
-                    assert!(text_rect("대표 출고지").top()>list.bottom(),
-                        "representative origin stays below the reserved area");
+                    assert!(text_rect("주 사용").bottom()<=list.top()+0.5,
+                         "the exclusive origin selector belongs to the table header");
                     assert!(text_rect("검증 매장").left()<text_rect("직접 인계").left());
                     assert!(painted_text_rects(&output,"검증 매장  (직접 인계)").is_empty());
                     assert!(painted_text_rects(&output,"송하인").is_empty(),"pickup has no parcel sender");
@@ -1802,7 +1856,14 @@ pub(crate) mod general_screen_geometry_tests {
             let row=rows.as_array().unwrap().last().unwrap();
             assert_eq!(row["active"],false);
             assert_eq!(row["showInReception"],true);
-            assert_eq!(row["policy"],draft["policy"]);
+            let mut expected_policy=draft["policy"].clone();
+            expected_policy["vat"]["lineRules"]=serde_json::json!({
+                "itemInputIncluded":false,
+                "freightInputIncluded":false,
+                "itemDefaultIncluded":true,
+                "freightDefaultIncluded":true
+            });
+            assert_eq!(row["policy"],expected_policy);
             assert_eq!(rows.as_array().unwrap().len(),original.as_array().unwrap().len()+1);
             assert!(row["id"].as_str().is_some_and(|id|!id.is_empty()));
             let saved=rows.clone();
@@ -1841,19 +1902,25 @@ pub(crate) mod general_screen_geometry_tests {
                     .expect("shipping form");
                 assert_rect_geometry("parcel tab viewport",form.outer,baseline,0.5);
                 assert!((form.outer.right()-form.inner.right()).abs()<=1.0,
-                    "ample height must fit the full shipping branch without rail");
+                    "ample height must fit the full shipping branch without rail at {width}pt/{scale}, editing={editing}: {form:?}");
                 let choices=samples.iter().filter(|s|s.role=="checkbox"&&s.form.is_some()).collect::<Vec<_>>();
                 assert!(choices.iter().filter(|sample|sample.clip.expand(0.5).contains(
                     egui::pos2(sample.rect.left()+8.0,sample.rect.center().y))).count()>=2,
                     "both configured origin checkbox hit targets are accessible");
-                assert_eq!(painted_text_rects(&output,"*").len(),2,"parcel requires sender and freight");
-                for label in ["대표 출고지","송하인","운임 기준"]{
-                    assert!(painted_text_rects(&output,label).iter().any(|(rect,clip)|
+                for label in ["사용","출고지","상품 인계 방식","주 사용",
+                    "택배송장에 기본으로 표시할 송하인은","택배 무료배송 정책"]{
+                    let paints=painted_text_rects(&output,label);
+                    assert!(paints.iter().any(|(rect,clip)|
                         form.inner.expand(0.5).contains_rect(*rect)&&clip.expand(0.5).contains_rect(*rect)),
-                        "shipping branch field must fit: {label}");
+                        "shipping field {label} must fit at {width}pt, {scale}×, existing={editing}; inner={:?}, paint={paints:?}",form.inner);
                 }
                 let status=samples.iter().find(|s|s.role=="settings editor status").expect("reserved status");
                 assert!(form.inner.expand(0.5).contains_rect(status.rect));
+                assert!(!painted_text_rects(&output,"송하인 관리").iter().any(|(rect,_)|
+                    form.inner.contains_rect(*rect)),"unselected sender must not expose management");
+                click(&mut page,"적용");
+                assert!(page.geometry_current_channel_state().1.is_some(),
+                    "a parcel path requires a configured sender before applying");
                 click(&mut page,"취소");
                 assert!(page.geometry_current_channel_state().1.is_none());
                 assert_eq!(page.geometry_current_channel_state().0,&saved,"cancel preserves registered rows");
@@ -4091,9 +4158,16 @@ mod shared_composite_control_contract_tests{
     #[test]
     fn migrated_composite_controls_use_their_shared_owners(){
         let reception=include_str!("composite_reception.rs");
-        assert!(reception.contains("crate::button::remove_at("));
-        assert_eq!(reception.matches("crate::table::editable_cell_hit(").count(),3);
-        assert!(reception.contains("crate::table::reception_item_value("));
+        let item=reception.split("pub(crate) fn reception_item_row_with_vat(").nth(1).unwrap()
+            .split("pub(crate) fn reception_freight_table_row(").next().unwrap();
+        let freight=reception.split("pub(crate) fn reception_freight_table_row(").nth(1).unwrap()
+            .split("pub(crate) fn reception_carrier_grid").next().unwrap();
+        assert!(item.contains("crate::button::remove_at("));
+        assert_eq!(item.matches("crate::table::editable_cell_hit(").count(),3);
+        assert!(item.contains("crate::table::reception_item_value("));
+        assert!(item.contains("crate::checkbox::management_table_checkbox("));
+        assert!(freight.contains("reception_item_row_with_vat("));
+        assert_eq!(freight.matches("crate::table::editable_cell_hit(").count(),1);
         let table=include_str!("table/mod.rs");
         let value=table.split("pub(crate) fn reception_item_value(").nth(1).unwrap()
             .split("pub(crate) fn reception_items_header(").next().unwrap();
@@ -4222,7 +4296,7 @@ mod inline_labeled_form_contract_tests{
             let Some((_,tail))=layout.split_once("impl FieldRow{")else{return false;};
             let Some((owners,_))=tail.split_once("enum InputAction")else{return false;};
             for (start,end) in [("fn form_text_controls<'a>(","enum FormSelectionRole"),
-                ("fn form_selection_controls<'a,'label>(","fn form_checkbox_controls(")]{
+                ("fn form_selection_controls<'a,'label>(","fn form_binary_switch(")]{
                 let Some((_,tail))=owners.split_once(start)else{return false;};
                 let Some((section,_))=tail.split_once(end)else{return false;};
                 if section.matches("row.render(ui,label,60.0,|line|{").count()!=1

@@ -46,7 +46,7 @@ fn correction_fee_display_preserves_missing_zero_and_units(){
     assert_eq!(correction_fee_text(Some(&json!("invalid"))),"확인 필요");
 }
 
-mod pricing;
+pub(crate) mod pricing;
 /// Common business terminology, including the legacy read compatibility.
 pub mod terminology {
     pub const MODEL_GROUP_MIN: &str = "모델군에는 상품을 2개 이상 등록하세요.";
@@ -150,7 +150,7 @@ pub mod terminology {
     }
 }
 
-pub use pricing::{ReceptionEditQuoteCache,vat_applies,reception_vat_coverage};
+pub use pricing::{ReceptionEditQuoteCache,vat_applies,reception_vat_coverage,billing_item_amount};
 pub mod settings_accounts;
 mod reconciliation;
 pub use reconciliation::{sender_for_export,refresh_pending_freight_preview};

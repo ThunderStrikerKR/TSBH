@@ -881,6 +881,16 @@ pub(crate) fn joined_choice_options(
     joined_choice_row(ui,labels,min_width,keyboard_toggle)
 }
 
+/// Measure the same caption and padding that the native joined button paints.
+pub(crate) fn joined_choice_segment_width(ui: &Ui, labels: [&str; 2], padding_x: f32) -> f32 {
+    labels.into_iter().map(|label| {
+        let caption = egui::WidgetText::from(typography::joined_selector_label(label, Color32::PLACEHOLDER));
+        let galley = caption.into_galley_impl(ui.ctx(), ui.style(), egui::text::TextWrapping::no_max_width(),
+            egui::TextStyle::Button.into(), egui::Align::Center);
+        (galley.size().x + 2.0 * padding_x).ceil()
+    }).fold(0.0, f32::max)
+}
+
 fn joined_choice_row(
     ui:&mut Ui,labels:&[(&str,bool,bool);2],min_width:f32,keyboard_toggle:bool
 )->Option<usize>{

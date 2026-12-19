@@ -38,6 +38,40 @@ impl FreightPolicy {
 pub struct VatPolicy {
     pub enabled: bool,
     pub rate_bps: u32,
+    pub line_rules: Option<LineVatRules>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineVatRules {
+    pub item_input_included: bool,
+    pub freight_input_included: bool,
+    pub item_default_included: bool,
+    pub freight_default_included: bool,
+}
+impl LineVatRules {
+    pub(super) fn parse(value:&Value)->Result<Self,String>{
+        exact_keys(value,&["itemInputIncluded","freightInputIncluded",
+            "itemDefaultIncluded","freightDefaultIncluded"])?;
+        let flag=|key:&str| value[key].as_bool().ok_or_else(||"부가세 포함 여부를 확인해 주세요.".to_owned());
+        Ok(Self{
+            item_input_included:flag("itemInputIncluded")?,
+            freight_input_included:flag("freightInputIncluded")?,
+            item_default_included:flag("itemDefaultIncluded")?,
+            freight_default_included:flag("freightDefaultIncluded")?,
+        })
+    }
+    pub(super) fn to_value(self)->Value{
+        json!({"itemInputIncluded":self.item_input_included,
+            "freightInputIncluded":self.freight_input_included,
+            "itemDefaultIncluded":self.item_default_included,
+            "freightDefaultIncluded":self.freight_default_included})
+    }
+}
+impl VatPolicy {
+    fn to_value(self)->Value{
+        let mut value=json!({"enabled":self.enabled,"rateBps":self.rate_bps});
+        if let Some(rules)=self.line_rules{value["lineRules"]=rules.to_value();}
+        value
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalesChannelPolicy {
@@ -102,11 +136,17 @@ pub(super) fn parse_freight(value:&Value)->Result<FreightPolicy,String>{
 }
 fn parse_vat(value:&Value)->Result<VatPolicy,String>{
         let vat = &value["vat"];
-        exact_keys(vat, &["enabled", "rateBps"])?;
+        let line_rules=if let Some(rules)=vat.get("lineRules"){
+            exact_keys(vat,&["enabled","rateBps","lineRules"])?;
+            Some(LineVatRules::parse(rules)?)
+        }else{
+            exact_keys(vat,&["enabled","rateBps"])?;
+            None
+        };
         let enabled = vat["enabled"].as_bool().ok_or("부가세 적용 여부를 확인하세요.")?;
         let rate_bps = vat["rateBps"].as_u64().filter(|n| *n <= 10_000)
             .ok_or("부가세율이 허용 범위를 벗어났습니다.")? as u32;
-    Ok(VatPolicy{enabled,rate_bps})
+    Ok(VatPolicy{enabled,rate_bps,line_rules})
 }
 fn pricing_value(pricing:&PricingPolicy)->Value{
     match pricing {
@@ -199,7 +239,7 @@ impl SalesChannelPolicy {
                 SenderPolicy::RegisteredSender => "REGISTERED_SENDER",
             },
             "freight": freight_value(&self.freight),
-            "vat": {"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps},
+            "vat": self.vat.to_value(),
         }))
     }
 }
@@ -296,6 +336,7 @@ pub fn project_channel_location_methods(channel:&mut Value,locations:&[Value])->
     if channel["policy"]["version"]!=CURRENT_VERSION{return Err("판매 경로 정책을 확인하세요.".into());}
     let parcel=methods.iter().any(|method|method=="PARCEL");
     if !parcel{
+
         channel["policy"]["sender"]=Value::Null;
         channel["policy"]["freight"]=Value::Null;
         channel["senderId"]=json!("");
@@ -398,6 +439,7 @@ impl FulfillmentMethods{
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct CurrentSalesChannelPolicy{
     pub transaction_type:TransactionType,
+
     pub fulfillment_methods:FulfillmentMethods,
     pub pricing:PricingPolicy,
     pub sender:Option<SenderPolicy>,
@@ -467,8 +509,9 @@ impl CurrentSalesChannelPolicy{
                 None=>Value::Null,
             },
             "freight":self.freight.as_ref().map(freight_value).unwrap_or(Value::Null),
-            "vat":{"enabled":self.vat.enabled,"rateBps":self.vat.rate_bps}});
+            "vat":self.vat.to_value()});
         self.fulfillment_methods.write_to(&mut value);
+
         Ok(value)
     }
 }
@@ -615,7 +658,7 @@ pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
             payment: PaymentPolicy::ClientTerms,
             sender: if kind == LegacyOrderKind::Agency { SenderPolicy::RecognizedClient } else { SenderPolicy::BusinessDefault },
             freight: MigrationFreight::DeliveryGroup,
-            vat: VatPolicy { enabled: false, rate_bps: 1000 },
+            vat: VatPolicy { enabled: false, rate_bps: 1000, line_rules: None },
         }),
         LegacyOrderKind::DirectShipmentV1 => Some(MigrationDefaults {
             transaction_type:TransactionType::B2C,
@@ -626,7 +669,7 @@ pub fn migration_defaults(kind: LegacyOrderKind) -> Option<MigrationDefaults> {
             // The existing direct tariff must be registered in SC-04.
             // No synthetic tariff ID or second copy of its amounts.
             freight: MigrationFreight::RegisterLegacyDirectTariff,
-            vat: VatPolicy { enabled: true, rate_bps: 0 },
+            vat: VatPolicy { enabled: true, rate_bps: 0, line_rules: None },
         }),
         LegacyOrderKind::HistoricalRetail | LegacyOrderKind::Unspecified => None,
     }
@@ -665,6 +708,7 @@ pub fn current_legacy_template_policy(key:&str)->Result<CurrentSalesChannelPolic
             WorkflowPolicy::ClientOrder=>TransactionType::B2B,
             WorkflowPolicy::DirectShipment=>TransactionType::B2C,
         },
+
         fulfillment_methods:FulfillmentMethods::legacy_intake_default(key),
         pricing:template.pricing,
         sender:Some(if key=="AGENCY"{SenderPolicy::RecognizedClient}else{SenderPolicy::RegisteredSender}),
@@ -799,13 +843,13 @@ mod tests {
         assert_eq!(dealer.sender, SenderPolicy::BusinessDefault);
         assert_eq!(agency.workflow, dealer.workflow);
         assert_eq!(agency.pricing, dealer.pricing);
-        assert_eq!(agency.vat, VatPolicy { enabled:false, rate_bps:1000 });
+        assert_eq!(agency.vat, VatPolicy { enabled:false, rate_bps:1000, line_rules:None });
         assert_eq!(dealer.vat, agency.vat);
         let direct = migration_defaults(LegacyOrderKind::DirectShipmentV1).unwrap();
         assert_eq!(direct.transaction_type,TransactionType::B2C);
         assert_eq!(direct.freight, MigrationFreight::RegisterLegacyDirectTariff);
         assert_eq!(direct.payment, PaymentPolicy::DirectSettlement);
-        assert_eq!(direct.vat, VatPolicy { enabled:true, rate_bps:0 });
+        assert_eq!(direct.vat, VatPolicy { enabled:true, rate_bps:0, line_rules:None });
         assert!(migration_defaults(LegacyOrderKind::HistoricalRetail).is_none());
         assert!(migration_defaults(LegacyOrderKind::Unspecified).is_none());
     }

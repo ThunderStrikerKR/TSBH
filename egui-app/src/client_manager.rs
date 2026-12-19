@@ -95,6 +95,21 @@ fn client_payment_edit(ui:&mut Ui,draft:&mut Value){
     settings_layout::form_selection_controls(ui,"결제 방식",FieldRow::WidePage,FormSelectionRole::Full,caption,&mut payment,choices);
     draft["payment"]=json!(payment);
 }
+fn client_vat_default_edit(ui:&mut Ui,draft:&mut Value){
+    use crate::settings_view::settings_layout::{self,FieldRow,FormSelectionRole};
+    let choices=[("inherit","판매 경로 설정 사용"),("separate","부가세 별도"),("included","부가세 포함")];
+    let index=match draft["defaultApplyVat"].as_bool(){None=>0,Some(false)=>1,Some(true)=>2};
+    let (id,caption)=choices[index];
+    let mut selected=id.to_owned();
+    if settings_layout::form_selection_controls(ui,"부가세 거래 방식",FieldRow::WidePage,
+        FormSelectionRole::Full,caption,&mut selected,choices.into_iter().map(|(id,label)|(id.into(),label.into()))){
+        draft["defaultApplyVat"]=match selected.as_str(){
+            "separate"=>Value::Bool(false),
+            "included"=>Value::Bool(true),
+            _=>Value::Null,
+        };
+    }
+}
 fn client_tier_complete(tier:&str,settings:&Value)->bool{
     tier=="special"||bando_data_access::price_tiers::active(settings,tier)
 }
@@ -127,7 +142,7 @@ fn empty_client()->Value {
         "identifiers":"","address":"","phone":"","mobile":"",
         "tier":"wholesale","payment":"PREPAID",
         "preferredAccountId":null,"shippingFeeExcluded":false,
-        "defaultApplyVat":false,"active":true,"contact":"",
+        "defaultApplyVat":null,"active":true,"contact":"",
         "overrides":{}})
 }
 type AsyncState=Receiver<Result<Value,String>>;
@@ -734,11 +749,9 @@ impl ClientManager {
                 draft["businessAccountIds"]=Value::Object(overrides);
             }
         }
+        client_vat_default_edit(ui,draft);
         client_form_row(ui,"",|value|{
-            value.horizontal_wrapped(|flags|{
-                bool_edit(flags,draft,"shippingFeeExcluded","운임 청구 제외");
-                bool_edit(flags,draft,"defaultApplyVat","부가세 포함");
-            });
+            bool_edit(value,draft,"shippingFeeExcluded","운임 청구 제외");
         });
         if field(draft,"tier")=="special" {
             sections.begin(ui);

@@ -77,7 +77,7 @@ fn new_client(id:&str)->Value{
     json!({"id":id,"name":"","address":"","postcode":"",
     "phone":"","mobile":"","person":"","contact":"","identifiers":"",
     "shortNames":"","tier":"wholesale","payment":"PREPAID",
-    "shippingFeeExcluded":false,"defaultApplyVat":false,
+    "shippingFeeExcluded":false,"defaultApplyVat":null,
     "active":true,"overrides":{}})
 }
 fn candidate(original:Option<&Value>,cells:&[&str],id:&str,settings:&Value,current_names:bool)->Result<Value,String>{
@@ -103,7 +103,8 @@ fn candidate(original:Option<&Value>,cells:&[&str],id:&str,settings:&Value,curre
     map.insert("payment".into(),json!(new_pay));
     let old=map.get("shippingFeeExcluded").and_then(Value::as_bool).unwrap_or(false);
     map.insert("shippingFeeExcluded".into(),json!(flag(at(cells,10),old)?));
-    if !at(cells,11).is_empty() || is_new{
+    // A blank cell inherits on creation and leaves an existing preference unchanged.
+    if !at(cells,11).is_empty(){
         let old=map.get("defaultApplyVat").and_then(Value::as_bool).unwrap_or(false);
         map.insert("defaultApplyVat".into(),json!(flag(at(cells,11),old)?));
     }
@@ -340,6 +341,26 @@ mod client_name_excel_compat_tests {
         assert_eq!(result["rows"][1]["client"]["tier"],"retail");
         assert_eq!(result["rows"][1]["client"]["payment"],"POSTPAID");
         assert_eq!(state,before,"preview must not mutate the authoritative state");
+    }
+    #[test]
+    fn blank_vat_inherits_for_new_client_and_preserves_existing_preference(){
+        let mut state=fixture();
+        state["clients"][0]["defaultApplyVat"]=json!(true);
+        state["clients"][1]["defaultApplyVat"]=json!(false);
+        let new=row("","신규 거래처","경기 성남시 1","031-500-6000");
+        let mut explicit=row("","별도 거래처","경기 성남시 2","031-500-6001");
+        explicit["row"]=json!(5);
+        explicit["cells"][11]=json!("아니오");
+        let result=run(&state,vec![row("client-1","테스트 거래처","서울 종로구 10","02-1234-5678"),
+            row("client-2","다른 거래처","서울 종로구 1","02-9876-5432"),new,explicit],
+            vec!["","","client-new","client-new-explicit"],19).unwrap();
+        let rows=result["rows"].as_array().unwrap();
+        assert_eq!(rows[0]["client"]["defaultApplyVat"],true);
+        assert_eq!(rows[1]["client"]["defaultApplyVat"],false);
+        assert_eq!(rows[2]["status"],"ADD");
+        assert_eq!(rows[2]["client"].get("defaultApplyVat"),Some(&Value::Null));
+        assert_eq!(rows[3]["status"],"ADD");
+        assert_eq!(rows[3]["client"]["defaultApplyVat"],false);
     }
     #[test]
     fn corrupt_existing_id_duplicate_id_and_phone_are_not_approvable(){

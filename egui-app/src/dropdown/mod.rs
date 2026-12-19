@@ -11,6 +11,25 @@ const MANAGEMENT_DROPDOWN_MENU_MAX_HEIGHT: f32 = 320.0;
 const MANAGEMENT_SEARCHABLE_POPUP_MIN_WIDTH: f32 = 280.0;
 const MANAGEMENT_DROPDOWN_OPTION_HEIGHT: f32 = 28.0;
 
+fn trigger_height(ui: &Ui) -> f32 {
+    theme::ACTION_STANDARD_HEIGHT.max(ui.spacing().interact_size.y)
+}
+
+fn caption_top(rect: Rect, galley_height: f32) -> f32 {
+    rect.center().y - galley_height / 2.0 + typography::MANAGEMENT_DROPDOWN_TEXT_OPTICAL_Y
+}
+
+/// Sentence fragments share the adjacent dropdown's font, line box and baseline.
+/// The sentence owns composition; the existing dropdown still owns interaction.
+pub(crate) fn management_sentence_text(ui: &mut Ui, text: &str) {
+    let state = if ui.is_enabled() { TextState::Normal } else { TextState::Disabled };
+    let ink = text_ink(TextRole::Value,state);
+    let galley = typography::management_control_text_galley(ui, text, ink);
+    let (rect,response) = ui.shared_allocate_exact_size(Vec2::new(galley.size().x,trigger_height(ui)),egui::Sense::hover());
+    response.widget_info(||egui::WidgetInfo::labeled(egui::WidgetType::Label,ui.is_enabled(),text));
+    ui.painter().galley(egui::pos2(rect.left(),caption_top(rect,galley.size().y)),galley,ink);
+}
+
 /// Caption state is supplied by the selection owner, not inferred from text.
 #[derive(Clone,Copy)]
 pub(crate) struct DropdownCaption<'a>{
@@ -111,7 +130,7 @@ fn management_dropdown_trigger_inner(
     let arrow_ink=theme::icon_ink(theme::IconRole::Secondary,theme::VisualState::enabled(interactive));
     // Inline modal rows opt into the 36pt form interaction height;
     // standard management toolbars retain their 34pt minimum.
-    let height=theme::ACTION_STANDARD_HEIGHT.max(ui.spacing().interact_size.y);
+    let height=trigger_height(ui);
     let trigger=ui.scope(|ui|{
         let mut button=egui::Button::new("")
             .min_size(Vec2::new(width,height))
@@ -154,9 +173,7 @@ fn management_dropdown_trigger_inner(
     }
     let overflow=text_exceeds_rect(caption.size(),text_clip.intersect(ui.clip_rect()));
     painter.with_shared_clip(text_clip).galley(
-        egui::pos2(caption_x,
-            rect.center().y-caption.size().y/2.0
-                +typography::MANAGEMENT_DROPDOWN_TEXT_OPTICAL_Y),
+        egui::pos2(caption_x,caption_top(rect,caption.size().y)),
         caption,caption_ink
     );
     if !joined{painter.line_segment(

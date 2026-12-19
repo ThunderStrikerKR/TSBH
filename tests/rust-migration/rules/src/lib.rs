@@ -601,12 +601,12 @@ mod regression {
         let mut state=shipping_state();
         state["products"].as_array_mut().unwrap().push(json!({
             "id":"store-product","name":"가상 매장 상품","origin":"STORE",
-            "shippingGroupId":"store-group","variants":[{
+            "shippingGroupIdsByDispatchLocation":{"STORE":"store-group"},"variants":[{
                 "id":"store-variant","wholesale":30000,"semi":35000,"retail":40000
             }]
         }));
         state["shipping"]["groups"].as_array_mut().unwrap().push(json!({
-            "id":"store-group","name":"매장 소형","current":{
+            "id":"store-group","dispatchLocationId":"STORE","name":"매장 소형","current":{
                 "version":"v-store","fees":{"1":2500},"maxBundle":null,
                 "maxConfirmed":false,"perItem":null
             }
@@ -618,6 +618,14 @@ mod regression {
         assert_eq!(rates["bundles"][0]["recommendation"],2500);
         assert_eq!(rates["bundles"][1]["origin"],"FACTORY");
         assert_eq!(rates["bundles"][1]["recommendation"],3000);
+
+        // Previously saved groups without an origin belong to the factory.
+        // An explicit STORE product assignment cannot apply one at STORE.
+        state["shipping"]["groups"][1].as_object_mut().unwrap().remove("dispatchLocationId");
+        let legacy=run("calculate_shipping",json!({"order":order,"state":state}));
+        assert!(legacy["total"].is_null());
+        assert!(legacy["bundles"][0]["recommendation"].is_null());
+        assert_eq!(legacy["bundles"][1]["recommendation"],3000);
 
         let mut frozen=workflow_state("POSTPAID");
         frozen["orders"][0]["recipients"][0]["items"].as_array_mut().unwrap().push(

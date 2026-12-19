@@ -486,7 +486,7 @@ mod management_toolbar_geometry_tests {
         let row=Rect::from_min_size(
             egui::pos2(0.0,0.0),Vec2::new(480.0,42.0)
         );
-        let columns=reception_item_columns(row);
+        let columns=reception_item_columns(row,false);
         let highlighted=columns[0].shrink2(
             egui::vec2(theme::SPACE_4,theme::SPACE_4)
         );
@@ -522,7 +522,7 @@ mod management_toolbar_geometry_tests {
             assert_eq!(content,viewport-gutter);
             assert!(content>=theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH);
             let columns=reception_item_columns(
-                Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(content,42.0))
+                Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(content,42.0)),false
             );
             assert_eq!(columns[2].right(),content);
             assert_eq!(columns[1].width(),theme::RECEPTION_ITEMS_QTY_WIDTH);
@@ -547,7 +547,7 @@ mod management_toolbar_geometry_tests {
             let area=Rect::from_min_size(
                 egui::pos2(0.0,0.0),Vec2::new(width,42.0)
             );
-            let [product,quantity,amount]=reception_item_columns(area);
+            let [product,quantity,amount]=reception_item_columns(area,false);
             assert_eq!(quantity.width(),theme::RECEPTION_ITEMS_QTY_WIDTH);
             assert_eq!(amount.width(),theme::RECEPTION_ITEMS_AMOUNT_MAX_WIDTH);
             assert!(product.width()>=180.0,"approved minimum product column width");
@@ -568,7 +568,7 @@ mod management_toolbar_geometry_tests {
         assert_eq!(reception_compact_quantity("—"),"—");
         assert_eq!(reception_compact_quantity("0개"),"0개");
         let row=Rect::from_min_size(egui::pos2(0.0,0.0),Vec2::new(600.0,42.0));
-        let columns=reception_item_columns(row);
+        let columns=reception_item_columns(row,false);
         assert_eq!(columns[1].width(),theme::RECEPTION_ITEMS_QTY_WIDTH);
         assert_eq!(columns[2].width(),theme::RECEPTION_ITEMS_AMOUNT_MAX_WIDTH);
     }

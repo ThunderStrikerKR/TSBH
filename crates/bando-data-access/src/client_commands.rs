@@ -151,6 +151,27 @@ mod client_entity_cas_tests{
         assert_eq!(conn.query_row("SELECT total_changes()",[],|row|row.get::<_,i64>(0)).unwrap(),count);
     }
     #[test]
+    fn client_vat_preference_round_trips_inherit_included_separate_then_inherit(){
+        let mut conn=Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE app_state(id INTEGER PRIMARY KEY,payload TEXT);").unwrap();
+        crate::recovery::create_v2_schema_for_tests(&conn).unwrap();
+        conn.execute("INSERT INTO core_schema(key,version) VALUES('business-core',2)",[]).unwrap();
+        let root=json!({"revision":7,"settings":{"accounts":[]},"aliases":[],"queue":[],"exports":[]});
+        conn.execute("INSERT INTO app_state VALUES (1,?1)",[root.to_string()]).unwrap();
+        let mut previous=Value::Null;
+        for (index,choice) in [Value::Null,json!(true),json!(false),Value::Null].into_iter().enumerate(){
+            let mut proposed=client("c","테스트 거래처");
+            proposed["tier"]=json!("wholesale");
+            proposed["defaultApplyVat"]=choice.clone();
+            let result=mutate_client_checked_v2(&mut conn,&previous,"upsert_client",&proposed).unwrap();
+            let persisted=crate::read_v2_snapshot(&conn).unwrap();
+            assert_eq!(result["revision"],8+index as u64);
+            assert_eq!(persisted["revision"],result["revision"]);
+            assert_eq!(persisted["clients"][0].get("defaultApplyVat"),Some(&choice));
+            previous=persisted["clients"][0].clone();
+        }
+    }
+    #[test]
     fn same_client_conflict_and_new_id_collision_are_rejected(){
         let old=client("c","이전");
         let latest=client("c","외부 수정");

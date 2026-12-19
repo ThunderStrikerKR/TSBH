@@ -15,4 +15,7 @@ regex = "1"
 scraper = "0.23"
 bando-data-access = { path = "../../../crates/bando-data-access" }
 
+[dev-dependencies]
+chrono = { version = "0.4", features = ["clock"] }
+
 [workspace]

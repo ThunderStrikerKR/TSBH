@@ -65,6 +65,137 @@ pub(crate) fn ease_lerp(a:f32,b:f32,t:f32)->f32{
     a+(b-a)*ease_out_cubic(t)
 }
 
+#[derive(Clone,Copy)]
+struct VisibilityMotion{since:f64,from:f32,visible:bool}
+
+fn visibility_value(motion:VisibilityMotion,now:f64,enter:f64,leave:f64)->f32{
+    let to=if motion.visible{1.0}else{0.0};
+    let duration=if motion.visible{enter}else{leave};
+    ease_lerp(motion.from,to,progress(now,motion.since,duration))
+}
+
+fn conditional_visibility(ui:&egui::Ui,id:impl std::hash::Hash,visible:bool,enter:f64,leave:f64)->f32{
+    let id=ui.make_persistent_id(id);
+    let now=ui.input(|input|input.time);
+    let target=if visible{1.0}else{0.0};
+    let animate=full_motion(ui.ctx());
+    let value=ui.ctx().data_mut(|data|{
+        let state=data.get_temp_mut_or_insert_with(id,||VisibilityMotion{since:now,from:target,visible});
+        if !animate{
+            *state=VisibilityMotion{since:now,from:target,visible};
+            return target;
+        }
+        if state.visible!=visible{
+            *state=VisibilityMotion{since:now,from:visibility_value(*state,now,enter,leave),visible};
+        }
+        visibility_value(*state,now,enter,leave)
+    });
+    if (value-target).abs()>f32::EPSILON{ui.ctx().request_repaint();}
+    value
+}
+
+// Translate/alpha the paint only, never scale, clip to a changing row,
+// or move a hit target. Exiting controls are not interactive.
+fn conditional_paint<R>(ui:&mut egui::Ui,active:bool,opacity:f32,offset:egui::Vec2,
+    draw:impl FnOnce(&mut egui::Ui)->R)->R{
+    let settled=active&&opacity>=1.0;
+    let ctx=ui.ctx().clone();
+    let layer=ui.layer_id();
+    let viewport=ui.clip_rect();
+    let parent_opacity=ui.opacity();
+    let start=ctx.graphics_mut(|graphics|graphics.entry(layer).next_idx());
+    let result=ui.scope(|motion|{
+        if !settled{
+            motion.disable();
+            // Remove only the disabled alpha that we added. Existing parent
+            // opacity is retained, and input stays locked throughout motion.
+            motion.set_opacity(parent_opacity);
+        }
+        draw(motion)
+    }).inner;
+    if settled{return result;}
+    ctx.graphics_mut(|graphics|{
+        let list=graphics.entry(layer);
+        let end=list.next_idx();
+        for index in start.0..end.0{
+            list.mutate_shape(egui::layers::ShapeIdx(index),|entry|{
+                entry.shape.translate(offset);
+                entry.clip_rect=entry.clip_rect.translate(offset).intersect(viewport);
+                fade_paint_shape(&mut entry.shape,opacity);
+            });
+        }
+    });
+    result
+}
+
+// Approved compact timing shared by one-line controls and secondary actions.
+const COMPACT_REVEAL_ENTER:f64=0.30;
+const COMPACT_REVEAL_EXIT:f64=0.20;
+
+/// Small transient actions fade with a short slide into a fixed anchor.
+pub(crate) fn conditional_action<R>(ui:&mut egui::Ui,id:impl std::hash::Hash,visible:bool,
+    draw:impl FnOnce(&mut egui::Ui)->R)->Option<R>{
+    let amount=conditional_visibility(ui,id,visible,COMPACT_REVEAL_ENTER,COMPACT_REVEAL_EXIT);
+    (amount>0.0).then(||conditional_paint(ui,visible,amount,egui::vec2(6.0*(1.0-amount),0.0),draw))
+}
+
+fn panel_motion(amount:f32)->(f32,f32){
+    const ROOM:f32=0.48;
+    ((amount/ROOM).clamp(0.0,1.0),((amount-ROOM)/(1.0-ROOM)).clamp(0.0,1.0))
+}
+
+/// Open space first, then reveal a full-size row. Reverse that order on exit,
+/// so adjacent rows never move across partially visible text or controls.
+pub(crate) fn conditional_panel_row(ui:&mut egui::Ui,id:impl std::hash::Hash,visible:bool,
+    reserved_height:f32,draw:impl FnOnce(&mut egui::Ui)){
+    let amount=conditional_visibility(ui,id,visible,COMPACT_REVEAL_ENTER,COMPACT_REVEAL_EXIT);
+    let (space,ink)=panel_motion(amount);
+    if ink>0.0{
+        conditional_paint(ui,visible,ink,egui::vec2(0.0,-4.0*(1.0-ink)),draw);
+    }else if space>0.0{
+        ui.add_space(reserved_height*space);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn conditional_panel_never_draws_into_partially_open_space(){
+    for step in 0..=100{
+        let (space,ink)=panel_motion(step as f32/100.0);
+        assert!(ink==0.0||space==1.0);
+    }
+    assert_eq!(panel_motion(0.0),(0.0,0.0));
+    assert_eq!(panel_motion(1.0),(1.0,1.0));
+    let entering=VisibilityMotion{since:0.0,from:0.0,visible:true};
+    let middle=visibility_value(entering,0.1,0.5,0.24);
+    let exiting=VisibilityMotion{since:0.1,from:middle,visible:false};
+    assert_eq!(visibility_value(exiting,0.1,0.5,0.24),middle);
+    assert!(visibility_value(exiting,0.4,0.5,0.24)<f32::EPSILON);
+}
+
+#[cfg(test)]
+#[test]
+fn conditional_action_never_unlocks_while_its_paint_is_moving(){
+    let ctx=Context::default();
+    let draw=|now:f64,visible:bool|{
+        let mut sample=None;
+        let _=ctx.run(egui::RawInput{time:Some(now),..Default::default()},|ctx|{
+            egui::CentralPanel::default().show(ctx,|ui|{
+                sample=conditional_action(ui,"test-action",visible,|slot|
+                    crate::button::action(slot,"Example",crate::theme::ButtonRole::Standard,true).enabled());
+            });
+        });
+        sample
+    };
+    assert_eq!(draw(1.00,false),None);
+    assert_eq!(draw(1.01,true),None);
+    assert_eq!(draw(1.07,true),Some(false));
+    assert_eq!(draw(1.32,true),Some(true));
+    assert_eq!(draw(1.33,false),Some(false));
+    assert_eq!(draw(1.43,false),Some(false));
+    assert_eq!(draw(1.54,false),None);
+}
+
 /// The approved category motion length, independent of which tree hosts it.
 pub(crate) fn category_motion_ms(depth:usize)->f64{
     (450+depth.saturating_sub(1).min(4)*150).min(1000) as f64

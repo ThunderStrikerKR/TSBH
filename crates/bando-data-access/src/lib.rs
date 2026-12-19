@@ -52,7 +52,7 @@ pub mod native_rules {
     pub use super::rules::{
         execute, terminology, catalog_membership, correction_message_header,
         correction_change_line, correction_fee_text, factory_conflict_message,
-        ReceptionEditQuoteCache, vat_applies, reception_vat_coverage, sender_for_export,
+        ReceptionEditQuoteCache, vat_applies, reception_vat_coverage, billing_item_amount, sender_for_export,
         refresh_pending_freight_preview, install_document_review,
         refresh_material_states_display, is_direct_shipment, legacy_direct_payment, external_payment_covered, bank_notice_shipments, direct_shipment_party, reception_retail_party,
         workflow_party, directory_account, directory_business_name, retail_order_display_name, quantity_user_approved, scope_recognition_rows_for_order,
@@ -62,6 +62,7 @@ pub mod native_rules {
         resolve_reception_sales_channel, validate_first_confirmation_terms, validate_first_confirmation_senders,
     };
     pub use super::rules::factory_reply::{factory_reply_matches_shipment,valid_tracking};
+    pub use super::rules::pricing::line_vat_amounts;
     pub use super::rules::sales_channel_decision::{reception_sales_channel_decision,is_current_order};
     pub use super::rules::{sales_channel_decision,sales_channel_policy,sender_profile,amount_freight};
 }

@@ -77,6 +77,7 @@ pub(super) fn execute(payload:&Value)->Result<Value,String>{
                 return Err("삭제할 상품 행을 확인하세요.".into());
             }
             items.retain(|item|str_field(item,"id")!=iid);
+            super::pricing::prune_line_vat_overrides(recipient);
             model["assignments"].as_object_mut().ok_or("배정 정보 오류")?
                 .retain(|_,cell|str_field(cell,"itemId")!=iid);
         },

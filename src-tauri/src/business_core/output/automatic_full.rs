@@ -234,6 +234,9 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
                     .filter(|v|(-9_007_199_254_740_991..=9_007_199_254_740_991).contains(v)),
                 _=>None
             };
+            let amount=if row["lineVatRules"].is_object(){
+                rules::billing_item_amount(row,&item)
+            }else{amount};
             item["amount"]=json!(amount);
             let product=by_id(rows(state,"products"),string(&item,"productId"));
             item["colorNotRequired"]=json!(product.is_some_and(|p|
@@ -243,14 +246,13 @@ fn payment_input(state:&Value,view:&Value,amounts:&[(Value,Value)],
         }).collect::<Vec<_>>();
         let freight=row.get("freightCode").and_then(Value::as_str)
             .unwrap_or_else(||string(view,"freightCode"));
-        let vat=row.get("vatOverride").and_then(Value::as_bool)
-            .or_else(||row.get("vatDefault").and_then(Value::as_bool))
-            .unwrap_or_else(||is_true(view,"applyVat"));
+        let vat=rules::vat_applies(view,row);
         recipients.push(json!({
             "name":string(row,"name"),"items":items,
             "freightCode":freight,"freightExempt":exempt,"applyVat":vat,
             "shipping":amount.get("shipping"),"vat":amount.get("vat"),
-            "quickDelivery":is_true(row,"quickDelivery"),"quickCharge":quick_charge(row,ship)
+            "quickDelivery":is_true(row,"quickDelivery"),"quickCharge":
+                if row["lineVatRules"].is_object(){opt_i64(amount,"shipping")}else{quick_charge(row,ship)}
         }));
     }
     let totals=amounts.iter().map(|(_,a)|opt_i64(a,"total"))

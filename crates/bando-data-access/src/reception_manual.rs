@@ -386,6 +386,34 @@ fn edit_fields(
                 "value":checked,"state":state,"order":order
             }))?;
         }
+        if let Some(vat)=row.get("lineVatOverrides"){
+            let decoded=vat.as_object().ok_or("품목 및 운임 거래 방식을 확인해 주세요.")?;
+            if decoded.keys().any(|key|!["items","freight"].contains(&key.as_str())){
+                return Err("품목 및 운임 거래 방식을 확인해 주세요.".into());
+            }
+            let mut included=Vec::new();
+            let mut separate=Vec::new();
+            if let Some(items)=decoded.get("items"){
+                for (id,enabled) in items.as_object().ok_or("품목별 거래 방식을 확인해 주세요.")?{
+                    let iid=submit_id(order_id,&json!(id))?;
+                    let dest=if enabled.as_bool().ok_or("품목별 거래 방식을 확인해 주세요.")?{
+                        &mut included
+                    }else{&mut separate};
+                    dest.push(iid);
+                }
+            }
+            let freight=decoded.get("freight").map(|v|v.as_bool().ok_or("운임 거래 방식을 확인해 주세요.")).transpose()?;
+            for (choice,item_ids) in [(true,included),(false,separate)]{
+                let apply_freight=freight==Some(choice);
+                if !item_ids.is_empty()||apply_freight{
+                    apply_step("set_manual_delivery_option",native,keys,json!({
+                        "cell":{"recipientId":rid,"field":"lineVatIncluded"},
+                        "value":{"itemIds":item_ids,"freight":apply_freight,"included":choice},
+                        "state":state,"order":order
+                    }))?;
+                }
+            }
+        }
         if let Some(vat)=row.get("vatOverride") {
             if !vat.is_null() && !vat.is_boolean(){
                 return Err("부가세 포함 여부가 올바르지 않습니다.".into());
@@ -677,6 +705,7 @@ mod tests{
             "address":address,"manual":true,"checked":true
         });
         model["rows"][0]["shippingCharges"]=json!({"FACTORY":3000});
+        model["rows"][0]["lineVatOverrides"]=json!({"items":{(iid):true},"freight":false});
         let state=json!({"products":[{"id":"p","active":true,
             "variants":[{"id":"v","wholesale":12000}]}],
             "clients":[{"id":"c","tier":"wholesale"}],"shipping":{"epoch":1}});
@@ -691,10 +720,14 @@ mod tests{
         assert_eq!(item["manualUnitPrice"],9900);
         assert_eq!(item["unitPrice"],9900);
         assert_eq!(verified["recipients"][0]["shippingCharges"]["FACTORY"],3000);
+        assert_eq!(verified["recipients"][0]["lineVatOverrides"],
+            json!({"items":{(iid):true},"freight":false}));
         let quote=rules::execute("calculate_reception_quote",json!({
             "order":verified,"state":state,"client":state["clients"][0]
         })).unwrap();
         assert_eq!(quote["linePrices"][0]["amount"],29700);
+        assert_eq!(quote["linePrices"][0]["vatIncluded"],true);
+        assert_eq!(quote["freightLines"][0]["vatIncluded"],false);
         assert_eq!(quote["freightLines"][0]["appliedCharge"],6000);
         assert_eq!(quote["totals"]["total"],35700);
     }

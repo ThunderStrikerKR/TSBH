@@ -87,13 +87,18 @@ impl FieldRow{
     }
 }
 
+fn directory_field_width(ui:&Ui)->f32{
+    ui.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)
+}
+
 /// Text roles own the native control, hint and existing width policy.
 #[derive(Clone,Copy)]
 pub(crate) enum FormTextRole{Full,Identity,Date,Operator,ContactText,FullPhone,SubBusinessNumber,ChannelName,ClientName}
 pub(crate) fn form_text_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,row:FieldRow,role:FormTextRole,value:&mut String,required:bool)->egui::Response{
     row.render(ui,label,60.0,|line|{
         let preferred=match role{
-            FormTextRole::Full|FormTextRole::FullPhone|FormTextRole::ChannelName=>f32::INFINITY,
+            FormTextRole::Full|FormTextRole::FullPhone=>f32::INFINITY,
+            FormTextRole::ChannelName=>directory_field_width(line),
             FormTextRole::Identity|FormTextRole::Date|FormTextRole::SubBusinessNumber=>theme::SETTINGS_BUSINESS_IDENTITY_FIELD_WIDTH,
             FormTextRole::ClientName=>theme::SETTINGS_CLIENT_NAME_FIELD_WIDTH,
             FormTextRole::Operator=>theme::SETTINGS_OPERATOR_FIELD_WIDTH,
@@ -119,7 +124,7 @@ pub(crate) fn form_selection_controls<'a,'label>(ui:&mut Ui,label:impl Into<crat
     row.render(ui,label,60.0,|line|{
         let width=match role{
             FormSelectionRole::Full=>line.available_width(),
-            FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH),
+            FormSelectionRole::Directory=>directory_field_width(line),
         };
         let mut chosen=false;
         crate::dropdown::management_dropdown(line,caption,width,true,|menu|{
@@ -131,9 +136,6 @@ pub(crate) fn form_selection_controls<'a,'label>(ui:&mut Ui,label:impl Into<crat
     })
 }
 
-pub(super) fn form_checkbox_controls(ui:&mut Ui,label:&str,value:&mut bool)->egui::Response{
-    FieldRow::Editor.render(ui,label,60.0,|line|crate::checkbox::checkbox(line,value,"",true))
-}
 pub(super) fn form_binary_switch(ui:&mut Ui,label:&str,choices:[&str;2],left_selected:&mut bool)->bool{
     FieldRow::Editor.render(ui,label,60.0,|line|{
         let width=line.available_width().min(theme::SETTINGS_DETAIL_ACTION_WIDTH);
@@ -146,20 +148,17 @@ pub(super) fn form_binary_switch(ui:&mut Ui,label:&str,choices:[&str;2],left_sel
         changed
     })
 }
-pub(super) fn form_percent_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,value:&mut String)->egui::Response{
-    FieldRow::Editor.render(ui,label,60.0,|line|{
-        let response=crate::input::compact_text_field(line,value,48.0,true);
-        line.label(typography::body("%"));
-        response
-    })
-}
 pub(super) fn form_money_sentence_controls<'a>(ui:&mut Ui,label:impl Into<crate::ui_primitives::FormLabel<'a>>,
     value:&mut String,suffix:egui::RichText)->egui::Response{
-    FieldRow::Editor.render(ui,label,60.0,|line|{
+    let label=label.into();
+    ui.horizontal_wrapped(|line|{
+        let width=typography::field_label_galley(line,label.caption()).size().x
+            +if label.has_required_gutter(){theme::SPACE_12}else{0.0};
+        crate::ui_primitives::form_field_label_sized(line,label,width);
         let response=crate::input::money_field_with_unit(line,value,true,"원",6.0);
         line.label(suffix);
         response
-    })
+    }).inner
 }
 pub(super) fn readonly_row(ui:&mut Ui,label:&str,value:&str){
     crate::popup::modal_grid_row(ui,label,|line|{
@@ -222,6 +221,98 @@ pub(super) fn managed_directory_controls<'a>(ui:&mut Ui,label:impl Into<crate::u
             for (id,label) in options{crate::dropdown::management_dropdown_option(menu,selected,id,&label);}
         })
     }).1.clicked()
+}
+/// The short policy selector reads as one unit with its caption, not
+/// a wide directory field separated from the sentence by a grid rule.
+pub(super) fn inline_policy_choice(ui:&mut Ui,label:&str,selected:&mut String,
+    choices:[(&str,&str);2])->bool{
+    let caption=choices.iter().find(|(key,_)|*key==selected.as_str()).map(|(_,label)|*label)
+        .unwrap_or(choices[0].1);
+    let width=72.0_f32.min(ui.available_width());
+    selection_sentence(ui,label,"",|line|{
+        let mut changed=false;
+        crate::dropdown::management_dropdown(line,caption,width,true,|menu|{
+            for (key,label) in choices{
+                changed|=crate::dropdown::management_dropdown_option(menu,selected,key.to_owned(),label).clicked();
+            }
+        });
+        changed
+    })
+}
+
+/// One sentence layout owns the common height, text baseline and spacing.
+pub(super) fn selection_sentence<R>(ui:&mut Ui,prefix:&str,suffix:&str,picker:impl FnOnce(&mut Ui)->R)->R{
+    ui.horizontal_wrapped(|line|{
+        line.set_row_height(theme::ACTION_STANDARD_HEIGHT.max(line.spacing().interact_size.y));
+        inline_selection_sentence(line,prefix,suffix,picker)
+    }).inner
+}
+
+fn inline_selection_sentence<R>(line:&mut Ui,prefix:&str,suffix:&str,picker:impl FnOnce(&mut Ui)->R)->R{
+    if !prefix.is_empty(){crate::dropdown::management_sentence_text(line,prefix);}
+    let result=picker(line);
+    if !suffix.is_empty(){crate::dropdown::management_sentence_text(line,suffix);}
+    result
+}
+
+/// Sentence controls are not grid labels: the dropdown fits the line,
+/// and the registry action stays at the right edge independently.
+pub(super) fn channel_sender_sentence(ui:&mut Ui,caption:&str,selected:&mut String,
+    choices:&[(String,String)])->bool{
+    const LEAD:&str="택배송장에 기본으로 표시할 송하인은";
+    const END:&str="입니다.";
+    const MANAGE:&str="송하인 관리";
+    let registered=selected.strip_prefix("registered:").is_some_and(|id|!id.is_empty())
+        &&choices.iter().any(|(id,_)|id.as_str()==selected.as_str());
+    let missing=!choices.iter().any(|(id,_)|id.as_str()==selected.as_str());
+    let width=ui.available_width();
+    let action_width=crate::button::registry_action_width(ui,MANAGE,theme::ButtonRole::Standard,0.0);
+    let font=typography::body_font();
+    let words=ui.painter().layout_no_wrap(LEAD.to_owned(),font.clone(),egui::Color32::PLACEHOLDER).size().x
+        +ui.painter().layout_no_wrap(END.to_owned(),font,egui::Color32::PLACEHOLDER).size().x;
+    let spacing=ui.spacing().item_spacing.x;
+    let min_selector=122.0;
+    let wide=width>=words+action_width+min_selector+4.0*spacing+16.0;
+    let mut sentence=|line:&mut Ui|{
+        let text_room=(line.available_width()-words-2.0*spacing).max(min_selector);
+        let picker_width=text_room.min(220.0).min(width.max(1.0));
+        inline_selection_sentence(line,LEAD,END,|line|{
+            crate::dropdown::management_dropdown(line,crate::dropdown::DropdownCaption::new(caption,missing),
+                picker_width,true,|menu|{
+                    for (id,label) in choices{crate::dropdown::management_dropdown_option(menu,selected,id.clone(),label);}
+                });
+        });
+    };
+    let manage=|line:&mut Ui,visible|{
+        let enabled=line.is_enabled();
+        crate::ui_effects::conditional_action(line,"channel-sender-management",visible,|action|{
+            if action.is_enabled(){
+                crate::button::action_with_min_width(action,MANAGE,theme::ButtonRole::Standard,true,action_width).clicked()
+            }else{
+                // Native input stays locked, with the same eligible palette.
+                crate::button::action_while_locked(action,MANAGE,theme::ButtonRole::Standard,enabled);
+                false
+            }
+        }).unwrap_or(false)
+    };
+    if wide{
+        crate::ui_layout::fixed_row(ui,Vec2::new(width,theme::INPUT_HEIGHT),
+            Layout::right_to_left(Align::Center),|line|{
+                let clicked=crate::ui_layout::fixed_row(line,Vec2::new(action_width+theme::SPACE_8,theme::INPUT_HEIGHT),
+                    Layout::right_to_left(Align::Center),|action|{
+                        action.add_space(theme::SPACE_8);
+                        manage(action,registered)
+                    }).1;
+                line.with_layout(Layout::left_to_right(Align::Center),sentence);
+                clicked
+            }).1
+    }else{
+        ui.horizontal_wrapped(&mut sentence);
+        ui.with_layout(Layout::right_to_left(Align::Center),|line|{
+            line.add_space(theme::SPACE_8);
+            manage(line,registered)
+        }).inner
+    }
 }
 pub(super) fn address_search_controls(
     ui:&mut Ui,label:&str,row:FieldRow,value:&mut dyn egui::TextBuffer,required:bool,
@@ -345,6 +436,27 @@ pub(super) fn business_editor_body_height(ctx:&Context,area:egui::Rect,width:f32
 }
 
 pub(super) const CHANNEL_LOCATION_ROWS:usize=5;
+pub(super) const CHANNEL_LOCATION_HEADINGS:[&str;4]=["사용","출고지","상품 인계 방식","주 사용"];
+/// Size the compact table against the real modal clip and the same
+/// scrollbar gutter the registry painter reserves. The two text columns
+/// receive extra room after both controls and all captions have a slot.
+pub(super) fn channel_location_columns(ui:&Ui)->crate::table::RegistryColumns<4>{
+    let viewport=ui.available_rect_before_wrap().intersect(ui.clip_rect()).width();
+    let rail=crate::scrollbar::management_table_scroll_style().allocated_width();
+    let budget=viewport-rail-3.0*theme::SPACE_8;
+    let mut compact=CHANNEL_LOCATION_HEADINGS.map(|text|
+        typography::management_table_header_galley(ui,text).size().x.ceil());
+    compact[0]+=theme::SPACE_12;
+    compact[1]+=theme::SPACE_16;
+    compact[2]+=theme::SPACE_16;
+    compact[3]+=theme::SPACE_8;
+    let wide=std::array::from_fn(|i|compact[i].max([52.0,150.0,225.0,64.0][i]));
+    let mut base=if wide.iter().sum::<f32>()<=budget{wide}else{compact};
+    let surplus=(budget-base.iter().sum::<f32>()).max(0.0);
+    base[1]+=surplus*0.40;
+    base[2]+=surplus*0.60;
+    crate::table::RegistryColumns::balanced_text(base,3).left_text_headings()
+}
 const CHANNEL_LOCATION_LIST_HEIGHT:f32=CHANNEL_LOCATION_ROWS as f32*theme::MANAGEMENT_COMPACT_ROW_HEIGHT
     +theme::MANAGEMENT_TABLE_HEADER_HEIGHT+theme::SPACE_12;
 
@@ -356,8 +468,8 @@ pub(super) fn channel_editor_body_height(ctx:&Context,area:egui::Rect,width:f32,
         let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));
         match tab{
             0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],
-            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],
-            2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)],
+            1=>[field_rows(2),(7,7.0*theme::INPUT_HEIGHT+2.0*theme::SPACE_8+4.0*theme::SPACE_12),(0,0.0),(0,0.0)],
+            2=>[(1,CHANNEL_LOCATION_LIST_HEIGHT),managed,field_rows(2),(0,0.0)],
             _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],
         }
     });
@@ -438,9 +550,9 @@ fn editor_form_labels(id:&str)->&'static [&'static str]{
         "business-editor-body"=>&["사업자등록번호","상호명","대표자","개업일자","사업자 유형",
             "사업자 분류","사업자 상태","과세 유형","등록정보 확인","이메일","종사업장번호",
             "사업장 주소","상세주소","업태","종목","기본 입금 계좌","기존 상품군"],
-        "channel-editor-body"=>&["판매 경로 명칭","연결 사업자","거래 유형","접수 업무","플랫폼",
-            "기타 플랫폼","접수창 표시","가격 기준","입금 계좌","기본 입금 계좌","부가세 적용","부가세율",
-            "상품 인계 방식","기본 출고지","사용할 출고지","대표 출고지","송하인","운임 기준","업무 정책"],
+        "channel-editor-body"=>&["판매 경로 명칭","연결 사업자","거래 유형","플랫폼",
+            "기타 플랫폼","접수창 표시","적용 가격표","입금 계좌","기본 추천 입금 계좌",
+            "택배 무료배송 정책","기존 금액별 운임 정책","업무 정책"],
         "sender-editor-body"=>&["송하인 이름","관리용 별칭","우편번호","기본주소","상세주소","전화번호","휴대폰 번호"],
         "amount-tariff-body"=>&["정책명","무료배송 기준","기본 배송비"],
         _=>unreachable!("unregistered editor label set: {id}"),
@@ -729,10 +841,16 @@ mod maximum_settings_form_height_tests{
         let current_channel=|ctx:&Context,area:egui::Rect,width:f32,editing:bool|channel_editor_body_height(ctx,area,width,editing,true);
         let heights:[fn(&Context,egui::Rect,f32,bool)->f32;5]=[
             dispatch_editor_body_height,business_editor_body_height,legacy_channel,current_channel,sender_editor_body_height];
-        for height in heights{
+        for (index,height) in heights.into_iter().enumerate(){
             let create=height(ctx,tall,560.0,false);
             let edit=height(ctx,tall,560.0,true);
-            assert!(edit>create);
+            if index==3{
+                // Shipping now budgets the tallest body regardless of
+                // whether Basic has the existing-record actions.
+                assert_eq!(edit,create,"current channel shares the same tab viewport");
+            }else{
+                assert!(edit>create,"editor {index} must reserve its extra actions");
+            }
             assert!(height(ctx,short,560.0,true)<edit);
             assert!(height(ctx,tall,330.0,true)>=edit);
         }

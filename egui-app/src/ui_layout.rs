@@ -702,7 +702,7 @@ fn reception_items_body(ui:&mut Ui,width:f32,exact_width:bool){
 
 pub(crate) fn reception_worksheet_items_body(ui:&mut Ui){
     let width=ui.available_width().max(
-        theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+theme::RECEPTION_ITEM_REMOVE_WIDTH
+        theme::RECEPTION_VAT_TABLE_MIN_WIDTH+theme::RECEPTION_ITEM_REMOVE_WIDTH
     );
     reception_items_body(ui,width,false);
 }
@@ -711,17 +711,23 @@ pub(crate) fn reception_worksheet_items_body(ui:&mut Ui){
 /// Docked panes retain their independent draggable splitter instead.
 pub(crate) const RECEPTION_STACKED_CARD_GAP:f32=theme::SPACE_12;
 
+pub(crate) struct ReceptionGoodsColumns{pub editable:bool,pub vat:bool}
+impl From<bool> for ReceptionGoodsColumns{
+    fn from(editable:bool)->Self{Self{editable,vat:false}}
+}
 pub(crate) fn reception_docked_goods_scroll(
     ui:&mut Ui,section_height:f32,id_salt:impl std::hash::Hash,
-    editable_columns:bool,content:impl FnOnce(&mut Ui,&crate::table::ReceptionInlineRail)
+    columns:impl Into<ReceptionGoodsColumns>,content:impl FnOnce(&mut Ui,&crate::table::ReceptionInlineRail)
 ){
+    let ReceptionGoodsColumns{editable,vat}=columns.into();
     ui.spacing_mut().item_spacing.y=0.0;
     ui.spacing_mut().scroll=crate::scrollbar::management_table_scroll_style();
     let height=docked_section_body_height(section_height)
         .min(ui.available_height().max(0.0));
     reception_goods_viewport(ui,height,|area|{
         let minimum=theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+
-            if editable_columns{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
+            if editable{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0}
+            +if vat{theme::RECEPTION_VAT_COLUMN_WIDTH}else{0.0};
         // Reserve the shared rail once against the outer viewport, whether
         // visible or hidden. Header, rows and freight controls must not
         // change horizontal coordinates when vertical overflow changes.

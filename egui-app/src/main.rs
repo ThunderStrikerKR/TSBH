@@ -1012,6 +1012,21 @@ pub(crate) fn indexed_quote(quote:&serde_json::Value)->Arc<QuoteDisplayIndex>{
     })
 }
 fn clear_quote_display_cache(){QUOTE_DISPLAY_CACHE.with(|cache|cache.borrow_mut().clear());}
+pub(crate) fn indexed_freight_vat<'a>(quote:Option<&'a QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<&'a serde_json::Value>{
+    let id=recipient["id"].as_str()?;
+    if uses_item_origins(recipient){
+        let origin=recipient["items"].as_array()?.iter()
+            .find_map(|item|item["origin"].as_str().filter(|value|!value.is_empty()))?;
+        return quote?.freight(id,Some(origin));
+    }
+    quote?.freight(id,recipient["dispatchOrigin"].as_str())
+}
+pub(crate) fn configured_line_vat(line:&serde_json::Value)->Option<bool>{
+    (line["lineVatConfigured"]==true).then(||line["vatIncluded"].as_bool()).flatten()
+}
+pub(crate) fn reception_line_vat_value(items:Vec<String>,freight:bool,included:bool)->serde_json::Value{
+    serde_json::json!({"itemIds":items,"freight":freight,"included":included})
+}
 pub(crate) fn indexed_fulfillment_method<'a>(quote:Option<&'a QuoteDisplayIndex>,recipient:&serde_json::Value)->Option<&'a str>{
     quote?.freight(recipient["id"].as_str()?,recipient["dispatchOrigin"].as_str())?
         ["fulfillmentMethod"].as_str()
@@ -9742,8 +9757,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                         },|ui|{
                             crate::ui_layout::reception_docked_goods_scroll(
                                 ui,bottom_rect.height(),("pending-hover-products",draft.id.as_str()),
-                                false,|contents,rail|{
-                                            crate::table::inline(contents,crate::table::InlineHeader::ReceptionDocked{editable:false,rail},|contents|{
+                                crate::ui_layout::ReceptionGoodsColumns{editable:false,vat:true},|contents,rail|{
+                                            crate::table::inline(contents,crate::table::InlineHeader::ReceptionVat{editable:false,rail:Some(rail),all:None,enabled:false},|contents|{
                                             if let Some(row)=recipient{
                                                 if let Some(items)=row["items"].as_array(){
                                                     for item in items{
@@ -9754,7 +9769,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                             .unwrap_or_else(||"—".into());
                                                         let amount=quote_index.as_deref()
                                                             .and_then(|quote|quote.item(item_id))
-                                                            .and_then(|line|line["amount"].as_i64())
+                                                            .and_then(|line|line["transactionAmount"].as_i64().or_else(||line["amount"].as_i64()))
                                                             .map(crate::display_format::display_won)
                                                             .unwrap_or_else(||"—".into());
                                                         let recipient_id=reception_service::text(row,"id");
@@ -9762,10 +9777,14 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                         let active_fields=fields.map(|field|
                                                             source_highlight::is_active_field(linked_active.as_ref(),recipient_id,item_id,field)
                                                         );
-                                                        let cells=crate::composite_reception::reception_item_row(
+                                                        let cells=crate::composite_reception::reception_item_row_with_vat(
                                                             contents,
                                                             reception_service::item_title_ref(item),
-                                                            &quantity,&amount,active_fields,false,false
+                                                            &quantity,&amount,active_fields,false,false,
+                                                            Some(crate::composite_reception::ReceptionLineVat{id:item_id,
+                                                                included:quote_index.as_deref().and_then(|quote|quote.item(item_id))
+                                                                    .and_then(configured_line_vat),enabled:false,
+                                                                charge:quote_index.as_deref().and_then(|q|q.item(item_id)).and_then(|line|line["totalAmount"].as_i64())})
                                                         );
                                                         for (response,field) in [
                                                             (&cells.product,"product"),
@@ -9780,24 +9799,28 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                     }
                                                 }
                                             }
+                                            if let Some(row)=recipient{
+                                                let freight=crate::indexed_freight_vat(quote_index.as_deref(),row);
+                                                let amount=freight.and_then(|line|line["transactionAmount"].as_i64())
+                                                    .or_else(||indexed_billable_freight(quote_index.as_deref(),row));
+                                                crate::composite_reception::reception_freight_table_row(contents,amount,false,false,false,
+                                                    crate::composite_reception::ReceptionLineVat{id:reception_service::text(row,"id"),
+                                                        included:freight.and_then(configured_line_vat),enabled:false,
+                                                        charge:freight.and_then(|line|line["totalAmount"].as_i64())});
+                                            }
                                             });
                                             if let Some(row)=recipient{
                                                 crate::ui_layout::reception_items_to_freight_gap(contents);
                                                 let origin=row["dispatchOrigin"].as_str();
-                                                let fee=indexed_billable_freight(quote_index.as_deref(),row);
                                                 let collect=row["freightCode"].as_str()
                                                     .map(|code|code=="020").unwrap_or(false);
                                                 let current_method=indexed_fulfillment_method(quote_index.as_deref(),row);
                                                 let parcel_controls=current_method.is_none_or(|method|method=="PARCEL");
                                                 let collect_visible=current_method!=Some("DIRECT_HANDOVER");
                                                 let remote=row["remoteDelivery"]["checked"].as_bool().filter(|_|parcel_controls);
-                                                crate::composite_reception::reception_delivery_grid(contents,|contents|{
-                                                    let _=crate::composite_reception::reception_freight_row_controls(
-                                                        contents,"운임",
-                                                        fee,
-                                                        collect_visible.then_some(collect),
-                                                        false,collect_visible,false,
-                                                        indexed_freight_exempt(quote_index.as_deref(),row),
+                                                crate::composite_reception::reception_carrier_grid(contents,|contents|{
+                                                    let _=crate::composite_reception::reception_carrier_controls(
+                                                        contents,collect_visible.then_some(collect),collect_visible,false,
                                                         crate::composite_reception::DeliveryOptions{
                                                             quick:current_method.is_none().then_some((row["quickDelivery"]==true,false)),
                                                             methods:current_method.map(|method|(&[][..],method,false)),
@@ -9823,9 +9846,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     Self::section_with_header(
                         pane,"발주서 합계",summary_rect.height(),
                         |header|{
-                            let review=one_touch::stage(header)==one_touch::Stage::Review;
-                            crate::button::action_with_emphasis(header,"부가세 설정",ButtonRole::Standard,false,
-                                crate::highlight::freight_role(false,review));
+                            let _=header;
                         },|body|{
                             let vat=workflow_board_ui::quote_vat_label(preview).unwrap_or("—");
                             crate::composite_reception::reception_total_footer(
@@ -9945,6 +9966,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         let mut inline_commit=false;
         let mut inline_cancel=false;
         let mut inline_command:Option<(InlineTarget,String)>=None;
+        let mut line_vat_command=None;
+        let mut edit_legacy_vat=false;
         let mut sender_update=None;
         let mut address_search_target=None;
         let freight_editable=self.active_manual_freight_allowed();
@@ -10129,12 +10152,25 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,bottom_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,bottom_rect.height());
                 let mut header_add_item=false;
+                let editable_legacy_vat=editable&&self.inline_editor.is_none()&&self.vat_change.is_none();
+                let active_quote=self.active_id.as_deref().and_then(|id|self.drafts.iter().find(|draft|draft.id==id))
+                    .and_then(|draft|draft.pricing_preview.as_ref())
+                    .filter(|quote|quote["sourceRaw"].as_str()==Some(self.raw_source.as_str()));
+                let legacy_vat=active_quote.is_some_and(|quote|{
+                    let configured=|field:&str|quote[field].as_array().into_iter().flatten()
+                        .any(|line|line["lineVatConfigured"]==true);
+                    !configured("linePrices")&&!configured("freightLines")
+                });
                 Self::section_with_recipient_slide(pane,"품목 및 운임",remaining,slide,ui_effects::SlidePane::Goods,false,
                     |header|{
                         let required_add=selected.is_some_and(|row|required.contains(reception_service::text(row,"id"),"addItem"));
                         let response=crate::button::reception_item_header_action(
                             header,false,(editable && selected.is_some(),required_add));
                         header_add_item=response.clicked();
+                        if legacy_vat{
+                            edit_legacy_vat=crate::button::action(header,"부가세 적용",ButtonRole::Standard,
+                                editable_legacy_vat).clicked();
+                        }
                     },|ui| {
                     // In intake standby, do not draw empty table headings,
                     // freight controls, VAT text or a fictitious zero total.
@@ -10154,8 +10190,24 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     let quote_index=preview.map(indexed_quote);
                     crate::ui_layout::reception_docked_goods_scroll(
                         ui,remaining,("recognized-items",self.active_id.clone(),
-                            selected.map(|r|reception_service::text(r,"id").to_owned())),true,|items_ui,rail|{
-                                    crate::table::inline(items_ui,crate::table::InlineHeader::ReceptionDocked{editable:true,rail},|items_ui|{
+                            selected.map(|r|reception_service::text(r,"id").to_owned())),crate::ui_layout::ReceptionGoodsColumns{editable:true,vat:true},|items_ui,rail|{
+                                    let quote=quote_index.as_deref();
+                                    let vat_editable=editable&&self.inline_editor.is_none()&&self.inline_change.is_none();
+                                    let eligible_item_ids=selected.and_then(|row|row["items"].as_array())
+                                        .into_iter().flatten().filter_map(|item|{
+                                            let id=item["id"].as_str()?;
+                                            configured_line_vat(quote?.item(id)?)?;
+                                            Some(id.to_owned())
+                                        }).collect::<Vec<_>>();
+                                    let freight_vat=selected.and_then(|row|indexed_freight_vat(quote,row));
+                                    let freight_included=freight_vat.and_then(configured_line_vat);
+                                    let has_vat=!eligible_item_ids.is_empty()||freight_included.is_some();
+                                    let mut all_included=has_vat&&freight_included!=Some(false)&&eligible_item_ids.iter()
+                                        .all(|id|quote.and_then(|q|q.item(id)).is_some_and(|line|line["vatIncluded"]==true));
+                                    let previous_all=all_included;
+                                    crate::table::inline(items_ui,crate::table::InlineHeader::ReceptionVat{
+                                        editable:true,rail:Some(rail),all:has_vat.then_some(&mut all_included),enabled:vat_editable
+                                    },|items_ui|{
                                     if let Some(recipient)=selected {
                                         let recipient_id=reception_service::text(recipient,"id");
                                         if let Some(items)=recipient.get("items")
@@ -10172,22 +10224,30 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                                 // The UI only reads its exact computed amount.
                                                 let amount=quote_index.as_deref()
                                                     .and_then(|quote|quote.item(item_id))
-                                                    .and_then(|line|line.get("amount"))
+                                                    .and_then(|line|line.get("transactionAmount").or_else(||line.get("amount")))
                                                     .and_then(serde_json::Value::as_i64)
                                                     .map(crate::display_format::display_won)
                                                     .unwrap_or_else(||"—".to_owned());
                                                 let active_fields=[
                                                     "product","quantity","price"
                                                 ].map(|field|source_highlight::is_active_field(linked_active.as_ref(),recipient_id,item_id,field));
-                                                let cells=crate::composite_reception::reception_item_row(
+                                                let cells=crate::composite_reception::reception_item_row_with_vat(
                                                     items_ui,reception_service::item_title_ref(item),
                                                     &quantity,&amount,crate::highlight::FieldHighlights::new(
                                                         active_fields,["product","quantity","price"].map(|field|required.contains(item_id,field)),
                                                         ["product","quantity","price"].map(|field|self.inline_editor.as_ref().is_some_and(|e|
                                                             e.target.recipient_id==recipient_id && e.target.item_id.as_deref()==Some(item_id) &&
                                                             e.target.field==if field=="price"{"unitPrice"}else{field}))),
-                                                    editable,true
+                                                    editable,true,Some(crate::composite_reception::ReceptionLineVat{
+                                                        id:item_id,included:quote.and_then(|q|q.item(item_id)).and_then(configured_line_vat),
+                                                        enabled:vat_editable,
+                                                        charge:quote.and_then(|q|q.item(item_id)).and_then(|line|line["totalAmount"].as_i64()),
+                                                    })
                                                 );
+                                                if let Some(included)=cells.vat_changed{
+                                                    line_vat_command=Some((recipient_id.to_owned(),
+                                                        reception_line_vat_value(vec![item_id.to_owned()],false,included)));
+                                                }
                                                 if cells.remove_clicked{
                                                     item_remove_popup=Some((recipient_id.to_owned(),item_id.to_owned()));
                                                 }
@@ -10269,9 +10329,48 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                             }
                                         }
                                     }
+                                    if let Some(recipient)=selected{
+                                        let rid=reception_service::text(recipient,"id");
+                                        let target=InlineTarget{recipient_id:rid.to_owned(),item_id:None,field:"shippingCharge"};
+                                        let line_fee=self.inline_change.as_ref()
+                                            .and_then(|pending|pending.submitted_freight(self.active_id.as_deref(),&self.raw_source,rid))
+                                            .or_else(||indexed_billable_freight(quote,recipient));
+                                        let native_charge=freight_vat.and_then(|line|line["transactionAmount"].as_i64());
+                                        let quick=recipient["quickDelivery"]==true;
+                                        let can_fee=editable&&freight_editable&&!uses_item_origins(recipient)
+                                            &&(recipient["freightCode"]!="020"||quick)
+                                            &&(!indexed_freight_exempt(quote,recipient)||self.order_type==OrderType::Retail);
+                                        let editing=self.inline_editor.as_ref().is_some_and(|editor|editor.target==target);
+                                        let (hit,changed)=crate::composite_reception::reception_freight_table_row(
+                                            items_ui,native_charge.or(line_fee),can_fee,editing,true,
+                                            crate::composite_reception::ReceptionLineVat{id:rid,included:freight_included,enabled:vat_editable,
+                                                charge:freight_vat.and_then(|line|line["totalAmount"].as_i64())});
+                                        if let Some(included)=changed{
+                                            line_vat_command=Some((rid.to_owned(),reception_line_vat_value(vec![],true,included)));
+                                        }
+                                        if hit.clicked(){
+                                            inline_open=Some((target.clone(),line_fee.map(|n|n.to_string()).unwrap_or_default(),hit.interact_pointer_pos()));
+                                        }
+                                        if let Some(editor)=self.inline_editor.as_mut().filter(|edit|can_fee&&edit.target==target){
+                                            let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&target));
+                                            let role=crate::highlight::freight_role(false,one_touch::stage(items_ui).freight());
+                                            let result=crate::input::reception_freight_inline_cell_editor_emphasized(
+                                                items_ui,hit.rect,&mut editor.text,editor.focus_next,editor.click_at.take(),role);
+                                            cell_navigation::remember_worksheet_editor(items_ui.ctx(),inline_editor_slot(&target),result.id);
+                                            editor.focus_next=false;
+                                            Self::show_inline_validation_focus(&mut self.inline_validation_focus,&target,&result,items_ui.ctx());
+                                            if overlay::take_cell_escape(&result,false){inline_cancel=true;}
+                                            else if let Some(key)=navigation{inline_navigation_request=Some((target.clone(),key));}
+                                            else if cell_navigation::worksheet_blur_finished(&result,false){inline_commit=true;}
+                                        }
+                                    }
                                     });
                                     if let Some(recipient)=selected {
                                         let recipient_id=reception_service::text(recipient,"id");
+                                        if all_included!=previous_all{
+                                            line_vat_command=Some((recipient_id.to_owned(),
+                                                reception_line_vat_value(eligible_item_ids,freight_included.is_some(),all_included)));
+                                        }
                                         crate::ui_layout::reception_items_to_freight_gap(items_ui);
                                         // The ORDER total is not a recipient fee.
                                         // Show only the native per-recipient amount.
@@ -10297,78 +10396,22 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                                         );
                                         let origin=recipient.get("dispatchOrigin")
                                             .and_then(serde_json::Value::as_str);
-                                        let line_fee=self.inline_change.as_ref()
-                                            .and_then(|pending|pending.submitted_freight(self.active_id.as_deref(),&self.raw_source,recipient_id))
-                                            .or_else(||indexed_billable_freight(quote_index.as_deref(),recipient));
                                         let collect_visible=current_method!=Some("DIRECT_HANDOVER");
-                                        let cod=recipient.get("freightCode")
-                                            .and_then(serde_json::Value::as_str)
-                                            .map(|code|code=="020").filter(|_|collect_visible);
-                                        let freight_target=InlineTarget{
-                                            recipient_id:recipient_id.to_owned(),
-                                            item_id:None,field:"shippingCharge"
-                                        };
-                                        // Adding products belongs to the section header,
-                                        // not to the scrollable freight and item content.
-                                        let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_delivery_grid(items_ui,|items_ui|{
-                                            let methods=indexed_fulfillment_methods(quote_index.as_deref(),recipient)
-                                                .zip(current_method).map(|(methods,current)|(methods,current,editable));
-                                            let freight_actions=crate::composite_reception::reception_freight_row_controls(
-                                                items_ui,"운임",line_fee,cod,
-                                                editable&&freight_editable&&!uses_item_origins(recipient),collect_visible,editable,
-                                                (indexed_freight_exempt(quote_index.as_deref(),recipient),false,
-                                                    self.inline_editor.as_ref().is_some_and(|e|e.target==freight_target),
-                                                    self.order_type==OrderType::Retail,recipient["quickDelivery"]==true),
-                                                crate::composite_reception::DeliveryOptions{
-                                                    quick:indexed_quick_checkbox(quote_index.as_deref(),recipient,channel_bound,editable),
+                                        let cod=recipient["freightCode"].as_str().map(|code|code=="020").filter(|_|collect_visible);
+                                        let (next_origin,quick,method,remote_changed)=crate::composite_reception::reception_carrier_grid(items_ui,|items_ui|{
+                                            let methods=indexed_fulfillment_methods(quote,recipient).zip(current_method)
+                                                .map(|(methods,current)|(methods,current,editable));
+                                            let (collect_changed,delivery)=crate::composite_reception::reception_carrier_controls(
+                                                items_ui,cod,collect_visible,editable,crate::composite_reception::DeliveryOptions{
+                                                    quick:indexed_quick_checkbox(quote,recipient,channel_bound,editable),
                                                     methods,remote:parcel_controls.then_some((remote,editable&&recipient["quickDelivery"]!=true)),
-                                                }
-                                            );
-                                            if freight_actions.amount_clicked{
-                                                inline_open=Some((
-                                                    freight_target.clone(),
-                                                    line_fee.map(|n|n.to_string()).unwrap_or_default(),
-                                                    freight_actions.amount_click_pos
-                                                ));
-                                            }
-                                            if freight_actions.collect_clicked{
-                                                inline_command=Some((
-                                                    InlineTarget{
-                                                        recipient_id:recipient_id.to_owned(),
-                                                        item_id:None,field:"freightCode"
-                                                    },
-                                                    if cod.unwrap_or(false){"010"}else{"020"}.to_owned()
-                                                ));
-                                            }
-                                            if let (Some(editor),Some(rect))=(
-                                                self.inline_editor.as_mut()
-                                                    .filter(|edit|freight_editable && edit.target==freight_target && (cod!=Some(true) || recipient["quickDelivery"]==true)),
-                                                freight_actions.amount_rect
-                                            ){
-                                                let navigation=cell_navigation::consume_worksheet_navigation_before_editor(items_ui.ctx(),inline_editor_slot(&freight_target));
-                                                let role=crate::highlight::freight_role(false,one_touch::stage(items_ui).freight());
-                                                let result=crate::input::reception_freight_inline_cell_editor_emphasized(
-                                                    items_ui,rect,&mut editor.text,editor.focus_next,
-                                                    editor.click_at.take(),role
-                                                );
-                                                cell_navigation::remember_worksheet_editor(
-                                                    items_ui.ctx(),inline_editor_slot(&freight_target),
-                                                    result.id
-                                                );
-                                                editor.focus_next=false;
-                                                Self::show_inline_validation_focus(
-                                                    &mut self.inline_validation_focus,&freight_target,&result,items_ui.ctx());
-
-                                                if overlay::take_cell_escape(&result,false){
-                                                    inline_cancel=true;
-                                                }else if let Some(key)=navigation{
-                                                    inline_navigation_request=Some((freight_target.clone(),key));
-                                                }else if cell_navigation::worksheet_blur_finished(&result,false){
-                                                    inline_commit=true;
-                                                }
+                                                });
+                                            if collect_changed{
+                                                inline_command=Some((InlineTarget{recipient_id:recipient_id.to_owned(),item_id:None,field:"freightCode"},
+                                                    if cod.unwrap_or(false){"010"}else{"020"}.to_owned()));
                                             }
                                             let next_origin=crate::composite_reception::reception_item_origin_action_editable(items_ui,origin,editable);
-                                            (next_origin,freight_actions.delivery.quick,freight_actions.delivery.method,freight_actions.delivery.remote_clicked)
+                                            (next_origin,delivery.quick,delivery.method,delivery.remote_clicked)
                                         });
                                         if remote_changed{
                                             inline_command=Some((
@@ -10422,16 +10465,7 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                 pane.restrict_shared_clip(summary_rect);
                 pane.apply_shared_width(crate::ui_layout::geometry::CardWidthPolicy::Fixed,summary_rect.width());
                 crate::ui_layout::geometry::set_fixed_height(pane,summary_rect.height());
-                let mut edit_vat=false;
-                Self::section_with_header(pane,"발주서 합계",summary_rect.height(),
-                    |header|{
-                        let review=one_touch::stage(header)==one_touch::Stage::Review;
-                        let response=crate::button::action_with_emphasis(header,"부가세 설정",ButtonRole::Standard,
-                            editable && self.analysis.is_some()
-                                && self.inline_editor.is_none()
-                                && self.vat_change.is_none(),crate::highlight::freight_role(false,review));
-                        if response.clicked(){edit_vat=true;}
-                    },|body|{
+                Self::section_with_header(pane,"발주서 합계",summary_rect.height(), |_|{},|body|{
                     let preview=self.active_id.as_deref()
                         .and_then(|id|self.drafts.iter().find(|draft|draft.id==id))
                         .and_then(|draft|draft.pricing_preview.as_ref())
@@ -10450,7 +10484,6 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
                     );
 
                     });
-                if edit_vat{self.open_vat_settings();}
             }
         );
         // Only authoritative Rust source spans may drive a linked hover.
@@ -10475,7 +10508,9 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
         if self.source_hover.is_some() && self.link_hover.active.is_some(){
             self.link_hover.scroll_to=None;
         }
-        if let Some((recipient_id,item_id))=item_remove_popup{
+        if edit_legacy_vat{
+            self.open_vat_settings();
+        }else if let Some((recipient_id,item_id))=item_remove_popup{
             if self.inline_editor.as_ref().is_some_and(|edit|edit.text!=edit.original){
                 self.submit_inline_edit(ui.ctx());
                 if let Some(pending)=self.inline_change.as_mut(){
@@ -10532,6 +10567,8 @@ fn vat_recipient_list_height(count:usize,work_area_height:f32)->f32{
             }
         }else if inline_commit{
             self.submit_inline_edit(ui.ctx());
+        }else if let Some((recipient_id,value))=line_vat_command{
+            self.start_review_inline_action(InlineTarget{recipient_id,item_id:None,field:"lineVatIncluded"},value,ui.ctx());
         }else if let Some((target,value))=inline_command{
             if target.field=="addItem"{
                 self.open_product_picker(target.recipient_id,ui.ctx());
@@ -13269,7 +13306,7 @@ mod reception_workflow_admission_integration_tests {
                 "품목 및 운임","발주서 합계","처리 중인 주문"]{
                 assert!(has(title),"missing stable section {title}");
             }
-            assert_eq!(has("부가세 설정"),!waiting);
+            assert!(!has("부가세 설정"));
             assert_eq!(has("원문"),!waiting);
             assert_eq!(has("Atomic message fixture"),ready_message);
         };

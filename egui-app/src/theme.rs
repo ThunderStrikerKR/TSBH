@@ -427,7 +427,7 @@ pub const FREIGHT_SUMMARY_CARD_HEIGHT: f32 =
     FREIGHT_SUMMARY_NUMBER_LINE_HEIGHT + FREIGHT_SUMMARY_LABEL_LINE_HEIGHT
     + FREIGHT_SUMMARY_TEXT_GAP
     + 2.0 * (FREIGHT_SUMMARY_PADDING_Y + FRAME_STROKE_WIDTH);
-// Reception items/freight mirrors the React 3-column table. The summary
+// Reception item/freight rows share the compact table geometry. The summary
 // remains a separate fixed-height strip below its own scrolling content.
 pub const RECEPTION_ITEMS_ROW_HEIGHT: f32 = MANAGEMENT_COMPACT_ROW_HEIGHT;
 // Reception item table: only product text ellipsizes; quantity and amount
@@ -436,6 +436,11 @@ pub const RECEPTION_ITEMS_ROW_HEIGHT: f32 = MANAGEMENT_COMPACT_ROW_HEIGHT;
 const RECEPTION_ITEMS_PRODUCT_MIN_WIDTH: f32 = 180.0;
 pub const RECEPTION_ITEMS_QTY_WIDTH: f32 = 84.0; // left stepper + 999개
 pub const RECEPTION_ITEM_REMOVE_WIDTH: f32 = 28.0;
+pub const RECEPTION_VAT_COLUMN_WIDTH: f32 = 108.0;
+pub const RECEPTION_VAT_QUANTITY_WIDTH: f32 = 72.0;
+pub const RECEPTION_VAT_MONEY_WIDTH: f32 = 116.0;
+pub const RECEPTION_VAT_TABLE_MIN_WIDTH: f32 = 134.0 + RECEPTION_VAT_QUANTITY_WIDTH
+    + RECEPTION_VAT_COLUMN_WIDTH + 2.0 * RECEPTION_VAT_MONEY_WIDTH;
 pub const RECEPTION_ITEMS_AMOUNT_MAX_WIDTH: f32 = 136.0; // up to 99,999,999원
 pub const RECEPTION_ITEMS_MIN_TABLE_WIDTH: f32 =
     RECEPTION_ITEMS_PRODUCT_MIN_WIDTH + RECEPTION_ITEMS_QTY_WIDTH
@@ -498,7 +503,8 @@ pub fn management_primary_card_top_offset(available_width: f32) -> f32 {
 pub const MANUAL_DIALOG_MAX_WIDTH: f32 = 1760.0;
 pub const MANUAL_DIALOG_SIDE_GAP: f32 = 36.0;
 pub const MANUAL_SOURCE_MIN_WIDTH: f32 = 250.0; // Reception source-pane minimum
-pub const MANUAL_SHEET_MIN_WIDTH: f32 = 440.0;
+pub const MANUAL_SHEET_MIN_WIDTH: f32 = RECEPTION_VAT_TABLE_MIN_WIDTH + RECEPTION_ITEM_REMOVE_WIDTH
+    + 2.0 * SECTION_PADDING;
 pub const MANUAL_COLUMN_GAP: f32 = SPACE_12;
 pub const RECEPTION_ITEMS_TO_FREIGHT_GAP: f32 = SPACE_12;
 pub const MANUAL_ITEMS_CARD_MIN_HEIGHT: f32 = 340.0 + (RECEPTION_ITEMS_TO_FREIGHT_GAP - SPACE_8);

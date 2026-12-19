@@ -755,16 +755,16 @@ impl ReceptionInlineRail{
 /// Shared inline container: the docked reception variant supplies its
 /// existing outer scroll rail; the worksheet inherits its enclosing scroll.
 pub(crate) enum InlineHeader<'a>{
-    Reception{editable:bool},
     ReceptionDocked{editable:bool,rail:&'a ReceptionInlineRail},
+    ReceptionVat{editable:bool,rail:Option<&'a ReceptionInlineRail>,all:Option<&'a mut bool>,enabled:bool},
 }
 pub(crate) fn inline<R>(
     ui:&mut Ui,header:InlineHeader<'_>,draw:impl FnOnce(&mut Ui)->R
 )->R{
     let _direct_edges=GridEdgeCapture::direct(ui);
     let (rect,rail)=match header{
-        InlineHeader::Reception{editable}=>(reception_items_header(ui,editable),None),
         InlineHeader::ReceptionDocked{editable,rail}=>(reception_items_header(ui,editable),Some(rail)),
+        InlineHeader::ReceptionVat{editable,rail,all,enabled}=>(reception_items_header_with_vat(ui,editable,true,all,enabled),rail),
     };
     let result=draw(ui);
     if let Some(rail)=rail{
@@ -1681,9 +1681,9 @@ pub(crate) fn management_client_header_with_tags(
     selected
 }
 
-fn reception_item_columns(rect: Rect) -> [Rect; 3] {
-    let qty=theme::RECEPTION_ITEMS_QTY_WIDTH;
-    let amount=theme::RECEPTION_ITEMS_AMOUNT_MAX_WIDTH;
+fn reception_item_columns(rect: Rect, with_vat:bool) -> [Rect; 3] {
+    let qty=if with_vat{theme::RECEPTION_VAT_QUANTITY_WIDTH}else{theme::RECEPTION_ITEMS_QTY_WIDTH};
+    let amount=if with_vat{theme::RECEPTION_VAT_MONEY_WIDTH}else{theme::RECEPTION_ITEMS_AMOUNT_MAX_WIDTH};
     let name_right=rect.right()-qty-amount;
     let qty_right=name_right+qty;
     [
@@ -1703,26 +1703,33 @@ fn reception_item_text_clip(rect:Rect,index:usize)->Rect {
     }else{rect}
 }
 
-fn reception_item_layout(ui:&mut Ui,remove_slot:bool,height:f32)->(Rect,[Rect;3],f32){
+fn reception_item_layout(ui:&mut Ui,remove_slot:bool,height:f32,with_vat:bool)->(Rect,[Rect;3],f32,Option<Rect>,Option<Rect>){
     let action_width=if remove_slot{theme::RECEPTION_ITEM_REMOVE_WIDTH}else{0.0};
-    let width=management_table_data_width(ui.available_width(),0.0,theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH+action_width);
+    let minimum=if with_vat{theme::RECEPTION_VAT_TABLE_MIN_WIDTH}else{theme::RECEPTION_ITEMS_MIN_TABLE_WIDTH};
+    let width=management_table_data_width(ui.available_width(),0.0,minimum+action_width);
     let (rect,_)=ui.shared_allocate_exact_size(Vec2::new(width,height),Sense::hover());
-    let columns=reception_item_columns(Rect::from_min_max(rect.min,egui::pos2(rect.right()-action_width,rect.bottom())));
-    (rect,columns,action_width)
+    let end=rect.right()-action_width;
+    let charge_start=end-if with_vat{theme::RECEPTION_VAT_MONEY_WIDTH}else{0.0};
+    let vat_start=charge_start-if with_vat{theme::RECEPTION_VAT_COLUMN_WIDTH}else{0.0};
+    let columns=reception_item_columns(Rect::from_min_max(rect.min,egui::pos2(vat_start,rect.bottom())),with_vat);
+    let bounded=|left,right|Rect::from_min_max(egui::pos2(left,rect.top()),egui::pos2(right,rect.bottom()));
+    (rect,columns,action_width,with_vat.then(||bounded(vat_start,charge_start)),with_vat.then(||bounded(charge_start,end)))
 }
 pub(crate) struct ReceptionItemRowLayout{
     pub(crate) rect:Rect,
     pub(crate) cells:[Rect;3],
     text_clips:[Rect;3],
     pub(crate) remove_hit:Option<Rect>,
+    pub(crate) vat:Option<Rect>,
+    pub(crate) charge:Option<Rect>,
 }
-pub(crate) fn reception_item_row_layout(ui:&mut Ui,remove_slot:bool)->ReceptionItemRowLayout{
-    let (rect,columns,action_width)=reception_item_layout(ui,remove_slot,theme::RECEPTION_ITEMS_ROW_HEIGHT);
+pub(crate) fn reception_item_row_layout(ui:&mut Ui,remove_slot:bool,with_vat:bool)->ReceptionItemRowLayout{
+    let (rect,columns,action_width,vat,charge)=reception_item_layout(ui,remove_slot,theme::RECEPTION_ITEMS_ROW_HEIGHT,with_vat);
     let cells=columns.map(|column|crate::highlight::item_cell_rect(column));
     let text_clips=std::array::from_fn(|index|reception_item_text_clip(cells[index].shrink2(egui::vec2(theme::SPACE_4,0.0)),index));
     let remove_hit=remove_slot.then(||Rect::from_center_size(
         egui::pos2(rect.right()-action_width/2.0,rect.center().y),egui::vec2(action_width,28.0)));
-    ReceptionItemRowLayout{rect,cells,text_clips,remove_hit}
+    ReceptionItemRowLayout{rect,cells,text_clips,remove_hit,vat,charge}
 }
 
 /// Paint an item value from the owner's text clip. The composite supplies
@@ -1773,7 +1780,10 @@ fn paint_reception_numeric_text(
 
 /// One shared item header; remove_slot preserves the action-column footprint.
 pub(crate) fn reception_items_header(ui:&mut Ui,remove_slot:bool)->Rect{
-    let (rect,columns,_)=reception_item_layout(ui,remove_slot,RECEPTION_ITEMS_HEADER_HEIGHT);
+    reception_items_header_with_vat(ui,remove_slot,false,None,false)
+}
+fn reception_items_header_with_vat(ui:&mut Ui,remove_slot:bool,with_vat:bool,all:Option<&mut bool>,enabled:bool)->Rect{
+    let (rect,columns,_,vat,charge)=reception_item_layout(ui,remove_slot,RECEPTION_ITEMS_HEADER_HEIGHT,with_vat);
     // The reception list has its own approved 32pt compact header, but
     // follows the master's raised header surface and INSIDE bottom band.
     // No extra layout height or clipped 1pt edge is introduced.
@@ -1797,8 +1807,39 @@ pub(crate) fn reception_items_header(ui:&mut Ui,remove_slot:bool)->Rect{
             galley, theme::text_ink(theme::TextRole::Label,theme::TextState::Normal),
         );
     }
+    if let Some(cell)=vat{
+        let caption=typography::management_table_header_galley(ui,"부가세 포함");
+        let has_checkbox=all.is_some();
+        let left=if has_checkbox{cell.left()+theme::SPACE_4}else{cell.center().x-caption.size().x/2.0};
+        ui.painter().with_shared_clip(cell).galley(egui::pos2(left,text_rect.center().y-caption.size().y/2.0),
+            caption,theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+        if let Some(all)=all{
+            let hit=Rect::from_min_max(egui::pos2(cell.right()-30.0,cell.top()),cell.max);
+            crate::checkbox::management_table_checkbox(ui,hit,text_rect,all,enabled,"reception-vat-select-all")
+                .on_hover_text("품목과 운임 전체 선택");
+        }
+    }
+    if let Some(cell)=charge{
+        let cell=cell.shrink2(egui::vec2(theme::SPACE_8,0.0));
+        let galley=typography::management_table_header_galley(ui,"청구 금액");
+        let origin=reception_item_value_origin(cell,galley.size(),true);
+        ui.painter().with_shared_clip(cell).galley(origin,galley,
+            theme::text_ink(theme::TextRole::Label,theme::TextState::Normal));
+        #[cfg(test)]
+        crate::ui_test_support::record_component_geometry("reception charge header",cell,ui.clip_rect(),None);
+    }
     header_finish(ui,rect);
     rect
+}
+
+pub(crate) fn reception_charge_value(ui:&Ui,cell:Rect,amount:Option<i64>){
+    let cell=cell.shrink2(egui::vec2(theme::SPACE_8,0.0));
+    let label=amount.map(crate::display_format::display_won).unwrap_or_else(||"–".into());
+    let font=typography::data_value_font(typography::DataValueKind::Money,typography::DataValueContext::Reception);
+    let ink=theme::text_ink(theme::TextRole::Value,theme::TextState::Normal);
+    paint_editable_cell_text(ui,cell,&label,&label,font,ink,true,0.0);
+    #[cfg(test)]
+    crate::ui_test_support::record_component_geometry("reception charge value",cell,ui.clip_rect(),None);
 }
 
 /// Use the actual laid-out glyph box for all value cells.
@@ -1954,6 +1995,24 @@ pub(crate) fn product_variant_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Re
     control_cell(ui,id,rect,rect.intersect(row_clip),egui::Layout::left_to_right(Align::Center),
         enabled,false,|control|draw(control,(rect.width()-theme::SPACE_8).max(1.0)))
 }
+/// Reserve a joined selector's actual painted width plus symmetric grid gutters.
+pub(crate) fn joined_choice_cell_min_width(ui: &Ui, labels: [&str; 2]) -> f32 {
+    2.0 * (crate::button::joined_choice_segment_width(ui, labels, theme::SPACE_8) + theme::SPACE_4)
+}
+
+pub(crate) fn joined_choice_cell(ui: &mut Ui, id: impl std::hash::Hash, cell: Rect, row_clip: Rect,
+    choices: &[(&str, bool, bool); 2],
+) -> Option<usize> {
+    let width = crate::button::joined_choice_segment_width(ui, choices.map(|(label, _, _)| label), theme::SPACE_8);
+    let slot = Rect::from_center_size(cell.center(), Vec2::new(width * 2.0, cell.height()));
+    let clip = cell.intersect(row_clip);
+    control_cell(ui, id, slot, clip, egui::Layout::left_to_right(Align::Center), ui.is_enabled(), true,
+        |control| {
+            control.spacing_mut().button_padding.x = theme::SPACE_8;
+            crate::button::joined_choice_options(control, choices, width, false)
+        })
+}
+
 /// Worksheet editor reserves its focus border within the full column clip.
 pub(crate) fn worksheet_money_cell<R>(ui:&mut Ui,id:impl std::hash::Hash,cell:Rect,row_clip:Rect,
     enabled:bool,draw:impl FnOnce(&mut Ui)->R)->R{

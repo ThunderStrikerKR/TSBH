@@ -152,7 +152,7 @@ const restrictedRowPaint = new Map([
   ["paint_management_table_row_background",new Set()],
   ["paint_management_row_surface",new Set(["composite_client.rs:management_row_with_tags"])],
   ["paint_management_row_edge",new Set(["composite_client.rs:management_row_with_tags"])],
-  ["paint_management_table_row_rule",new Set(["composite_reception.rs:reception_item_row","ui_layout.rs:search_result_row"])],
+  ["paint_management_table_row_rule",new Set(["composite_reception.rs:reception_item_row_with_vat","ui_layout.rs:search_result_row"])],
   ["management_table_row_body",new Set()],
 ]);
 const componentContractCalls = new Set(Object.entries(tableContracts)
@@ -210,7 +210,7 @@ const extractedControlOwners = new Map([
 const ownedControls = new Map([
   ["CollapsingHeader :: new (","button/mod.rs:collapsing_header"],
   ["Slider :: new (","input/mod.rs:ocr_zoom_slider"],
-  ["DragValue :: new (",null],["RadioButton :: new (",null],
+  ["DragValue :: new (",null],["RadioButton :: new (","checkbox/mod.rs:management_table_radio"],
   ["SelectableLabel :: new (",null],["ProgressBar :: new (",null],
   ["Spinner :: new (",null],["Separator :: new (",null],
   ["ImageButton :: new (",null],[". radio (",null],[". radio_value (",null],
@@ -663,6 +663,8 @@ const indirectHeightAllowances=new Map([
   ["popup/mod.rs:before_actions:ui.add_space((target-top).max(0.0))",1],
   ["ui_layout.rs:management_page_title_top_gap:ui.add_space((theme::MANAGEMENT_TITLE_TOP_INSET-theme::PANEL_GAP).max(0.0))",1],
   ["ui_layout.rs:reception_items_to_freight_gap:ui.add_space(theme::RECEPTION_ITEMS_TO_FREIGHT_GAP)",1],
+  // The shared transition reserves room before painting an intact control.
+  ["ui_effects.rs:conditional_panel_row:ui.add_space(reserved_height*space)",1],
   ["navigation.rs:date_calendar:grid.allocate_space(egui::vec2(width,width))",1],
   ["order_history_detail.rs:show:ui.add_space(PANE_GAP)",1],
   ["composite_workflow.rs:workflow_details:ui.add_space(theme::WORKFLOW_CARD_PADDING_Y)",2],
@@ -943,6 +945,7 @@ function auditUiCopy(source,file,previous=""){
 // Do not classify popup details, validation errors or toast payloads as standing
 // guidance. Keep the original fixed comparison baseline for direct text sinks.
 const removedStandingUiCopy=[
+  "예시용 가격표와 운임표 금액을 바꿔볼 수 있어요.",
   "송하인 이름, 주소 및 연락처를 입력하세요.",
   "정책명과 올바른 금액을 입력하세요.",
   "기본 송하인으로 사용할 출고지",
@@ -1072,7 +1075,10 @@ function standingUiCopySelfTest(){
   assert.equal(check(removed,removed),1);
   assert.equal(check('const DECLINED:&str="'+removedStandingUiCopy[0]+'";'),1);
   assert.equal(check('#[cfg(test)] mod probes{'+removed+'}'),0);
-  console.log("EGUI_STANDING_UI_COPY_SELFTEST",9);
+  const vatExampleCopy='fn show_table(){ui.label(typography::caption("예시용 가격표와 운임표 금액을 바꿔볼 수 있어요."));}';
+  assert.equal(auditStandingUiCopy(vatExampleCopy,"settings_vat.rs","").length,1);
+  assert.equal(auditStandingUiCopy('fn show_table(){ui.label(typography::body("고객에게 청구하는 총 금액"));}',"settings_vat.rs","").length,0);
+  console.log("EGUI_STANDING_UI_COPY_SELFTEST",11);
 }
 
 function uiCopyBaselineReader(root,baseline=uiCopyBaseline){
@@ -1428,6 +1434,7 @@ function compositionAdmissionSelfTest(){
 }
 
 const compositeContracts = {
+  "settings_vat.rs:show_table":reviewedComposition({"table::registry_table_reserved_rows":1}),
   "freight_manager.rs:show_combination_modal":reviewedComposition({
     "popup::bounded_modal_window":1,"popup::modal_flow_workspace":1,".fixed_form_region":1,".body_region":1
   },"modal"),
@@ -1486,7 +1493,7 @@ const compositeContracts = {
   "table/mod.rs:reception_item_layout":{"management_table_data_width":1,".shared_allocate_exact_size":1,"reception_item_columns":1},
   "table/mod.rs:reception_item_row_layout":{"reception_item_layout":1,"reception_item_text_clip":1,"highlight::item_cell_rect":1},
   "table/mod.rs:reception_item_value":{"text_fit::cached_reception_product":1,"text_fit::reception_compact_quantity":1,"text_fit::reception_pending_money_marker":1,"paint_editable_cell_text":1},
-  "table/mod.rs:reception_items_header":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
+  "table/mod.rs:reception_items_header_with_vat":{"reception_item_layout":1,"reception_item_text_clip":1,"header_finish":1},
   "freight_manager.rs:show_groups":{"table::management_data_cell":2,"table::management_category_cell":1,"table::freight_selector_cell":1,"table::freight_settings_cell":1,"status_notice::management_body_state_overlay":1,"ui_layout::freight_assignment_toolbar_slot":2},
   "freight_manager.rs:show_rates":{"table::management_data_cell":2,"table::management_membership_cell":1,"status_notice::management_body_state_overlay":1},
   "freight_manager.rs:show_history":{"table::management_shortened_data_cell":9},
@@ -1514,7 +1521,7 @@ const compositeContracts = {
   "settings_layout.rs:editor_sections":{".fixed_form_region":1,"editor_control_min":1,"editor_label_width":1,"popup::measured_form_grid":1,"popup::modal_section_stack":1,"ui_layout::fixed_status_slot":1},
   "settings_layout.rs:transfer_dialog":{".fixed_form_region":1,"popup::fixed_form_editor_window":1,".footer":1},
   "settings_view.rs:show_business_modal":{"settings_layout::business_lookup_controls":1,".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1},
-  "settings_view.rs:show_channel_modal":reviewedComposition({".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::managed_directory_controls":2,".show_sender_registry_dialog":1},"modal"),
+  "settings_view.rs:show_channel_modal":reviewedComposition({".draw":1,"popup::fixed_form_editor_window":1,"settings_layout::editor_sections":1,"settings_layout::managed_directory_controls":1,"settings_layout::channel_sender_sentence":1,".show_sender_registry_dialog":1},"modal"),
   "settings_layout.rs:address_search_controls":{"input_action_controls":1,"input::flexible_text_field_with_required":1},
   "settings_layout.rs:postcode_search_controls":{"input_action_controls":1,"input::flexible_text_field":1},
   "settings_view.rs:address_search_field_with_required":{"settings_layout::address_search_controls":1},
@@ -1567,7 +1574,7 @@ const compositeContracts = {
   "main.rs:source_section":{"card::reception_document_viewport":1},
   "main.rs:message_section":{"card::reception_document_viewport":1},
   "manual_workspace.rs:show":{"card::reception_document_viewport":1},
-  "composite_reception.rs:reception_item_row":{
+  "composite_reception.rs:reception_item_row_with_vat":{
     "button::remove_at":1,"table::reception_item_value":1,"table::editable_cell_hit":3,"table::reception_item_row_layout":1
   },
   "model_group_manager.rs:show_editor":reviewedComposition({"popup::modal_flow_workspace":1,"popup::bounded_modal_window":1,".body_region":1,"table::registry_table":1},"modal"),
@@ -1626,7 +1633,7 @@ const ownedCompositionScopes=new Set([...registryCompositionScopes,...dataCellSc
     scope.startsWith("composite_workflow.rs:")),
   ...Object.keys(compositeContracts).filter(scope=>scope.startsWith("order_history_manager.rs:")||
     scope.startsWith("table/mod.rs:history_")||scope.startsWith("table/mod.rs:reception_item")||
-    scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row"),
+    scope==="table/mod.rs:paint_editable_cell_text"||scope==="composite_reception.rs:reception_item_row_with_vat"),
   "table/mod.rs:management_data_cell","table/mod.rs:management_status_cell",
   "table/mod.rs:management_shortened_data_cell","table/mod.rs:management_category_cell","table/mod.rs:management_membership_cell",
   "address_search_popup.rs:show","address_search_popup.rs:detail_controls",
@@ -1675,7 +1682,7 @@ const compositeRawBans = {
   "settings_view.rs:show_basic":[".spacing_mut",".add_space",".horizontal",".with_layout","scrollbar::scroll_area","button::action"],
   ...Object.fromEntries([...registryCompositionScopes].filter(scope=>scope.startsWith("settings_view.rs:"))
     .map(scope=>[scope,registryScreenRawBans])),
-  "composite_reception.rs:reception_item_row":[
+  "composite_reception.rs:reception_item_row_with_vat":[
     ".interact",".line_segment",".layout_no_wrap",".galley",".on_hover_cursor","ui_primitives::overflow_tooltip",
     ".shrink2","table::reception_item_columns","table::reception_item_text_clip","table::paint_editable_cell_text"
   ],
@@ -2020,15 +2027,16 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
       ["if open&&action.clicked(){event=Some(Event::SelectPendingRecipient(PendingTarget::recipient(&draft.id,recipient_id)));}",1]
     ],
     "main.rs:details_and_freight":[
-      ["let cells=crate::composite_reception::reception_item_row(",3],
-      ["let freight_actions=crate::composite_reception::reception_freight_row_controls(",2],
-      ["let _=crate::composite_reception::reception_freight_row_controls(",1],
-      ["freight_actions.amount_rect",2],["freight_actions.amount_clicked",2]
+      ["let cells=crate::composite_reception::reception_item_row(",1],
+      ["let cells=crate::composite_reception::reception_item_row_with_vat(",2],
+      ["let freight_actions=crate::composite_reception::reception_freight_row_controls(",1],
+      ["crate::composite_reception::reception_freight_table_row(",2],
+      ["freight_actions.amount_rect",1],["freight_actions.amount_clicked",1]
     ],
     "manual_workspace.rs:show":[
-      ["let cells=crate::composite_reception::reception_item_row(",1],
-      ["let freight=crate::composite_reception::reception_freight_row_controls(",1],
-      ["freight.amount_rect",1],["freight.amount_clicked",1],
+      ["let cells=crate::composite_reception::reception_item_row_with_vat(",1],
+      ["let (hit,changed)=crate::composite_reception::reception_freight_table_row(",1],
+      ["if hit.clicked()",1],["items_ui,hit.rect,hit.rect,false,busy",1],
       ["cells.remove_clicked",1]
     ]
   };
@@ -2047,7 +2055,7 @@ export function auditComposite(source,file,requireCalls=false,review=null,contex
   }
   return hits;
 }
-const receptionItemRowFixture="fn reception_item_row(){table::reception_item_row_layout();button::remove_at();table::reception_item_value();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
+const receptionItemRowFixture="fn reception_item_row_with_vat(){table::reception_item_row_layout();button::remove_at();table::reception_item_value();table::editable_cell_hit();table::editable_cell_hit();table::editable_cell_hit();}";
 function compositeSelfTest(){
   const file="composite_reception.rs";
   const good=receptionItemRowFixture;
@@ -2056,7 +2064,7 @@ function compositeSelfTest(){
   assert.equal(auditComposite(good.replace("table::editable_cell_hit();","fake::editable_cell_hit();"),file,true).length,1);
   assert.equal(auditComposite(good.replace("table::editable_cell_hit();","table::editable_cell_hit();table::editable_cell_hit();"),file,true).length,1);
   assert.equal(auditComposite(good.replace("button::remove_at();","")+" fn unrelated(){button::remove_at();}",file,true).length,1);
-  assert.equal(auditComposite(good+" #[cfg(test)] mod tests{fn reception_item_row(){ui.interact(r,id,sense);}}",file,true).length,0);
+  assert.equal(auditComposite(good+" #[cfg(test)] mod tests{fn reception_item_row_with_vat(){ui.interact(r,id,sense);}}",file,true).length,0);
   assert.equal(auditComposite("fn render(){card::source_document_frame();}","new_screen.rs").length,1);
   assert.equal(auditComposite("fn render(){card::paint_source_document_surface(ui,r);}","new_screen.rs").length,1);
   assert.equal(auditComposite("fn render(){card::reception_document_viewport(ui,r,a,b,f);}","new_screen.rs").length,0);
@@ -2126,11 +2134,11 @@ function compositeSelfTest(){
   assert.ok(hitChecks(hitSample.replace("row.rect","other_rect")).length>0);
   assert.ok(hitChecks(hitSample.replace("shipment_id,in_preview","shipment_id,false")).length>0);
   assert.ok(hitChecks(hitSample.replace("if hover_enabled","if true")).length>0);
-  const manualSample="fn show(){let cells=crate::composite_reception::reception_item_row();let freight=crate::composite_reception::reception_freight_row_controls();if cells.remove_clicked{}if freight.amount_clicked{}let rect=freight.amount_rect;}";
+  const manualSample="fn show(){let cells=crate::composite_reception::reception_item_row_with_vat();let (hit,changed)=crate::composite_reception::reception_freight_table_row();if cells.remove_clicked{}if hit.clicked(){}self.selected_cell_editor_on_rect(items_ui,hit.rect,hit.rect,false,busy);}";
   const manualHits=source=>auditComposite(source,"manual_workspace.rs").filter(hit=>hit.rule.startsWith("workflow native geometry"));
   assert.equal(manualHits(manualSample).length,0);
-  assert.ok(manualHits(manualSample.replace("freight.amount_rect","rect")).length>0);
-  assert.ok(manualHits(manualSample.replace("freight.amount_clicked","true")).length>0);
+  assert.ok(manualHits(manualSample.replace("items_ui,hit.rect,hit.rect,false,busy","items_ui,rect,rect,false,busy")).length>0);
+  assert.ok(manualHits(manualSample.replace("hit.clicked()","true")).length>0);
   const selectionSample="fn group_frame(){workflow_shipment_hit(ui,&label,WorkflowShipmentTarget::Confirmed{shipment_id:ship.id.as_str(),in_preview},open||in_preview,chosen,previewed);if (open||in_preview)&&response.clicked(){event=Some(Event::SelectShipment(Selection{group_id:group.id.clone(),order_id:ship.order_id.clone(),shipment_id:ship.id.clone()}));}} fn pending_frame(){workflow_shipment_hit(ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index:0usize,in_preview},open,false,false);if open&&action.clicked(){event=Some(Event::SelectPending(draft.id.clone()));}workflow_shipment_hit(ui,&response,WorkflowShipmentTarget::Pending{draft_id:draft.id.as_str(),index,in_preview},open,chosen,previewed);if open&&action.clicked(){event=Some(Event::SelectPendingRecipient(PendingTarget::recipient(&draft.id,recipient_id)));}}";
   const selectionHits=source=>auditComposite(source,"workflow_board_ui.rs").filter(hit=>hit.rule.startsWith("workflow native geometry: workflow_board_ui.rs:"));
   assert.equal(selectionHits(selectionSample).length,0);
@@ -2670,7 +2678,7 @@ const highlightContracts = {
   "composite_workflow.rs":{"workflow_shipment_row":{"highlight :: paint_parts (":1}},
   "composite_reception.rs":{
     "reception_recipient_emphasis":{"highlight :: field_background (":1},
-    "reception_item_row":{"highlight :: field_background (":1,"highlight :: field_outline (":1}},
+    "reception_item_row_with_vat":{"highlight :: field_background (":1,"highlight :: field_outline (":1}},
   "input/mod.rs":{
     "reception_recipient_inline_cell_editor":{"highlight :: field_background (":1,"highlight :: field_outline (":1},
     "reception_money_editor_at_rect":{"highlight :: field_background (":1,"highlight :: field_outline (":1},
@@ -3318,7 +3326,10 @@ function auditSettingsSectionContracts(source,file,partial=false){
       if(v[i-2]!=="sections"||v[i-1]!==".")flag(i,"section must use private stack");
       const marker=contractValues('FormLabel::required_if("연락처 정보",show_required.then_some(');
       const markedContact=scope==="sender_fields"&&code.slice(i+2,i+2+marker.length).join(" ")===marker.join(" ");
-      record.titles.push(markedContact?JSON.stringify("연락처 정보"):tokens[i+2]?.literal??"");
+      const channelLocation=contractValues('FormLabel::required("상품 인계 설정",missing_primary),');
+      const markedLocation=scope==="show_channel_modal"&&code.slice(i+2,i+2+channelLocation.length).join(" ")===channelLocation.join(" ");
+      const titleLiteral=markedContact?JSON.stringify("연락처 정보"):markedLocation?JSON.stringify("상품 인계 설정"):tokens[i+2]?.literal??"";
+      record.titles.push(titleLiteral);
       sectionBodies.push([i+1,pairs.get(i+1)]);
       const root=scope==="sender_fields"?fnBodies.get(scope):record.roots[0],parent=parents[i];
       if(["show_business_modal","show_channel_modal","show_sender_modal"].includes(scope)&&tokens[i+2]?.literal===JSON.stringify("상세 관리")){
@@ -3341,7 +3352,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
           "상품 인계 설정":"if current_policy&&modal.tab==2{",
           "배송 설정":"if current_policy&&modal.tab==2&&channel_uses_parcel_policy(&modal.row){"
         };
-        const condition=conditions[JSON.parse(tokens[i+2]?.literal??'""')];
+        const condition=conditions[JSON.parse(titleLiteral||'""')];
         const prefix=condition?contractValues(condition):[];
         if(!condition||parents[parent]!==root||code.slice(parent-prefix.length+1,parent+1).join(" ")!==prefix.join(" "))
           flag(i,"channel section requires its approved tab and parcel condition");
@@ -3429,7 +3440,7 @@ function auditSettingsSectionContracts(source,file,partial=false){
   return hits;
 }
 function settingsSectionSelfTest(){
-  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{if current_policy{let tab_count=if matches!(modal.row["policy"]["transactionType"].as_str(),Some("B2B"|"B2C")){3}else{1};if modal.tab>=tab_count{modal.tab=0;}let reveal=if tab_count==3{modal.tab_reveal_started.and_then(|started|channel_tab_reveal_progress(started,ctx.input(|input|input.time)))}else{None};if reveal.is_some(){ctx.request_repaint();}else{modal.tab_reveal_started=None;}let ready=reveal.is_none();let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,ready),("배송 설정",modal.tab==2,ready)];if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count],reveal){modal.tab=tab;}}if !current_policy||modal.tab==0{sections.section("판매 경로 정보",|ui|{});}if current_policy&&modal.tab==0{sections.section("접수 설정",|ui|{});}if !current_policy||modal.tab==1{sections.section("기본 업무 설정",|ui|{});}if current_policy&&modal.tab==1{sections.section("부가세 설정",|ui|{});}if current_policy&&modal.tab==2{sections.section("상품 인계 설정",|ui|{});}if current_policy&&modal.tab==2&&channel_uses_parcel_policy(&modal.row){sections.section("배송 설정",|ui|{});}if !current_policy||modal.tab==0{if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){sections.section("상세 관리",|ui|{detail_action=permissions.draw(ui,blocked.then_some("편집 내용을 적용하거나 취소한 후 실행하세요."));});}}(None,ink)});});}';
+  const valid='fn show_channel_modal(){popup::modal_editor_workspace(ui,title,close,true,|workspace|{settings_layout::editor_sections(workspace,"channel-editor-body",height,true,true,&mut modal,|sections,modal|{if current_policy{let tab_count=if matches!(modal.row["policy"]["transactionType"].as_str(),Some("B2B"|"B2C")){3}else{1};if modal.tab>=tab_count{modal.tab=0;}let reveal=if tab_count==3{modal.tab_reveal_started.and_then(|started|channel_tab_reveal_progress(started,ctx.input(|input|input.time)))}else{None};if reveal.is_some(){ctx.request_repaint();}else{modal.tab_reveal_started=None;}let ready=reveal.is_none();let tabs=[("기본 정보",modal.tab==0,true),("판매 설정",modal.tab==1,ready),("배송 설정",modal.tab==2,ready)];if let Some(tab)=sections.navigation_tabs(&tabs[..tab_count],reveal){modal.tab=tab;}}if !current_policy||modal.tab==0{sections.section("판매 경로 정보",|ui|{});}if current_policy&&modal.tab==0{sections.section("접수 설정",|ui|{});}if !current_policy||modal.tab==1{sections.section("기본 업무 설정",|ui|{});}if current_policy&&modal.tab==1{sections.section("부가세 설정",|ui|{});}if current_policy&&modal.tab==2{let missing_primary=field(&modal.row,"defaultDispatchLocationId").is_empty();sections.section(FormLabel::required("상품 인계 설정",missing_primary),|ui|{});}if current_policy&&modal.tab==2&&channel_uses_parcel_policy(&modal.row){sections.section("배송 설정",|ui|{});}if !current_policy||modal.tab==0{if let (Some(original),Some(permissions))=(original.as_ref(),permissions.as_ref()){sections.section("상세 관리",|ui|{detail_action=permissions.draw(ui,blocked.then_some("편집 내용을 적용하거나 취소한 후 실행하세요."));});}}(None,ink)});});}';
   const audit=s=>auditSettingsSectionContracts(s,"settings_view.rs",true);
   assert.equal(audit(valid).length,0);
   assert.ok(audit(valid.replace('sections.section("기본 업무 설정",|ui|{});',"")).length>0);
@@ -3540,7 +3551,7 @@ function auditMaximumFormHeight(source,file){
   if(file==="settings_view.rs"){
     for(const role of roles){
       const body=scope("show_"+role+"_modal");
-      expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),"+(role==="channel"?"if current_policy{640.0}else{560.0}":"560.0")+");");
+      expect(body,"let width=crate::popup::modal_bounded_content_width(area.width(),"+(role==="channel"?"if current_policy{672.0}else{560.0}":"560.0")+");");
       expect(body,"let height=settings_layout::"+role+"_editor_body_height(ctx,area,width,original.is_some()"+(role==="channel"?",current_policy":"")+");");
       const enabled=role==="channel"?"true":"!busy";
       expect(body,'crate::popup::fixed_form_editor_window(ctx,title,"'+role+'-editor",area,width,height,'+enabled+',|workspace|{');
@@ -3595,7 +3606,7 @@ function auditMaximumFormHeight(source,file){
     exact("fulfillment_choice_height","{let labels=fulfillment_display_labels();crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2.max(theme::INPUT_HEIGHT)}");
     exact("fulfillment_choices","{\n    let labels=fulfillment_display_labels();\n    let mut display_selected=FULFILLMENT_DISPLAY_ORDER.map(|index|selected[index]);\n    crate::popup::modal_grid_row(ui,label,|line|{\n        crate::checkbox::compact_choice_group(line,\"dispatch-fulfillment\",&mut display_selected,&labels,true);\n    });\n    for (index,checked) in FULFILLMENT_DISPLAY_ORDER.into_iter().zip(display_selected){\n        selected[index]=checked;\n    }\n}");
     exact("business_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let ( value_width , address_width , lookup_width ) = measured_editor_value_widths ( ctx , body_width , \"business-editor-body\" ) ; let lookup_extra = input_action_extra_height ( value_width , lookup_width ) ; let address_extra = input_action_extra_height ( value_width , address_width ) ; [ ( 9 , 9.0 * theme :: INPUT_HEIGHT + lookup_extra ) , ( 7 , 7.0 * theme :: INPUT_HEIGHT + address_extra ) , field_rows ( 2 ) , detail_rows ( editing , 2 ) , ] } ) }");
-    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=measured_editor_value_widths(ctx,body_width,\"channel-editor-body\");\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),field_rows(2),(0,0.0),(0,0.0)],\n            2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
+    exact("channel_editor_body_height","{\n    let budget=|tab:usize|crate::popup::maximum_fixed_form_body_height(area,width,\n        FORM_STATUS_LINE_HEIGHT+if current{crate::button::management_tabs_height()+theme::MODAL_MASTER_WORKSPACE_GAP}else{0.0},|body_width|{\n        let (value_width,_,_)=measured_editor_value_widths(ctx,body_width,\"channel-editor-body\");\n        let manage_width=InputAction::Manage.button_width_at(ctx,&ctx.style());\n        let managed=(2,2.0*(theme::INPUT_HEIGHT+input_action_extra_height(value_width,manage_width)));\n        match tab{\n            0=>[field_rows(6),field_rows(1),detail_rows(editing,2),(0,0.0)],\n            1=>[field_rows(2),(7,7.0*theme::INPUT_HEIGHT+2.0*theme::SPACE_8+4.0*theme::SPACE_12),(0,0.0),(0,0.0)],\n            2=>[(1,CHANNEL_LOCATION_LIST_HEIGHT),managed,field_rows(2),(0,0.0)],\n            _=>[field_rows(3),field_rows(4),managed,detail_rows(editing,2)],\n        }\n    });\n    if current{budget(0).max(budget(1)).max(budget(2))}else{budget(3)}\n}");
     exact("sender_field_sections","{ let ( minimum , address_width , _ ) = editor_control_widths ( ctx , & ctx . style ( ) ) ; let ( _ , value_width ) = crate :: popup :: measured_form_grid_geometry ( body_width , minimum , preferred ) ; [ field_rows ( 2 ) , ( 3 , 3.0 * theme :: INPUT_HEIGHT + input_action_extra_height ( value_width , address_width ) ) , field_rows ( 2 ) ] }");
     exact("sender_editor_body_height","{ crate :: popup :: maximum_fixed_form_body_height ( area , width , FORM_STATUS_LINE_HEIGHT , | body_width | { let [ identity , address , contact ] = sender_field_sections ( ctx , body_width , editor_label_width ( ctx , \"sender-editor-body\" ) ) ; [ identity , address , contact , detail_rows ( editing , 3 ) ] } ) }");
     exact("mode_labels","{ match self { Self::Account=>Some([\"등록된 계좌 선택\",\"신규 계좌 등록\"]), Self::Sender=>Some([\"등록된 송하인 선택\",\"신규 송하인 등록\"]), Self::Dispatch=>None, } }");
@@ -3703,7 +3714,7 @@ function maximumFormHeightSelfTest(root){
     ["checkbox/mod.rs","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_8;","const COMPACT_CHOICE_COLUMN_GAP:f32=theme::SPACE_24;"],
     ["checkbox/mod.rs","draw(group,selected,0,1);","draw(group,selected,1,2);"],
     ["settings_layout.rs","crate::checkbox::compact_choice_layout(ctx,&ctx.style(),value_width,&labels).2","80.0"],
-    ["settings_layout.rs","2=>[(2,theme::INPUT_HEIGHT+CHANNEL_LOCATION_LIST_HEIGHT),managed,(0,0.0),(0,0.0)]","2=>[field_rows(2),managed,(0,0.0),(0,0.0)]"],
+    ["settings_layout.rs","2=>[(1,CHANNEL_LOCATION_LIST_HEIGHT),managed,field_rows(2),(0,0.0)]","2=>[field_rows(2),managed,(0,0.0),(0,0.0)]"],
     ["settings_layout.rs",'crate::checkbox::compact_choice_group(line,"dispatch-fulfillment",&mut display_selected,&labels,true);',"crate::checkbox::checkbox(line,&mut selected[0],labels[0],true);"],
     ["settings_layout.rs","let minimum=detail_action_min_at(ctx,style).max(address).max(lookup);","let minimum=detail_action_min_at(ctx,style);"],
     ["settings_layout.rs","let address_extra=input_action_extra_height(value_width,address_width);","let address_extra=input_action_extra_height(value_width,lookup_width);"],
@@ -4003,10 +4014,10 @@ function enforcementPolicySelfTest(){
   const unrelated="fn unrelated(){}";
   assert.equal(auditComposite(unrelated,"screen.rs",false,review).length,0);
   assert.deepEqual(auditComposite(unrelated,"composite_reception.rs",false,review).map(hit=>hit.rule).sort(),[
-    "missing composite contract: composite_reception.rs:reception_item_row requires button::remove_at (0/1)",
-    "missing composite contract: composite_reception.rs:reception_item_row requires table::reception_item_value (0/1)",
-    "missing composite contract: composite_reception.rs:reception_item_row requires table::editable_cell_hit (0/3)",
-    "missing composite contract: composite_reception.rs:reception_item_row requires table::reception_item_row_layout (0/1)"
+    "missing composite contract: composite_reception.rs:reception_item_row_with_vat requires button::remove_at (0/1)",
+    "missing composite contract: composite_reception.rs:reception_item_row_with_vat requires table::reception_item_value (0/1)",
+    "missing composite contract: composite_reception.rs:reception_item_row_with_vat requires table::editable_cell_hit (0/3)",
+    "missing composite contract: composite_reception.rs:reception_item_row_with_vat requires table::reception_item_row_layout (0/1)"
   ].sort());
   assert.equal(auditComposite(receptionItemRowFixture+" "+unrelated,"composite_reception.rs",false,review).length,0);
   assert.equal(auditHighlight("fn show(){painter.rect_filled(r,0.0,theme::selected_palette().fill);}","screen.rs",false).length,1);
@@ -4347,8 +4358,8 @@ function auditMigratedSourceContracts(sources,ids=["B","C","D"],contexts=new Map
     expect(render,"reception_section_with_header(",3);
     for(const [ui,title] of [["source_ui","발주 원문"],["sheet","배송 정보"],["sheet","품목 및 운임"]])
       expect(render,"crate::card::reception_section_with_header("+ui+","+JSON.stringify(title)+",");
-    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row(","reception_item_header_action(","reception_freight_row_controls(","reception_item_origin_action_editable(","reception_recipient_navigator_with_feedback("]);
-    for(const shared of ["crate::table::inline(","reception_item_row(","reception_item_numeric_editor(","reception_freight_row_controls(","show_selection_modal("]){
+    required(render,["crate::composite_reception::reception_recipient_fields_with_search(","crate::table::inline(","reception_item_row_with_vat(","reception_item_header_action(","reception_freight_table_row(","reception_item_origin_action_editable(","reception_recipient_navigator_with_feedback("]);
+    for(const shared of ["crate::table::inline(","reception_item_row_with_vat(","reception_item_numeric_editor(","reception_freight_table_row(","show_selection_modal("]){
       expect(intake,shared);expect(manual,shared);
     }
     for(const v of [render,activeIntake]){
@@ -4598,9 +4609,10 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ["FormTextRole::FullPhone=>crate::input::phone_field(line,value,width,None)",1],
     ['crate::input::flexible_text_field_with_required(line,value,width,"",required)',1]
   ]);
+  check("settings_layout.rs","directory_field_width",[["ui.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)",1]]);
   check("settings_layout.rs","form_selection_controls",[
     ["row.render(ui,label,60.0,",1],
-    ["FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)",1],
+    ["FormSelectionRole::Directory=>directory_field_width(line)",1],
     ["crate::dropdown::management_dropdown(line,caption,width,true,",1],
     ["crate::dropdown::management_dropdown_option(menu,selected,id,&label).clicked()",1]
   ]);
@@ -4625,8 +4637,8 @@ function auditRegistryInputContracts(sources,onlyFile=null){
     ['crate::floating_notice::publish(ctx,"settings.channel.apply",crate::floating_notice::Tone::Validation,error)',1],
     ['crate::floating_notice::clear_source(ctx,"settings.channel.apply")',5],
     ["modal.error=Some(error)",0],
-    ["settings_layout::form_selection_controls(",5],['channel_location_controls(ui,&mut modal.row,&locations)',1],["crate::dropdown::management_dropdown(",0],
-    ["settings_layout::form_checkbox_controls(",1],["settings_layout::form_binary_switch(",1],["settings_layout::form_percent_controls(",1],
+    ["settings_layout::form_selection_controls(",4],['channel_location_controls(ui,&mut modal.row,&locations)',1],["crate::dropdown::management_dropdown(",0],
+    ["settings_layout::form_checkbox_controls(",0],["settings_layout::form_binary_switch(",1],["settings_layout::form_percent_controls(",0],["settings_vat::controls(",1],
     ["settings_layout::form_text_controls(",2],["crate::input::flexible_text_field(",0]
   ]);
   check("settings_view.rs","address_search_field_with_required",[["settings_layout::address_search_controls(ui,label,FieldRow::Editor,&mut address,required)",1],["crate::input::flexible_text_field_with_required(",0],["crate::button::action_with_min_width(",0]]);
@@ -4728,7 +4740,7 @@ function registryInputMutationSelfTest(sources){
   const mutations=[
     ["form text width override","settings_layout.rs","form_text_controls","let width=preferred.min(line.available_width());","let width=preferred;"],
     ["form date widget bypass","settings_layout.rs","form_text_controls","FormTextRole::Date=>crate::input::fixed_hyphen_field(line,value,width,crate::input::FixedHyphenPattern::CalendarDate,required)","FormTextRole::Date=>crate::input::flexible_text_field(line,value,width,\"\")"],
-    ["form directory width override","settings_layout.rs","form_selection_controls","FormSelectionRole::Directory=>line.available_width().min(theme::SETTINGS_ACCOUNT_PICKER_MAX_WIDTH)","FormSelectionRole::Directory=>line.available_width()"],
+    ["form directory width override","settings_layout.rs","form_selection_controls","FormSelectionRole::Directory=>directory_field_width(line)","FormSelectionRole::Directory=>line.available_width()"],
     ["form identity required lost","settings_view.rs","edit_identity","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,required)","settings_layout::form_text_controls(ui,label,FieldRow::Editor,role,&mut value,false)"],
     ["client form phone bypass","client_manager.rs","label_edit","settings_layout::form_text_controls(ui,label,FieldRow::WidePage,role,&mut input,false)","crate::input::phone_field(ui,&mut input,200.0,None)"],
     ["client input role reversed","client_manager.rs","label_edit","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::FullPhone}else if key==\"name\"{FormTextRole::ClientName}else{FormTextRole::Full};","let role=if matches!(key,\"phone\"|\"mobile\"){FormTextRole::Full}else{FormTextRole::FullPhone};"],

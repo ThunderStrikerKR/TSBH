@@ -118,6 +118,12 @@ pub(super) fn scope_recognition_ids(order_id:&str, recipients:&mut [Value],
                 }
             }
         }
+        if let Some(overrides)=recipient.pointer_mut("/lineVatOverrides/items").and_then(Value::as_object_mut){
+            let original=std::mem::take(overrides);
+            for (id,choice) in original{
+                overrides.insert(scoped_recognition_id(order_id,&id,"recognition:item:"),choice);
+            }
+        }
         if let Some(items)=recipient.get_mut("items").and_then(Value::as_array_mut){
             for item in items {
                 let provisional_iid=str_field(item,"id").to_string();
@@ -263,7 +269,7 @@ fn apply(payload:&Value)->Result<Value,String>{
             }
         }
         for key in ["confirmedFields","dispatchOrigin","dispatchOriginSource","actualFreight","freightCode",
-                    "vatDefault","vatOverride","vatRateBps","shippingCharges","quickDelivery","fulfillmentMethod","validationApprovals","customerInquiries"]{
+                    "vatDefault","vatOverride","vatRateBps","lineVatOverrides","shippingCharges","quickDelivery","fulfillmentMethod","validationApprovals","customerInquiries"]{
             clone_field(recipient,prior,key)?;
         }
         if rows(field(prior,"confirmedFields")).iter().any(|v|v=="address"){
@@ -327,7 +333,10 @@ fn apply(payload:&Value)->Result<Value,String>{
         }
     }
     scope_recognition_ids(required_str(previous,"id")?,&mut parsed,&mut candidates)?;
-    for recipient in &mut parsed {super::issues::prune_validation_approvals(recipient);}
+    for recipient in &mut parsed {
+        super::issues::prune_validation_approvals(recipient);
+        super::pricing::prune_line_vat_overrides(recipient);
+    }
     let mut next=previous.clone();
     set(&mut next,"analysisEvidence",candidates)?;
     set(&mut next,"senderReview",field(evidence,"senderReview").clone())?;
