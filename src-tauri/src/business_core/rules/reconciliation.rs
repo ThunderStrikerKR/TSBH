@@ -1667,7 +1667,7 @@ mod current_channel_sender_tests{
     fn only_parcels_relying_on_default_require_a_client_sender(){
         let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
             "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,
-                "policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
+                "policy":{"version":2,"transactionType":"B2B",
                     "fulfillmentMethods":["PARCEL","QUICK"],"pricing":"CLIENT_TIER",
                     "sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]}});
         let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","clientId":"dealer","raw":"원문",
@@ -1712,7 +1712,7 @@ mod current_channel_sender_tests{
     fn current_parcel_sender_priority_preserves_legitimate_fallback_and_postal_binding(){
         let mut state=json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
             "salesChannels":[{"id":"c","businessId":"b","platform":"오프라인","active":true,
-                "policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
+                "policy":{"version":2,"transactionType":"B2B",
                     "fulfillmentMethods":["PARCEL","QUICK"],"pricing":"CLIENT_TIER",
                     "sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]}});
         let mut order=json!({"orderType":"AGENCY","salesChannelId":"c","clientId":"dealer","raw":"원문",

@@ -183,7 +183,6 @@ impl ChannelModal{
 fn channel_set_transaction(row:&mut Value,selected:&str){
     row["policy"]["transactionType"]=json!(selected);
     if selected=="B2C"{
-        if let Some(policy)=row["policy"].as_object_mut(){policy.remove("b2bIntakeKind");}
         if row["policy"]["pricing"]=="CLIENT_TIER"{row["policy"]["pricing"]=Value::Null;}
         if row["policy"]["sender"]=="RECOGNIZED_CLIENT"{
             row["policy"]["sender"]=Value::Null;
@@ -217,40 +216,14 @@ fn channel_fulfillment_selection(row:&Value)->[bool;5]{
 }
 #[cfg(test)]
 fn channel_set_fulfillments(row:&mut Value,selected:[bool;5]){
-    let inferred_agency=row["policy"]["transactionType"]=="B2B"&&
-        row["policy"].get("b2bIntakeKind").is_none()&&row["policy"]["sender"]=="RECOGNIZED_CLIENT";
     row["policy"].as_object_mut().unwrap().remove("fulfillmentMethod");
     row["policy"]["fulfillmentMethods"]=json!(bando_data_access::DISPATCH_FULFILLMENT_METHODS.iter()
         .zip(selected).filter_map(|((code,_),checked)|checked.then_some(*code)).collect::<Vec<_>>());
     if !channel_fulfillment_selection(row)[0]{
-        // Removing parcel settings must not reclassify an existing agency channel.
-        if inferred_agency{row["policy"]["b2bIntakeKind"]=json!("AGENCY");}
         row["policy"]["sender"]=Value::Null;
         row["policy"]["freight"]=Value::Null;
         row["senderId"]=json!("");
     }
-}
-#[cfg(test)]
-#[test]
-fn old_agency_kind_is_retained_when_removing_parcel_and_explicit_kind_is_independent(){
-    use bando_data_access::native_rules::sales_channel_policy::{read_channel_policy,ChannelPolicy};
-    let mut row=json!({"policy":{"version":2,"transactionType":"B2B","fulfillmentMethod":"PARCEL_QUICK",
-        "pricing":"CLIENT_TIER","sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP",
-        "vat":{"enabled":false,"rateBps":1000}}});
-    channel_set_fulfillment(&mut row,"QUICK");
-    assert!(row["policy"]["sender"].is_null());
-    assert_eq!(row["policy"]["b2bIntakeKind"],"AGENCY");
-    let Some(ChannelPolicy::Current(policy))=read_channel_policy(&row).unwrap() else{panic!("expected current policy")};
-    assert_eq!(policy.reception_order_type(),"AGENCY");
-    assert_eq!(policy.to_value().unwrap(),row["policy"]);
-    row["policy"]["b2bIntakeKind"]=json!("DEALER");
-    channel_set_fulfillment(&mut row,"PARCEL");
-    apply_channel_sender_choice(&mut row,"client");
-    row["policy"]["freight"]=json!("DELIVERY_GROUP");
-    let Some(ChannelPolicy::Current(policy))=read_channel_policy(&row).unwrap() else{panic!("expected current policy")};
-    assert_eq!(policy.reception_order_type(),"DEALER");
-    channel_set_transaction(&mut row,"B2C");
-    assert!(row["policy"].get("b2bIntakeKind").is_none());
 }
 #[cfg(test)]
 #[test]
@@ -2158,22 +2131,6 @@ impl SettingsView{
                                         if reveal_tabs{
                                             modal.tab_reveal_started=Some(ctx.input(|input|input.time));
                                             ctx.request_repaint();
-                                        }
-                                    }
-                                    if modal.row["policy"]["transactionType"]=="B2B"{
-                                        let mut selected=field(&modal.row["policy"],"b2bIntakeKind");
-                                        let inferred=if modal.row["policy"]["sender"]=="RECOGNIZED_CLIENT"{"대리발송"}else{"대리점 납품"};
-                                        let previous=selected.clone();
-                                        let caption=match selected.as_str(){
-                                            "AGENCY"=>"대리발송".to_owned(),
-                                            "DEALER"=>"대리점 납품".to_owned(),
-                                            _=>format!("{inferred} (기존 기준)"),
-                                        };
-                                        let options=[("AGENCY","대리발송"),("DEALER","대리점 납품")];
-                                        if settings_layout::form_selection_controls(ui,"접수 업무",FieldRow::Editor,FormSelectionRole::Directory,
-                                            &caption,&mut selected,options.map(|(id,label)|(id.to_owned(),label.to_owned())))
-                                            &&selected!=previous{
-                                            modal.row["policy"]["b2bIntakeKind"]=json!(selected);
                                         }
                                     }
                                 }

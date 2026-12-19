@@ -223,6 +223,7 @@ jobs:
             'folder_image_inbox::folder_image_inbox_tests::one_shot_lists_all_files_and_resolves_only_the_explicit_selection',
             'reception_workflow_admission_integration_tests::cancelled_image_analysis_disarms_polling_until_explicit_folder_request',
             'reception_workflow_admission_integration_tests::implicit_empty_reception_never_arms_folder_intake',
+            'sc08_intake_routes_tests::retired_intake_setting_cannot_override_the_sender_or_block_existing_order_types',
             'preview_store::preview_security_tests::existing_identity_is_checked_before_wal_and_bytes_are_preserved',
             'clipboard_intake::ocr_runtime_path_tests::release_never_uses_inherited_developer_ocr_path',
             'user_error::tests::business_guidance_survives_unchanged',

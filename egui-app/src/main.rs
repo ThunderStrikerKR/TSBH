@@ -228,7 +228,7 @@ fn intake_routes(directory:&serde_json::Value)->Vec<IntakeRoute>{
         let id=c["id"].as_str().filter(|id|!id.trim().is_empty())?;
         let business=c["businessId"].as_str().filter(|id|!id.trim().is_empty())?;
         let label=c["name"].as_str().filter(|name|!name.trim().is_empty())?;
-        // The receipt workflow is independent of the parcel sender policy.
+        // New receipts follow the existing transaction and sender policy.
         let kind=OrderType::parse(policy.reception_order_type()).ok()?;
         let mut order=serde_json::json!({"orderType":kind.as_str(),"salesChannelId":id,"businessId":business});
         if kind==OrderType::Retail{order["directShipmentVersion"]=serde_json::json!(1);}
@@ -15037,20 +15037,37 @@ mod sc08_intake_routes_tests{
         assert_eq!(intake_routes(&project(&settings)).len(),0);
     }
     #[test]
-    fn quick_only_agency_route_does_not_require_parcel_sender(){
+    fn retired_intake_setting_cannot_override_the_sender_or_block_existing_order_types(){
+        use gateway::rules::sales_channel_policy::{read_channel_policy,ChannelPolicy};
         let mut directory=serde_json::json!({"settings":{"businessProfiles":[{"id":"b","active":true}],
             "salesChannels":[{"id":"qa","name":"업무 A","active":true,"showInReception":true,"businessId":"b",
-                "platform":"발주서 접수","policy":{"version":2,"transactionType":"B2B","b2bIntakeKind":"AGENCY",
-                    "fulfillmentMethods":["QUICK"],"pricing":"CLIENT_TIER","sender":null,"freight":null,
-                    "vat":{"enabled":false,"rateBps":1000}}}]}});
-        assert_eq!(intake_routes(&directory)[0].kind,OrderType::Agency);
-        let mut order=serde_json::json!({"orderType":"DEALER","salesChannelId":"qa","businessId":"b"});
-        assert_eq!(gateway::rules::resolve_reception_sales_channel(
-            &directory,&mut order,&serde_json::Value::Null).unwrap()["status"],"INVALID_SELECTION");
-        let row=&mut directory["settings"]["salesChannels"][0];
-        row["name"]=serde_json::json!("대리발송이라고 적힌 기존 경로");
-        row["policy"].as_object_mut().unwrap().remove("b2bIntakeKind");
-        assert_eq!(intake_routes(&directory)[0].kind,OrderType::Dealer,"the display name is not migration evidence");
+                "platform":"발주서 접수","policy":{"version":2,"transactionType":"B2B",
+                    "fulfillmentMethods":["PARCEL","QUICK"],"pricing":"CLIENT_TIER",
+                    "sender":"RECOGNIZED_CLIENT","freight":"DELIVERY_GROUP","vat":{"enabled":false,"rateBps":1000}}}]}});
+        let row=|d:&serde_json::Value| d["settings"]["salesChannels"][0].clone();
+        for (sender,stale,expected) in [
+            ("RECOGNIZED_CLIENT",serde_json::json!("DEALER"),OrderType::Agency),
+            ("REGISTERED_SENDER",serde_json::json!("AGENCY"),OrderType::Dealer),
+            ("RECOGNIZED_CLIENT",serde_json::json!("unrecognized old value"),OrderType::Agency),
+        ]{
+            directory["settings"]["salesChannels"][0]["policy"]["sender"]=serde_json::json!(sender);
+            directory["settings"]["salesChannels"][0]["senderId"]=
+                serde_json::json!(if sender=="REGISTERED_SENDER"{"fixture-sender"}else{""});
+            directory["settings"]["salesChannels"][0]["policy"]["b2bIntakeKind"]=stale;
+            let routes=intake_routes(&directory);
+            assert_eq!(routes.len(),1);
+            assert_eq!(routes[0].kind,expected);
+            assert_eq!(routes[0].directory,("b".into(),"qa".into()));
+            let Some(ChannelPolicy::Current(policy))=read_channel_policy(&row(&directory)).unwrap()
+                else{panic!("expected current policy")};
+            assert!(policy.to_value().unwrap().get("b2bIntakeKind").is_none());
+            for order_type in ["AGENCY","DEALER"]{
+                let mut order=serde_json::json!({"orderType":order_type,"salesChannelId":"qa","businessId":"b"});
+                assert_eq!(gateway::rules::resolve_reception_sales_channel(
+                    &directory,&mut order,&serde_json::Value::Null).unwrap()["status"],"MANUAL");
+                assert_eq!(order["orderType"],order_type);
+            }
+        }
     }
     #[test]
     fn current_intake_routes_follow_registry_visibility_and_identity(){
